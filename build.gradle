@@ -3,13 +3,13 @@ plugins {
     id 'com.diffplug.spotless' version '8.1.0'
 }
 
-group = 'dev.axiomatelier'
+group = 'me.bluefunny.atelier'
 version = '0.1.0-dev'
 
 loom {
     splitEnvironmentSourceSets()
     mods {
-        axiom_atelier {
+        atelier {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
         }
@@ -19,7 +19,7 @@ loom {
 fabricApi {
     configureTests {
         createSourceSet = true
-        modId = 'axiom_atelier_tests'
+        modId = 'atelier_tests'
         enableGameTests = false
         enableClientGameTests = true
     }
@@ -74,8 +74,8 @@ java {
 def verifyEntrypoints = { task ->
     def log = task.runDir.file('logs/latest.log').get().asFile.getText('UTF-8')
     def client = task instanceof net.fabricmc.loom.task.prod.ClientProductionRunTask
-    if (!log.contains("Axiom Atelier initialized with Axiom $axiomVersion")
-            || log.contains('Axiom Atelier client initialized') != client) {
+    if (!log.contains("Atelier initialized with Axiom $axiomVersion")
+            || log.contains('Atelier client initialized') != client) {
         throw new GradleException("Unexpected Atelier entrypoints in ${task.path}. Check ${task.runDir.get()}/logs/latest.log")
     }
 }
@@ -94,7 +94,7 @@ def smokeWindowJar = tasks.register('smokeWindowJar', Jar) {
     archiveClassifier = 'smoke-window-dev'
     destinationDirectory = layout.buildDirectory.dir('smoke/support')
     from(sourceSets.gametest.output.classesDirs) {
-        include 'dev/axiomatelier/test/mixin/TestWindowMixin.class'
+        include 'me/bluefunny/atelier/test/mixin/TestWindowMixin.class'
     }
     from 'src/smoke/resources'
 }
@@ -134,6 +134,7 @@ tasks.named('runClientGameTest') {
             }
         }
     }
+    systemProperty 'atelier.test.regions', providers.gradleProperty('atelierRegions').getOrElse('false')
     systemProperty 'atelier.test.probe', providers.gradleProperty('atelierMcpProbe').getOrElse('false')
     systemProperty 'atelier.test.liveResume', providers.gradleProperty('atelierLiveResume').getOrElse('false')
     if (providers.gradleProperty('atelierCodexExecutable').isPresent()) {
@@ -169,7 +170,7 @@ test {
 }
 
 jar {
-    manifest.attributes('Main-Class': 'dev.axiomatelier.bridge.StdioBridge')
+    manifest.attributes('Main-Class': 'me.bluefunny.atelier.bridge.StdioBridge')
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -188,7 +189,7 @@ processResources {
 spotless {
     java {
         target 'src/**/*.java'
-        importOrder 'java', 'javax', 'com', 'org', 'io', 'net', '', 'dev.axiomatelier'
+        importOrder 'java', 'javax', 'com', 'org', 'io', 'net', '', 'me.bluefunny.atelier'
         removeUnusedImports()
         forbidWildcardImports()
         eclipse('4.35').configFile('config/formatter.xml')

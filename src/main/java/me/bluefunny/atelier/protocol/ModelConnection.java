@@ -1,0 +1,25 @@
+package me.bluefunny.atelier.protocol;
+
+import java.util.concurrent.CompletableFuture;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+/** The local agent loop is shared by direct API and user-authorized subscription connections. */
+public interface ModelConnection extends AutoCloseable {
+    String provider();
+
+    default LiveReply live() {
+        return null;
+    }
+
+    CompletableFuture<JsonObject> complete(JsonArray history);
+
+    @Override
+    void close();
+
+    /** Codes may reach the player. Provider response bodies and credentials must never appear here. */
+    interface Problem {
+        String code();
+    }
+}

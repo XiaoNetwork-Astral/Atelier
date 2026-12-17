@@ -1,0 +1,127 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+
+import org.slf4j.LoggerFactory;
+
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
+
+import me.bluefunny.atelier.client.Anchors.Permission;
+
+/** Only preferences live across worlds. The passive HUD never owns the mouse. */
+public final class Workspace {
+    private final Path file;
+    private final Properties settings = new Properties();
+    private AtelierScreen passive;
+    private Window.Exit exit;
+    void exit(Window.Exit exit) {
+        this.exit = exit;
+    }
+    void renderExit(net.minecraft.client.gui.GuiGraphics g) {
+        if (exit != null && !exit.render(g))
+            exit = null;
+    }
+    AtelierScreen resume() {
+        var screen = passive;
+        passive = null;
+        if (screen != null)
+            screen.resume();
+        return screen;
+    }
+    public Permission defaultPermission(boolean ai) {
+        if (!ai && flag("playerDeny"))
+            return Permission.DENY;
+        boolean readOnly = ai ? !flag("aiWritable") : flag("playerReadOnly");
+        return readOnly ? Permission.READ : Permission.WRITE;
+    }
+
+    void defaultPermission(boolean ai, Permission value) {
+        if (ai) {
+            if (value == Permission.DENY)
+                throw new IllegalArgumentException("AI regions must start readable");
+            set("aiWritable", value == Permission.WRITE);
+        } else {
+            settings.setProperty("playerDeny", Boolean.toString(value == Permission.DENY));
+            set("playerReadOnly", value == Permission.READ);
+        }
+    }
+    boolean hasPassive() {
+        return passive != null;
+    }
+    me.bluefunny.atelier.client.AtelierSession.Mode mode;
+    int left = 8;
+    int top = -1;
+
+    public Workspace(Path file) {
+        this.file = file;
+        if (Files.isRegularFile(file))
+            try (var reader = Files.newBufferedReader(file)) {
+                settings.load(reader);
+            } catch (IOException | IllegalArgumentException failure) {
+                LoggerFactory.getLogger("Atelier").warn("Could not read interface preferences");
+            }
+    }
+
+    public boolean showRegions() {
+        return !flag("hideRegions");
+    }
+
+    public boolean throughBlocks() {
+        return flag("throughBlocks");
+    }
+
+    boolean flag(String key) {
+        return Boolean.parseBoolean(
+                settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));
+    }
+
+    void set(String key, boolean value) {
+        settings.setProperty(key, Boolean.toString(value));
+        if (key.equals("closeOnEscape") && value)
+            passive = null;
+        try {
+            Files.createDirectories(file.getParent());
+            try (var output = Files.newBufferedWriter(file)) {
+                settings.store(output, null);
+            }
+        } catch (IOException failure) {
+            LoggerFactory.getLogger("Atelier").warn("Could not save interface preferences");
+        }
+    }
+
+    void register() {
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (exit != null && System.nanoTime() - exit.start() > 160_000_000L)
+                exit = null;
+        });
+        HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
+                ResourceLocation.fromNamespaceAndPath("atelier", "chat"),
+                (graphics, tick) -> {
+                    var mc = Minecraft.getInstance();
+                    if (mc.screen == null && mc.level != null && !mc.options.hideGui)
+                        renderExit(graphics);
+                    if (passive != null
+                            && (mc.screen == null
+                                    || mc.screen instanceof Window window && window.find(AtelierScreen.class) == null)
+                            && mc.level != null && mc.player != null
+                            && !mc.options.hideGui)
+                        passive.hud(graphics);
+                    if (mc.level != null && !mc.options.hideGui)
+                        me.bluefunny.atelier.client.AtelierClient.session().results().draw(graphics);
+                });
+    }
+
+    void passive(AtelierScreen screen) {
+        passive = screen;
+    }
+    public void leave() {
+        exit = null;
+        passive = null;
+    }
+}

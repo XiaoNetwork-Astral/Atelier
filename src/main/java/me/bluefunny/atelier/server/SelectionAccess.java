@@ -1,0 +1,119 @@
+package me.bluefunny.atelier.server;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
+
+import com.google.gson.JsonObject;
+
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+
+import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.protocol.Values;
+
+/** Session restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
+public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
+    private static final SelectionAccess EMPTY = new SelectionAccess(List.of(), List.of());
+    private static final Map<ServerLevel, Map<UUID, SelectionAccess>> ACTIVE = new WeakHashMap<>();
+
+    private static final Map<ServerLevel, SelectionAccess> COMBINED = new WeakHashMap<>();
+
+    public static SelectionAccess current(ServerPlayer player) {
+        return current(player.level());
+    }
+    static SelectionAccess current(ServerLevel level) {
+        return COMBINED.getOrDefault(level, EMPTY);
+    }
+    static void install(ServerLevel level, UUID owner, JsonObject args) {
+        var rules = new SelectionAccess(boxes(args, "private"), boxes(args, "read_only"));
+        var owners = ACTIVE.computeIfAbsent(level, l -> new HashMap<>());
+        var previous = owners.getOrDefault(owner, EMPTY);
+        if (previous.equals(rules))
+            return;
+        if (rules.equals(EMPTY))
+            owners.remove(owner);
+        else
+            owners.put(owner, rules);
+        changed(level, owners);
+    }
+    static void leave(UUID owner) {
+        ACTIVE.forEach((level, owners) -> {
+            if (owners.remove(owner) != null)
+                changed(level, owners);
+        });
+    }
+    private static void changed(ServerLevel level, Map<UUID, SelectionAccess> owners) {
+        var merged = new SelectionAccess(owners.values().stream().flatMap(r -> r.hidden.stream()).toList(),
+                owners.values().stream().flatMap(r -> r.readOnly.stream()).toList());
+        var previous = COMBINED.put(level, merged);
+        if (previous == null || !previous.hidden.equals(merged.hidden)) {
+            for (var viewer : level.players())
+                if (!viewer.hasDisconnected())
+                    sendMasks(viewer);
+        }
+    }
+    // Only Atelier clients need this mask to redact locally collected context and cached pictures.
+    static void sendMasks(ServerPlayer viewer) {
+        if (!net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(viewer,
+                me.bluefunny.atelier.network.AtelierPackets.DISPLAY_TYPE))
+            return;
+        var event = new JsonObject();
+        var masks = new com.google.gson.JsonArray();
+        ACTIVE.getOrDefault(viewer.level(), Map.of()).forEach((owner, rules) -> {
+            if (!owner.equals(viewer.getUUID()))
+                for (var box : rules.hidden)
+                    masks.add(Values.box(box));
+        });
+        event.addProperty("dimension", viewer.level().dimension().location().toString());
+        event.add("hidden", masks);
+        if (event.toString().length() > 190000) {
+            event.add("hidden", new com.google.gson.JsonArray());
+            event.addProperty("redactAll", true);
+        }
+        net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(viewer,
+                new me.bluefunny.atelier.network.AtelierPackets.Display(event.toString()));
+    }
+    private static List<BlockBox> boxes(JsonObject args, String key) {
+        return args.getAsJsonArray(key).asList().stream().map(e -> Values.box(e.getAsJsonObject())).toList();
+    }
+
+    boolean privateArea(BlockBox area) {
+        return area != null && hidden.stream().anyMatch(box -> box.aabb().intersects(area.aabb()));
+    }
+
+    public void checkRead(BlockBox area) {
+        if (privateArea(area))
+            throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+    }
+
+    public void checkRead(BlockPos pos) {
+        for (var box : hidden)
+            if (box.contains(pos))
+                throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+    }
+
+    boolean restricted(List<NativeBatch.Edit> edits) {
+        if (hidden.isEmpty() && readOnly.isEmpty())
+            return false;
+        for (var edit : edits) {
+            for (var box : hidden)
+                if (box.contains(edit.pos()))
+                    return true;
+            for (var box : readOnly)
+                if (box.contains(edit.pos()))
+                    return true;
+        }
+        return false;
+    }
+
+    void checkWrite(List<NativeBatch.Edit> edits) {
+        if (restricted(edits))
+            throw new IllegalArgumentException(
+                    "Selection is read-only. Wait for the player to grant access to every overlapping selection, then retry.");
+    }
+}

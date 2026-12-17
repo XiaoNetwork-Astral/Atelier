@@ -1,9 +1,0 @@
-{
-  "required": true,
-  "package": "dev.axiomatelier.test.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["TestWindowMixin"],
-  "injectors": {
-    "defaultRequire": 1
-  }
-}

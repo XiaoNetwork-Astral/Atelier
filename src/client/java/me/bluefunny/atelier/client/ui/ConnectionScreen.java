@@ -1,0 +1,539 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import com.google.gson.JsonObject;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.client.Anchors.Permission;
+import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.AtelierSession.Mode;
+import me.bluefunny.atelier.protocol.CodexThreads;
+
+public final class ConnectionScreen extends Window {
+    private final AtelierSession session;
+    private final Path registrationDirectory;
+    private final Path packagedJar;
+    private Component notice = Component.empty();
+    private boolean signingOut;
+    ConnectionForm form;
+    private boolean includeHeading;
+    void modes() {
+        show(View.MODES);
+    }
+    void apiChanged() {
+        show(View.HOME);
+        if (session.chatApi() != null) {
+            var editor = (ApiScreen) form;
+            editor.applied();
+        }
+    }
+    void transition(boolean heading) {
+        includeHeading = heading;
+        refreshContent();
+    }
+    <T extends net.minecraft.client.gui.components.AbstractWidget> T control(T widget) {
+        return addRenderableWidget(widget);
+    }
+    void focusField(net.minecraft.client.gui.components.AbstractWidget widget) {
+        setInitialFocus(widget);
+    }
+    void refreshForm() {
+        rebuildWidgets();
+    }
+    void edit(ConnectionForm next) {
+        dispose();
+        form = next;
+        scroll = limit = 0;
+        transition(true);
+        rebuildWidgets();
+    }
+    @Override
+    protected void dispose() {
+        if (form != null) {
+            form.dispose();
+            form = null;
+        }
+    }
+    private int x, y, w, h, rail, page, scroll, limit;
+    private Mode active, pending;
+    private final String[] sections = {"atelier.tab.ai", "atelier.selections", "atelier.tab.chat"};
+
+    public ConnectionScreen(Screen parent, AtelierSession session) {
+        this(parent, session, null, null);
+    }
+
+    ConnectionScreen(Screen parent, AtelierSession session, Path registrationDirectory, Path packagedJar) {
+        super(Component.translatable("screen.atelier.connections"), parent);
+        this.session = session;
+        this.registrationDirectory = registrationDirectory;
+        this.packagedJar = packagedJar;
+    }
+
+    private enum View {
+        HOME, MODES, HARNESS, EXPERIMENTAL, SERVER, ADVANCED, MODELS
+    }
+    private View view = View.HOME;
+    private int row, catalogRevision;
+    private int messageColor = Panel.MUTED;
+
+    @Override
+    protected void positioned(int left, int top) {
+        x = left;
+        y = top;
+        if (form != null)
+            form.positioned(x + rail + 1, y + 31);
+    }
+
+    private void show(View target) {
+        if (view != target || form != null)
+            transition(true);
+        dispose();
+        view = target;
+        pending = null;
+        scroll = 0;
+        notice = Component.empty();
+        messageColor = Panel.MUTED;
+        rebuildWidgets();
+    }
+
+    @Override
+    protected void init() {
+        w = Math.min(416, width - 16);
+        h = Math.min(250, height - 14);
+        place(w, h);
+        rail = Math.min(110, Math.max(82, w / 4));
+        active = session.activeMode();
+        if (active != null)
+            session.workspace().mode = active;
+        addRenderableWidget(Panel.icon(x + w - 26, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, super::onClose));
+        if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.API)
+            form = new ApiScreen(this, session);
+        if (view != View.HOME || form != null && !(form instanceof ApiScreen api && api.home()))
+            addRenderableWidget(Panel.icon(x + rail + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
+        for (int i = 0; i < sections.length; i++) {
+            int tab = i;
+            addRenderableWidget(
+                    Panel.button(x + 7, y + 35 + i * 26, rail - 13, Component.translatable(sections[i]), () -> {
+                        if (page != tab)
+                            transition(true);
+                        page = tab;
+                        show(View.HOME);
+                    }).selected(i == page));
+        }
+        if (form != null) {
+            form.width = w - rail - 1;
+            form.height = h - 32;
+            form.positioned(x + rail + 1, y + 31);
+            form.init();
+            return;
+        }
+        row = 40 - scroll;
+        if (page == 0)
+            ai();
+        else if (page == 1) {
+            option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
+            toggle("hideRegions", "atelier.display", true);
+            toggle("throughBlocks", "atelier.through", false);
+            defaultAccess(false);
+            defaultAccess(true);
+        } else {
+            toggle("closeOnEscape", "atelier.close_on_escape", false);
+            option("atelier.reset_panel", () -> {
+                session.workspace().left = 8;
+                session.workspace().top = -1;
+                var chat = find(AtelierScreen.class);
+                if (chat != null)
+                    chat.reset();
+                notice = Component.translatable("atelier.restored");
+                messageColor = Panel.GREEN;
+                rebuildWidgets();
+            });
+        }
+        limit = Math.max(0, row + scroll + font.split(notice, w - rail - 28).size() * 11 + 8 - h);
+        if (scroll > limit) {
+            scroll = limit;
+            rebuildWidgets();
+        }
+    }
+
+    private void defaultAccess(boolean ai) {
+        var current = session.workspace().defaultPermission(ai);
+        var values = ai ? java.util.List.of(Permission.READ, Permission.WRITE) : java.util.List.of(Permission.values());
+        addRow(Panel.action(Component.translatable(ai ? "atelier.default.ai" : "atelier.default.player"),
+                source -> choices(source, values.stream().map(p -> (Component) Component.translatable(p.key)).toList(),
+                        values.indexOf(current), i -> session.workspace().defaultPermission(ai, values.get(i))))
+                .value(Component.translatable(current.key).getString()).aligned().dropdown());
+    }
+
+    private void ai() {
+        Mode mode = session.workspace().mode;
+        switch (view) {
+            case HOME -> {
+                option("atelier.modes", () -> show(View.MODES))
+                        .value(mode == null ? "" : Component.translatable(mode.label).getString()).arrow();
+                if (mode == null)
+                    return;
+                if (mode == Mode.MCP) {
+                    if (active == Mode.MCP)
+                        option("atelier.copy", this::copy);
+                    option("atelier.mcp.manage", () -> show(View.SERVER)).arrow();
+                    return;
+                }
+                if (mode == Mode.SUBSCRIPTION && session.subscriptionAccount() != null) {
+                    option("atelier.subscription.account", () -> {
+                    }).value(session.subscriptionAccount()).active = false;
+                    option("atelier.subscription.sign_out", this::signOut);
+                    option("atelier.model.settings", () -> configure(mode)).arrow();
+                } else if (active == null) {
+                    option("atelier.configure", () -> configure(mode)).arrow();
+                } else {
+                    if (mode == Mode.CODEX && session.codexModels() != null)
+                        option("atelier.model.settings", () -> show(View.MODELS)).arrow();
+                    if (mode == Mode.CLAUDE)
+                        option("atelier.copy", this::copy);
+                    option("atelier.disconnect", () -> {
+                        session.disconnect();
+                        show(View.HOME);
+                    });
+                }
+                if (mode == Mode.CODEX || mode == Mode.SUBSCRIPTION)
+                    option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
+            }
+            case MODES -> {
+                option("atelier.harness", () -> show(View.HARNESS)).arrow();
+                choice(Mode.API);
+                choice(Mode.MCP);
+                option("atelier.experimental", () -> show(View.EXPERIMENTAL)).arrow();
+            }
+            case EXPERIMENTAL -> choice(Mode.SUBSCRIPTION);
+            case SERVER -> serverSettings();
+            case MODELS -> codexSettings();
+            case HARNESS -> {
+                choice(Mode.CODEX);
+                choice(Mode.CLAUDE);
+            }
+            case ADVANCED -> {
+                switch (mode) {
+                    case API, MCP, CLAUDE -> throw new IllegalStateException("No standalone advanced page");
+                    case SUBSCRIPTION -> toggle("subscription.vision", "atelier.vision_default", false);
+                    case CODEX -> {
+                        toggle("codex.fresh", "atelier.codex.prefill", true);
+                        String thread = session.connectedThread();
+                        if (thread != null)
+                            option("atelier.codex.copy_id", () -> {
+                                minecraft.keyboardHandler.setClipboard(thread);
+                                notice = Component.translatable("atelier.codex.id_copied");
+                                rebuildWidgets();
+                            });
+                    }
+                }
+            }
+        }
+    }
+
+    private void codexSettings() {
+        var settings = session.codexModels();
+        if (settings == null)
+            return;
+        catalogRevision = settings.revision();
+        var items = settings.catalog();
+        var current = settings.current();
+        String auto = Component.translatable("atelier.model.auto").getString();
+        var model = addRow(Panel.action(Component.translatable("atelier.model"),
+                source -> choices(source,
+                        items.stream().map(choice -> (Component) Component.literal(choice.name())).toList(),
+                        current == null ? -1 : items.indexOf(current), i -> {
+                            var target = items.get(i);
+                            if (target != current)
+                                settings.select(target, target.defaultEffort());
+                        }))
+                .aligned().dropdown().value(settings.model().isEmpty() ? auto : settings.model()));
+        model.active &= !items.isEmpty() && !settings.loading();
+        var efforts = current == null ? java.util.List.<String>of() : current.efforts();
+        var level = addRow(Panel
+                .action(Component.translatable("atelier.effort"),
+                        source -> choices(source, efforts.stream().map(Panel::level).toList(),
+                                efforts.indexOf(settings.effort()),
+                                i -> settings.select(current, efforts.get(i))))
+                .aligned().dropdown()
+                .value(Panel.level(settings.effort()).getString()));
+        level.active &= !efforts.isEmpty() && !settings.loading();
+        var refresh = option("atelier.subscription.reload_models", session::refreshModels);
+        refresh.active &= !settings.loading();
+        notice = settings.loading()
+                ? Component.translatable("atelier.subscription.loading_models")
+                : items.isEmpty() ? Component.translatable("atelier.subscription.models_failed") : Component.empty();
+        messageColor = items.isEmpty() && !settings.loading() ? Panel.RED : Panel.MUTED;
+    }
+
+    private void serverSettings() {
+        if (active != Mode.MCP) {
+            option("atelier.mcp.start", () -> openChannel(false));
+            return;
+        }
+        option("atelier.mcp.stop", () -> {
+            session.disconnect();
+            show(View.SERVER);
+        }).danger(true);
+        option("atelier.copy", this::copy).value("stdio");
+        var http = session.http();
+        option(http == null ? "atelier.http.start" : "atelier.http.stop", () -> {
+            try {
+                if (http == null)
+                    session.startHttp();
+                else
+                    session.stopHttp();
+                notice = Component.empty();
+            } catch (IOException failure) {
+                notice = Component.translatable("atelier.connect_failed");
+                messageColor = Panel.RED;
+            }
+            rebuildWidgets();
+        }).value(http == null ? "" : http.url());
+        if (http != null) {
+            option("atelier.http.copy", () -> copy(http.configuration()));
+        }
+    }
+
+    private void choice(Mode mode) {
+        boolean confirming = pending == mode;
+        option(confirming ? "atelier.confirm_switch" : mode.label, () -> {
+            if (session.activeMode() == mode || mode == Mode.SUBSCRIPTION && session.subscriptionLogin() != null) {
+                show(View.HOME);
+                return;
+            }
+            if (session.connected() || session.subscriptionLogin() != null) {
+                if (!confirming && (session.ready() || session.busy() || !session.localMcp())) {
+                    pending = mode;
+                    rebuildWidgets();
+                    return;
+                }
+                session.disconnect();
+            }
+            session.workspace().mode = mode;
+            show(View.HOME);
+            configure(mode);
+        }).selected(mode == session.workspace().mode).danger(confirming);
+    }
+
+    private void configure(Mode mode) {
+        switch (mode) {
+            case API -> {
+            }
+            case SUBSCRIPTION -> edit(registrationDirectory == null
+                    ? new SubscriptionScreen(this, session)
+                    : new SubscriptionScreen(this, session, registrationDirectory));
+            case CODEX -> codex();
+            case MCP, CLAUDE -> openChannel(mode == Mode.CLAUDE);
+        }
+    }
+
+    private void toggle(String key, String label, boolean inverted) {
+        boolean value = session.workspace().flag(key);
+        option(label, () -> {
+            session.workspace().set(key, !value);
+            notice = Component.empty();
+            rebuildWidgets();
+        }).toggle(value != inverted);
+    }
+
+    private Panel.Action option(String key, Runnable run) {
+        return addRow(Panel.button(0, 0, 0, Component.translatable(key), run).aligned());
+    }
+
+    private Panel.Action addRow(Panel.Action button) {
+        addRenderableWidget(button.bounds(x + rail + 12, y + row, w - rail - 26, 20));
+        button.visible = row >= 33 && row + 20 <= h - 5;
+        button.active = button.visible && !signingOut;
+        row += 26;
+        return button;
+    }
+
+    private void signOut() {
+        if (signingOut) {
+            return;
+        }
+        signingOut = true;
+        scroll = 0;
+        notice = Component.translatable("atelier.subscription.signing_out");
+        try {
+            session.signOutSubscription().whenComplete((confirmed, failure) -> minecraft.execute(() -> {
+                signingOut = false;
+                scroll = 0;
+                notice = Component.translatable(failure != null
+                        ? "atelier.subscription.sign_out_error"
+                        : Boolean.TRUE.equals(confirmed)
+                                ? "atelier.subscription.sign_out_done"
+                                : "atelier.subscription.sign_out_unconfirmed");
+                if (present()) {
+                    rebuildWidgets();
+                }
+            }));
+        } catch (RuntimeException failure) {
+            signingOut = false;
+            notice = Component.translatable("atelier.subscription.sign_out_error");
+        }
+        rebuildWidgets();
+    }
+
+    private void openChannel(boolean channel) {
+        try {
+            session.connectMcp(channel);
+            notice = Component.empty();
+            rebuildWidgets();
+        } catch (IOException failure) {
+            notice = Component.translatable("atelier.connect_failed");
+            rebuildWidgets();
+        }
+    }
+
+    private void codex() {
+        var path = jar();
+        if (path != null) {
+            edit(new CodexScreen(this, session, path));
+        }
+    }
+
+    private Path jar() {
+        if (packagedJar != null && Files.isRegularFile(packagedJar)) {
+            return packagedJar;
+        }
+        var paths = FabricLoader.getInstance().getModContainer("atelier").orElseThrow().getOrigin().getPaths();
+        var jar = paths.stream().filter(Files::isRegularFile).findFirst();
+        if (jar.isEmpty()) {
+            notice = Component.translatable("atelier.no_jar");
+            rebuildWidgets();
+        }
+        return jar.orElse(null);
+    }
+
+    private void copy() {
+        var path = jar();
+        if (path == null) {
+            return;
+        }
+        copy(CodexThreads.launcher(path, session.descriptor()));
+    }
+
+    private void copy(JsonObject server) {
+        var servers = new JsonObject();
+        servers.add("atelier", server);
+        var config = new JsonObject();
+        config.add("mcpServers", servers);
+        minecraft.keyboardHandler.setClipboard(config.toString());
+        notice = Component.translatable(server.has("headers") ? "atelier.http.copied" : "atelier.copied");
+        messageColor = Panel.GREEN;
+        rebuildWidgets();
+    }
+
+    @Override
+    protected void update() {
+        if (view == View.MODELS && session.codexModels() != null
+                && catalogRevision != session.codexModels().revision())
+            rebuildWidgets();
+        if (active != session.activeMode()) {
+            if (form instanceof ApiScreen || view == View.MODELS) {
+                show(View.HOME);
+                return;
+            }
+            if (view == View.ADVANCED)
+                view = View.HOME;
+            pending = null;
+            scroll = 0;
+            rebuildWidgets();
+        }
+    }
+
+    @Override
+    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+        Panel.frame(g, x, y, w, h, 1);
+        g.fill(x + 2, y + 1, x + rail, y + h, 0x8010212d);
+        g.fill(x + rail, y + 1, x + rail + 1, y + h, 0x55568396);
+        g.drawString(font, Component.translatable("atelier.settings"), x + 12, y + 12, Panel.MUTED, false);
+        String heading = switch (view) {
+            case HOME -> sections[page];
+            case MODES -> "atelier.modes";
+            case HARNESS -> "atelier.harness";
+            case EXPERIMENTAL -> "atelier.experimental";
+            case SERVER -> "atelier.mcp.manage";
+            case MODELS -> "atelier.model.settings";
+            case ADVANCED -> "atelier.advanced";
+        };
+        int start = x + rail
+                + (view == View.HOME && (form == null || form instanceof ApiScreen api && api.home()) ? 12 : 28);
+        boolean ready = session.ready();
+        String badge = page == 0
+                ? Component.translatable(
+                        ready
+                                ? "atelier.online"
+                                : active == Mode.MCP || active == Mode.CLAUDE
+                                        ? "atelier.mcp.listening"
+                                        : "atelier.offline")
+                        .getString()
+                : "";
+        int end = x + w - 34 - font.width(badge);
+        g.drawString(font,
+                Panel.fit(font, (form == null ? Component.translatable(heading) : form.title).getString(),
+                        end - start - 6),
+                start, y + 12,
+                Panel.INK, false);
+        g.drawString(font, badge, end, y + 12,
+                ready ? Panel.GREEN : active == Mode.MCP || active == Mode.CLAUDE ? Panel.AQUA : Panel.RED,
+                false);
+        g.fill(x + rail + 12, y + 29, x + w - 14, y + 30, 0x55568396);
+        if (form != null)
+            form.paint(g, mx, my, delta);
+        else {
+            g.enableScissor(x + rail, y + 32, x + w, y + h - 4);
+            g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, messageColor);
+            g.disableScissor();
+            if (limit > 0) {
+                int bar = y + 34 + scroll * (h - 57) / limit;
+                g.fill(x + w - 6, bar, x + w - 4, bar + 16, Panel.AQUA);
+            }
+        }
+        widgets(g, mx, my, delta);
+        int begin = includeHeading ? 1 : 30;
+        paintRefresh(g, x + rail + 1, y + begin, w - rail - 1, h - begin);
+    }
+
+    @Override
+    protected boolean scroll(double mx, double my, double dx, double dy) {
+        if (form != null)
+            return form.scroll(mx, my, dx, dy);
+        int next = Math.clamp(scroll - 12 * (int) Math.signum(dy), 0, limit);
+        if (next != scroll) {
+            scroll = next;
+            rebuildWidgets();
+        }
+        return true;
+    }
+
+    @Override
+    public void onClose() {
+        if (closeMenu())
+            return;
+        if (form instanceof ApiScreen api) {
+            if (api.home())
+                super.onClose();
+            else
+                api.back();
+            return;
+        }
+        if (form != null) {
+            show(view);
+            return;
+        }
+        if (view != View.HOME)
+            show(view == View.HARNESS || view == View.EXPERIMENTAL ? View.MODES : View.HOME);
+        else
+            super.onClose();
+    }
+}

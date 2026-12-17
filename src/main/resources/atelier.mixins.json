@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "package": "me.bluefunny.atelier.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "AxiomBatchMixin",
+    "AxiomPlayerEditMixin",
+    "BlockItemPlacementMixin",
+    "BucketItemMixin",
+    "PlayerEditMixin",
+    "BlockEntityRevisionMixin",
+    "SectionRevisionMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

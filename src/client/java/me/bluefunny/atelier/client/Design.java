@@ -1,0 +1,201 @@
+package me.bluefunny.atelier.client;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.client.resources.language.I18n;
+
+import me.bluefunny.atelier.protocol.Values;
+
+/** One player-owned revision. Only the local approval control can commit it. */
+public final class Design {
+    private final AtelierSession session;
+    private final Map<String, Integer> actions = new LinkedHashMap<>();
+    private final Map<String, JsonArray> pages = new HashMap<>();
+    private final Map<String, JsonObject> loaded = new LinkedHashMap<>();
+    private java.util.function.Consumer<JsonObject> show;
+    void renderer(java.util.function.Consumer<JsonObject> display) {
+        show = display;
+    }
+    private String version;
+    private boolean presenting, ready, approving, failed;
+    private int pending;
+    private boolean direct;
+
+    Design(AtelierSession session) {
+        this.session = session;
+    }
+    public boolean direct() {
+        return direct;
+    }
+    public boolean ready() {
+        return ready;
+    }
+    public boolean locked() {
+        return approving || presenting || pending > 0 || session.busy();
+    }
+    public int size() {
+        return actions.values().stream().mapToInt(Integer::intValue).sum();
+    }
+    public boolean hasDraft() {
+        return version != null;
+    }
+    public void toggle() {
+        if (locked() || hasDraft())
+            return;
+        session.results().seal();
+        direct = !direct;
+    }
+    public void discard() {
+        if (version == null || approving)
+            return;
+        var args = request();
+        reset();
+        session.link().call("design_discard", args);
+    }
+    void reset() {
+        session.results().clearReview();
+        version = null;
+        ready = presenting = approving = failed = false;
+        pending = 0;
+        actions.clear();
+        pages.clear();
+        loaded.clear();
+    }
+    void describe(JsonObject context) {
+        context.addProperty("constructionMode", direct ? "direct" : "design");
+        if (!direct)
+            context.addProperty("review",
+                    ready ? "awaiting_player" : "submit all parts, then action present; never start");
+    }
+    CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
+        args.remove("review");
+        if (direct)
+            return submit.get();
+        if (ready || presenting || approving)
+            throw new IllegalStateException("Wait for the player's review. Do not start or change this design.");
+        if (version == null)
+            version = UUID.randomUUID().toString();
+        String current = version;
+        args.addProperty("review", current);
+        args.addProperty("preview", true);
+        pending++;
+        CompletableFuture<JsonObject> result;
+        try {
+            result = submit.get();
+        } catch (RuntimeException e) {
+            pending--;
+            failed = true;
+            throw e;
+        }
+        return result.whenComplete((receipt, error) -> {
+            if (!current.equals(version))
+                return;
+            pending--;
+            if (error != null || !current.equals(Values.text(receipt, "design", ""))
+                    || !"preview".equals(Values.text(receipt, "phase", ""))) {
+                failed = true;
+                return;
+            }
+            actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
+            receipt.remove("design");
+            receipt.addProperty("next",
+                    "Design only. Call action present after the complete proposal. No start or wait.");
+
+        });
+    }
+
+    private JsonObject request() {
+        var args = new JsonObject();
+        args.addProperty("version", version);
+        var ids = new JsonArray();
+        actions.keySet().forEach(ids::add);
+        args.add("actions", ids);
+        return args;
+    }
+    public CompletableFuture<JsonObject> present() {
+        if (ready) {
+            var answer = new JsonObject();
+            answer.addProperty("presented", true);
+            return CompletableFuture.completedFuture(answer);
+        }
+        if (direct || version == null || size() == 0 || pending > 0 || presenting || approving)
+            return CompletableFuture.completedFuture(
+                    Values.error("No complete design to present. Check edits and retry, or discard and replan."));
+        var current = version;
+        pages.clear();
+        loaded.clear();
+        presenting = true;
+        return session.link().call("design_present", request()).handle((answer, error) -> {
+            if (!current.equals(version))
+                return Values.error("Design superseded");
+            presenting = false;
+            if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
+                    .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
+                session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
+                return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
+            }
+            loaded.values().forEach(show);
+            loaded.clear();
+            ready = true;
+            session.results().notify("planning", I18n.get("atelier.design.ready", size()));
+            return answer;
+        });
+    }
+    void finishTurn() {
+        session.results().seal();
+        if (version != null && !ready && !presenting && pending == 0 && !approving && !failed)
+            present();
+    }
+    public void approve() {
+        if (!ready || locked())
+            return;
+        String current = version;
+        approving = true;
+        session.link().call("design_approve", request()).whenComplete((answer, error) -> {
+            if (!current.equals(version))
+                return;
+            approving = false;
+            if (error == null && Values.flag(answer, "started", false)) {
+                session.results().seal();
+                reset();
+            } else {
+                session.results().notify("blocked",
+                        I18n.get(error == null && Values.text(answer, "error", "").contains("read-only")
+                                ? "atelier.design.read_only"
+                                : "atelier.design.stale"));
+            }
+        });
+    }
+    // Only fully assembled projections reach the renderer. A missing page blocks approval.
+    boolean receive(JsonObject event) {
+        var id = Values.text(event, "action", "");
+        if (!event.has("projection")) {
+            if (actions.containsKey(id) && "stopped".equals(Values.text(event, "phase", ""))) {
+                if (!approving)
+                    discard();
+            }
+            return true;
+        }
+        if (!presenting || !Values.required(event, "design").equals(version) || !actions.containsKey(id))
+            return false;
+        var cells = pages.computeIfAbsent(id, k -> new JsonArray());
+        if (cells.size() != event.get("offset").getAsInt())
+            return false;
+        cells.addAll(event.remove("projection").getAsJsonArray());
+        if (cells.size() != actions.get(id))
+            return false;
+        pages.remove(id);
+        loaded.put(id, event);
+        event.add("cells", cells);
+        event.addProperty("offset", 0);
+        return false;
+    }
+}

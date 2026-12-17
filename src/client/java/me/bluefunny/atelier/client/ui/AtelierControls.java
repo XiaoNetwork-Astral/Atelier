@@ -1,0 +1,154 @@
+package me.bluefunny.atelier.client.ui;
+
+import com.moulberry.axiom.buildertools.BuilderToolManager;
+
+import org.lwjgl.glfw.GLFW;
+
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.AtelierSession;
+
+public final class AtelierControls {
+    private final AtelierSession session;
+    private final Anchors anchors;
+    private boolean registered;
+
+    public AtelierControls(AtelierSession session, Anchors anchors) {
+        this.session = session;
+        this.anchors = anchors;
+    }
+
+    public void register() {
+        if (registered) {
+            return;
+        }
+        registered = true;
+        // Minecraft persists custom bindings in options.txt under these two original keys.
+        KeyMapping open = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.axiom_atelier.open",
+                GLFW.GLFW_KEY_Y, "key.categories.atelier"));
+        KeyMapping select = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.axiom_atelier.select",
+                GLFW.GLFW_KEY_J, "key.categories.atelier"));
+        KeyMapping details = KeyBindingHelper
+                .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
+        session.workspace().register();
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (anchors.dragging()) {
+                if (client.player == null || client.level == null || client.screen != null
+                        || !client.options.keyAttack.isDown() || !BuilderToolManager.isToolSlotActive()
+                        || !BuilderToolManager.selectedToolIs(SelectionTool.class)) {
+                    anchors.finishDrag();
+                } else {
+                    anchors.drag(aim(client, Screen.hasAltDown()));
+                }
+            }
+            while (details.consumeClick()) {
+                if (client.screen == null && client.player != null && client.level != null
+                        && session.workspace().showRegions()) {
+                    Vec3 eye = client.player.getEyePosition();
+                    var pointed = anchors.pointed(eye,
+                            eye.add(client.player.getViewVector(1f).scale(Anchors.HOVER_DISTANCE)));
+                    if (pointed != null)
+                        client.setScreen(new SelectionDetails(null, anchors, pointed.id()));
+                }
+            }
+            while (open.consumeClick()) {
+                if (client.player != null && client.level != null && client.screen == null) {
+                    var previous = session.workspace().resume();
+                    client.setScreen(previous == null ? new AtelierScreen(session, anchors) : previous);
+                }
+            }
+            while (select.consumeClick()) {
+                if (client.player != null && client.level != null && client.screen == null) {
+                    select(client);
+                }
+            }
+        });
+    }
+
+    private void select(Minecraft client) {
+        if (Screen.hasControlDown()) {
+            anchors.clear();
+            feedback(client, "message.atelier.cleared");
+            return;
+        }
+        if (Screen.hasAltDown()) {
+            if (anchors.undo()) {
+                feedback(client, "message.atelier.undone");
+            }
+            return;
+        }
+        target(client, anchors, Screen.hasShiftDown(), false, client.hitResult);
+    }
+
+    static void corner(boolean second, HitResult hit) {
+        Minecraft client = Minecraft.getInstance();
+        var anchors = AtelierClient.session().anchors();
+        if (second && client.player.isShiftKeyDown()) {
+            client.setScreen(new SelectionScreen(null, anchors, null));
+            return;
+        }
+        target(client, anchors, second, true, hit);
+    }
+
+    static BlockPos aim(Minecraft client, boolean air) {
+        return aim(client, air, client.hitResult);
+    }
+
+    private static BlockPos aim(Minecraft client, boolean air, HitResult target) {
+        // Axiom has already resolved extended reach. Only use our water-aware fallback on a miss.
+        if (!air && target instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK)
+            return block.getBlockPos();
+        Vec3 eye = client.player.getEyePosition();
+        Vec3 ray = client.player.getViewVector(1f);
+        if (!air) {
+            var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(32)), ClipContext.Block.OUTLINE,
+                    ClipContext.Fluid.WATER, client.player));
+            return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
+        }
+        BlockPos pos = BlockPos.containing(eye.add(ray.scale(SelectionTool.distance())));
+        return client.level.isInWorldBounds(pos) && client.level.getWorldBorder().isWithinBounds(pos) ? pos : null;
+    }
+
+    private static void target(Minecraft client, Anchors anchors, boolean second, boolean builder, HitResult hit) {
+        BlockPos point = aim(client, builder && Screen.hasAltDown(), hit);
+        if (point == null) {
+            if (!builder && !(BuilderToolManager.isToolSlotActive()
+                    && BuilderToolManager.selectedToolIs(SelectionTool.class)))
+                feedback(client, "message.atelier.no_target");
+            return;
+        }
+        if (second) {
+            if (anchors.extend(point)) {
+                if (!builder)
+                    feedback(client, "message.atelier.extended_numbered", anchors.lastTitle(), point.getX(),
+                            point.getY(), point.getZ());
+            } else {
+                feedback(client, "message.atelier.no_point");
+            }
+        } else {
+            if (builder && client.options.keyAttack.isDown())
+                anchors.begin(point);
+            else
+                anchors.add(point);
+            if (!builder)
+                feedback(client, "message.atelier.selected_numbered", anchors.lastTitle(), point.getX(),
+                        point.getY(), point.getZ());
+        }
+    }
+
+    private static void feedback(Minecraft client, String key, Object... args) {
+        client.gui.setOverlayMessage(Component.translatable(key, args), false);
+    }
+}

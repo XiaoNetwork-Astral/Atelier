@@ -1,0 +1,88 @@
+package me.bluefunny.atelier.protocol;
+
+import java.util.List;
+
+import com.google.gson.JsonObject;
+
+/** Optional parameters are omitted unless the player selects a value. */
+public record ApiOptions(Format format, String model, boolean vision, boolean stream, String effort,
+        Double temperature, Double topP, Integer maxTokens, int timeoutSeconds) {
+    public enum Format {
+        CHAT("Chat Completions", "chat/completions",
+                List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")), RESPONSES("Responses",
+                        "responses", CHAT.efforts), DEEPSEEK("DeepSeek", "chat/completions",
+                                List.of("", "off", "low", "high", "max")), MESSAGES("Anthropic Messages", "messages",
+                                        List.of("", "off", "adaptive", "low", "medium", "high", "max"));
+
+        public final String title, path;
+        public final List<String> efforts;
+        Format(String title, String path, List<String> efforts) {
+            this.title = title;
+            this.path = path;
+            this.efforts = efforts;
+        }
+    }
+
+    public ApiOptions {
+        model = model.strip();
+        if (model.isEmpty() || !format.efforts.contains(effort)
+                || temperature != null && (!Double.isFinite(temperature) || temperature < 0
+                        || temperature > (format == Format.MESSAGES ? 1 : 2))
+                || topP != null && (!Double.isFinite(topP) || topP <= 0 || topP > 1)
+                || maxTokens != null && maxTokens < 1 || timeoutSeconds < 1 || timeoutSeconds > 3600)
+            throw new IllegalArgumentException("Invalid model settings");
+    }
+
+    public static ApiOptions defaults(String model, boolean vision) {
+        return new ApiOptions(Format.CHAT, model, vision, false, "", null, null, null, 180);
+    }
+
+    public String label() {
+        return model + (effort.isBlank() ? "" : " · " + effort);
+    }
+
+    public static void reasoning(JsonObject body, String effort) {
+        if (!effort.isBlank()) {
+            var reasoning = new JsonObject();
+            reasoning.addProperty("effort", effort);
+            body.add("reasoning", reasoning);
+        }
+    }
+
+    void apply(JsonObject body) {
+        body.addProperty("model", model);
+        body.addProperty("stream", stream);
+        if (temperature != null)
+            body.addProperty("temperature", temperature);
+        if (topP != null)
+            body.addProperty("top_p", topP);
+        if (maxTokens != null)
+            body.addProperty(switch (format) {
+                case CHAT -> "max_completion_tokens";
+                case RESPONSES -> "max_output_tokens";
+                default -> "max_tokens";
+            }, maxTokens);
+        else if (format == Format.MESSAGES)
+            body.addProperty("max_tokens", 4096);
+        if (effort.isEmpty())
+            return;
+        switch (format) {
+            case RESPONSES -> reasoning(body, effort);
+            case CHAT -> body.addProperty("reasoning_effort", effort);
+            case MESSAGES, DEEPSEEK -> {
+                boolean messages = format == Format.MESSAGES;
+                var thinking = new JsonObject();
+                thinking.addProperty("type", effort.equals("off") ? "disabled" : messages ? "adaptive" : "enabled");
+                body.add("thinking", thinking);
+                if (!effort.equals("off") && !effort.equals("adaptive")) {
+                    if (messages) {
+                        var config = new JsonObject();
+                        config.addProperty("effort", effort);
+                        body.add("output_config", config);
+                    } else
+                        body.addProperty("reasoning_effort", effort);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,145 @@
+package me.bluefunny.atelier.test;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.ui.AtelierScreen;
+import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.protocol.Values;
+
+final class DesignTest {
+    private DesignTest() {
+    }
+    private static void require(boolean success, String message) {
+        if (!success)
+            throw new AssertionError(message);
+    }
+    static void run(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
+        var session = AtelierClient.session();
+        var design = session.design();
+        var a = session.anchors();
+        var target = new BlockPos(15, 81, 5);
+        var corner = new BlockPos(17, 81, 5);
+        context.runOnClient(c -> {
+            a.clear();
+            a.add(target.west());
+            a.extend(corner.above(3));
+            c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target));
+            c.setScreen(new AtelierScreen(session, a));
+            ConnectionScreenTest.press(c, "atelier.design.direct");
+            ConnectionScreenTest.press(c, "atelier.design.mode");
+            require(!design.direct(), "Design switch");
+            c.screen.onClose();
+        });
+        require("design".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing design mode");
+        String large = """
+                {"parts":[{"from":[0,100,0],"to":[15,108,15],"block":"stone"}]}
+                """;
+        var previous = context.computeOnClient(c -> {
+            c.setScreen(new AtelierScreen(session, a));
+            session.draft("Keep draft");
+            var chat = c.screen;
+            c.screen.onClose();
+            return chat;
+        });
+        context.waitTicks(8);
+        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
+        context.waitForScreen(AtelierScreen.class);
+        context.runOnClient(c -> {
+            require(c.screen == previous && session.draft().equals("Keep draft"), "Chat resume lost instance or draft");
+            session.draft("");
+            ConnectionScreenTest.press(c, "screen.atelier.close");
+        });
+        mcp.call("build", large);
+        String present = "{\"op\":\"present\"}";
+        mcp.call("action", present);
+        context.waitFor(c -> design.ready() && design.size() == 2304, 100);
+        context.runOnClient(c -> {
+            require(session.send("调整设计方案"), "Revision request failed");
+            require(!design.ready(), "Previous version still available");
+        });
+        mcp.call("context", "{}");
+        String facade = """
+                {"preview":false,"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
+                 {"from":[14,83,5],"to":[16,83,5],"block":"oak_stairs[facing=west]"}]}
+                """;
+        String side = """
+                {"parts":[{"from":[17,81,5],"to":[17,83,5],"block":"stone_bricks"}]}
+                """;
+        var receipt = mcp.call("build", facade);
+        require("preview".equals(Values.required(receipt, "phase")) && !design.ready(), "Premature review");
+        var start = "{\"op\":\"start\",\"action\":\"" + receipt.get("action").getAsString() + "\"}";
+        require(mcp.raw("action", start).has("isError"), "Model approved its own design");
+        mcp.call("build", side);
+        mcp.call("action", present);
+        context.waitFor(c -> design.ready(), 100);
+        context.waitTicks(14);
+        context.takeScreenshot("atelier-design-world");
+        context.runOnClient(c -> {
+            require(c.level.getBlockState(target).isAir(), "Design modified world");
+            require(a.activity(a.entries().getFirst(), System.nanoTime()).equals("planning"), "Missing preview state");
+            a.add(corner);
+            a.permission(a.entries().getLast(), Anchors.Permission.READ);
+            design.approve();
+        });
+        context.waitFor(c -> !design.locked() && session.link().idle(), 80);
+        context.waitTicks(9);
+        context.runOnClient(c -> {
+            require(design.ready() && c.level.getBlockState(target).isAir(), "Partial design approval");
+            a.permission(a.entries().getLast(), Anchors.Permission.WRITE);
+        });
+        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
+        context.waitForScreen(AtelierScreen.class);
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-design-chat");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.build(c);
+            c.screen.onClose();
+        });
+        context.waitFor(c -> c.level.getBlockState(target).is(Blocks.SPRUCE_PLANKS)
+                && c.level.getBlockState(corner).is(Blocks.STONE_BRICKS), 160);
+        context.waitFor(c -> a.activity(a.entries().getFirst(), System.nanoTime()).equals("complete"), 80);
+        world.getServer()
+                .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(15.5, 80, -28.5));
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-design-toast");
+        context.waitTicks(105);
+        context.runOnClient(c -> require(a.activity(a.entries().getFirst(), System.nanoTime()).equals("complete"),
+                "Remote completion expired"));
+        world.getServer()
+                .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(15.5, 80, -1.5));
+        context.waitTicks(16);
+        context.takeScreenshot("atelier-design-complete");
+        context.waitFor(c -> a.activity(a.entries().getFirst(), System.nanoTime()).equals("idle"), 130);
+        String stale = """
+                {"parts":[{"from":[13,86,7],"to":[14,86,7],"block":"gold_block"}]}
+                """;
+        mcp.call("build", stale);
+        mcp.call("action", present);
+        context.waitFor(c -> design.ready(), 60);
+        var changed = new BlockPos(14, 86, 7);
+        world.getServer().runOnServer(
+                server -> server.overworld().setBlock(changed, Blocks.DIAMOND_BLOCK.defaultBlockState(), 2));
+        context.runOnClient(c -> design.approve());
+        context.waitFor(c -> !design.locked() && session.link().idle(), 80);
+        context.waitTicks(9);
+        world.getServer()
+                .runOnServer(server -> require(
+                        server.overworld().getBlockState(changed).is(Blocks.DIAMOND_BLOCK)
+                                && server.overworld().getBlockState(changed.west()).isAir(),
+                        "Stale design was partially written"));
+        context.runOnClient(c -> {
+            require(design.ready(), "Stale design started");
+            design.discard();
+            design.toggle();
+            require(design.direct(), "Direct switch failed");
+            a.clear();
+        });
+    }
+}

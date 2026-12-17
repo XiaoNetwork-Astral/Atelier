@@ -1,0 +1,508 @@
+package me.bluefunny.atelier.edit;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+
+import me.bluefunny.atelier.geometry.NativeBrush;
+import me.bluefunny.atelier.geometry.ShapeMask;
+import me.bluefunny.atelier.geometry.Shapes;
+import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.WorldSurvey;
+
+/** Resolves overlapping parts in one draft before a single block is written. */
+public final class BuildPlan {
+    public static final int MAX_BLOCKS = 32_768;
+
+    public static final int MAX_TARGETS = 4 * MAX_BLOCKS;
+    private static final int PROTECTION_SAMPLE = 4;
+
+    private record Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask) {
+        private Part(BlockImage image) {
+            this((pos, before) -> image, (pos, before) -> true);
+        }
+    }
+
+    public record Draft(List<NativeBatch.Edit> edits, Map<BlockPos, ObservedBlock> dependencies,
+            Map<BlockPos, String> excluded) {
+    }
+
+    private final Map<BlockPos, Part> targets = new LinkedHashMap<>();
+    private final Map<BlockPos, NativeBatch.Support> supports = new HashMap<>();
+    private final Map<BlockPos, NativeBatch.Support> stampAnchors = new HashMap<>();
+    private final List<BlockPos> references = new ArrayList<>();
+    private final BuildSelection protectedAreas = new BuildSelection();
+    private final List<String> protectedMaterials = new ArrayList<>();
+    private final Map<BlockPos, String> initialExcluded = new LinkedHashMap<>();
+    private final JsonObject feedback = new JsonObject();
+    private BuildSelection selected;
+    private BlockBox tile;
+    private BlockBox bounds;
+    private BlockBox inside;
+    private int emitted;
+    private boolean checkStampTargets;
+    private Stamp.Footprint stampFootprint;
+
+    public static BuildPlan parse(ServerLevel level, JsonObject args) {
+        var plan = new BuildPlan();
+        plan.constraints(args);
+        var parts = args.getAsJsonArray("parts");
+        if (parts == null || parts.isEmpty() || parts.size() > 128) {
+            throw new IllegalArgumentException("Provide between 1 and 128 parts");
+        }
+        int pace = Values.integer(args, "pace", 32, 1, 2048);
+        boolean fastBoxBatches = pace > 32 && Values.integer(args, "interval", 0, 0, 200) == 0;
+        var batchMask = BuildMaterials.only(level, args.get("only"));
+        int index = 0;
+        for (var item : parts) {
+            var part = item.getAsJsonObject();
+            var materials = BuildMaterials.read(level, part);
+            var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
+            var target = new Part(materials, (pos, state) -> mask.test(state));
+            plan.emit(part, index++, fastBoxBatches, pos -> plan.put(pos, target));
+        }
+        plan.checkTargets();
+        return plan;
+    }
+
+    public static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
+        var plan = stamping(args, false, null);
+        blocks.forEach((pos, image) -> plan.put(pos, new Part(image)));
+        plan.checkTargets();
+        return plan;
+    }
+
+    static BuildPlan stamping(JsonObject args, boolean placed, Stamp.Footprint footprint) {
+        var plan = new BuildPlan();
+        plan.constraints(args);
+        plan.checkStampTargets = placed;
+        plan.stampFootprint = footprint;
+        return plan;
+    }
+
+    void putStamp(BlockPos pos, BlockImage image, NativeBatch.Support anchor) {
+        putTarget(pos, new Part(image));
+        if (targets.size() > MAX_BLOCKS) {
+            throw new IllegalArgumentException("Split this action into smaller regions");
+        }
+        if (anchor != null && !protectedAreas.contains(pos)) {
+            stampAnchors.put(pos, anchor);
+        }
+    }
+
+    void finishStamp() {
+        stampAnchors.values().forEach(support -> include(support.pos()));
+        checkTargets();
+    }
+
+    static BuildPlan terrain(Map<BlockPos, BuildMaterials.Material> blocks, Map<BlockPos, NativeBatch.Support> supports,
+            BlockBox area, JsonObject args) {
+        return terrain(blocks, supports, area, args, Map.of());
+    }
+
+    static BuildPlan terrain(Map<BlockPos, BuildMaterials.Material> blocks, Map<BlockPos, NativeBatch.Support> supports,
+            BlockBox area, JsonObject args, Map<BlockPos, String> omitted) {
+        var plan = new BuildPlan();
+        plan.initialExcluded.putAll(omitted);
+        plan.constraints(args);
+        blocks.forEach((pos, material) -> plan.put(pos,
+                new Part((cell, before) -> material.on(before), (cell, before) -> true)));
+        supports.forEach((pos, support) -> {
+            if (pos.getX() != support.pos().getX() || pos.getZ() != support.pos().getZ()) {
+                throw new IllegalArgumentException("Terrain support must be in the same column");
+            }
+            plan.supports.put(pos, support);
+        });
+        if (blocks.isEmpty()) {
+            plan.include(area.min());
+            plan.include(area.max());
+        } else {
+            plan.checkTargets();
+        }
+        return plan;
+    }
+
+    public JsonObject feedback() {
+        return feedback;
+    }
+
+    private void constraints(JsonObject args) {
+        if (args.has("tile")) {
+            tile = Values.box(args.getAsJsonObject("tile"));
+        }
+        if (args.has("inside")) {
+            inside = Values.box(args.getAsJsonObject("inside"));
+        }
+        if (args.has("select")) {
+            selected = new BuildSelection();
+            for (var selector : selectors(args, "select")) {
+                if (!selector.isJsonObject()) {
+                    throw new IllegalArgumentException("select requires spatial selection objects");
+                }
+                selected.add(selector.getAsJsonObject());
+            }
+        }
+        if (args.has("protect")) {
+            for (var area : selectors(args, "protect")) {
+                if (area.isJsonPrimitive() && area.getAsJsonPrimitive().isString()) {
+                    protectedMaterials.add(area.getAsString());
+                } else if (area.isJsonObject()) {
+                    protectedAreas.add(area.getAsJsonObject());
+                } else {
+                    throw new IllegalArgumentException("protect requires material names or spatial selection objects");
+                }
+            }
+        }
+        if (args.has("depends")) {
+            for (var value : args.getAsJsonArray("depends")) {
+                var pos = Values.point(value, "depends");
+                references.add(pos);
+                include(pos);
+            }
+            if (references.size() > 64) {
+                throw new IllegalArgumentException("Use at most 64 connection points");
+            }
+        }
+    }
+
+    private static JsonArray selectors(JsonObject args, String key) {
+        var value = args.get(key);
+        if (!value.isJsonArray() || key.equals("select") && value.getAsJsonArray().isEmpty()) {
+            throw new IllegalArgumentException(key + " requires an array of selection objects");
+        }
+        return value.getAsJsonArray();
+    }
+
+    private static List<BlockPos> points(JsonObject part, String key) {
+        var result = new ArrayList<BlockPos>();
+        if (!part.has(key) || !part.get(key).isJsonArray()) {
+            throw new IllegalArgumentException("Provide a list of coordinates in " + key);
+        }
+        part.getAsJsonArray(key).forEach(point -> result.add(Values.point(point, key)));
+        return result;
+    }
+
+    private void emit(JsonObject part, int index, boolean fastBoxBatches, Consumer<BlockPos> sink) {
+        int shell = Values.integer(part, "shell", 0, 0, 128);
+        int width = Values.integer(part, "width", 1, 1, 256);
+        int height = Values.integer(part, "height", 1, 1, 512);
+        var shape = Values.text(part, "shape", part.has("width") ? "line" : "box");
+        switch (shape) {
+            case "brush" -> NativeBrush.emit(part, sink);
+            case "native" -> ShapeMask.emit(part.getAsJsonObject("mask"), sink);
+            case "box" -> {
+                var from = Values.point(part, "from");
+                var to = part.has("to") ? Values.point(part, "to") : from;
+                Shapes.boxForBuild(from, to, shell, tile, MAX_BLOCKS, fastBoxBatches, sink);
+            }
+            case "line" -> Shapes.line(Values.point(part, "from"), Values.point(part, "to"), width, height, sink);
+            case "sweep" -> Shapes.sweep(points(part, "points"), points(part, "section"),
+                    Values.flag(part, "bezier", false), sink);
+            case "bezier" -> Shapes.bezier(points(part, "points"), width, height, sink);
+            case "revolve" -> {
+                var center = Values.point(part, "center");
+                var controls = points(part, "points");
+                if (part.has("axisDirection") || part.has("tolerance")) {
+                    var axis = part.has("axisDirection") ? Values.point(part, "axisDirection") : new BlockPos(0, 1, 0);
+                    if (part.has("tolerance") && (!part.get("tolerance").isJsonPrimitive()
+                            || !part.getAsJsonPrimitive("tolerance").isNumber())) {
+                        throw new IllegalArgumentException("tolerance must be a number");
+                    }
+                    double tolerance = part.has("tolerance")
+                            ? part.get("tolerance").getAsDouble()
+                            : Shapes.DEFAULT_REVOLUTION_TOLERANCE;
+                    var report = Shapes.revolve(center, axis, controls, shell, tolerance, sink);
+                    var info = Values.box(BlockBox.of(report.min(), report.max()));
+                    info.addProperty("part", index);
+                    info.addProperty("blocks", report.blocks());
+                    info.addProperty("maxOuterDeviation", report.maxOuterDeviation());
+                    info.add("outerAt", Values.point(report.outerAt()));
+                    if (report.innerAt() != null) {
+                        info.addProperty("maxInnerDeviation", report.maxInnerDeviation());
+                        info.add("innerAt", Values.point(report.innerAt()));
+                    }
+                    if (!feedback.has("profiles")) {
+                        feedback.add("profiles", new JsonArray());
+                    }
+                    feedback.getAsJsonArray("profiles").add(info);
+                } else {
+                    Shapes.revolve(center, controls, shell, sink);
+                }
+            }
+            case "dome", "ellipsoid" -> {
+                var radius = Values.point(part, "radii");
+                if (radius.getX() > 128 || radius.getY() > 128 || radius.getZ() > 128) {
+                    throw new IllegalArgumentException("A radius cannot exceed 128 blocks in a single action");
+                }
+                Shapes.ellipsoid(Values.point(part, "center"), radius.getX(), radius.getY(), radius.getZ(),
+                        shell, shape.equals("dome"), sink);
+            }
+            default -> throw new IllegalArgumentException("Unknown shape: " + shape);
+        }
+    }
+
+    private void include(BlockPos pos) {
+        bounds = bounds == null ? BlockBox.of(pos) : bounds.include(pos);
+    }
+
+    private void put(BlockPos pos, Part part) {
+        if (tile != null && !tile.contains(pos)) {
+            return;
+        }
+        if (++emitted > 8 * MAX_TARGETS) {
+            throw new IllegalArgumentException("Too much overlapping geometry in one action");
+        }
+        if (selected != null && !selected.contains(pos)) {
+            return;
+        }
+        putTarget(pos, part);
+    }
+
+    private void putTarget(BlockPos pos, Part part) {
+        if (inside != null && !inside.contains(pos)) {
+            throw new IllegalArgumentException("Geometry exceeds the explicit boundary at " + pos.toShortString());
+        }
+        if (targets.put(pos.immutable(), part) == null) {
+            if (targets.size() > MAX_TARGETS) {
+                throw new IllegalArgumentException("Use inclusive options.tile from/to bounds to partition the same "
+                        + "parts into regions of at most " + MAX_TARGETS + " blocks");
+            }
+            include(pos);
+        }
+    }
+
+    boolean intersectsStamp(long x, long minY, long maxY, long z) {
+        if (tile != null) {
+            if (x < tile.min().getX() || x > tile.max().getX() || z < tile.min().getZ() || z > tile.max().getZ()) {
+                return false;
+            }
+            minY = Math.max(minY, tile.min().getY());
+            maxY = Math.min(maxY, tile.max().getY());
+        }
+        if (minY > maxY) {
+            return false;
+        }
+        if (selected == null) {
+            return true;
+        }
+        if (x < Integer.MIN_VALUE || x > Integer.MAX_VALUE || z < Integer.MIN_VALUE || z > Integer.MAX_VALUE) {
+            return false;
+        }
+        return selected.intersectsColumn((int) x, minY, maxY, (int) z);
+    }
+
+    private void checkTargets() {
+        if (targets.isEmpty()) {
+            throw new IllegalArgumentException(tile == null && selected == null
+                    ? "No blocks were specified"
+                    : "The geometry does not intersect the requested tile and selection");
+        }
+        for (var pos : references) {
+            if (targets.containsKey(pos)) {
+                throw new IllegalArgumentException("A connection point cannot also be written: " + pos.toShortString());
+            }
+        }
+        if (tile != null) {
+            feedback.add("tile", Values.box(tile));
+            feedback.addProperty("targets", targets.size());
+        }
+    }
+
+    public BlockBox bounds() {
+        return bounds;
+    }
+
+    public List<BlockPos> references() {
+        return List.copyOf(references);
+    }
+
+    public CompletableFuture<WorldSurvey> survey(ServerPlayer player) {
+        return survey(player, () -> false);
+    }
+
+    public CompletableFuture<WorldSurvey> survey(ServerPlayer player, BooleanSupplier cancelled) {
+        Collection<BlockPos> cells = checkStampTargets
+                ? targets.keySet().stream().filter(pos -> !protectedAreas.contains(pos)).toList()
+                : targets.keySet();
+        var anchors = stampAnchors.values().stream().map(NativeBatch.Support::pos).distinct().toList();
+        return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
+    }
+
+    public Draft prepare(ServerPlayer player, WorldSurvey view, Predicate<BlockPos> changed) {
+        return prepare(player, view, changed, pos -> false, Map.of());
+    }
+
+    public Draft prepare(ServerPlayer player, WorldSurvey view, Predicate<BlockPos> changed,
+            Predicate<BlockPos> stale, Map<String, BlockBox> projectProtections) {
+        feedback.remove("alreadyMatched");
+        var level = player.level();
+        var keep = protectedMaterials.stream().map(name -> BuildMaterials.match(level, name)).toList();
+        var checkedChunks = new LongOpenHashSet();
+        var edits = new ArrayList<NativeBatch.Edit>();
+        var excluded = new LinkedHashMap<>(initialExcluded);
+        var dependencies = new HashMap<BlockPos, ObservedBlock>();
+        var matchedProtections = new LinkedHashSet<String>();
+        var targetBounds = bounds.aabb();
+        var nearbyProtections = projectProtections.entrySet().stream()
+                .filter(protection -> protection.getValue().aabb().intersects(targetBounds)).toList();
+        for (var pos : references) {
+            dependencies.put(pos, ObservedBlock.read(currentChunk(level, view, pos, checkedChunks), pos));
+        }
+        for (var entry : targets.entrySet()) {
+            var pos = entry.getKey();
+            var part = entry.getValue();
+            if (protectedAreas.contains(pos)) {
+                excluded.put(pos, "protected");
+                continue;
+            }
+            if (!NativeBatch.mayEdit(player, pos)) {
+                throw new IllegalArgumentException("Server disallows editing " + pos.toShortString());
+            }
+            var chunk = currentChunk(level, view, pos, checkedChunks);
+            var before = BlockImage.read(chunk, pos);
+            if (keep.stream().anyMatch(test -> test.test(before.state()))) {
+                excluded.put(pos, "protected material");
+                continue;
+            }
+            var target = part.material.apply(pos, before.state());
+            if (target.matches(before)) {
+                continue;
+            }
+            if (!part.mask.test(pos, before.state())) {
+                excluded.put(pos, "filtered by only");
+                continue;
+            }
+            boolean projectProtected = false;
+            for (var protection : nearbyProtections) {
+                if (protection.getValue().contains(pos)) {
+                    projectProtected = true;
+                    matchedProtections.add(protection.getKey());
+                    // Once every candidate has matched, the first hit at later positions is enough.
+                    if (matchedProtections.size() == nearbyProtections.size()) {
+                        break;
+                    }
+                }
+            }
+            if (projectProtected) {
+                excluded.put(pos, "project protection");
+                continue;
+            }
+            if (changed.test(pos)) {
+                excluded.put(pos, "edited by a player");
+            } else if (stale.test(pos)) {
+                excluded.put(pos, "changed since survey; survey again");
+            } else {
+                if (checkStampTargets && !Stamp.safeTarget(pos, before.state())) {
+                    throw new IllegalArgumentException(
+                            "Placement would replace a sensitive block at " + pos.toShortString());
+                }
+                var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
+                edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,
+                        support));
+            }
+        }
+        if (!stampAnchors.isEmpty()) {
+            var writes = new LongOpenHashSet();
+            edits.forEach(edit -> writes.add(edit.pos().asLong()));
+            var anchors = new HashMap<BlockPos, ObservedBlock>();
+            for (var edit : edits) {
+                var support = edit.support();
+                if (support == null) {
+                    continue;
+                }
+                var pos = support.pos();
+                if (writes.contains(pos.asLong())) {
+                    throw new IllegalArgumentException("Placement overlaps ground support at " + pos.toShortString());
+                }
+                var current = anchors.computeIfAbsent(pos, point -> ObservedBlock.read(
+                        currentChunk(level, view, point, checkedChunks), point));
+                if (!current.equals(support.observed())) {
+                    throw new IllegalStateException("Support changed at " + pos.toShortString() + ". Survey it again.");
+                }
+            }
+        }
+        if (stampFootprint != null) {
+            var columns = new LinkedHashMap<BlockPos, Integer>();
+            // Include unchanged blocks that already match the structure.
+            for (var entry : targets.entrySet()) {
+                var pos = entry.getKey();
+                if (!excluded.containsKey(pos)
+                        && !entry.getValue().material.apply(pos, view.state(pos)).state().isAir()) {
+                    columns.merge(new BlockPos(pos.getX(), 0, pos.getZ()), pos.getY(), Math::min);
+                }
+            }
+            feedback.add("footprint", stampFootprint.report(view, columns));
+        }
+        reportProjectProtections(matchedProtections, projectProtections);
+        if (!targets.isEmpty() && edits.isEmpty() && excluded.isEmpty()) {
+            feedback.addProperty("alreadyMatched", "规划时所有目标均已是指定状态。");
+        }
+        return new Draft(edits, dependencies, excluded);
+    }
+
+    private void reportProjectProtections(Set<String> matched, Map<String, BlockBox> protections) {
+        feedback.remove("projectProtection");
+        if (matched.isEmpty()) {
+            return;
+        }
+        var records = new JsonArray();
+        for (var name : matched) {
+            var record = new JsonObject();
+            record.addProperty("name", name);
+            record.add("area", Values.box(protections.get(name)));
+            records.add(record);
+            if (records.size() == PROTECTION_SAMPLE) {
+                break;
+            }
+        }
+        var report = new JsonObject();
+        report.add("entries", records);
+        String hint = "先用 project get（kind=protect、name）核对相交记录。仅当玩家明确改变保护要求才用 put 修订范围。手改仍保留。";
+        if (matched.size() > records.size()) {
+            report.addProperty("more", matched.size() - records.size());
+            hint += "其余可用 project list 按 kind=protect 和施工范围筛查。";
+        }
+        report.addProperty("hint", hint);
+        feedback.add("projectProtection", report);
+    }
+
+    private static LevelChunk currentChunk(ServerLevel level, WorldSurvey view,
+            BlockPos pos, LongSet checkedChunks) {
+        var chunk = view.chunk(pos);
+        if (chunk == null) {
+            throw new IllegalStateException("No current data at " + pos.toShortString());
+        }
+        var column = chunk.getPos();
+        // A view retained after preparation must still refer to the live chunk.
+        if (checkedChunks.add(column.toLong()) && level.getChunkSource().getChunkNow(column.x, column.z) != chunk) {
+            throw new IllegalStateException(
+                    "Chunk data expired at " + pos.toShortString()
+                            + ". Survey it again or split the build with options.tile.");
+        }
+        return chunk;
+    }
+}

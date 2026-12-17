@@ -1,0 +1,926 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+
+import com.moulberry.axiom.screen.AxiomIntroductionScreen;
+
+import org.lwjgl.glfw.GLFW;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.client.Anchors.Permission;
+import me.bluefunny.atelier.client.AtelierClient;
+
+public final class ConnectionScreenTest {
+    private ConnectionScreenTest() {
+    }
+
+    public static void prepare() {
+        if (!AtelierClient.session().design().direct())
+            AtelierClient.session().design().toggle();
+        var state = AtelierClient.session().workspace();
+        state.set("tour", true);
+        state.set("closeOnEscape", false);
+    }
+
+    public static void introduction(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            if (!(client.screen instanceof AxiomIntroductionScreen))
+                client.setScreen(new AxiomIntroductionScreen());
+            for (int i = 0; i < 3; i++) {
+                navigate(client, CommonComponents.GUI_CONTINUE);
+                require(client.screen instanceof AxiomIntroductionScreen, "Axiom settings skipped");
+            }
+        });
+        context.waitTicks(3);
+        context.takeScreenshot("atelier-axiom-keys");
+        context.runOnClient(client -> {
+            var previous = client.screen;
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            require(client.screen instanceof GuideScreen, "Missing direct transition from Axiom");
+            navigate(client, CommonComponents.GUI_BACK);
+            require(client.screen == previous, "Back lost the original Axiom screen");
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            require(client.screen instanceof GuideScreen, "Back reset Axiom to the first page");
+        });
+        for (int i = 0; i < 7; i++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-turn-" + i);
+        }
+        context.runOnClient(client -> navigate(client, CommonComponents.GUI_CONTINUE));
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-setup-choice");
+        context.runOnClient(client -> {
+            resize(client);
+            press(client, "atelier.setup");
+            require(client.screen instanceof ConnectionScreen, "No setup from introduction");
+            client.screen.onClose();
+            require(client.screen instanceof GuideScreen, "Leaving settings lost the guide");
+            press(client, "atelier.guide.later");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-guide-finish");
+        context.runOnClient(client -> {
+            navigate(client, CommonComponents.GUI_DONE);
+            require(client.screen == null && !AtelierClient.session().connected(), "Skip opened a connection");
+            client.setScreen(new AxiomIntroductionScreen());
+            navigate(client, CommonComponents.GUI_CANCEL);
+            require(client.screen == null, "Axiom cancel opened another guide");
+        });
+        context.waitTicks(4);
+        context.runOnClient(client -> require(client.screen == null, "Unsolicited guide after cancel"));
+    }
+
+    private static void navigate(Minecraft client, Component action) {
+        for (var child : client.screen.children()) {
+            if (child instanceof Button button && button.active && button.visible
+                    && button.getMessage().equals(action)) {
+                button.onPress();
+                return;
+            }
+        }
+        throw new AssertionError("Missing guide action " + action);
+    }
+
+    public static void invalidThread(ClientGameTestContext context, int port) {
+        var session = AtelierClient.session();
+        context.runOnClient(client -> {
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+            client.setScreen(new ConnectionScreen(client.screen, session, null,
+                    Path.of(System.getProperty("atelier.test.jar"))));
+            press(client, "atelier.modes");
+            press(client, "atelier.harness");
+            press(client, "atelier.codex.mode");
+            field(client, "atelier.codex.port").setValue(Integer.toString(port));
+            field(client, "atelier.codex.thread").setValue("invalid-test-id");
+            press(client, "atelier.codex.attach");
+        });
+        context.waitFor(client -> session.activeMode() == null, 300);
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-codex-invalid");
+        context.runOnClient(client -> {
+            require(session.badge().equals(Component.translatable("atelier.offline").getString()), "Error in badge");
+            require(field(client, "atelier.codex.thread").getValue().equals("invalid-test-id"),
+                    "Failed attach erased the player's ID");
+            require(reveal(client, "atelier.codex.attach").active, "Retry unavailable");
+            client.setScreen(null);
+        });
+    }
+
+    public static void checkCodexModels(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        context.runOnClient(client -> client.setScreen(new AtelierScreen(session, session.anchors())));
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-codex-connected");
+        context.runOnClient(client -> {
+            press(client, "screen.atelier.connections");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-codex-home");
+        context.runOnClient(client -> {
+            press(client, "atelier.model.settings");
+            require(visibleButton(client, "atelier.model") && visibleButton(client, "atelier.effort"),
+                    "Missing model and effort selectors");
+        });
+        context.runOnClient(client -> {
+            var settings = session.codexModels();
+            var target = settings.catalog().stream().filter(item -> item.efforts().contains("high")).findFirst()
+                    .orElseThrow();
+            press(client, "atelier.model");
+            client.screen.children().stream()
+                    .filter(child -> child instanceof Button b && b.active
+                            && b.getMessage().getString().equals(target.name()))
+                    .map(Button.class::cast).findFirst().orElseThrow().onPress();
+            press(client, "atelier.effort");
+            press(client, "atelier.effort.high");
+            require(settings.model().equals(target.id()) && settings.effort().equals("high"), "Selection not applied");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-codex-settings");
+        context.runOnClient(client -> client.setScreen(null));
+    }
+
+    public static void startTour(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            var session = AtelierClient.session();
+            session.workspace().set("tour", false);
+            client.setScreen(new AxiomIntroductionScreen());
+            for (int i = 0; i < 4; i++)
+                navigate(client, CommonComponents.GUI_CONTINUE);
+            require(client.screen instanceof GuideScreen, "Axiom replay did not include the guide");
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            press(client, "atelier.tab.ai");
+            client.screen.onClose();
+            require(client.screen instanceof GuideScreen, "Connected settings did not return to guide");
+            navigate(client, CommonComponents.GUI_CONTINUE);
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-merged-chat");
+        context.runOnClient(client -> {
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            navigate(client, CommonComponents.GUI_DONE);
+            require(client.screen instanceof AtelierScreen && AtelierClient.session().workspace().flag("tour"),
+                    "Integrated guide did not finish on chat");
+            client.screen.onClose();
+            AtelierClient.session().workspace().set("tour", false);
+        });
+        context.getInput().pressKey(binding(context, "key.axiom_atelier.open"));
+        context.waitForScreen(GuideScreen.class);
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-onboard-chat");
+        context.runOnClient(client -> navigate(client, CommonComponents.GUI_CONTINUE));
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-onboard-send");
+        context.runOnClient(client -> {
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            require(!visibleButton(client, "atelier.pin"), "Obsolete pin control in guide");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-onboard-focus");
+        context.runOnClient(client -> navigate(client, CommonComponents.GUI_DONE));
+        context.waitForScreen(AtelierScreen.class);
+        context.runOnClient(client -> {
+            require(visibleButton(client, "screen.atelier.send") && !visibleButton(client, "atelier.stop"),
+                    "Idle chat should only show send");
+            press(client, "atelier.design.direct");
+        });
+        context.waitTicks(4);
+        context.takeScreenshot("atelier-mode-menu");
+        context.runOnClient(client -> {
+            client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(client.screen instanceof AtelierScreen && AtelierClient.session().design().direct(),
+                    "Esc should only dismiss the mode menu");
+        });
+        context.getInput().holdControl();
+        try {
+            context.getInput().pressKey(GLFW.GLFW_KEY_I);
+            context.waitForScreen(SelectionScreen.class);
+        } finally {
+            context.getInput().releaseControl();
+        }
+        context.runOnClient(client -> {
+            press(client, "atelier.insert");
+            require(!AtelierClient.session().draft().isEmpty(), "Selection reference not inserted");
+            field(client, "screen.atelier.input").setValue("");
+        });
+    }
+
+    public static void visitFirst(Minecraft client) {
+        client.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
+        press(client, "atelier.jump");
+    }
+
+    public static net.minecraft.client.KeyMapping binding(ClientGameTestContext context, String name) {
+        return context.computeOnClient(c -> java.util.Arrays.stream(c.options.keyMappings)
+                .filter(key -> key.getName().equals(name)).findFirst().orElseThrow());
+    }
+
+    private static void slide(Minecraft c, int from, int to) {
+        var slider = c.screen.children().stream().filter(PermissionSlider.class::isInstance)
+                .map(PermissionSlider.class::cast).findFirst().orElseThrow();
+        int left = slider.getX() + slider.getWidth() / 6, y = slider.getY() + 10;
+        int x = left + slider.getWidth() * from / 3, end = left + slider.getWidth() * to / 3;
+        require(c.screen.mouseClicked(x, y, 0), "Permission control not clickable");
+        c.screen.mouseDragged(end, y, 0, end - x, 0);
+        c.screen.mouseReleased(end, y, 0);
+    }
+    public static void inspectNearby(ClientGameTestContext context) {
+        context.getInput().pressKey(GLFW.GLFW_KEY_K);
+        context.waitForScreen(SelectionDetails.class);
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-nearby");
+        context.runOnClient(client -> {
+            var anchors = AtelierClient.session().anchors();
+            require(!anchors.hasHidden(), "Opening details changed access");
+            slide(client, 1, 2);
+            require(anchors.hasHidden(), "Private toggle failed");
+            slide(client, 2, 1);
+            require(!anchors.hasHidden(), "Private toggle could not be undone");
+            client.screen.onClose();
+        });
+    }
+
+    public static void through(ClientGameTestContext context, boolean value) {
+        context.runOnClient(c -> AtelierClient.session().workspace().set("throughBlocks", value));
+    }
+
+    public static void approve(ClientGameTestContext context, String name) {
+        context.runOnClient(c -> {
+            if (c.screen == null)
+                c.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
+            press(c, name);
+            require(c.screen instanceof SelectionDetails, "No approval details");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-approve-" + name);
+        context.runOnClient(c -> {
+            slide(c, 0, 1);
+            c.screen.onClose();
+            c.screen.onClose();
+        });
+    }
+
+    public static void stop(Minecraft client) {
+        require(!visibleButton(client, "screen.atelier.send"), "Send and stop visible at the same time");
+        press(client, "atelier.stop");
+    }
+
+    public static void connectOrdinary(Minecraft client) {
+        resize(client);
+        press(client, "screen.atelier.connections");
+        require(client.screen instanceof ConnectionScreen, "Chat did not open connections");
+        resize(client);
+        press(client, "atelier.modes");
+        press(client, "atelier.mcp.other");
+        var session = AtelierClient.session();
+        require(session.connected() && session.localMcp(), "Ordinary MCP connection did not open");
+        require(!session.ready(), "MCP bridge reported ready before peer handshake");
+    }
+
+    public static void run(ClientGameTestContext context) {
+        interfaceChecks(context);
+        context.runOnClient(client -> {
+            var session = AtelierClient.session();
+            require(!session.connected() && session.lines().isEmpty(), "Connection test requires an empty session");
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+            resize(client);
+            press(client, "screen.atelier.connections");
+            require(client.screen instanceof ConnectionScreen, "Chat did not open connections");
+            require(((Window) client.screen).find(AtelierScreen.class) != null, "Settings replaced chat");
+            press(client, "atelier.modes");
+            press(client, "atelier.api");
+            press(client, "atelier.advanced");
+            require(visibleButton(client, "atelier.api.default_images") && field(client, "atelier.api.timeout") != null,
+                    "Advanced options are grouped incorrectly");
+            client.screen.onClose();
+            Path registration = client.gameDirectory.toPath().toAbsolutePath()
+                    .resolve("ui-test-" + UUID.randomUUID()).resolve("chatgpt");
+            String jar = System.getProperty("atelier.test.jar");
+            require(jar != null, "Packaged test JAR is required");
+            client.setScreen(new ConnectionScreen(client.screen, session, registration, Path.of(jar)));
+            resize(client);
+            press(client, "atelier.modes");
+            press(client, "atelier.api");
+            require(client.screen instanceof ConnectionScreen settings && settings.form instanceof ApiScreen,
+                    "API screen did not open");
+            resize(client);
+            press(client, "atelier.api.interface");
+            EditBox secret = secretField(client);
+            secret.setValue("synthetic-test-value");
+            client.screen.onClose();
+            press(client, "atelier.api.connect");
+            press(client, "atelier.api.interface");
+            require(secretField(client).getValue().equals("synthetic-test-value"), "Lost API key");
+            field(client, "atelier.api.endpoint").setValue("http://localhost:1234/v1/chat/completions");
+            client.screen.onClose();
+            press(client, "atelier.api.connect");
+            require(!session.connected(), "Empty model connected");
+            press(client, "atelier.model.settings");
+            field(client, "atelier.api.model").setValue("synthetic-model");
+            press(client, "atelier.effort");
+            press(client, "atelier.effort.high");
+            client.screen.onClose();
+            press(client, "atelier.api.io");
+            press(client, "atelier.api.stream");
+            client.screen.onClose();
+            press(client, "atelier.api.interface");
+            EditBox submittedSecret = secretField(client);
+            require(submittedSecret.getValue().equals("synthetic-test-value"), "Subpage erased temporary key");
+            client.screen.onClose();
+            Button submit = reveal(client, "atelier.api.connect");
+            require(submit.active, "Connect button was not active");
+            require(client.font.width(submit.getMessage()) <= submit.getWidth() - 4, "API connection label clipped");
+            submit.onPress();
+            require(session.connected() && session.chatApi().options().stream()
+                    && "high".equals(session.chatApi().options().effort()), "Corrected API settings did not connect");
+            require(submittedSecret.getValue().isEmpty(), "Submitted API key was not cleared");
+            require(session.badge().endsWith(" / API"), "API badge did not follow the selected provider");
+            var api = session.chatApi();
+            press(client, "atelier.model.settings");
+            field(client, "atelier.api.model").setValue("next");
+            client.screen.onClose();
+            press(client, "atelier.apply");
+            require(session.chatApi() == api && api.options().model().equals("next"),
+                    "Model change replaced connection");
+            press(client, "atelier.modes");
+            press(client, "atelier.mcp.other");
+            require(session.connected() && !session.localMcp(), "Browsing interrupted API connection");
+            press(client, "atelier.confirm_switch");
+            require(session.localMcp(), "Confirmed switch did not open MCP");
+            session.disconnect();
+            resize(client);
+            press(client, "atelier.modes");
+            press(client, "atelier.api");
+            resize(client);
+            press(client, "atelier.api.interface");
+            EditBox leavingSecret = secretField(client);
+            leavingSecret.setValue("synthetic-test-value");
+            client.screen.onClose();
+            press(client, "atelier.tab.ai");
+            require(leavingSecret.getValue().isEmpty(), "Leaving API screen did not clear the key");
+            remoteHttp(client, registration.resolveSibling("http-consents.txt"));
+            resize(client);
+            press(client, "atelier.modes");
+            press(client, "atelier.harness");
+            press(client, "atelier.codex.mode");
+            require(client.screen instanceof ConnectionScreen settings && settings.form instanceof CodexScreen,
+                    "Codex screen did not open");
+        });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-codex");
+        context.runOnClient(c -> {
+            var form = (CodexScreen) ((ConnectionScreen) c.screen).form;
+            form.copyLaunch(value -> require(value.equals("codex app-server --listen ws://127.0.0.1:4500"),
+                    "Wrong launch command"));
+        });
+        context.waitTicks(2);
+        context.takeScreenshot("atelier-codex-copied");
+        context.runOnClient(client -> {
+            resize(client);
+            field(client, "atelier.codex.port").setValue("0");
+            press(client, "atelier.codex.copy_launch");
+            reveal(client, "atelier.codex.attach");
+            client.screen.onClose();
+            resize(client);
+            press(client, "atelier.modes");
+            require(!visibleButton(client, "atelier.subscription"), "Experimental section should be collapsed");
+            press(client, "atelier.experimental");
+            require(!visibleButton(client, "atelier.api") && visibleButton(client, "atelier.subscription"),
+                    "Experimental mode must use a separate page");
+            client.screen.onClose();
+            press(client, "atelier.experimental");
+            press(client, "atelier.subscription");
+            require(client.screen instanceof ConnectionScreen settings && settings.form instanceof SubscriptionScreen,
+                    "Subscription screen did not open");
+            resize(client);
+        });
+        context.waitFor(client -> visible(client, "atelier.subscription.sign_in"), 100);
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-subscription");
+        context.runOnClient(client -> {
+            reveal(client, "atelier.subscription.sign_in");
+            require(client.screen.children().stream().filter(child -> child instanceof Panel.Action action
+                    && action.getWidth() > 120).count() == 1, "Unexpected account selector");
+            client.setScreen(null);
+        });
+    }
+
+    private static void interfaceChecks(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        context.runOnClient(client -> {
+            com.moulberry.axiom.buildertools.BuilderToolManager
+                    .setToolSlotSelected(com.moulberry.axiom.buildertools.BuilderToolManager.getToolCount() - 1);
+            client.setScreen(new com.moulberry.axiom.screen.SwitchBuilderToolScreen());
+        });
+        context.waitTicks(2);
+        context.takeScreenshot("atelier-builder");
+        context.runOnClient(client -> {
+            client.setScreen(null);
+            com.moulberry.axiom.buildertools.BuilderToolManager.setToolSlotSelected(0);
+            var anchors = session.anchors();
+            anchors.begin(new net.minecraft.core.BlockPos(10, 70, 1));
+            anchors.extend(new net.minecraft.core.BlockPos(14, 79, 6));
+            anchors.rename(0, "Garden");
+            anchors.begin(new net.minecraft.core.BlockPos(18, 70, 1));
+            anchors.extend(new net.minecraft.core.BlockPos(23, 79, 8));
+            client.setScreen(new SelectionScreen(null, anchors, null));
+        });
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-selections");
+        context.runOnClient(client -> {
+            press(client, "Garden");
+            require(client.screen instanceof SelectionDetails, "No details on row click");
+            press(client, "atelier.rename");
+            client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            press(client, "atelier.remove");
+            press(client, "atelier.remove_confirm");
+            require(session.anchors().size() == 1 && session.anchors().lastId() == 2,
+                    "Manage selection renumbered a saved reference");
+            session.anchors().clear();
+            client.setScreen(new SelectionScreen(null, session.anchors(), null));
+        });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-empty");
+        context.runOnClient(client -> {
+            for (int i = 0; i < 8; i++) {
+                session.anchors().add(new net.minecraft.core.BlockPos(i * 53 - 101, 70 - i, -30 - i * 310));
+                session.anchors().extend(new net.minecraft.core.BlockPos(i - 5, 71 + i * 7, -20 + i));
+            }
+            client.setScreen(new SelectionScreen(null, session.anchors(), null));
+        });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-pages");
+        context.runOnClient(c -> {
+            press(c, "atelier.rename");
+            require(c.screen instanceof SelectionDetails, "List rename did not focus the form");
+            field(c, "atelier.rename").setValue("Meadow");
+            press(c, "gui.done");
+            c.screen.onClose();
+            require(session.anchors().managed().getFirst().title().equals("Meadow"), "List rename failed");
+            press(c, "atelier.remove");
+            require(session.anchors().size() == 8, "Missing removal confirmation");
+        });
+        context.waitTicks(6);
+        context.takeScreenshot("atelier-confirm");
+        context.runOnClient(c -> {
+            press(c, "atelier.remove_confirm");
+            require(session.anchors().size() == 7, "Failed list removal");
+        });
+        context.runOnClient(client -> {
+            require(!Component.translatable("atelier.next").getString().equals("atelier.next"),
+                    "Missing next translation");
+            reveal(client, "atelier.next").onPress();
+            var back = client.screen.children().stream()
+                    .filter(child -> child instanceof Button b
+                            && b.getMessage().equals(Component.translatable("atelier.previous")))
+                    .findFirst().orElseThrow();
+            require(((Button) back).active, "No previous page");
+            ((Button) back).onPress();
+        });
+        context.getInput().holdShift();
+        try {
+            context.runOnClient(c -> {
+                press(c, "atelier.remove");
+                require(session.anchors().size() == 6, "Shift did not bypass confirmation");
+            });
+        } finally {
+            context.getInput().releaseShift();
+        }
+        context.runOnClient(client -> {
+            session.anchors().clear();
+            client.setScreen(GuideScreen.setup(null, session));
+            require(session.lines().isEmpty() && !session.send("Offline draft"), "Offline submission accepted");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-guide");
+        context.runOnClient(client -> {
+            navigate(client, CommonComponents.GUI_CONTINUE);
+            press(client, "atelier.setup");
+        });
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-settings");
+        context.runOnClient(client -> {
+            press(client, "atelier.selections");
+            press(client, "atelier.default.player");
+        });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-default-player");
+        context.runOnClient(client -> {
+            require(visibleButton(client, "atelier.forbidden"), "Player cannot default to private");
+            client.screen.onClose();
+            require(session.workspace().defaultPermission(false) == Permission.WRITE, "Esc changed defaults");
+            press(client, "atelier.default.player");
+            var deny = reveal(client, "atelier.forbidden");
+            client.screen.mouseClicked(deny.getX() + 6, deny.getY() + 6, 0);
+            require(session.workspace().defaultPermission(false) == Permission.DENY, "Click did not select private");
+            var anchors = session.anchors();
+            var start = new net.minecraft.core.BlockPos(6, 74, 4);
+            var end = start.east(3);
+            anchors.add(start);
+            require(anchors.extend(end) && anchors.hidden(net.minecraft.core.BlockBox.of(end))
+                    && anchors.snapshot(client).getAsJsonArray("points").isEmpty(), "Private second corner leaked");
+            require(anchors.undo() && !anchors.hidden(net.minecraft.core.BlockBox.of(end)) && anchors.undo(),
+                    "Undo left private bounds");
+            anchors.begin(start);
+            anchors.drag(end);
+            anchors.finishDrag();
+            require(anchors.hidden(net.minecraft.core.BlockBox.of(end)), "Private drag leaked");
+            anchors.clear();
+            press(client, "atelier.default.player");
+            press(client, "atelier.read_only");
+            press(client, "atelier.default.ai");
+            require(!visibleButton(client, "atelier.forbidden"), "AI default may not lock itself out");
+            press(client, "atelier.approved");
+            require(session.workspace().defaultPermission(false) == Permission.READ
+                    && session.workspace().defaultPermission(true) == Permission.WRITE, "Permission defaults crossed");
+            anchors.add(start);
+            press(client, "atelier.default.player");
+            press(client, "atelier.approved");
+            press(client, "atelier.default.ai");
+            press(client, "atelier.read_only");
+            require(anchors.readOnly(anchors.entries().getLast()), "New defaults affected existing region");
+            anchors.clear();
+            press(client, "atelier.through");
+            require(session.workspace().throughBlocks(), "Through blocks toggle");
+            press(client, "atelier.through");
+        });
+        context.waitTicks(6);
+        context.takeScreenshot("atelier-switches");
+        context.runOnClient(client -> {
+            press(client, "atelier.tab.chat");
+            press(client, "atelier.reset_panel");
+        });
+        context.waitTicks(6);
+        context.takeScreenshot("atelier-restored");
+        context.runOnClient(client -> {
+            press(client, "atelier.tab.ai");
+            press(client, "atelier.modes");
+        });
+        for (int frame = 0; frame < 5; frame++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-wipe-" + frame);
+        }
+        context.waitTicks(4);
+        context.takeScreenshot("atelier-modes");
+        context.runOnClient(
+                client -> require(client.screen instanceof ConnectionScreen, "Settings closed unexpectedly"));
+        context.runOnClient(client -> press(client, "atelier.api"));
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-api");
+        context.runOnClient(c -> press(c, "atelier.api.interface"));
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-endpoint");
+        context.runOnClient(c -> {
+            c.screen.onClose();
+            press(c, "atelier.model.settings");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-model");
+        context.runOnClient(c -> {
+            c.screen.onClose();
+            press(c, "atelier.api.io");
+            press(c, "atelier.api.send");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-api-image");
+        context.runOnClient(c -> press(c, "atelier.api.send"));
+        context.runOnClient(
+                c -> require(c.screen instanceof ConnectionScreen settings && settings.form instanceof ApiScreen,
+                        "Editor escaped settings"));
+        context.runOnClient(client -> {
+            client.screen.onClose();
+            client.screen.onClose();
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+        });
+        for (int i = 0; i < 7; i++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-open-" + i);
+        }
+        context.takeScreenshot("atelier-offline");
+        context.runOnClient(client -> press(client, "screen.atelier.connections"));
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-windows");
+        context.runOnClient(c -> {
+            press(c, "atelier.modes");
+            press(c, "atelier.mcp.other");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-waiting");
+        context.runOnClient(c -> {
+            require(session.localMcp() && !session.ready(), "Waiting for peer");
+            require(!visibleButton(c, "atelier.advanced") && !visibleButton(c, "atelier.disconnect"),
+                    "Obsolete MCP controls");
+            press(c, "atelier.mcp.manage");
+            require(visibleButton(c, "atelier.copy") && visibleButton(c, "atelier.http.start"), "MCP service controls");
+        });
+        for (int i = 0; i < 5; i++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-refresh-" + i);
+        }
+        context.waitTicks(2);
+        context.takeScreenshot("atelier-mcp-server");
+        context.runOnClient(c -> {
+            press(c, "atelier.http.start");
+            require(session.http() != null && !session.ready(), "HTTP startup reported an active client");
+        });
+        context.waitTicks(4);
+        context.takeScreenshot("atelier-mcp-http");
+        httpContext(context);
+        context.runOnClient(c -> {
+            var listener = session.http();
+            press(c, "atelier.http.stop");
+            require(!listener.isOpen() && session.localMcp() && !session.ready(),
+                    "Stopping HTTP did not release ownership");
+            press(c, "atelier.http.start");
+            press(c, "atelier.mcp.stop");
+            require(!session.connected() && session.http() == null, "MCP shutdown left a listener");
+            press(c, "atelier.mcp.start");
+            require(session.localMcp() && session.http() == null, "Unexpected HTTP restart");
+        });
+        context.runOnClient(c -> {
+            c.screen.onClose();
+            press(c, "atelier.modes");
+            press(c, "atelier.harness");
+            press(c, "atelier.claude_open");
+            require(session.localMcp() && !session.canAttach(), "Switch to Claude while waiting");
+            require(!visibleButton(c, "atelier.advanced") && visibleButton(c, "atelier.copy")
+                    && !visibleButton(c, "atelier.mcp.manage")
+                    && !visibleButton(c, "atelier.vision_default"), "Claude controls");
+            press(c, "atelier.disconnect");
+        });
+        context.runOnClient(client -> {
+            var front = (Window) client.screen;
+            var chat = front.find(AtelierScreen.class);
+            require(chat != null && chat != front, "Missing background chat");
+            var close = reveal(client, "screen.atelier.close");
+            int x = close.getX() - 50, y = close.getY() + 3;
+            front.mouseClicked(x, y, 0);
+            front.mouseDragged(x - 25, y + 16, 0, -25, 16);
+            front.mouseReleased(x - 25, y + 16, 0);
+            require(close.getX() != x + 50 || close.getY() != y - 3, "Independent window drag");
+            front.onClose();
+            require(client.screen == chat, "Chat instance lost on settings close");
+        });
+        for (int i = 0; i < 4; i++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-close-" + i);
+        }
+        context.runOnClient(client -> {
+            var chat = client.screen;
+            require(chat.children().stream().noneMatch(EditBox.class::isInstance), "Editable offline message field");
+            chat.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+            chat.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(client.screen == null && session.lines().isEmpty() && session.draft().isEmpty(),
+                    "Offline Esc submitted or stayed open");
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+            var state = session.workspace();
+            var panel = client.screen;
+            int y = (panel.height - Math.min(276, panel.height - 16)) / 2 + 12;
+            require(panel.mouseClicked(60, y, 0), "Drag handle unavailable");
+            panel.mouseDragged(76, y + 4, 0, 16, 4);
+            panel.mouseReleased(76, y + 4, 0);
+            require(state.top >= 0, "Window did not move");
+            require(!visibleButton(client, "atelier.pin"), "Obsolete pin control");
+            client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(state.hasPassive() && client.screen == null, "Esc did not leave passive chat");
+        });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-pinned");
+        context.runOnClient(client -> {
+            var resumed = session.workspace().resume();
+            require(resumed != null, "Chat not retained");
+            client.setScreen(resumed);
+            press(client, "screen.atelier.close");
+            require(!session.workspace().hasPassive() && client.screen == null, "Close left a passive window");
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+            press(client, "screen.atelier.connections");
+            press(client, "atelier.tab.chat");
+            press(client, "atelier.close_on_escape");
+            client.screen.onClose();
+            client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(!session.workspace().hasPassive() && client.screen == null, "Esc preference ignored");
+            session.workspace().set("closeOnEscape", false);
+            session.workspace().top = -1;
+            session.workspace().left = 8;
+        });
+    }
+
+    private static void httpContext(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        var endpoint = context.computeOnClient(c -> {
+            var anchors = session.anchors();
+            anchors.add(net.minecraft.core.BlockPos.ZERO);
+            anchors.rename(0, "HttpVisible");
+            anchors.add(net.minecraft.core.BlockPos.ZERO.east());
+            anchors.rename(1, "HttpHidden");
+            anchors.permission(anchors.entries().getLast(), Permission.DENY);
+            return session.http().configuration();
+        });
+        try (var client = java.net.http.HttpClient.newBuilder().proxy(java.net.http.HttpClient.Builder.NO_PROXY)
+                .build()) {
+            var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(endpoint.get("url").getAsString()))
+                    .header("Authorization", endpoint.getAsJsonObject("headers").get("Authorization").getAsString())
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", "2025-11-25")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                            """
+                                    {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atelier_context","arguments":{}}}
+                                    """))
+                    .build();
+            var reply = client.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+            context.waitFor(c -> reply.isDone(), 200);
+            var body = reply.join().body();
+            require(reply.join().statusCode() == 200 && body.contains("HttpVisible") && !body.contains("HttpHidden"),
+                    "HTTP did not return the filtered world context");
+        }
+        context.runOnClient(c -> {
+            require(session.ready(), "HTTP tool did not claim the session");
+            session.anchors().clear();
+        });
+    }
+
+    private static void remoteHttp(Minecraft client, Path confirmations) {
+        var parent = (ConnectionScreen) client.screen;
+        var session = AtelierClient.session();
+        var form = new ApiScreen(parent, session, confirmations);
+        parent.edit(form);
+        resize(client);
+        press(client, "atelier.model.settings");
+        field(client, "atelier.api.model").setValue("synthetic-model");
+        client.screen.onClose();
+        press(client, "atelier.api.interface");
+        EditBox endpoint = field(client, "atelier.api.endpoint");
+        endpoint.setValue("https://example.invalid/chat");
+        require(form.httpWarning().getString().isEmpty(), "HTTPS showed a warning");
+        endpoint.setValue("http://localhost:1234/chat");
+        require(form.httpWarning().getString().isEmpty(), "Loopback HTTP showed a warning");
+        endpoint.setValue("http://EXAMPLE.invalid/synthetic-private-path");
+        secretField(client).setValue("synthetic-test-value");
+        require(form.httpWarning().equals(Component.translatable("atelier.api.http_warning")),
+                "Remote HTTP did not show its persistent warning");
+        require(client.font.width(form.httpWarning()) <= endpoint.getWidth(), "HTTP warning exceeds the URL field");
+        for (boolean escape : List.of(false, true)) {
+            client.screen.onClose();
+            resize(client);
+            press(client, "atelier.api.connect");
+            require(client.screen instanceof ConfirmScreen && !session.connected(),
+                    "Unconfirmed HTTP reached the connection");
+            require(reveal(client, "gui.cancel") instanceof Panel.Action, "HTTP confirmation lost panel controls");
+            resize(client);
+            if (escape) {
+                client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            } else {
+                press(client, "gui.cancel");
+            }
+            press(client, "atelier.api.interface");
+            require(client.screen == parent && parent.form == form
+                    && secretField(client).getValue().equals("synthetic-test-value"),
+                    "Cancelling HTTP lost the form or masked key");
+            require(!session.connected() && !Files.exists(confirmations), "Cancelled HTTP was sent or saved");
+        }
+        client.screen.onClose();
+        resize(client);
+        press(client, "atelier.api.connect");
+        resize(client);
+        press(client, "atelier.api.http_accept");
+        require(client.screen == parent && session.connected() && !session.busy(), "HTTP approval did not connect");
+        session.disconnect();
+
+        var reopened = new ApiScreen(parent, session, confirmations);
+        parent.edit(reopened);
+        resize(client);
+        press(client, "atelier.api.interface");
+        field(client, "atelier.api.endpoint").setValue("http://example.invalid:80/different-path");
+        client.screen.onClose();
+        press(client, "atelier.model.settings");
+        field(client, "atelier.api.model").setValue("different-model");
+        client.screen.onClose();
+        require(reopened.httpWarning().equals(Component.translatable("atelier.api.http_warning")),
+                "Remembered HTTP lost its persistent warning");
+        press(client, "atelier.api.connect");
+        require(client.screen == parent && session.connected() && !session.busy(),
+                "The same destination prompted twice");
+        session.disconnect();
+
+        parent.edit(new ApiScreen(parent, session, confirmations));
+        press(client, "atelier.model.settings");
+        field(client, "atelier.api.model").setValue("synthetic-model");
+        client.screen.onClose();
+        for (String destination : List.of("example.invalid:8080", "other.invalid:80")) {
+            resize(client);
+            press(client, "atelier.api.interface");
+            field(client, "atelier.api.endpoint").setValue("http://" + destination + "/chat");
+            client.screen.onClose();
+            press(client, "atelier.api.connect");
+            require(client.screen instanceof ConfirmScreen, "A different HTTP destination skipped confirmation");
+            client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+        }
+        press(client, "atelier.tab.ai");
+        require(client.screen == parent && !session.connected(), "Changing the HTTP destination connected");
+        try {
+            var saved = Files.readAllLines(confirmations);
+            require(saved.size() == 1 && saved.getFirst().matches("[0-9a-f-]{36}"),
+                    "HTTP configuration should contain only one opaque destination ID");
+            Files.delete(confirmations);
+        } catch (IOException failure) {
+            throw new AssertionError("Could not check the HTTP confirmation file", failure);
+        }
+    }
+
+    private static EditBox secretField(Minecraft client) {
+        for (var child : client.screen.children()) {
+            if (child instanceof EditBox field && field.getClass().getSimpleName().equals("SecretEditBox")) {
+                return field;
+            }
+        }
+        throw new AssertionError("API key input was not found");
+    }
+
+    private static EditBox field(Minecraft client, String key) {
+        Component label = Component.translatable(key);
+        for (var child : client.screen.children()) {
+            if (child instanceof EditBox field && field.getMessage().equals(label)) {
+                return field;
+            }
+        }
+        throw new AssertionError("API input was not found: " + key);
+    }
+
+    private static void resize(Minecraft client) {
+        client.screen.resize(client, 320, 180);
+    }
+
+    private static boolean visibleButton(Minecraft client, String key) {
+        return client.screen.children().stream()
+                .anyMatch(child -> child instanceof Button b && b.getMessage().equals(Component.translatable(key)));
+    }
+    public static void build(Minecraft c) {
+        var button = c.screen.children().stream()
+                .filter(child -> child instanceof Button b && b.getMessage().equals(
+                        Component.translatable("atelier.design.build", AtelierClient.session().design().size())))
+                .map(Button.class::cast).findFirst().orElseThrow();
+        require(button.active, "Approval button inactive");
+        button.onPress();
+        c.screen.tick();
+        require(visibleButton(c, "atelier.stop") && !visibleButton(c, "screen.atelier.send"),
+                "Approval did not replace send with stop");
+    }
+    public static void press(Minecraft client, String label) {
+        Button button = reveal(client, label);
+        require(button.active, "Button was not active: " + label);
+        button.onPress();
+    }
+
+    private static Button reveal(Minecraft client, String key) {
+        String label = key.indexOf('.') >= 0 ? Component.translatable(key).getString() : key;
+        for (int step = 0; step < 100; step++) {
+            client.screen.mouseScrolled(160, 90, 0, 1);
+        }
+        for (int step = 0; step < 200; step++) {
+            for (var child : client.screen.children()) {
+                if (child instanceof Button button && button.getMessage().getString().equals(label)
+                        && button.visible && button.getY() >= 0
+                        && button.getY() + button.getHeight() <= client.screen.height) {
+                    return button;
+                }
+            }
+            client.screen.mouseScrolled(160, 90, 0, -1);
+        }
+        throw new AssertionError("Button could not be reached by scrolling: " + key);
+    }
+
+    private static boolean visible(Minecraft client, String key) {
+        if (!(client.screen instanceof ConnectionScreen settings && settings.form instanceof SubscriptionScreen)) {
+            return false;
+        }
+        String label = Component.translatable(key).getString();
+        for (var child : client.screen.children()) {
+            if (child instanceof AbstractWidget widget && widget.getMessage().getString().equals(label)
+                    && widget.active) {
+                return true;
+            }
+        }
+        client.screen.mouseScrolled(160, 90, 0, -1);
+        return false;
+    }
+
+    private static void require(boolean value, String message) {
+        if (!value) {
+            throw new AssertionError(message);
+        }
+    }
+}

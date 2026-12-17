@@ -1,0 +1,567 @@
+package me.bluefunny.atelier.client;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.Vec3;
+
+import me.bluefunny.atelier.protocol.Values;
+
+public final class Anchors {
+    public static final int IDLE_COLOR = 0xff5794ff;
+    public static final int AI_COLOR = 0xffc5a0ff;
+    public static final int HOVER_DISTANCE = 24;
+    private static final int SURVEY_MARGIN = 3;
+    private static final int SURVEY_DEPTH = 8;
+    private static final int MAX_SUGGESTED_SURVEY_BLOCKS = 8_192;
+    private static final int MAX_SUGGESTED_SURVEY_CHUNKS = 64;
+
+    private final List<Anchor> anchors = new ArrayList<>();
+    private final List<Edit> edits = new ArrayList<>();
+    private final Map<Integer, CompletableFuture<?>> surveys = new HashMap<>();
+    public enum Permission {
+        READ("atelier.read_only"), WRITE("atelier.approved"), DENY("atelier.forbidden");
+        public final String key;
+        Permission(String key) {
+            this.key = key;
+        }
+    }
+
+    void survey(JsonObject args, CompletableFuture<?> work) {
+        if (!args.has("from"))
+            return;
+        var area = Values.box(args).aabb();
+
+        for (var anchor : anchors)
+            if (here(anchor) && area.intersects(anchor.bounds().aabb()))
+                surveys.merge(anchor.id(), work,
+                        (first, second) -> first.isDone() ? second : CompletableFuture.allOf(first, second));
+    }
+
+    public String activity(Anchor anchor, long now) {
+        if (building.containsKey(anchor.id()))
+            return building.get(anchor.id());
+        var survey = surveys.get(anchor.id());
+        if (survey == null)
+            return results.getOrDefault(anchor.id(), "idle");
+        if (!survey.isDone())
+            return "inspect";
+        surveys.remove(anchor.id());
+        return results.getOrDefault(anchor.id(), "idle");
+    }
+
+    private String dimension = "minecraft:overworld";
+    private final Map<Integer, Permission> permissions = new HashMap<>();
+    private List<BlockBox> external = List.of();
+    private final Map<Integer, String> results = new HashMap<>();
+
+    public void result(Anchor a, String state) {
+        if (state == null)
+            results.remove(a.id());
+        else
+            results.put(a.id(), state);
+    }
+    public Permission permission(Anchor a) {
+        return permissions.getOrDefault(a.id(), Permission.WRITE);
+    }
+    public void permission(Anchor a, Permission value) {
+        if (!anchors.contains(a) || permission(a) == value)
+            return;
+        if (value == Permission.WRITE)
+            permissions.remove(a.id());
+        else
+            permissions.put(a.id(), value);
+        finishDrag();
+        edits.clear();
+        changed.run();
+    }
+    private void initialize(Anchor a) {
+        Permission value = AtelierClient.session().workspace().defaultPermission(a.ai());
+        if (value != Permission.WRITE) {
+            permissions.put(a.id(), value);
+            changed.run();
+        }
+    }
+    boolean external(List<BlockBox> boxes) {
+        if (external.equals(boxes))
+            return false;
+        external = boxes;
+        return true;
+    }
+    private Runnable changed = () -> {
+    };
+    private java.util.function.IntConsumer removed = id -> {
+    };
+    void onRemove(java.util.function.IntConsumer listener) {
+        removed = listener;
+    }
+    private int nextId = 1;
+    private final Map<Integer, String> building = new HashMap<>();
+    public void building(int id, String phase) {
+        if (phase == null)
+            building.remove(id);
+        else
+            building.put(id, phase);
+    }
+
+    void enter(String key, Runnable listener) {
+        dimension = key;
+        external = List.of();
+        changed = listener;
+        edits.clear();
+        surveys.clear();
+        building.clear();
+        finishDrag();
+    }
+    void leave() {
+        changed = () -> {
+        };
+        clear();
+    }
+    public boolean here(Anchor a) {
+        return dimension.equals(a.dimension());
+    }
+    public boolean blocked(Anchor a) {
+        return permission(a) == Permission.DENY;
+    }
+    public boolean readOnly(Anchor a) {
+        return permission(a) == Permission.READ;
+    }
+    public boolean hasHidden() {
+        return !external.isEmpty() || !permissions.isEmpty() && anchors.stream().anyMatch(a -> here(a) && blocked(a));
+    }
+    void redact(JsonObject snapshot) {
+        if (!snapshot.has("points"))
+            return;
+        snapshot.getAsJsonArray("points").asList().removeIf(item -> hidden(Values.box(item.getAsJsonObject())));
+        snapshot.remove("pointSpan");
+        if (snapshot.has("position") && hidden(BlockBox.of(Values.point(snapshot, "position"))))
+            snapshot.remove("position");
+    }
+
+    public boolean hidden(BlockBox box) {
+        return external.stream().anyMatch(b -> b.aabb().intersects(box.aabb())) || (!permissions.isEmpty()
+                && anchors.stream().anyMatch(a -> here(a) && blocked(a) && box.aabb().intersects(a.bounds().aabb())));
+    }
+    JsonObject restrictions() {
+        return restrictions(dimension);
+    }
+    JsonObject restrictions(String key) {
+        var deny = new JsonArray();
+        var read = new JsonArray();
+        for (var a : anchors)
+            if (key.equals(a.dimension())) {
+                if (blocked(a))
+                    deny.add(Values.box(a.bounds()));
+                else if (readOnly(a))
+                    read.add(Values.box(a.bounds()));
+            }
+        var args = new JsonObject();
+        args.addProperty("dimension", key);
+        args.add("private", deny);
+        args.add("read_only", read);
+        return args;
+    }
+    public List<Anchor> managed() {
+        return List.copyOf(anchors);
+    }
+    public Anchor pointed(Vec3 eye, Vec3 end) {
+        var hits = pointedRegions(eye, end);
+        return hits.isEmpty() ? null : hits.getFirst();
+    }
+
+    public List<Anchor> pointedRegions(Vec3 eye, Vec3 end) {
+        var client = Minecraft.getInstance();
+        if (anchors.isEmpty() || client.player == null)
+            return List.of();
+        if (!AtelierClient.session().workspace().throughBlocks()) {
+            var hit = client.player.pick(eye.distanceTo(end), 1f, false);
+            if (hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK)
+                end = hit.getLocation();
+        }
+        double length = eye.distanceToSqr(end);
+        var distances = new HashMap<Integer, Double>();
+        var hits = new ArrayList<Anchor>();
+        for (var anchor : anchors) {
+            if (!here(anchor))
+                continue;
+            var box = anchor.bounds().aabb().inflate(.014);
+            if (box.distanceToSqr(eye) > length)
+                continue;
+            var hit = box.contains(eye) ? eye : box.clip(eye, end).orElse(null);
+            if (hit != null) {
+                distances.put(anchor.id(), eye.distanceToSqr(hit));
+                hits.add(anchor);
+            }
+        }
+        hits.sort(java.util.Comparator.comparingDouble(a -> distances.get(a.id())));
+        return hits;
+    }
+
+    public int color(Anchor a, String activity) {
+        if (blocked(a))
+            return 0xffff6574;
+        return tint(activity, a.ai());
+    }
+    public static int tint(String activity, boolean ai) {
+        return switch (activity) {
+            case "building" -> 0xffffad28;
+            case "inspect" -> 0xff66ccff;
+            case "planning" -> 0xffff8ad8;
+            case "complete" -> 0xff57efa5;
+            case "blocked", "failed", "conflict" -> 0xffffed58;
+            default -> ai ? AI_COLOR : IDLE_COLOR;
+        };
+    }
+    public static String state(String activity) {
+        return I18n.get("atelier.region." + activity);
+    }
+
+    public Anchor extendablePoint() {
+        int index = lastPlayer();
+        if (index < 0)
+            return null;
+        var point = anchors.get(index);
+        return point.isPoint() ? point : null;
+    }
+
+    public boolean dragging(Anchor anchor) {
+        return dragging == anchor.id();
+    }
+
+    private int dragging;
+    private long dragStart;
+
+    private int freeNumber() {
+        var used = new java.util.BitSet();
+        for (var entry : anchors)
+            used.set(entry.number());
+        return used.nextClearBit(1);
+    }
+
+    public void add(BlockPos point) {
+        BlockPos fixed = copy(point);
+        anchors.add(new Anchor(nextId++, fixed, fixed, false, "", freeNumber(), false, dimension));
+        edits.add(new Edit(anchors.size() - 1, null));
+        initialize(anchors.getLast());
+        dragging = 0;
+    }
+
+    public void begin(BlockPos point) {
+        add(point);
+        dragging = lastId();
+        dragStart = System.nanoTime();
+    }
+
+    public boolean dragging() {
+        return dragging != 0;
+    }
+
+    public boolean dragHints() {
+        return dragging() && (dragStart == 0 || System.nanoTime() - dragStart >= 150_000_000L);
+    }
+
+    public void finishDrag() {
+        dragging = 0;
+    }
+
+    public void drag(BlockPos end) {
+        if (!dragging())
+            return;
+        int index = lastPlayer();
+        if (index < 0)
+            return;
+        var start = anchors.get(index);
+        if (start.id() != dragging || end == null || start.to().equals(end))
+            return;
+        dragStart = 0;
+        // A drag is one edit, even if it crosses many blocks.
+        anchors.set(index, start.withEnd(copy(end), !start.from().equals(end)));
+        if (permission(start) != Permission.WRITE)
+            changed.run();
+    }
+
+    private int lastPlayer() {
+        int index = anchors.size() - 1;
+        while (index >= 0 && (anchors.get(index).ai() || !here(anchors.get(index))))
+            index--;
+        return index;
+    }
+
+    public String lastTitle() {
+        return anchors.get(lastPlayer()).title();
+    }
+
+    public int size() {
+        return anchors.size();
+    }
+
+    public int lastId() {
+        return anchors.isEmpty() ? 0 : anchors.getLast().id();
+    }
+
+    public boolean extend(BlockPos second) {
+        Anchor last = extendablePoint();
+        if (last == null)
+            return false;
+        int index = lastPlayer();
+        edits.add(new Edit(index, last));
+        anchors.set(index, last.withEnd(copy(second), true));
+        if (permission(last) != Permission.WRITE)
+            changed.run();
+        finishDrag();
+        return true;
+    }
+
+    public boolean undo() {
+        if (edits.isEmpty())
+            return false;
+        var edit = edits.removeLast();
+        var current = anchors.get(edit.index());
+        if (edit.previous() == null) {
+            int id = anchors.remove(edit.index()).id();
+            surveys.remove(id);
+            results.remove(id);
+            building.remove(id);
+            removed.accept(id);
+        } else
+            anchors.set(edit.index(), edit.previous());
+        if (permission(current) != Permission.WRITE) {
+            if (edit.previous() == null)
+                permissions.remove(current.id());
+            changed.run();
+        }
+        finishDrag();
+        return true;
+    }
+
+    public List<Anchor> entries() {
+        return anchors.stream().filter(this::here).toList();
+    }
+
+    private boolean validName(String name, Anchor except) {
+        return name.length() <= 36
+                && name.codePoints().noneMatch(
+                        c -> Character.isISOControl(c) || c == 167 || Character.getType(c) == Character.FORMAT)
+                && !name.matches("(?i)(?:选区|region|selection)\\s*[0-9]+")
+                && anchors.stream().noneMatch(a -> a != except && a.title().equalsIgnoreCase(name));
+    }
+
+    JsonObject mark(Minecraft client, JsonObject args) {
+        if (!Set.of("from", "to", "name").containsAll(args.keySet()))
+            throw new IllegalArgumentException("Only from, to and name are supported");
+        var name = Values.required(args, "name");
+        var box = Values.box(args);
+        if (hidden(box))
+            throw new IllegalArgumentException("This area is private");
+        for (var point : List.of(box.min(), box.max()))
+            if (!client.level.isInWorldBounds(point) || !client.level.getWorldBorder().isWithinBounds(point))
+                throw new IllegalArgumentException("Selection outside the world");
+        for (var a : anchors)
+            if (here(a) && a.ai() && a.name().equals(name) && a.bounds().equals(box))
+                return describe(a);
+        if (!validName(name, null) || edits.stream()
+                .anyMatch(edit -> edit.previous() != null && edit.previous().name().equalsIgnoreCase(name)))
+            throw new IllegalArgumentException("Use a unique short selection name, excluding numbered defaults");
+        if (anchors.stream().filter(Anchor::ai).count() >= 32)
+            throw new IllegalArgumentException("AI selection limit reached");
+        var marker = new Anchor(nextId++, box.min(), box.max(), true, name, 0, true, dimension);
+        anchors.add(marker);
+        initialize(marker);
+        return describe(marker);
+    }
+
+    public boolean rename(int index, String value) {
+        var old = anchors.get(index);
+        String name = value.strip();
+        if (old.name().equals(name) || old.title().equals(name))
+            return true;
+        if (!name.isEmpty() && !validName(name, old))
+            return false;
+        edits.add(new Edit(index, old));
+        anchors.set(index, new Anchor(old.id(), old.from(), old.to(), old.box(), name,
+                name.isEmpty() ? freeNumber() : 0, old.ai(), old.dimension()));
+        return true;
+    }
+
+    public void remove(int index) {
+        var removed = anchors.remove(index);
+        surveys.remove(removed.id());
+        building.remove(removed.id());
+        results.remove(removed.id());
+        this.removed.accept(removed.id());
+        if (permissions.remove(removed.id()) != null)
+            changed.run();
+        edits.clear();
+        finishDrag();
+    }
+
+    public void clear() {
+        boolean notify = !permissions.isEmpty();
+        permissions.clear();
+        results.clear();
+        building.clear();
+        anchors.forEach(a -> removed.accept(a.id()));
+        anchors.clear();
+        if (notify)
+            changed.run();
+        surveys.clear();
+        edits.clear();
+        finishDrag();
+        nextId = 1;
+    }
+
+    public List<BlockBox> all() {
+        List<BlockBox> result = new ArrayList<>(anchors.size());
+        for (Anchor anchor : entries()) {
+            result.add(BlockBox.of(anchor.from(), anchor.to()));
+        }
+        return List.copyOf(result);
+    }
+
+    public JsonObject snapshot(Minecraft client) {
+        if (client == null || client.level == null || client.player == null) {
+            JsonObject error = new JsonObject();
+            error.addProperty("ok", false);
+            error.addProperty("error", "A player and world are required to capture anchor context.");
+            return error;
+        }
+
+        JsonObject snapshot = new JsonObject();
+        snapshot.addProperty("ok", true);
+        snapshot.addProperty("dimension", client.level.dimension().location().toString());
+        if (!hidden(BlockBox.of(client.player.blockPosition())))
+            snapshot.add("position", positionJson(client.player.blockPosition()));
+        snapshot.addProperty("yaw", client.player.getYRot());
+        snapshot.addProperty("pitch", client.player.getXRot());
+        JsonArray points = new JsonArray();
+        var visible = entries().stream().filter(a -> !hidden(a.bounds())).toList();
+        for (var anchor : visible)
+            points.add(describe(anchor));
+        snapshot.add("points", points);
+        var playerAnchors = visible.stream().filter(a -> !a.ai()).toList();
+        if (!hasHidden() && playerAnchors.size() == 2 && playerAnchors.getFirst().isPoint()
+                && playerAnchors.getLast().isPoint()) {
+            var level = client.level;
+            snapshot.add("pointSpan", pointSpan(playerAnchors.getFirst().from(), playerAnchors.getLast().from(),
+                    pos -> level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos)));
+        }
+        return snapshot;
+    }
+
+    private JsonObject describe(Anchor anchor) {
+        JsonObject point = new JsonObject();
+        point.addProperty("id", anchor.id());
+        point.addProperty("label", anchor.title());
+        if (anchor.ai())
+            point.addProperty("creator", "AI");
+        if (anchor.ai() || readOnly(anchor))
+            point.addProperty("readOnly", readOnly(anchor));
+        if (!anchor.name().isEmpty())
+            point.addProperty("name", anchor.name());
+        point.add("from", positionJson(anchor.from()));
+        point.add("to", positionJson(anchor.to()));
+        return point;
+    }
+
+    public static JsonObject pointSpan(BlockPos first, BlockPos second) {
+        return pointSpan(first, second, pos -> true);
+    }
+
+    private static JsonObject pointSpan(BlockPos first, BlockPos second, Predicate<BlockPos> insideWorld) {
+        long dx = (long) second.getX() - first.getX();
+        long dy = (long) second.getY() - first.getY();
+        long dz = (long) second.getZ() - first.getZ();
+        var delta = new JsonArray();
+        delta.add(dx);
+        delta.add(dy);
+        delta.add(dz);
+
+        String northSouth = dz < 0 ? "north" : dz > 0 ? "south" : "";
+        String eastWest = dx < 0 ? "west" : dx > 0 ? "east" : "";
+        var span = new JsonObject();
+        span.add("from", positionJson(first));
+        span.add("to", positionJson(second));
+        span.add("delta", delta);
+        span.addProperty("horizontalDirection", dx == 0 && dz == 0 ? "none" : northSouth + eastWest);
+        span.addProperty("horizontalDistance", Math.hypot(dx, dz));
+        span.addProperty("verticalDelta", dy);
+        if ((dx == 0) != (dz == 0)) {
+            span.addProperty("lengthAxis", dx == 0 ? "z" : "x");
+            span.addProperty("widthAxis", dx == 0 ? "x" : "z");
+        }
+        long width = Math.abs(dx) + 2 * SURVEY_MARGIN + 1;
+        long height = Math.abs(dy) + SURVEY_DEPTH + SURVEY_MARGIN + 1;
+        long length = Math.abs(dz) + 2 * SURVEY_MARGIN + 1;
+        if (width <= MAX_SUGGESTED_SURVEY_BLOCKS / height / length) {
+            var bounds = BlockBox.of(first, second);
+            var from = bounds.min().offset(-SURVEY_MARGIN, -SURVEY_DEPTH, -SURVEY_MARGIN);
+            var to = bounds.max().offset(SURVEY_MARGIN, SURVEY_MARGIN, SURVEY_MARGIN);
+            var firstChunk = new ChunkPos(from);
+            var lastChunk = new ChunkPos(to);
+            long chunks = ((long) lastChunk.x - firstChunk.x + 1) * ((long) lastChunk.z - firstChunk.z + 1);
+            if (from.getX() <= to.getX() && from.getY() <= to.getY() && from.getZ() <= to.getZ()
+                    && chunks <= MAX_SUGGESTED_SURVEY_CHUNKS && insideWorld.test(from) && insideWorld.test(to)) {
+                var survey = new JsonObject();
+                survey.add("from", positionJson(from));
+                survey.add("to", positionJson(to));
+                span.add("survey", survey);
+            }
+        }
+        return span;
+    }
+
+    private static JsonArray positionJson(BlockPos position) {
+        JsonArray result = new JsonArray();
+        result.add(position.getX());
+        result.add(position.getY());
+        result.add(position.getZ());
+        return result;
+    }
+
+    private static BlockPos copy(BlockPos position) {
+        if (position == null) {
+            throw new IllegalArgumentException("Anchor position is required.");
+        }
+        return new BlockPos(position.getX(), position.getY(), position.getZ());
+    }
+
+    public record Anchor(int id, BlockPos from, BlockPos to, boolean box, String name, int number, boolean ai,
+            String dimension) {
+        Anchor withEnd(BlockPos end, boolean range) {
+            return new Anchor(id, from, end, range, name, number, ai, dimension);
+        }
+        public boolean isPoint() {
+            return !box;
+        }
+        public BlockBox bounds() {
+            return BlockBox.of(from, to);
+        }
+        public String worldName() {
+            return switch (dimension) {
+                case "minecraft:overworld" -> I18n.get("atelier.overworld");
+                case "minecraft:the_nether" -> I18n.get("atelier.nether");
+                case "minecraft:the_end" -> I18n.get("atelier.end");
+                default -> dimension;
+            };
+        }
+        public String title() {
+            return name.isEmpty() ? I18n.get("atelier.region", number) : name;
+        }
+    }
+    private record Edit(int index, Anchor previous) {
+    }
+}

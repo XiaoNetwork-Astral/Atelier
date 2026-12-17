@@ -1,0 +1,197 @@
+package me.bluefunny.atelier.client.preview;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalDouble;
+
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.DepthTestFunction;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexFormat;
+
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.RenderStateShard;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.ShapeRenderer;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.AABB;
+
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.ui.SelectionTool;
+
+final class RegionOverlay {
+    private static final RenderType EDGE = outline("region", 2.0, false);
+    private static final RenderType FOCUS = outline("focus", 3.5, false);
+    private static final RenderType HIDDEN = outline("occluded", 2, true);
+    private static final RenderType THROUGH_FILL = RenderType.create("atelier_region_through", 1536, false, true,
+            RenderPipelines.register(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+                    .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", "region_through"))
+                    .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS)
+                    .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                    .withCull(false).withDepthWrite(false).build()),
+            RenderType.CompositeState.builder().createCompositeState(false));
+
+    private static RenderType outline(String name, double thickness, boolean hidden) {
+        var pipeline = RenderPipelines.register(RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
+                .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", name))
+                .withDepthTestFunction(
+                        hidden ? DepthTestFunction.GREATER_DEPTH_TEST : DepthTestFunction.LEQUAL_DEPTH_TEST)
+                .withDepthWrite(false).build());
+        return RenderType.create("atelier_" + name, 1536, false, false, pipeline,
+                RenderType.CompositeState.builder()
+                        .setLineState(new RenderStateShard.LineStateShard(OptionalDouble.of(thickness)))
+                        .createCompositeState(false));
+    }
+
+    private record Outline(AABB box, int color, boolean active) {
+    }
+    private final List<Outline> visible = new ArrayList<>();
+    private final Map<Integer, AABB> previous = new LinkedHashMap<>();
+    private final Map<Integer, RegionCallout> cards = new LinkedHashMap<>();
+    private final List<RegionCallout> order = new ArrayList<>();
+    private final Anchors anchors;
+    private long frame;
+    private float fraction;
+    private boolean through;
+
+    RegionOverlay(Anchors anchors) {
+        this.anchors = anchors;
+    }
+
+    void clear() {
+        visible.clear();
+        previous.clear();
+        cards.clear();
+        order.clear();
+        frame = 0;
+    }
+
+    private AABB follow(int id, AABB target) {
+        var from = previous.get(id);
+        if (from != null) {
+            double f = fraction;
+            target = new AABB(from.minX + (target.minX - from.minX) * f, from.minY + (target.minY - from.minY) * f,
+                    from.minZ + (target.minZ - from.minZ) * f, from.maxX + (target.maxX - from.maxX) * f,
+                    from.maxY + (target.maxY - from.maxY) * f, from.maxZ + (target.maxZ - from.maxZ) * f);
+        }
+        previous.put(id, target);
+        return target;
+    }
+
+    void prepare(WorldRenderContext context, List<Anchors.Anchor> entries, List<Anchors.Anchor> hits, long now) {
+        var client = Minecraft.getInstance();
+        var workspace = AtelierClient.session().workspace();
+        through = workspace.throughBlocks();
+        visible.clear();
+        // Close half the remaining gap every 50 ms, independent of frame rate.
+        fraction = (float) (1 - Math.pow(.5, Math.max(0, now - frame) / 50_000_000d));
+        frame = now;
+        if (!workspace.showRegions()) {
+            clear();
+            return;
+        }
+        if (entries.isEmpty() && !previous.isEmpty())
+            previous.clear();
+        var camera = context.camera().getPosition();
+        double far = client.gameRenderer.getDepthFar();
+        var live = new java.util.HashSet<Integer>();
+        var pointed = new java.util.HashSet<>(hits);
+        for (var a : entries) {
+            var target = a.bounds().aabb().inflate(.014);
+            if (target.distanceToSqr(camera) > far * far)
+                continue;
+            live.add(a.id());
+            var box = follow(a.id(), target);
+            boolean hover = pointed.contains(a);
+            String activity = anchors.activity(a, now);
+            int color = anchors.color(a, activity);
+            visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color, hover || anchors.dragging(a)));
+            if (hover && client.screen == null && !anchors.dragging()) {
+                String detail = I18n.get("atelier.owner", client.player.getName().getString());
+                String permission = I18n.get("atelier.permission", I18n.get(anchors.permission(a).key));
+                cards.computeIfAbsent(a.id(), k -> new RegionCallout()).update(context, box, a.title(), detail,
+                        permission, Anchors.state(activity),
+                        color, through, now);
+            }
+        }
+        var air = SelectionTool.airPreview(client);
+        if (air != null && !anchors.dragging() && hits.stream().noneMatch(a -> a.isPoint() && a.from().equals(air))) {
+            live.add(0);
+            var cursor = follow(0, new AABB(air).inflate(.014));
+            visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z), Anchors.IDLE_COLOR, false));
+        }
+        previous.keySet().retainAll(live);
+        cards.entrySet().removeIf(e -> !live.contains(e.getKey()) || e.getValue().expired(now));
+        order.clear();
+        if (!cards.isEmpty()) {
+            for (var a : hits) {
+                var card = cards.get(a.id());
+                if (card != null && card.fresh(now))
+                    order.add(card);
+            }
+            for (var card : cards.values())
+                if (!card.fresh(now))
+                    order.add(card);
+        }
+    }
+
+    boolean hud(GuiGraphics g) {
+        if (cards.isEmpty())
+            return false;
+        var placed = new ArrayList<RegionCallout.Rect>();
+        float[] bounds = {.5f, .5f, .5f, .5f};
+        for (var card : order)
+            if (card.fresh(frame))
+                card.include(bounds);
+        for (var card : order) {
+            card.draw(g, placed, bounds, frame);
+            if (placed.size() >= Math.max(2, g.guiHeight() / 66 * 2))
+                break;
+        }
+        return !placed.isEmpty();
+    }
+
+    void render(WorldRenderContext context, RenderType depthTestedFill) {
+        if (visible.isEmpty())
+            return;
+        var poses = new PoseStack();
+        var renderer = Minecraft.getInstance();
+        var buffers = renderer.renderBuffers().bufferSource();
+        // Choose one pass so exposed and buried parts receive exactly the same tint.
+        var fill = through ? THROUGH_FILL : depthTestedFill;
+        var out = buffers.getBuffer(fill);
+        for (var item : visible) {
+            if (!item.active)
+                continue;
+            int color = item.color;
+            PreviewGeometry.regionFaces(poses, out, item.box,
+                    (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, .16f);
+        }
+        buffers.endBatch(fill);
+        if (through)
+            lines(poses, HIDDEN, .42f);
+        lines(poses, EDGE, 1f);
+        lines(poses, FOCUS, 1f);
+    }
+
+    private void lines(PoseStack poses, RenderType type, float alpha) {
+        var buffers = Minecraft.getInstance().renderBuffers().bufferSource();
+        var out = buffers.getBuffer(type);
+        for (var item : visible) {
+            if (type != HIDDEN && item.active != (type == FOCUS))
+                continue;
+            int tint = item.color;
+            ShapeRenderer.renderLineBox(poses, out, item.box, (tint >> 16 & 255) / 255f, ((tint >> 8) & 255) / 255f,
+                    (tint & 255) / 255f, alpha);
+        }
+        buffers.endBatch(type);
+    }
+}

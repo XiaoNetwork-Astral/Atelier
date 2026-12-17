@@ -1,0 +1,360 @@
+package me.bluefunny.atelier.protocol;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpServer;
+
+import org.junit.jupiter.api.Test;
+
+final class ChatApiTest {
+    private static final String KEY = "synthetic-test-token";
+
+    @Test
+    void redirectIsNotFollowedAndServerErrorsDoNotExposeCredentials() throws Exception {
+        AtomicInteger targetCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/redirect", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/target");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/target", exchange -> {
+            targetCalls.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.createContext("/error", exchange -> respond(exchange, 401, "error " + KEY));
+        server.createContext("/malformed", exchange -> respond(exchange, 200, "invalid " + KEY));
+        server.start();
+        try (ChatApi redirected = new ChatApi(uri(server, "/redirect"), "test", KEY, true);
+                ChatApi rejected = new ChatApi(uri(server, "/error"), "test", KEY, true);
+                ChatApi malformed = new ChatApi(uri(server, "/malformed"), "test", KEY, true)) {
+            var redirect = assertThrows(ExecutionException.class,
+                    () -> redirected.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            assertEquals("HTTP 302", redirect.getCause().getMessage());
+            assertEquals(0, targetCalls.get());
+            var error = assertThrows(ExecutionException.class,
+                    () -> rejected.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            assertEquals("HTTP 401", error.getCause().getMessage());
+            assertFalse(error.toString().contains(KEY));
+            var invalid = assertThrows(ExecutionException.class,
+                    () -> malformed.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            assertEquals("Invalid provider response", invalid.getCause().getMessage());
+            assertFalse(invalid.toString().contains(KEY));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void noVisionOmitsCaptureAndImagePayload() throws Exception {
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, 200, response("Done"));
+        });
+        server.start();
+        try (ChatApi api = new ChatApi(uri(server, "/chat"), "test", KEY, false)) {
+            JsonArray messages = JsonParser.parseString("[{\"role\":\"user\",\"content\":["
+                    + "{\"type\":\"text\",\"text\":\"keep\"},"
+                    + "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,privateimage\"}}]}]")
+                    .getAsJsonArray();
+            api.complete(messages).get(5, TimeUnit.SECONDS);
+            assertTrue(body.get().contains("keep"));
+            assertFalse(body.get().contains("privateimage"));
+            assertFalse(body.get().contains("atelier_capture"));
+            assertTrue(messages.toString().contains("privateimage"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void disconnectedProviderCanResumeWithoutReissuingCompletedTool() throws Exception {
+        AtomicInteger received = new AtomicInteger();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean broken = new AtomicBoolean(true);
+        AtomicReference<String> resumed = new AtomicReference<>();
+        CountDownLatch failed = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            if (received.getAndIncrement() == 0) {
+                respond(exchange, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,"
+                        + "\"tool_calls\":[{\"id\":\"build-1\",\"type\":\"function\","
+                        + "\"function\":{\"name\":\"atelier_build\",\"arguments\":\"{}\"}}]}}]}");
+            } else if (broken.get()) {
+                exchange.close();
+            } else {
+                resumed.set(body);
+                respond(exchange, 200, response("Recovered"));
+            }
+        });
+        server.start();
+        try (ChatApi api = new ChatApi(uri(server, "/chat"), "test", KEY, false)) {
+            AgentLoop loop = new AgentLoop(Runnable::run, api::complete, (name, args) -> {
+                calls.incrementAndGet();
+                JsonObject block = new JsonObject();
+                block.addProperty("type", "text");
+                block.addProperty("text", "action: synthetic-action");
+                JsonArray content = new JsonArray();
+                content.add(block);
+                JsonObject result = new JsonObject();
+                result.add("content", content);
+                return CompletableFuture.completedFuture(result);
+            }, text -> done.countDown(), error -> failed.countDown());
+            loop.submit(List.of(new Mailbox.Message(1, "Build", new JsonObject())));
+            assertTrue(failed.await(10, TimeUnit.SECONDS));
+            broken.set(false);
+            loop.submit(List.of(new Mailbox.Message(2, "Continue", new JsonObject())));
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+            assertEquals(1, calls.get());
+            assertTrue(resumed.get().contains("synthetic-action"));
+            assertTrue(resumed.get().contains("build-1"));
+            assertTrue(resumed.get().contains("Continue"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void preservesReasoningFieldsAndDoesNotSelectProviderThinkingMode() throws Exception {
+        AtomicReference<JsonObject> sent = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat", exchange -> {
+            sent.set(JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8)).getAsJsonObject());
+            respond(exchange, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\","
+                    + "\"content\":\"Done\",\"reasoning_content\":\"reasoning\"}}]}");
+        });
+        server.start();
+        try (ChatApi api = new ChatApi(uri(server, "/chat"), "test", KEY, false)) {
+            JsonArray messages = JsonParser.parseString("[{\"role\":\"assistant\",\"content\":null,"
+                    + "\"reasoning_content\":\"prior reasoning\"}]").getAsJsonArray();
+            JsonObject reply = api.complete(messages).get(5, TimeUnit.SECONDS);
+            assertEquals("reasoning", reply.get("reasoning_content").getAsString());
+            assertEquals("prior reasoning", sent.get().getAsJsonArray("messages").get(0).getAsJsonObject()
+                    .get("reasoning_content").getAsString());
+            assertFalse(sent.get().has("thinking"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void formatsSendOnlyTheirOwnParametersAndHonorVisionConsent() throws Exception {
+        for (var format : ApiOptions.Format.values()) {
+            var received = new AtomicReference<JsonObject>();
+            var auth = new AtomicReference<String>();
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/test", exchange -> {
+                received.set(JsonParser
+                        .parseString(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8))
+                        .getAsJsonObject());
+                auth.set(exchange.getRequestHeaders()
+                        .getFirst(format == ApiOptions.Format.MESSAGES ? "x-api-key" : "Authorization"));
+                respond(exchange, 200, switch (format) {
+                    case CHAT, DEEPSEEK -> response("ok");
+                    case RESPONSES -> """
+                            {"status":"completed","output":[{"type":"message","role":"assistant",
+                            "content":[{"type":"output_text","text":"ok"}]}]}
+                            """;
+                    case MESSAGES -> """
+                            {"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}
+                            """;
+                });
+            });
+            server.start();
+            var options = new ApiOptions(format, "test", false, false, "high", 0.3, 0.8, 500, 15);
+            try (var api = new ChatApi(uri(server, "/test"), KEY, options)) {
+                var history = JsonParser.parseString("""
+                        [{"role":"system","content":"build"},{"role":"user","content":[{"type":"text","text":"hello"},
+                        {"type":"image_url","image_url":{"url":"data:image/png;base64,privateimage"}}]}]
+                        """).getAsJsonArray();
+                assertEquals("ok", api.complete(history).get(5, TimeUnit.SECONDS).get("content").getAsString());
+                var body = received.get();
+                assertEquals(format == ApiOptions.Format.MESSAGES ? KEY : "Bearer " + KEY, auth.get());
+                assertFalse(body.toString().contains(KEY));
+                assertFalse(body.toString().contains("privateimage"));
+                assertFalse(body.toString().contains("atelier_capture"));
+                assertEquals(0.3, body.get("temperature").getAsDouble());
+                assertEquals(0.8, body.get("top_p").getAsDouble());
+                assertEquals(500, body.get(switch (format) {
+                    case CHAT -> "max_completion_tokens";
+                    case RESPONSES -> "max_output_tokens";
+                    default -> "max_tokens";
+                }).getAsInt());
+                switch (format) {
+                    case CHAT -> assertEquals("high", body.get("reasoning_effort").getAsString());
+                    case DEEPSEEK ->
+                        assertEquals("enabled", body.getAsJsonObject("thinking").get("type").getAsString());
+                    case RESPONSES -> {
+                        assertFalse(body.get("store").getAsBoolean());
+                        assertEquals("high", body.getAsJsonObject("reasoning").get("effort").getAsString());
+                        assertEquals("function",
+                                body.getAsJsonArray("tools").get(0).getAsJsonObject().get("type").getAsString());
+                    }
+                    case MESSAGES -> {
+                        assertTrue(body.getAsJsonArray("tools").get(0).getAsJsonObject().has("input_schema"));
+                        assertEquals("adaptive", body.getAsJsonObject("thinking").get("type").getAsString());
+                    }
+                }
+            } finally {
+                server.stop(0);
+            }
+        }
+    }
+
+    @Test
+    void exposesProvisionalTextBeforeResponsesStreamCompletes() throws Exception {
+        var finish = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var output = exchange.getResponseBody()) {
+                output.write("""
+                        data: {"type":"response.reasoning_summary_text.delta","delta":"count"}
+
+                        data: {"type":"response.output_text.delta","delta":"hello"}
+
+                        """.getBytes(StandardCharsets.UTF_8));
+                output.flush();
+                if (finish.await(10, TimeUnit.SECONDS))
+                    output.write(
+                            """
+                                    data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello world"}]}]}}
+
+                                    """
+                                    .getBytes(StandardCharsets.UTF_8));
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        var options = new ApiOptions(ApiOptions.Format.RESPONSES, "local", false, true, "low", null, null, null, 15);
+        try (var api = new ChatApi(uri(server, "/"), KEY, options)) {
+            var future = api.complete(new JsonArray());
+            var display = api.live();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (display.text().isEmpty() && !future.isDone() && System.nanoTime() < deadline)
+                Thread.sleep(10);
+            assertEquals(5, display.thinking());
+            assertEquals("hello", display.text());
+            assertFalse(future.isDone());
+            assertThrows(IllegalStateException.class, () -> api.configure(options));
+            finish.countDown();
+            assertEquals("hello world", future.get(5, TimeUnit.SECONDS).get("content").getAsString());
+        } finally {
+            finish.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void streamJoinsToolDeltasOnlyAfterCompletion() throws Exception {
+        String chunks = """
+                data: {"choices":[{"delta":{"reasoning_content":"hidden","content":"hello "}}]}
+
+                data: {"choices":[{"delta":{"content":"world","tool_calls":[{"index":0,"id":"a","function":{"name":"atelier_context","arguments":"{"}}]}}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+                """;
+        var display = new LiveReply();
+        assertThrows(IllegalArgumentException.class, () -> new EventStream(display).read(stream(chunks), false));
+        assertEquals("hello world", display.text());
+        assertEquals(6, display.thinking());
+        var result = new EventStream(new LiveReply()).read(stream(chunks + "data: [DONE]\n\n"), false);
+        assertEquals("hidden", result.get("reasoning_content").getAsString());
+        assertEquals("{}", result.getAsJsonArray("tool_calls").get(0).getAsJsonObject()
+                .getAsJsonObject("function").get("arguments").getAsString());
+    }
+
+    @Test
+    void messagesReplaysSignedThinkingAndTools() throws Exception {
+        var display = new LiveReply();
+        String chunks = """
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}
+
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}}
+
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}
+
+                data: {"type":"content_block_stop","index":0}
+
+                data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"atelier_context"}}
+
+                data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}
+
+                data: {"type":"content_block_stop","index":1}
+
+                data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
+
+                data: {"type":"message_stop"}
+
+                """;
+        var result = new EventStream(display).read(stream(chunks), true);
+        assertEquals("", display.text());
+        var history = new JsonArray();
+        history.add(result);
+        history.add(JsonParser.parseString("""
+                {"role":"tool","tool_call_id":"c1","content":"done"}
+                """));
+        String request = MessagesApi.request(history, new JsonArray()).toString();
+        assertTrue(request.contains("signed") && request.contains("tool_result"));
+        assertFalse(request.contains("reasoning_content"));
+    }
+
+    @Test
+    void rejectsInvalidSamplerAndEffort() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new ApiOptions(ApiOptions.Format.CHAT, "test", false, true, "",
+                        Double.NaN, 0.9, null, 10));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ApiOptions(ApiOptions.Format.DEEPSEEK, "test", false, true,
+                        "xhigh", null, null, null, 180));
+    }
+
+    private static java.io.InputStream stream(String data) {
+        return new java.io.ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static URI uri(HttpServer server, String path) {
+        return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path);
+    }
+
+    private static String response(String text) {
+        return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + text + "\"}}]}";
+    }
+
+    private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
+            throws java.io.IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (var output = exchange.getResponseBody()) {
+            output.write(bytes);
+        }
+    }
+}

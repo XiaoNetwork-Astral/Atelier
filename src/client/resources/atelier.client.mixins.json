@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "package": "me.bluefunny.atelier.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "SpriteContentsAccessor",
+    "BuilderToolsMixin",
+    "BuilderIconMixin",
+    "IntroductionMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

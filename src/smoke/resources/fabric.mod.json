@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "id": "axiom_atelier_smoke_window",
+  "id": "atelier_smoke_window",
   "version": "1.0.0",
   "environment": "client",
-  "mixins": ["axiom_atelier_smoke_window.mixins.json"]
+  "mixins": ["atelier_smoke_window.mixins.json"]
 }

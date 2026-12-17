@@ -1,0 +1,415 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.client.AtelierClient;
+
+/** The front window is Minecraft's screen. Other windows keep their widgets and drafts. */
+abstract class Window extends Screen {
+    private List<Window> windows = new ArrayList<>();
+    private long opened, refreshed;
+    private static final float OPEN_NS = 185_000_000f;
+
+    protected final void refreshContent() {
+        refreshed = System.nanoTime();
+    }
+    protected final void paintRefresh(GuiGraphics g, int left, int top, int w, int h) {
+        if (refreshed == 0)
+            return;
+        float t = (System.nanoTime() - refreshed) / 215_000_000f;
+        if (t >= 1)
+            return;
+        // The new page is revealed only behind the trailing edge of the opaque wipe.
+        float progress = t * t * (3 - 2 * t);
+        int leading = Math.round(w * Math.min(1, progress * 2));
+        int trailing = Math.round(w * Math.max(0, progress * 2 - 1));
+        g.nextStratum();
+        if (leading < w)
+            g.fill(left + leading, top, left + w, top + h, 0xff101f2b);
+        g.fill(left + trailing, top, left + leading, top + h, 0xff304b5b);
+    }
+
+    // Keep outgoing content visual only. Never keep credential forms for the exit transition.
+    record Exit(int x, int y, int w, int h, long start, Window outgoing) {
+        boolean render(GuiGraphics g) {
+            float t = (System.nanoTime() - start) / 155_000_000f;
+            if (t >= 1)
+                return false;
+            int width = Math.max(2, Math.round(w * (1 - t) * (1 - t)));
+            g.nextStratum();
+            if (outgoing == null)
+                Panel.frame(g, x, y, width, h, 1 - t);
+            else {
+                g.enableScissor(x, y, x + width, y + h + 3);
+                outgoing.paint(g, -1, -1, 0f);
+                g.fill(x, y, x + width, y + h, Panel.alpha(0xff101f2b, t));
+                g.disableScissor();
+            }
+            g.fill(x + width - 2, y, x + width, y + h, Panel.alpha(Panel.AQUA, 1 - t));
+            return true;
+        }
+    }
+    private boolean switching, dragging;
+    private int frameX = -1, frameY, frameWidth, frameHeight;
+    private double grabX, grabY;
+    private Screen fallback;
+
+    Window(Component title, Screen parent) {
+        super(title);
+        windows.add(this);
+        fallback = parent;
+    }
+
+    final <T extends Window> T find(Class<T> type) {
+        for (var window : windows)
+            if (type.isInstance(window))
+                return type.cast(window);
+        return null;
+    }
+
+    protected final void resumeWindow() {
+        windows = new ArrayList<>();
+        windows.add(this);
+        opened = System.nanoTime() - (long) OPEN_NS;
+        refreshed = 0;
+    }
+
+    final void open(Window next) {
+        var existing = find(next.getClass());
+        if (existing != null) {
+            existing.raise();
+            return;
+        }
+        next.windows = windows;
+        next.fallback = null;
+        next.raise();
+    }
+
+    private void raise() {
+        if (this == net.minecraft.client.Minecraft.getInstance().screen)
+            return;
+        var current = windows.getLast();
+        windows.remove(this);
+        windows.add(this);
+        current.switchTo(this);
+    }
+
+    final void switchTo(Screen next) {
+        switching = true;
+        try {
+            minecraft.setScreen(next);
+        } finally {
+            switching = false;
+        }
+    }
+
+    protected final boolean present() {
+        return !windows.isEmpty() && minecraft.screen == windows.getLast() && windows.contains(this);
+    }
+
+    @Override
+    public void onClose() {
+        dismiss(true);
+    }
+    protected final void dismiss(boolean animate) {
+        if (!windows.remove(this))
+            return;
+        if (animate && minecraft.screen == this && frameWidth > 0) {
+            refreshed = 0;
+            long now = System.nanoTime();
+            float t = Math.clamp((now - opened) / OPEN_NS, 0f, 1f);
+            AtelierClient.session().workspace().exit(new Exit(frameX, frameY,
+                    Math.round(frameWidth * (1 - (1 - t) * (1 - t) * (1 - t))), frameHeight, now,
+                    this instanceof ConnectionScreen settings && settings.form != null ? null : this));
+        }
+        dispose();
+        if (minecraft.screen == this)
+            switchTo(windows.isEmpty() ? fallback : windows.getLast());
+    }
+
+    @Override
+    public final void added() {
+        if (windows.isEmpty())
+            windows.add(this);
+        if (opened == 0)
+            opened = System.nanoTime();
+    }
+
+    @Override
+    public final void removed() {
+        dragging = false;
+        if (!switching) {
+            for (var window : windows)
+                window.dispose();
+            windows.clear();
+        }
+    }
+
+    protected void dispose() {
+    }
+
+    protected final void place(int w, int h) {
+        int left = (width - w) / 2, top = (height - h) / 2;
+        if (windows.size() > 1) {
+            var previous = windows.get(Math.max(0, windows.indexOf(this) - 1));
+            int after = previous.frameX + previous.frameWidth + 8;
+            int before = previous.frameX - w - 8;
+            if (after + w <= width - 4)
+                left = after;
+            else if (before >= 4)
+                left = before;
+            else {
+                left = previous.frameX < (width - w) / 2 ? width - w - 8 : 8;
+                top = previous.frameY + 24;
+                if (top + h > height - 4)
+                    top = Math.max(6, previous.frameY - 28);
+            }
+        }
+        place(w, h, left, top);
+    }
+
+    protected final void place(int w, int h, int x, int y) {
+        menu = null;
+        frameWidth = w;
+        frameHeight = h;
+        if (frameX < 0) {
+            frameX = x;
+            frameY = y;
+        }
+        move(frameX, frameY);
+    }
+
+    private void move(int x, int y) {
+        frameX = Math.clamp(x, 4, Math.max(4, width - frameWidth - 4));
+        frameY = Math.clamp(y, 4, Math.max(4, height - frameHeight - 4));
+        positioned(frameX, frameY);
+    }
+
+    protected abstract void positioned(int left, int top);
+
+    protected final void resetPosition() {
+        frameX = -1;
+        rebuildWidgets();
+    }
+
+    protected int grip() {
+        return 28;
+    }
+
+    private boolean contains(double x, double y) {
+        return x >= frameX && x < frameX + frameWidth && y >= frameY && y < frameY + frameHeight;
+    }
+
+    protected void outside() {
+    }
+
+    private List<Panel.Action> menu;
+    private int menuStart, menuRows, menuY;
+
+    final boolean menuOpen() {
+        return menu != null;
+    }
+
+    final boolean closeMenu() {
+        if (menu == null)
+            return false;
+        menu = null;
+        rebuildWidgets();
+        return true;
+    }
+
+    final void choices(AbstractWidget anchor, List<Component> labels, int selected,
+            java.util.function.IntConsumer select) {
+        if (labels.isEmpty())
+            return;
+        int above = anchor.getY() - frameY - 5;
+        int below = frameY + frameHeight - anchor.getY() - anchor.getHeight() - 5;
+        boolean up = below < labels.size() * 20 && above > below;
+        menuRows = Math.min(labels.size(), Math.max(1, (up ? above : below) / 20));
+        menuY = up ? anchor.getY() - 2 - menuRows * 20 : anchor.getY() + anchor.getHeight() + 2;
+        int widest = labels.stream().mapToInt(font::width).max().orElse(0) + 38;
+        int width = Math.min(frameWidth - 14, Math.max(108, widest));
+        int left = Math.clamp(anchor.getX() + anchor.getWidth() - width, frameX + 7, frameX + frameWidth - width - 7);
+        for (var child : children())
+            if (child instanceof AbstractWidget widget)
+                widget.active = false;
+        menu = new ArrayList<>();
+        for (int i = 0; i < labels.size(); i++) {
+            int index = i;
+            menu.add(addRenderableWidget(Panel.button(left, menuY, width, labels.get(i), () -> {
+                menu = null;
+                select.accept(index);
+                rebuildWidgets();
+            }).popup().selected(i == selected).value(i == selected ? "✓" : "")));
+        }
+        moveMenu(selected - menuRows / 2);
+        setInitialFocus(menu.get(Math.max(0, selected)));
+    }
+
+    private void moveMenu(int first) {
+        menuStart = Math.clamp(first, 0, menu.size() - menuRows);
+        for (int i = 0; i < menu.size(); i++) {
+            var item = menu.get(i);
+            item.visible = item.active = i >= menuStart && i < menuStart + menuRows;
+            item.setPosition(item.getX(), menuY + (i - menuStart) * 20);
+        }
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        if (menu != null) {
+            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE)
+                return closeMenu();
+            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP || key == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
+                int next = Math.clamp(menu.indexOf(getFocused()) + (key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP ? -1 : 1),
+                        0, menu.size() - 1);
+                moveMenu(Math.clamp(menuStart, next - menuRows + 1, next));
+                setFocused(menu.get(next));
+                return true;
+            }
+        }
+        return super.keyPressed(key, scan, mods);
+    }
+
+    @Override
+    public final boolean mouseClicked(double x, double y, int button) {
+        if (menu != null) {
+            for (var entry : menu)
+                if (entry.isMouseOver(x, y))
+                    return entry.mouseClicked(x, y, button);
+            return closeMenu();
+        }
+        if (!contains(x, y)) {
+            for (int i = windows.size() - 2; i >= 0; i--) {
+                var target = windows.get(i);
+                if (target.contains(x, y)) {
+                    target.raise();
+                    return target.mouseClicked(x, y, button);
+                }
+            }
+            if (button == 0)
+                outside();
+            return true;
+        }
+        if (button == 0 && y < frameY + grip() && getChildAt(x, y).isEmpty()) {
+            dragging = true;
+            grabX = x - frameX;
+            grabY = y - frameY;
+            return true;
+        }
+        return super.mouseClicked(x, y, button);
+    }
+
+    @Override
+    public final boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (!dragging)
+            return super.mouseDragged(x, y, button, dx, dy);
+        int oldX = frameX, oldY = frameY;
+        move((int) (x - grabX), (int) (y - grabY));
+        for (var child : children())
+            if (child instanceof AbstractWidget widget)
+                widget.setPosition(widget.getX() + frameX - oldX, widget.getY() + frameY - oldY);
+        return true;
+    }
+
+    @Override
+    public final boolean mouseReleased(double x, double y, int button) {
+        if (!dragging)
+            return super.mouseReleased(x, y, button);
+        dragging = false;
+        return true;
+    }
+
+    @Override
+    public final boolean mouseScrolled(double x, double y, double dx, double dy) {
+        if (menu != null) {
+            moveMenu(menuStart - (int) Math.signum(dy));
+            return true;
+        }
+        for (int i = windows.size() - 1; i >= 0; i--) {
+            var window = windows.get(i);
+            if (window.contains(x, y))
+                return window.scroll(x, y, dx, dy);
+        }
+        return false;
+    }
+
+    protected boolean scroll(double x, double y, double dx, double dy) {
+        return false;
+    }
+
+    @Override
+    public final void tick() {
+        for (var window : List.copyOf(windows)) {
+            if (minecraft.screen != this)
+                break;
+            window.update();
+        }
+    }
+
+    protected void update() {
+    }
+
+    @Override
+    public final void render(GuiGraphics g, int mx, int my, float delta) {
+        for (var window : windows) {
+            if (window != this) {
+                if (window.width != width || window.height != height)
+                    window.resize(minecraft, width, height);
+                window.paint(g, -1, -1, delta);
+                g.nextStratum();
+            }
+        }
+        reveal(g, mx, my, delta);
+        AtelierClient.session().workspace().renderExit(g);
+    }
+
+    private void reveal(GuiGraphics g, int mx, int my, float delta) {
+        if (dragging || System.nanoTime() - opened >= OPEN_NS)
+            paint(g, mx, my, delta);
+        else
+            revealPanel(g, frameX, frameY, frameWidth, frameHeight, opened, () -> paint(g, mx, my, delta));
+    }
+
+    static void revealPanel(GuiGraphics g, int x, int y, int w, int h, long opened, Runnable paint) {
+        float t = Math.clamp((System.nanoTime() - opened) / OPEN_NS, 0f, 1f);
+        if (t >= 1) {
+            paint.run();
+            return;
+        }
+        float eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        int edge = x + Math.max(2, Math.round(w * eased));
+        g.enableScissor(x, y, edge, y + h + 3);
+        paint.run();
+        g.fill(Math.max(x, edge - 10), y, edge, y + h, Panel.alpha(Panel.AQUA, (1 - t) * .7f));
+        g.fill(edge - 2, y, edge, y + h, Panel.alpha(Panel.AQUA, 1 - t));
+        g.disableScissor();
+    }
+
+    protected abstract void paint(GuiGraphics g, int mx, int my, float delta);
+
+    protected final void widgets(GuiGraphics g, int mx, int my, float delta) {
+        super.render(g, mx, my, delta);
+        if (menu != null && menu.size() > menuRows) {
+            var item = menu.get(menuStart);
+            int x = item.getX() + item.getWidth() - 2;
+            int top = menuY + menuStart * menuRows * 20 / menu.size();
+            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * 20 / menu.size()), Panel.AQUA);
+        }
+    }
+
+    @Override
+    public void renderBackground(GuiGraphics graphics, int mx, int my, float delta) {
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}

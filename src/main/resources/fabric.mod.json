@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
-  "id": "axiom_atelier",
+  "id": "atelier",
   "version": "${version}",
-  "name": "Axiom Atelier",
+  "name": "Atelier",
   "description": "在 Minecraft 世界中通过自然语言委托 AI 建造。",
   "environment": "*",
   "mixins": [
-    "axiom_atelier.mixins.json",
+    "atelier.mixins.json",
     {
-      "config": "axiom_atelier.client.mixins.json",
+      "config": "atelier.client.mixins.json",
       "environment": "client"
     }
   ],
   "entrypoints": {
     "main": [
-      "dev.axiomatelier.AxiomAtelier"
+      "me.bluefunny.atelier.Atelier"
     ],
     "client": [
-      "dev.axiomatelier.client.AxiomAtelierClient"
+      "me.bluefunny.atelier.client.AtelierClient"
     ]
   },
   "depends": {

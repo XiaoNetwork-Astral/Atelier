@@ -1,0 +1,111 @@
+package me.bluefunny.atelier.protocol;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
+
+import com.google.gson.JsonObject;
+
+/** Choices belong to the attached thread. Overrides are only sent at the start of a new turn. */
+public final class CodexModels {
+    private List<ModelChoice> catalog = List.of();
+    private String model = "", effort = "";
+    private boolean override, submitted, loading;
+    private int revision;
+
+    public String model() {
+        return model;
+    }
+    public String effort() {
+        return effort;
+    }
+    public List<ModelChoice> catalog() {
+        return catalog;
+    }
+    public ModelChoice current() {
+        return catalog.stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
+    }
+    public String label(String fallback) {
+        return (model.isEmpty() ? fallback : model) + " · " + (effort.isEmpty() ? fallback : effort);
+    }
+    public int revision() {
+        return revision;
+    }
+    public boolean loading() {
+        return loading;
+    }
+    void attached(JsonObject thread) {
+        model = ModelChoice.text(thread, "model");
+        effort = ModelChoice.text(thread, "reasoningEffort");
+        override = submitted = false;
+        revision++;
+    }
+
+    void updated(JsonObject settings) {
+        // Preserve an unsent selection while another client changes the shared thread.
+        if (settings == null || override && !submitted || ModelChoice.text(settings, "model").isBlank())
+            return;
+        model = ModelChoice.text(settings, "model");
+        effort = ModelChoice.text(settings, "effort");
+        override = submitted = false;
+        revision++;
+    }
+
+    public void select(ModelChoice choice, String level) {
+        if (!catalog.contains(choice) || !level.isEmpty() && !choice.efforts().contains(level))
+            throw new IllegalArgumentException("Unsupported Codex selection");
+        model = choice.id();
+        effort = level;
+        override = true;
+        submitted = false;
+        revision++;
+    }
+
+    void apply(JsonObject params) {
+        if (override) {
+            submitted = true;
+            params.addProperty("model", model);
+            if (!effort.isEmpty())
+                params.addProperty("effort", effort);
+        }
+    }
+
+    public void refresh(BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
+            java.util.concurrent.Executor main) {
+        if (loading)
+            return;
+        loading = true;
+        revision++;
+        load(rpc, new ArrayList<>(), "").whenCompleteAsync((entries, failure) -> {
+            if (failure == null)
+                catalog = entries;
+            loading = false;
+            revision++;
+        }, main);
+    }
+
+    private static CompletableFuture<List<ModelChoice>> load(
+            BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
+            List<ModelChoice> entries, String cursor) {
+        var params = new JsonObject();
+        params.addProperty("limit", 100);
+        if (!cursor.isBlank())
+            params.addProperty("cursor", cursor);
+        return rpc.apply("model/list", params).thenCompose(reply -> {
+            int before = entries.size();
+            for (var entry : reply.getAsJsonArray("data")) {
+                var info = entry.getAsJsonObject();
+                if (info.has("hidden") && info.get("hidden").getAsBoolean())
+                    continue;
+                var choice = ModelChoice.parse(info, false);
+                if (entries.stream().noneMatch(row -> row.id().equals(choice.id())))
+                    entries.add(choice);
+            }
+            String next = ModelChoice.text(reply, "nextCursor");
+            if (next.isEmpty() || next.equals(cursor) || entries.size() == before || entries.size() >= 1000)
+                return CompletableFuture.completedFuture(List.copyOf(entries));
+            return load(rpc, entries, next);
+        });
+    }
+}

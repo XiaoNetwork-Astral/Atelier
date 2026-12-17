@@ -1,0 +1,319 @@
+package me.bluefunny.atelier.protocol;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+/** Routes one App Server thread on the client executor. The socket never owns world state. */
+public final class CodexChat {
+    public enum Delivery {
+        ACCEPTED, REJECTED, UNKNOWN
+    }
+
+    private final Executor main;
+    private final Mailbox mailbox;
+    private final CodexTranscript transcript;
+    private final Consumer<CodexTranscript.Entry> display;
+    private final Runnable externalInput;
+    private final BiConsumer<Long, Delivery> receipt;
+    private final BiFunction<String, JsonObject, CompletableFuture<JsonObject>> request;
+    private final Map<String, Long> tools = new HashMap<>();
+    private final String thread;
+    private final CodexModels models = new CodexModels();
+    public CodexModels models() {
+        return models;
+    }
+    private String turn;
+    private String interruptedTurn;
+    private String interruptingTurn;
+    private long turnEvents;
+    private Mailbox.Message sending;
+    private String sendingId;
+    private boolean interruptOnStart;
+    private boolean closed;
+
+    public CodexChat(Executor main, Mailbox mailbox, String thread, CodexTranscript transcript,
+            Consumer<CodexTranscript.Entry> display, BiConsumer<Long, Delivery> receipt,
+            BiFunction<String, JsonObject, CompletableFuture<JsonObject>> request) {
+        this(main, mailbox, thread, transcript, display, receipt, request, () -> {
+        });
+    }
+
+    public CodexChat(Executor main, Mailbox mailbox, String thread, CodexTranscript transcript,
+            Consumer<CodexTranscript.Entry> display, BiConsumer<Long, Delivery> receipt,
+            BiFunction<String, JsonObject, CompletableFuture<JsonObject>> request, Runnable externalInput) {
+        this.main = main;
+        this.mailbox = mailbox;
+        this.thread = thread;
+        this.transcript = transcript;
+        this.display = display;
+        this.receipt = receipt;
+        this.request = request;
+        this.externalInput = externalInput;
+    }
+
+    public String thread() {
+        return thread;
+    }
+
+    public boolean busy() {
+        return turn != null || sending != null;
+    }
+
+    public void addSelection(JsonObject context) {
+        addSelection(context, null);
+    }
+
+    public void addSelection(JsonObject context, String messageId) {
+        transcript.addSelections(context, messageId);
+    }
+
+    public void history(JsonObject history) {
+        models.attached(history);
+        var turns = history.getAsJsonArray("turns");
+        if (turns != null) {
+            for (var item : turns) {
+                var previous = item.getAsJsonObject();
+                if ("inProgress".equals(text(previous, "status"))) {
+                    turn = text(previous, "id");
+                }
+            }
+        }
+        transcript.history(history).forEach(entry -> show(entry, true));
+    }
+
+    public void event(JsonObject event) {
+        var params = event.getAsJsonObject("params");
+        if (closed || params == null || !thread.equals(text(params, "threadId"))) {
+            return;
+        }
+        switch (text(event, "method")) {
+            case "thread/settings/updated" -> models.updated(params.getAsJsonObject("threadSettings"));
+            case "turn/started" -> {
+                String nextTurn = text(params.getAsJsonObject("turn"), "id");
+                if (turn != null && !turn.equals(nextTurn)) {
+                    endTurn();
+                }
+                turn = nextTurn;
+                turnEvents++;
+                if (interruptOnStart) {
+                    interrupt();
+                }
+                deliver();
+            }
+            case "turn/completed" -> {
+                if (text(params.getAsJsonObject("turn"), "id").equals(turn)) {
+                    endTurn();
+                    deliver();
+                }
+            }
+            case "item/started" -> {
+                var item = params.getAsJsonObject("item");
+                if (isTool(text(item, "type")) && text(params, "turnId").equals(turn)) {
+                    tools.computeIfAbsent(text(item, "id"), key -> mailbox.beginTool());
+                }
+            }
+            case "item/completed" -> {
+                var item = params.getAsJsonObject("item");
+                var tool = tools.remove(text(item, "id"));
+                if (tool != null) {
+                    mailbox.finishTool(tool);
+                }
+                transcript.accept(item).ifPresent(entry -> {
+                    String eventTurn = text(params, "turnId");
+                    if (show(entry, turn == null || eventTurn.equals(turn))
+                            && eventTurn.equals(turn) && !eventTurn.equals(interruptedTurn)) {
+                        externalInput.run();
+                    }
+                });
+                deliver();
+            }
+        }
+    }
+
+    private static boolean isTool(String type) {
+        return switch (type) {
+            case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall",
+                    "webSearch", "imageView", "imageGeneration" ->
+                true;
+            default -> false;
+        };
+    }
+
+    private boolean show(CodexTranscript.Entry entry, boolean current) {
+        if (entry.user()) {
+            var submission = transcript.associate(entry, current);
+            if (submission != null) {
+                Long restored = submission.confirm();
+                if (restored != null) {
+                    receipt.accept(restored, Delivery.ACCEPTED);
+                }
+                return false;
+            }
+        }
+        display.accept(entry);
+        return entry.user();
+    }
+
+    public void deliver() {
+        if (closed || sending != null || interruptingTurn != null) {
+            return;
+        }
+        sending = mailbox.pollReady();
+        if (sending == null) {
+            return;
+        }
+        sendingId = UUID.randomUUID().toString();
+        transcript.submit(sendingId, sending);
+        send(sendingId, true);
+    }
+
+    private void send(String clientId, boolean allowRetry) {
+        var input = new JsonArray();
+        var part = new JsonObject();
+        part.addProperty("type", "text");
+        part.addProperty("text", sending.text());
+        input.add(part);
+        var params = threadParams();
+        params.addProperty("clientUserMessageId", clientId);
+        params.add("input", input);
+        String expected = turn;
+        long version = turnEvents;
+        if (expected != null) {
+            params.addProperty("expectedTurnId", expected);
+        } else {
+            models.apply(params);
+        }
+        request.apply(expected == null ? "turn/start" : "turn/steer", params).whenCompleteAsync((result, failure) -> {
+            if (closed) {
+                return;
+            }
+            if (failure != null) {
+                if (transcript.observed(clientId)) {
+                    complete(Delivery.ACCEPTED);
+                } else if (failure instanceof CodexSocket.RpcException && expected != null && allowRetry) {
+                    reconcile(clientId, expected);
+                } else {
+                    complete(failure instanceof CodexSocket.RpcException ? Delivery.REJECTED : Delivery.UNKNOWN);
+                }
+                return;
+            }
+            // A fast response may have completed its entire turn before the start acknowledgement.
+            if (expected == null && version == turnEvents) {
+                turn = text(result.getAsJsonObject("turn"), "id");
+            }
+            complete(Delivery.ACCEPTED);
+        }, main);
+    }
+
+    private void reconcile(String clientId, String previous) {
+        // Retry only a rejected steer, after confirming that the original turn actually ended.
+        var params = threadParams();
+        params.addProperty("limit", 1);
+        params.addProperty("itemsView", "notLoaded");
+        long version = turnEvents;
+        request.apply("thread/turns/list", params).whenCompleteAsync((result, failure) -> {
+            if (closed) {
+                return;
+            }
+            if (failure != null || result.getAsJsonArray("data").isEmpty()) {
+                complete(Delivery.REJECTED);
+                return;
+            }
+            var latest = result.getAsJsonArray("data").get(0).getAsJsonObject();
+            if (version == turnEvents) {
+                String active = "inProgress".equals(text(latest, "status")) ? text(latest, "id") : null;
+                if (!previous.equals(active)) {
+                    endTurn();
+                    turn = active;
+                }
+            }
+            if (!previous.equals(turn)) {
+                send(clientId, false);
+            } else {
+                complete(Delivery.REJECTED);
+            }
+        }, main);
+    }
+
+    private void complete(Delivery status) {
+        if (transcript.observed(sendingId)) {
+            status = Delivery.ACCEPTED;
+        }
+        if (status == Delivery.ACCEPTED) {
+            transcript.acceptSubmission(sendingId);
+        } else if (status == Delivery.REJECTED) {
+            transcript.reject(sendingId);
+        } else if (status == Delivery.UNKNOWN) {
+            transcript.uncertain(sendingId);
+        }
+        receipt.accept(sending.id(), status);
+        sending = null;
+        sendingId = null;
+        if (interruptOnStart) {
+            interrupt();
+        }
+        deliver();
+    }
+
+    public void interrupt() {
+        if (closed || interruptingTurn != null) {
+            return;
+        }
+        interruptOnStart = turn == null && sending != null;
+        if (turn == null) {
+            return;
+        }
+        String interrupted = turn;
+        interruptedTurn = interrupted;
+        interruptingTurn = interrupted;
+        var params = threadParams();
+        params.addProperty("turnId", interrupted);
+        request.apply("turn/interrupt", params).whenCompleteAsync((result, failure) -> {
+            if (closed || !interrupted.equals(interruptingTurn)) {
+                return;
+            }
+            interruptingTurn = null;
+            if (failure == null && interrupted.equals(turn)) {
+                endTurn();
+            }
+            deliver();
+        }, main);
+    }
+
+    private void endTurn() {
+        turnEvents++;
+        turn = null;
+        interruptingTurn = null;
+        tools.values().forEach(mailbox::finishTool);
+        tools.clear();
+    }
+
+    public void close() {
+        closed = true;
+        endTurn();
+        if (sending != null) {
+            complete(Delivery.UNKNOWN);
+        }
+    }
+
+    private JsonObject threadParams() {
+        var params = new JsonObject();
+        params.addProperty("threadId", thread);
+        return params;
+    }
+
+    private static String text(JsonObject object, String key) {
+        return object != null && object.has(key) && object.get(key).isJsonPrimitive()
+                ? object.get(key).getAsString()
+                : "";
+    }
+}

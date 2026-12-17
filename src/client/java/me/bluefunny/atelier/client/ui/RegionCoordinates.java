@@ -1,0 +1,51 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.util.Arrays;
+import java.util.List;
+
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+
+import me.bluefunny.atelier.client.Anchors;
+
+final class RegionCoordinates {
+    private static final String[] LABELS = {"X:", "Y:", "Z:"};
+    private static final int[] COLORS = {0xffff9292, 0xff86edae, 0xff82c5ff};
+    private final int[] columns = new int[6];
+
+    RegionCoordinates(Font font, List<Anchors.Anchor> entries) {
+        for (var a : entries) {
+            var values = coordinates(a);
+            for (int i = 0; i < 6; i++)
+                columns[i] = Math.max(columns[i], font.width(values[i]));
+        }
+    }
+
+    private static String[] coordinates(Anchors.Anchor a) {
+        var p = a.from();
+        var q = a.to();
+        return new String[]{"" + p.getX(), "" + p.getY(), "" + p.getZ(), "" + q.getX(), "" + q.getY(), "" + q.getZ()};
+    }
+
+    void draw(GuiGraphics g, Font font, Anchors.Anchor a, int left, int top, int width) {
+        int gap = 5, arrow = font.width("→") + 10;
+        int label = Arrays.stream(LABELS).mapToInt(font::width).max().orElseThrow() + 2;
+        int size = Arrays.stream(columns).sum() + gap * 4 + arrow + 6 * label;
+        float scale = Math.min(1f, width / (float) size);
+        g.pose().pushMatrix();
+        g.pose().translate(left, top).scale(scale);
+        var values = coordinates(a);
+        int pos = 0;
+        for (int i = 0; i < 6; i++) {
+            if (i == 3) {
+                g.drawString(font, "→", pos + 5, 0, Panel.MUTED, false);
+                pos += arrow;
+            } else if (i != 0)
+                pos += gap;
+            g.drawString(font, LABELS[i % 3], pos, 0, COLORS[i % 3], false);
+            pos += label + columns[i];
+            g.drawString(font, values[i], pos - font.width(values[i]), 0, COLORS[i % 3], false);
+        }
+        g.pose().popMatrix();
+    }
+}

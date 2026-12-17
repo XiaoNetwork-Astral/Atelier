@@ -1,0 +1,249 @@
+package me.bluefunny.atelier.protocol;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import me.bluefunny.atelier.subscription.ResponsesEvents;
+import me.bluefunny.atelier.subscription.ResponsesJson;
+
+/** A single, explicitly selected provider endpoint. Credentials never enter the tool protocol. */
+public final class ChatApi implements ModelConnection {
+    private final URI endpoint;
+    private ApiOptions options;
+    private ResponsesJson responses;
+    private volatile LiveReply live;
+    private final java.util.Set<CompletableFuture<JsonObject>> pending = java.util.concurrent.ConcurrentHashMap
+            .newKeySet();
+    private volatile boolean closed;
+
+    @Override
+    public LiveReply live() {
+        return live;
+    }
+    public ApiOptions options() {
+        return options;
+    }
+    public URI endpoint() {
+        return endpoint;
+    }
+    private final String key;
+    private final JsonArray tools = new JsonArray();
+    private final HttpClient http;
+    private boolean vision;
+    private long calls;
+    private long inputTokens;
+    private long outputTokens;
+
+    public ChatApi(URI endpoint, String model, String key, boolean vision) {
+        this(endpoint, key, ApiOptions.defaults(model, vision));
+    }
+
+    public ChatApi(URI endpoint, String key, ApiOptions options) {
+        validate(endpoint, options.model());
+        this.endpoint = endpoint;
+        this.key = key.strip();
+        http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        configure(options);
+    }
+
+    public void configure(ApiOptions settings) {
+        if (closed || !pending.isEmpty() || options != null && options.format() != settings.format())
+            throw new IllegalStateException("Cannot change provider during a request");
+        options = settings;
+        vision = options.vision();
+        responses = options.format() == ApiOptions.Format.RESPONSES ? new ResponsesJson(vision, false) : null;
+        tools.asList().clear();
+        for (var tool : ToolCatalog.tools()) {
+            var schema = tool.getAsJsonObject();
+            String name = schema.get("name").getAsString();
+            if (name.equals("atelier_message") || (!vision && name.equals("atelier_capture"))) {
+                continue;
+            }
+            var function = new JsonObject();
+            function.addProperty("name", name);
+            function.add("description", schema.get("description"));
+            function.add("parameters", schema.get("inputSchema"));
+            var definition = new JsonObject();
+            definition.addProperty("type", "function");
+            definition.add("function", function);
+            tools.add(definition);
+        }
+    }
+
+    public static void validate(URI endpoint, String model) {
+        if (endpoint == null || endpoint.getHost() == null || endpoint.getUserInfo() != null
+                || endpoint.getFragment() != null || endpoint.getQuery() != null || model.isBlank()
+                || endpoint.getPort() == 0 || endpoint.getPort() > 65535 || endpoint.getRawAuthority().endsWith(":")
+                || !("https".equalsIgnoreCase(endpoint.getScheme()) || "http".equalsIgnoreCase(endpoint.getScheme()))) {
+            throw new IllegalArgumentException("Provide a model and a full HTTP or HTTPS endpoint");
+        }
+    }
+
+    /** Classify literal loopback addresses without resolving user-entered host names. */
+    public static String remoteHttpDestination(URI endpoint) {
+        if (endpoint == null || !"http".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null) {
+            return null;
+        }
+        String host = endpoint.getHost().toLowerCase(Locale.ROOT);
+        if (host.equals("localhost") || host.equals("localhost.") || host.matches("127(?:\\.\\d{1,3}){3}")
+                || host.matches("\\[[0:]+:0*1\\]")) {
+            return null;
+        }
+        return host + ":" + (endpoint.getPort() == -1 ? 80 : endpoint.getPort());
+    }
+
+    @Override
+    public String provider() {
+        return options.label() + " · " + endpoint.getHost();
+    }
+
+    public long calls() {
+        return calls;
+    }
+
+    public long inputTokens() {
+        return inputTokens;
+    }
+
+    public long outputTokens() {
+        return outputTokens;
+    }
+
+    @Override
+    public CompletableFuture<JsonObject> complete(JsonArray messages) {
+        var history = vision ? messages.deepCopy() : withoutImages(messages);
+        boolean anthropic = options.format() == ApiOptions.Format.MESSAGES;
+        var request = new JsonObject();
+        if (responses != null)
+            request = responses.request(options.model(), history);
+        else if (anthropic)
+            request = MessagesApi.request(history, tools);
+        else {
+            request.add("messages", history);
+            request.add("tools", tools);
+        }
+        options.apply(request);
+        var builder = HttpRequest.newBuilder(endpoint)
+                .timeout(Duration.ofSeconds(options.timeoutSeconds()))
+                .header("Content-Type", "application/json")
+                .header("Accept", options.stream() ? "text/event-stream" : "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(request.toString(), StandardCharsets.UTF_8));
+        if (anthropic)
+            builder.header("anthropic-version", "2023-06-01");
+        if (!key.isEmpty())
+            builder.header(anthropic ? "x-api-key" : "Authorization", anthropic ? key : "Bearer " + key);
+        var result = new CompletableFuture<JsonObject>();
+        var progress = new LiveReply();
+        live = options.stream() ? progress : null;
+        pending.add(result);
+        calls++;
+        var worker = Thread.ofVirtual().unstarted(() -> {
+            if (result.isDone())
+                return;
+            try {
+                var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                try (var body = response.body()) {
+                    result.complete(read(response, progress));
+                }
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                result.cancel(false);
+            } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                result.completeExceptionally(
+                        new IllegalStateException(message != null && message.matches("HTTP [0-9]{3}")
+                                ? message
+                                : "Invalid provider response"));
+            }
+        });
+        result.whenComplete((value, failure) -> {
+            pending.remove(result);
+            if (live == progress)
+                live = null;
+            if (result.isCancelled() || failure instanceof java.util.concurrent.TimeoutException)
+                worker.interrupt();
+        });
+        result.orTimeout(options.timeoutSeconds(), java.util.concurrent.TimeUnit.SECONDS);
+        if (closed)
+            result.cancel(false);
+        else
+            worker.start();
+        return result;
+    }
+
+    private static JsonArray withoutImages(JsonArray source) {
+        var messages = source.deepCopy();
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            var message = messages.get(i).getAsJsonObject();
+            if (!message.has("content") || !message.get("content").isJsonArray())
+                continue;
+            var content = message.getAsJsonArray("content");
+            for (int j = content.size() - 1; j >= 0; j--) {
+                var block = content.get(j);
+                if (block.isJsonObject() && block.getAsJsonObject().has("type")
+                        && "image_url".equals(block.getAsJsonObject().get("type").getAsString()))
+                    content.remove(j);
+            }
+            if (content.isEmpty())
+                messages.remove(i);
+        }
+        return messages;
+    }
+
+    private JsonObject read(HttpResponse<InputStream> response, LiveReply progress) throws IOException {
+        if (response.statusCode() != 200)
+            throw new IllegalStateException("HTTP " + response.statusCode());
+        if (options.stream()) {
+            if (responses != null)
+                return ResponsesEvents.read(response.body(), responses, null, progress);
+            return new EventStream(progress).read(response.body(), options.format() == ApiOptions.Format.MESSAGES);
+        }
+        int maxBytes = 16 * 1024 * 1024;
+        byte[] body = response.body().readNBytes(maxBytes + 1);
+        if (body.length > maxBytes)
+            throw new IOException("Response too large");
+        return readBody(new String(body, StandardCharsets.UTF_8));
+    }
+
+    private JsonObject readBody(String raw) {
+        var body = JsonParser.parseString(raw).getAsJsonObject();
+        if (responses != null)
+            return responses.reply(body, java.util.Map.of());
+        if (options.format() == ApiOptions.Format.MESSAGES)
+            return MessagesApi.reply(body);
+        if (body.has("usage") && body.get("usage").isJsonObject()) {
+            var usage = body.getAsJsonObject("usage");
+            if (usage.has("prompt_tokens") && usage.has("completion_tokens")) {
+                inputTokens += usage.get("prompt_tokens").getAsLong();
+                outputTokens += usage.get("completion_tokens").getAsLong();
+            }
+        }
+        var choice = body.getAsJsonArray("choices").get(0).getAsJsonObject();
+        if (choice.has("finish_reason") && "length".equals(choice.get("finish_reason").getAsString())) {
+            throw new IllegalStateException("Response length limit");
+        }
+        return choice.getAsJsonObject("message");
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        pending.forEach(future -> future.cancel(true));
+        http.shutdownNow();
+    }
+}

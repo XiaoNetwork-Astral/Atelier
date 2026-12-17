@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "package": "me.bluefunny.atelier.test.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "TestPeerNativeBatchMixin"
+  ],
+  "client": [
+    "TestWindowMixin",
+    "TestPreviewMixin",
+    "TestPeerLinkMixin",
+    "TestApiMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

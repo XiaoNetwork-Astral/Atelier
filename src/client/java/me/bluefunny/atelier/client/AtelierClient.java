@@ -1,0 +1,60 @@
+package me.bluefunny.atelier.client;
+
+import com.google.gson.JsonParser;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+
+import me.bluefunny.atelier.client.preview.PreviewRenderer;
+import me.bluefunny.atelier.client.ui.AtelierControls;
+import me.bluefunny.atelier.network.AtelierPackets;
+
+public final class AtelierClient implements ClientModInitializer {
+    private static final Logger LOGGER = LoggerFactory.getLogger("Atelier");
+    private static final AtelierSession SESSION = new AtelierSession();
+
+    public static AtelierSession session() {
+        return SESSION;
+    }
+
+    @Override
+    public void onInitializeClient() {
+        var previews = new PreviewRenderer(SESSION.anchors());
+        previews.register();
+        SESSION.design().renderer(previews::receive);
+        new AtelierControls(SESSION, SESSION.anchors()).register();
+        ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
+                (reply, context) -> SESSION.link().receive(reply));
+        ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
+            var change = JsonParser.parseString(event.json()).getAsJsonObject();
+            if (change.has("hidden")) {
+                SESSION.masks(change);
+                return;
+            }
+            if (!SESSION.design().receive(change))
+                return;
+            SESSION.results().receive(change);
+            SESSION.link().progress(change);
+            SESSION.historyProgress(change);
+            previews.receive(change);
+        });
+        ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
+            previews.clear();
+            SESSION.join(world);
+        });
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            previews.clear();
+            SESSION.leave();
+        });
+        ClientTickEvents.END_CLIENT_TICK.register(client -> SESSION.tick());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());
+        LOGGER.info("Atelier client initialized");
+    }
+}

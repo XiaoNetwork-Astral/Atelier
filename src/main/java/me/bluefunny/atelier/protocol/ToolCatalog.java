@@ -1,0 +1,292 @@
+package me.bluefunny.atelier.protocol;
+
+import java.util.List;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+/** The same input schemas drive MCP discovery and direct API function calls. */
+public final class ToolCatalog {
+    public static final List<String> PROJECT_KINDS = List.of("goal", "task", "joint", "camera", "component", "protect");
+
+    private ToolCatalog() {
+    }
+
+    public static JsonArray tools() {
+        return tools(false);
+    }
+
+    public static JsonArray tools(boolean codexSnapshots) {
+        var tools = new JsonArray();
+        var text = type("string");
+        var number = type("number");
+        var integer = type("integer");
+        var flag = type("boolean");
+        var point = vector(integer);
+        var range = type("object");
+        var options = type("object");
+        var context = object("", "help", text);
+        if (codexSnapshots) {
+            var messageId = type("string");
+            messageId.addProperty("description", "仅增强 Codex 用于查询旧提交的选点快照。");
+            context.getAsJsonObject("properties").add("message_id", messageId);
+        }
+        add(tools, "context", "选点、维度与朝向。按 label 引用选区，id 仅供内部识别。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
+        add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，from/to 含两端。不改世界或现有选区，不授权施工。",
+                object("name from", "name", text, "from", point, "to", point));
+        add(tools, "survey",
+                "只读。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
+                        + "walk 顶层 from/to 取脚下地面整块，options.area 可限界。范围含两端，最多读 32768 格、64 区块，section 最多 512 段。",
+                object("from", "from", point, "to", point, "block", text,
+                        "mode",
+                        choices("summary", "heightmap", "section", "clearance", "match", "corridor", "terrain",
+                                "connectivity", "cavities", "walk"),
+                        "step", integer, "load", flag, "options", options));
+        var part = type("object");
+        part.addProperty("description", "{block,from,to?} 填框，加 width 沿线铺总宽。block 按状态写入，朝向和连接需显式属性。"
+                + "only 限制覆盖材料。");
+        var keep = type("array");
+        keep.addProperty("description", "要保留的方块名或 {from,to} 区域，例如 [\"oak_log\"]");
+        keep.add("items", new JsonObject());
+        add(tools, "build",
+                "先查 context.constructionMode。design 只生成方案，整份完成后必须 action present，等玩家开工。direct 默认开工，preview=true 仅试算。air 删除，inside 限界，protect 仅本次保留。慢铺可一次提交完整范围。"
+                        + "options.pace 为每批格数，options.interval 为间隔游戏刻。造型与蒙版见 help=build。",
+                object("parts", "parts", array(part), "label", text, "preview", flag,
+                        "inside", range, "protect", keep, "options", options));
+        add(tools, "shape", "Axiom 原生造型。type 如 cylinder、cone、torus，size 为各轴直径或高度。详见 help=shape。",
+                object("type center size block", "type", text, "center", point, "size", vector(number),
+                        "block", text, "hollow", flag, "yaw", number, "options", options));
+        add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
+                object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
+        add(tools, "action",
+                "design 用 present 提交整份方案给玩家，禁止自行开工。direct 最后一批提交后用 finish 标记委托结束。查进度、撤销。仅换材优先原动作 replace_remaining，传 action、block。未派发部分保留形状次序。wait 等完工或留言，最多 20 秒。stop 不填编号全停。release 仅限玩家交还区域。",
+                object("op", "op",
+                        choices("list", "status", "wait", "details", "parameters", "start", "stop", "replace_remaining",
+                                "undo", "redo", "release", "resume", "present", "finish"),
+                        "action", text, "area", range, "block", text, "options", options));
+        add(tools, "project", "resume 续建。get/put/remove/ack 需 kind、name，put 可附 note。"
+                + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
+                object("op", "op", choices("resume", "projects", "select", "list", "get", "put", "remove", "ack"),
+                        "project", text, "name", text, "kind", choices(PROJECT_KINDS.toArray(String[]::new)), "note",
+                        text, "state", text, "area", range,
+                        "data", type("object"), "offset", integer));
+        add(tools, "capture", "只传 action 或 from/to 即自动取景。view 可选 side、plan、overview、detail。"
+                + "save 命名，camera 复拍。手动构图见 help=capture。",
+                object("", "action", text, "from", point, "to", point, "view", text, "camera", text, "save", text,
+                        "options", options));
+        add(tools, "terrain", "框内地形。整平和噪声需指定 y。详见 help=terrain。",
+                object("op from to block", "op", choices("level", "smooth", "noise", "slope"), "from", point, "to",
+                        point,
+                        "block", text, "y", integer, "options", options));
+        add(tools, "structure", "原版结构文件。from/to 导出，at 导入。默认省略容器内容，始终省略实体。详见 help=structure。",
+                object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
+                        "at", point, "options", options));
+        add(tools, "message", "向游戏内玩家发送简短回复。", object("text", "text", text));
+        return tools;
+    }
+
+    public static JsonObject help(String topic) {
+        String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
+        String edit = """
+                options 可含 label、preview、pace（每批 1–2048 格）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                inside（强制边界）、protect（方块名或范围的数组）、
+                depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
+                from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
+                """;
+        String detail = switch (name) {
+            case "mark" -> "可自由标出参考区，readOnly 为 true 时禁止写入，须等玩家批准。name 最多 36 字符，不用默认编号。省略 to 标记单格。最多同时保留 32 个 AI 选区。";
+            case "context" ->
+                """
+                        AI 自建区默认 readOnly，等玩家批准后再施工，重叠时逐区获批，禁止绕过限制。points 按 label 或 name 引用选点和选区，id 是内部标识，显示编号会复用（from/to 含两端），优先使用本次提交快照。参考区只读，委托限定在某区内施工时用 inside 守界；单独选点不限制范围。
+                        pointSpan.from/to 为两个独立点的绝对坐标，按选择顺序，可用作线形端点。pointSpan.survey 若存在，可直接传给 summary，仅供勘察。
+                        delta、horizontalDirection、horizontalDistance 和 verticalDelta 给出两点位移、方向、水平距离和有号高差。\
+                        纯竖向的方向为 none。水平轴对齐时还有 lengthAxis 和 widthAxis（x 或 z），可用于辨认长度与横向宽度。
+                        constructionPaused 表示停工；lastStop 的 state、actions 与 cancelledPlans 记录最近停工回执，\
+                        unconfirmedActions 列出尚未核实的动作，重试前先查状态。普通 MCP 闲置时不保证主动投递，消息通常随下次工具结果返回。
+                        """;
+            case "capture" -> """
+                    示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。
+                    view 为 auto、overview、side、plan、detail 或 north/east/south/west（从该方向看）。
+                    options 可指定 focus:{from,to}、quality:auto/draft/detail、width、height。
+                    手动用 options.eye:[x,y,z] 配 target 或 rotation:[偏航,俯仰,横滚]，角度单位为度。
+                    偏航 0 朝南、90 朝西，俯仰正值向下。省略 eye 时自动计算距离。fov 为垂直视角，默认 46。
+                    orthoWidth 指定正交宽度。大范围按预算分块概览。options.regions 可传 1–8 个 {from,to} 替代 action/from/to。
+                    光照和流体简化，实体省略，未采样和缺失的数据不能当作没有遮挡。
+                    """;
+            case "build" ->
+                """
+                        parts 依次叠加。裸方块名使用默认状态，不自动连接或推断朝向。新放树叶省略 persistent 时默认 true，允许自然凋落请显式写 false。
+                        栅栏沿 x 用 [east=true,west=true]，沿 z 用 [north=true,south=true]，
+                        端头只连向内一侧，独立柱用默认状态。lantern[hanging=true] 挂在上方支撑，hanging=false 放在下方支撑上。用小范围 survey section 核对。
+                        options.only 筛选整批可覆盖的原方块，parts[].only 只筛选该部件。两者同时指定时须都匹配。
+                        only 可为 air、solid、原方块或 1–16 项任一匹配的字符串数组，默认 all。裸方块名匹配种类，带属性匹配完整状态。
+                        单项可用 palette:[{block,weight}] 替代 block，1–16 项，weight 为 1–1000000 的整数（默认 1）；\
+                        seed 为该项的有符号 64 位整数（默认 0）。相同材料表和种子按绝对坐标选材，重试和分片一致。
+                        options.select 是非空空间对象数组的并集，只施工交集；options.protect 可混合方块名与空间对象。空间对象可为 {from,to}、{positions:[[x,\
+                        y,z],...]} 或 {shape:"brush",brush:"disk",center:[x,y,z],radius:数值}，笔触也可用 points 路径。\
+                        select 和 protect 各最多 16 个栅格形状、合计 131072 个栅格位置；盒范围不展开计数。
+                        box 用 from/to，line 加 width 和 height。bezier 用 3 或 4 个 points，dome 和 ellipsoid 用 center/radii。
+                        shape=revolve 的 center 是轴上一点，points 为轴向单调的 3 或 4 个控制点，默认竖直轴。
+                        给 axisDirection:[dx,dy,dz] 或 tolerance（格，默认 1）核验旋转体内外表面偏差，超差或无法认证时不提交。
+                        feedback.profiles 表示完整生成几何的上界，现场保留、分片后另查实际结果。
+                        shape=sweep 用 points 路径与 section:[[dx,dy,dz],...] 固定世界朝向截面，bezier=true 改用曲线。
+                        shell 为向内壳厚。shape=brush 用 center 或路径 points，指定 radius、可选半高 height，
+                        brush 可选 sphere/cube/cylinder/cone/capsule/disk/octahedron。最多 128 项。
+                        """
+                        + edit;
+            case "shape" -> """
+                    type 支持 sphere、cuboid、octahedron、cylinder、supersphere、supercylinder、capsule、tube、
+                    cone、pyramid、torus、dodecahedron、icosahedron。size 各轴 1–64，yaw 绕竖轴旋转，hollow 空心。
+                    options 可含 only、centerEvenDiameters、ringH/ringV（环截面直径）、thickness（管厚）、
+                    capHeight、coneRounding、exponent。旋转后最多检查 131072 格，产出最多 32768 格。
+                    """ + edit;
+            case "stamp" ->
+                """
+                        mirror 可用 none、x、z。rotate 顺时针 0/90/180/270 度。options 用 count（1–64）和 step:[x,y,z]
+                        排列副本。options.path:[[x,y,z],...] 替代 at、step、count，最多 64 个原点，默认方向固定。
+                        options.orient=path 按路径水平主轴朝向，至少两个水平不同的相邻点；rotate 是附加角。\
+                        或用 options.rotations 为每个路径点指定绝对 0/90/180/270 度，不可与 rotate 或 orient=path 同用。转角需自行复查接缝。
+                        options.ground:{minY,maxY,footprint:true} 按每一原点列接地并报告足迹各列的悬空、嵌入、敏感与未知；高度范围最多 256 格，\
+                        足迹采样最多 131072 格。仅在给定高度范围观察，不整地、不修接缝，也不保证稳定。查 feedback.placements 和 feedback.footprint。\
+                        路径或接地的最终候选若覆盖水等敏感方块会拒绝。可用 options.tile 裁片或 select/protect 明确排除。接地的原点支撑不合适也会拒绝。固定 at 的普通印章不作此路径检查。
+                        air=true 包含空气。含方块实体的样本暂不可盖章。
+                        """
+                        + edit;
+            case "terrain" -> """
+                    from/to 限定范围，block 是填充材料。level 整平到 y，smooth 按 3×3 邻域平滑，noise 以 y 为基准。
+                    options 可设 surface 表层材料，噪声 amplitude（默认 4）、frequency（0.08）、seed（0）。
+                    slope 沿 options.start 和 end 两点的水平连线插值标高。流体、装饰或关联物件等跳过整列并返回 excluded。
+                    """ + edit;
+            case "structure" ->
+                """
+                        当前实例 atelier/structures 里的原版 .nbt 文件（旧实例沿用 axiom-atelier/structures）。name 仅用文字、数字、下划线或短横线，
+                        不带后缀。导出需明确 from、to，不能覆盖。导入 at 为目标最小角，默认跳过空气，options.air 可开启。
+                        导出 options.preview=true 预检而不写文件，查 ready、权限和省略项；超出 32768 格或压缩上限时可按 suggestedParts 分片，逐片重新预检，\
+                        必要时继续细分，再分别用不同名称导出。预检后现场可能变化。
+                        不含实体。只有箱子、陷阱箱和木桶的物品可随文件转移，导出和导入都要显式 options.contents=true
+                        且有管理员与 Axiom 对应权限。需相同数据版本。压缩后最多 120000 字节。导入遵循普通施工选项。
+                        """
+                        + edit;
+            case "survey" ->
+                """
+                        默认 summary，用聚合结果了解范围。要查某格的朝向或连接属性，用小范围 section。from/to 各轴尺寸为最大坐标减最小坐标加 1。每次最多读取 32768 格和 64 区块。
+                        summary 和 heightmap 从最小 x、z 按 step 抽取完整 y 列，包含各轴端点；范围大时自动增大步距，heightmap 最多 1024 列。以返回的 step 和 sampledColumns 为准。
+                        unsampledColumns 和 volume.unsampled 表示未采样区域，volume.unknown 只计取样后不可读的格。统计和 rareMaterials 只代表采样列。超限按提示分区。
+                        heightmap 默认在更短时返回 bands，每段 [x0,z0,x1,z1,topY,waterSurfaceY] 为绝对坐标闭区间，仅含 axes 实际采样点。
+                        options.detail=true 返回原 topY 与 waterSurfaceY 矩阵；? 表示未知，null 表示已知没有。
+                        section 最多 512 个连续同状态段，runs 为 [x,y,z,length,state]，绝对起点按 y,z,x 连续遍历，? 表示未读。clearance 检查整个立方体。
+                        match 配 block 列出差异，有属性时匹配完整状态。load=false 只查已加载区块。
+                        walk 用顶层 from/to 指定脚下地面块，勿在 options 重复。默认水平外扩 4 格、高度上下各 2 层，另预留 2 格头顶净空。\
+                        options.area:{from,to} 可限界，须包含端点及头顶净空。status 为 connected、disconnected 或 unknown。\
+                        失败可能给 nearest、obstacles，options.detail=true 取明细。
+                        walk 按四方向、1 格宽和 2 格净空搜索，相邻高度差最多 1 格，只认可干燥整块碰撞面；门、水、梯子和半砖等按保守规则处理。这不是实际玩家移动模拟，unknown 不能视为走通或堵死。
+                        corridor 从下界测每列净空，可选 options.requiredHeight。terrain 估坡度和相对 referenceY 的填挖。
+                        connectivity 以 options.start 和 end 检查框内六邻接空气，cavities 查空腔。options.detail=true 取明细。
+                        作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。
+                        """;
+            case "action" ->
+                """
+                        design 模式提交互不重叠的部件后用 present 交付完整方案，不能调用 start。修改时重新提交全套。direct 模式用 finish 汇总本次施工。list 查最近动作。status 立即回报，wait 等完工、留言或 20 秒，按返回的 phase 判断进度。
+                        unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
+                        动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
+                        parameters 取原始输入及 amendments 换材记录。start 开始执行已有预览。replace_remaining 指定 block，
+                        可用 area 和 options.only 限制位置及原计划材料，只改尚未派发的非空气目标，形状次序不变。
+                        已派发尾部不变，按需等待回执并核对实际变化。stop 不回滚。
+                        改口涉及已写入的格子时，先用原动作 details 核对位置和材料，\
+                        再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，保留玩家手改。
+                        details 内 excluded 是计划时排除，conflicts 是执行时冲突，按各自 NextOffset 翻页。
+                        undo、redo 默认最近本工程可用动作，可指定 area:{from,to}。options.request 用于同号重试。
+                        release 交还 area 内的手改，options.keep:[{from,to}] 和工程保护区继续保留。
+                        停工后先查 context 的 lastStop 和 unconfirmedActions，勿重复提交未知结果；恢复方式按当前连接和工具返回的提示操作。
+                        """;
+            case "project" ->
+                """
+                        projects 列出工程，select 用 project 选择或创建。resume 返回近期工作，换会话后先核对现场。
+                        resume 的 openTasks 和 review 最多各列 6 项。\
+                        changedPositions 与 changedBy 是受保护变化的最多 32 个样本，changedStates 为当前状态，unknown 表示不可读取。\
+                        protectedChanges 是总数。观察到变化时重读现场，不能凭样本推断全部。
+                        旧动作详情的 conflictsAvailable=false 表示冲突明细未留存，不代表没有冲突；结合 conflictsTotal 和现场复核。
+                        put 用 kind、name 和 note、state、area:{from,to}、data 记录。kind 为 goal、task、joint、component、
+                        camera、protect（必须有 area，持续排除后续施工）。只需本次保留时，用施工参数 protect。
+                        get、put、remove 和 ack 都要指定 kind 和 name。get 看完整记录，remove 删除记录。仅当当前委托明确改变保护范围才修订保护区。
+                        未结束的 task 带 area 时会观察范围内的玩家手改，施工前也有效。纯文字待办可省略 area。
+                        收工时更新已处理的待办。done、complete、completed 或 cancelled 结束任务范围的观察，已有手改仍需 action release 交还。
+                        同名 put 整条替换，带上要保留的原字段（包括 area）。
+                        list 用 kind、area 筛选记录。entries 和早期未决动作 unresolved 各最多 16 项，传顶层 nextOffset 给 list 的 offset 翻页。recent、手改摘要等仅首屏返回。
+                        review 提示有关施工。复查后用 op=ack 加 kind、name 清除提示，原记录不变。普通复拍不自动确认。不要保存聊天或凭据。
+                        """;
+            default -> throw new IllegalArgumentException("Use the short tool name, for example capture or build");
+        };
+        var result = new JsonObject();
+        result.addProperty("tool", "atelier_" + name);
+        result.addProperty("usage", detail.strip());
+        return result;
+    }
+
+    public static void expandOptions(JsonObject args) {
+        var options = args.remove("options");
+        if (options == null) {
+            return;
+        }
+        if (!options.isJsonObject()) {
+            throw new IllegalArgumentException("options must be an object");
+        }
+        for (var entry : options.getAsJsonObject().entrySet()) {
+            if (args.has(entry.getKey())) {
+                throw new IllegalArgumentException("Duplicate option: " + entry.getKey());
+            }
+            args.add(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static void add(JsonArray tools, String name, String description, JsonObject schema) {
+        var tool = new JsonObject();
+        tool.addProperty("name", "atelier_" + name);
+        tool.addProperty("description", description);
+        tool.add("inputSchema", schema);
+        tools.add(tool);
+    }
+
+    private static JsonObject object(String required, Object... fields) {
+        var schema = type("object");
+        var properties = new JsonObject();
+        for (int i = 0; i < fields.length; i += 2) {
+            properties.add((String) fields[i], (JsonObject) fields[i + 1]);
+        }
+        schema.add("properties", properties);
+        schema.addProperty("additionalProperties", false);
+        if (!required.isEmpty()) {
+            var keys = new JsonArray();
+            List.of(required.split(" ")).forEach(keys::add);
+            schema.add("required", keys);
+        }
+        return schema;
+    }
+
+    private static JsonObject vector(JsonObject coordinate) {
+        var schema = array(coordinate);
+        schema.addProperty("minItems", 3);
+        schema.addProperty("maxItems", 3);
+        return schema;
+    }
+
+    private static JsonObject array(JsonObject item) {
+        var schema = type("array");
+        schema.add("items", item);
+        return schema;
+    }
+
+    private static JsonObject choices(String... values) {
+        var schema = type("string");
+        var options = new JsonArray();
+        List.of(values).forEach(options::add);
+        schema.add("enum", options);
+        return schema;
+    }
+
+    private static JsonObject type(String type) {
+        var schema = new JsonObject();
+        schema.addProperty("type", type);
+        return schema;
+    }
+}

@@ -5,4 +5,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'axiom-atelier'
+rootProject.name = 'atelier'
