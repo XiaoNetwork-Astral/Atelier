@@ -1,0 +1,290 @@
+package dev.axiomatelier.subscription;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import dev.axiomatelier.protocol.ModelConnection;
+
+/** Calls OpenAI with the selected account's ChatGPT plan credential. */
+public final class PlanInference implements ModelConnection {
+    private static final URI RESPONSES = URI.create("https://api.openai.com/v1/responses");
+    private static final URI MODELS = URI.create("https://api.openai.com/v1/models");
+    private static final Duration TIMEOUT = Duration.ofMinutes(3);
+    private static final int MAX_CATALOG_BYTES = 1024 * 1024;
+    private static final int MAX_ERROR_BYTES = 16 * 1024;
+    private static final Pattern REQUEST_ID = Pattern.compile("req_[A-Za-z0-9_-]{1,96}");
+    private static final Pattern ERROR_PARAMETER = Pattern.compile(
+            "(?:model|input|tools|tool_choice|reasoning|service_tier|include|store|stream|instructions"
+                    + "|parallel_tool_calls|max_output_tokens|previous_response_id)"
+                    + "(?:\\[\\d{1,6}\\]|\\.(?:content|type|tools|detail|name|namespace|parameters|strict"
+                    + "|execution|effort|image_url|role|defer_loading|file_id|file_data))*");
+    private static final Set<String> ERROR_CODES = Set.of(
+            "subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
+            "subscription_sharing_usage_unavailable", "subscription_sharing_unsupported_capability",
+            "subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
+            "subscription_sharing_user_unavailable", "chatpass_v2_scope_not_authorized",
+            "chatpass_v2_invalid_authorization_context", "server_error", "rate_limit_exceeded",
+            "invalid_request_error", "invalid_api_key", "context_length_exceeded", "model_not_found");
+
+    private final Supplier<CompletableFuture<String>> token;
+    private final String model;
+    private final ResponsesJson json;
+    private final HttpClient http;
+    private final Set<CompletableFuture<JsonObject>> pending = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
+
+    public PlanInference(Supplier<CompletableFuture<String>> token, String model, boolean vision) {
+        this.token = Objects.requireNonNull(token);
+        this.model = Objects.requireNonNull(model).strip();
+        if (this.model.isEmpty()) {
+            throw new IllegalArgumentException("Select a ChatGPT model");
+        }
+        json = new ResponsesJson(vision);
+        http = client();
+    }
+
+    @Override
+    public String provider() {
+        return "ChatGPT · " + model;
+    }
+
+    @Override
+    public CompletableFuture<JsonObject> complete(JsonArray history) {
+        var result = new CompletableFuture<JsonObject>();
+        pending.add(result);
+        result.whenComplete((reply, failure) -> pending.remove(result));
+        if (closed) {
+            result.cancel(false);
+            return result;
+        }
+        final String payload;
+        try {
+            payload = json.request(model, history).toString();
+        } catch (RuntimeException malformed) {
+            result.completeExceptionally(new Failure("Invalid conversation history"));
+            return result;
+        }
+        start(result, token, credential -> {
+            var request = request(RESPONSES, credential, "text/event-stream")
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                    .build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (var body = response.body()) {
+                String id = requestId(response, credential);
+                checkStatus(response.statusCode(), body, id);
+                String contentType = response.headers().firstValue("Content-Type").orElse("");
+                if (!"text/event-stream".equalsIgnoreCase(contentType.split(";", 2)[0].strip())) {
+                    throw responseFailure("Unexpected Responses content type", 200, id);
+                }
+                try {
+                    return ResponsesEvents.read(body, json, id);
+                } catch (IOException interrupted) {
+                    throw responseFailure("Responses stream was interrupted", 200, id);
+                }
+            }
+        });
+        return result;
+    }
+
+    public static CompletableFuture<List<String>> models(Supplier<CompletableFuture<String>> token) {
+        var result = new CompletableFuture<List<String>>();
+        var http = client();
+        result.whenComplete((models, failure) -> http.shutdownNow());
+        start(result, token, credential -> {
+            var request = request(MODELS, credential, "application/json").GET().build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (var body = response.body()) {
+                String id = requestId(response, credential);
+                checkStatus(response.statusCode(), body, id);
+                var data = body.readNBytes(MAX_CATALOG_BYTES + 1);
+                if (data.length > MAX_CATALOG_BYTES) {
+                    throw responseFailure("ChatGPT model catalog is too large", 200, id);
+                }
+                try {
+                    return ResponsesJson.models(new String(data, StandardCharsets.UTF_8));
+                } catch (RuntimeException malformed) {
+                    throw responseFailure("Invalid ChatGPT model catalog", 200, id);
+                }
+            }
+        });
+        return result;
+    }
+
+    private static HttpClient client() {
+        return HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+    }
+
+    private static HttpRequest.Builder request(URI target, String credential, String accept) {
+        return HttpRequest.newBuilder(target)
+                .timeout(TIMEOUT)
+                .header("Authorization", "Bearer " + credential)
+                .header("Accept", accept);
+    }
+
+    private static String requestId(HttpResponse<InputStream> response, String credential) {
+        return response.headers().firstValue("x-request-id")
+                .filter(id -> REQUEST_ID.matcher(id).matches() && !id.contains(credential))
+                .orElse(null);
+    }
+
+    static void checkStatus(int status, InputStream body, String requestId) {
+        if (status == 200) {
+            return;
+        }
+        JsonObject error = null;
+        String shape = "unknown";
+        try {
+            var data = body.readNBytes(MAX_ERROR_BYTES + 1);
+            if (data.length <= MAX_ERROR_BYTES) {
+                var document = ResponsesJson.parse(new String(data, StandardCharsets.UTF_8));
+                if (document != null) {
+                    error = ResponsesJson.object(document, "error");
+                    if (error != null) {
+                        shape = "error";
+                    } else if (document.has("detail")) {
+                        shape = "detail";
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // An unreadable error body still leaves a usable HTTP status.
+        }
+        throw remoteFailure("HTTP " + status, status, error, requestId, shape);
+    }
+
+    static Failure remoteFailure(String message, int status, JsonObject error, String requestId, String bodyShape) {
+        String code = error == null ? "" : ResponsesJson.string(error, "code");
+        String param = error == null ? "" : ResponsesJson.string(error, "param");
+        return new Failure(message, status, ERROR_CODES.contains(code) ? code : null,
+                param.length() <= 128 && ERROR_PARAMETER.matcher(param).matches() ? param : null, requestId, bodyShape);
+    }
+
+    static Failure responseFailure(String message, int status, String requestId) {
+        return new Failure(message, status, null, null, requestId, null);
+    }
+
+    private static <T> void start(CompletableFuture<T> result, Supplier<CompletableFuture<String>> token,
+            Request<T> send) {
+        // The HTTP request timeout can expire before streaming starts. Bound body consumption too.
+        result.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        try {
+            token.get().whenComplete((credential, unavailable) -> {
+                if (result.isDone()) {
+                    return;
+                }
+                if (unavailable != null || credential == null || credential.isBlank()) {
+                    result.completeExceptionally(new Failure("ChatGPT plan authorization is unavailable"));
+                    return;
+                }
+                var worker = Thread.ofVirtual().unstarted(() -> {
+                    if (result.isDone()) {
+                        return;
+                    }
+                    try {
+                        result.complete(send.run(credential));
+                    } catch (Failure failure) {
+                        result.completeExceptionally(failure);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        result.completeExceptionally(new Failure("ChatGPT plan request was interrupted"));
+                    } catch (IOException | RuntimeException failure) {
+                        // Do not chain transport or JSON exceptions, which may contain credentials or payloads.
+                        result.completeExceptionally(new Failure("ChatGPT plan request failed"));
+                    }
+                });
+                result.whenComplete((value, failure) -> {
+                    if (result.isCancelled() || failure instanceof TimeoutException) {
+                        worker.interrupt();
+                    }
+                });
+                worker.start();
+            });
+        } catch (RuntimeException unavailable) {
+            result.completeExceptionally(new Failure("ChatGPT plan authorization is unavailable"));
+        }
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        pending.forEach(result -> result.cancel(true));
+        http.shutdownNow();
+    }
+
+    @FunctionalInterface
+    private interface Request<T> {
+        T run(String credential) throws IOException, InterruptedException;
+    }
+
+    /** Diagnostic fields are limited to recognized protocol values. */
+    public static final class Failure extends IllegalStateException implements Problem {
+        private final int statusCode;
+        private final String code;
+        private final String parameter;
+        private final String requestId;
+        private final String bodyShape;
+
+        private Failure(String message) {
+            this(message, 0, null, null, null, null);
+        }
+
+        private Failure(String message, int statusCode, String code, String parameter, String requestId,
+                String bodyShape) {
+            super(message);
+            this.statusCode = statusCode;
+            this.code = code;
+            this.parameter = parameter;
+            this.requestId = requestId;
+            this.bodyShape = bodyShape;
+        }
+
+        public int statusCode() {
+            return statusCode;
+        }
+
+        @Override
+        public String code() {
+            return code;
+        }
+
+        public String parameter() {
+            return parameter;
+        }
+
+        public String requestId() {
+            return requestId;
+        }
+
+        public String bodyShape() {
+            return bodyShape;
+        }
+
+        public boolean requiresSignIn() {
+            return statusCode == 401 || "subscription_sharing_invalid_user".equals(code)
+                    || "chatpass_v2_scope_not_authorized".equals(code)
+                    || "chatpass_v2_invalid_authorization_context".equals(code);
+        }
+    }
+}

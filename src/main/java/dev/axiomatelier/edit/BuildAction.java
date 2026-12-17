@@ -1,0 +1,352 @@
+package dev.axiomatelier.edit;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
+
+import dev.axiomatelier.edit.NativeBatch.Change;
+import dev.axiomatelier.edit.NativeBatch.Edit;
+import dev.axiomatelier.protocol.Values;
+
+/** A single user's intent, independent of how many native dispatches it needs. Server thread only. */
+public final class BuildAction {
+    public enum Phase {
+        PREVIEW, QUEUED, RUNNING, STOPPING, STOPPED, COMPLETE, CONFLICT
+    }
+
+    private final UUID id;
+    private final UUID owner;
+    private final String agent;
+    private final String label;
+    private final int pace;
+    private final int interval;
+    private final List<Edit> edits;
+    private final BlockBox bounds;
+    private final List<Change> changes = new ArrayList<>();
+    private final SupportCheck support = new SupportCheck();
+    private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
+    private Map<BlockPos, ObservedBlock> dependencies;
+    private Map<BlockPos, String> excluded = Map.of();
+    private JsonObject feedback = new JsonObject();
+    private JsonObject displayOutline;
+    private final JsonArray revisions = new JsonArray();
+    private Phase phase = Phase.PREVIEW;
+    private String reason = "";
+    private long earliestTick;
+    private int processed;
+    private int dispatched;
+    private int undispatchedPlacements;
+    private CompletableFuture<NativeBatch.Result> inFlight;
+
+    public BuildAction(UUID id, UUID owner, String agent, String label, int pace, List<Edit> edits,
+            Map<BlockPos, ObservedBlock> dependencies) {
+        this(id, owner, agent, label, pace, 0, edits, dependencies);
+    }
+
+    public BuildAction(UUID id, UUID owner, String agent, String label, int pace, int interval, List<Edit> edits,
+            Map<BlockPos, ObservedBlock> dependencies) {
+        this.id = id;
+        this.owner = owner;
+        this.agent = agent;
+        this.label = label;
+        this.pace = Math.clamp(pace, 1, 2048);
+        this.interval = interval;
+        this.edits = BlockLinks.ordered(edits);
+        BlockBox area = null;
+        for (var edit : edits) {
+            area = area == null ? BlockBox.of(edit.pos()) : area.include(edit.pos());
+            if (!edit.target().state().isAir()) {
+                undispatchedPlacements++;
+            }
+        }
+        bounds = area;
+        this.dependencies = Map.copyOf(dependencies);
+    }
+
+    public UUID id() {
+        return id;
+    }
+
+    public UUID owner() {
+        return owner;
+    }
+
+    public String agent() {
+        return agent;
+    }
+
+    public String label() {
+        return label;
+    }
+
+    public Phase phase() {
+        return phase;
+    }
+
+    public String reason() {
+        return reason;
+    }
+
+    public List<Edit> edits() {
+        return Collections.unmodifiableList(edits);
+    }
+
+    public BlockBox bounds() {
+        return bounds;
+    }
+
+    public List<Change> changes() {
+        return Collections.unmodifiableList(changes);
+    }
+
+    public void checkSupport(ServerPlayer player, JsonObject report) {
+        if (finished()) {
+            support.addTo(player, report);
+        }
+    }
+
+    public Map<BlockPos, String> skipped() {
+        return Collections.unmodifiableMap(skipped);
+    }
+
+    public void recordPlan(BuildPlan.Draft draft, JsonObject feedback) {
+        this.excluded = Collections.unmodifiableMap(draft.excluded());
+        this.feedback = feedback;
+        displayOutline = null;
+    }
+
+    public Map<BlockPos, String> excluded() {
+        return excluded;
+    }
+
+    JsonObject displayOutline() {
+        if (displayOutline == null) {
+            displayOutline = ActionReport.outline(this);
+        }
+        return displayOutline;
+    }
+
+    public JsonObject feedback() {
+        return feedback;
+    }
+
+    public JsonArray revisions() {
+        return revisions;
+    }
+
+    public int processed() {
+        return processed;
+    }
+
+    public int unconfirmed() {
+        return dispatched - processed;
+    }
+
+    public int undispatchedPlacements() {
+        return undispatchedPlacements;
+    }
+
+    public boolean finished() {
+        return phase == Phase.COMPLETE || phase == Phase.CONFLICT || phase == Phase.STOPPED;
+    }
+
+    public void start(long earliestTick) {
+        if (phase == Phase.PREVIEW) {
+            this.earliestTick = earliestTick;
+            phase = Phase.QUEUED;
+        }
+    }
+
+    public void stop(String cause) {
+        if (!finished()) {
+            markStopping(cause);
+            collect();
+        }
+    }
+
+    private void markStopping(String cause) {
+        reason = cause;
+        phase = Phase.STOPPING;
+    }
+
+    public void replaceRemaining(BlockImage material) {
+        replaceRemaining(material, null, null);
+    }
+
+    public int replaceRemaining(BlockImage material, BlockBox area, String only) {
+        return replaceRemaining(new BuildMaterials.Material(material, null), area, only, null);
+    }
+
+    public int replaceRemaining(ServerLevel level, String block, BlockBox area, String only) {
+        var material = BuildMaterials.direct(level, block);
+        return replaceRemaining(material, area, only, material.leafProperties() == null ? null : block);
+    }
+
+    private int replaceRemaining(BuildMaterials.Material material, BlockBox area, String only, String leafSpec) {
+        if (finished() || phase == Phase.STOPPING) {
+            throw new IllegalStateException("The action is no longer accepting changes");
+        }
+        int updated = 0;
+        int first = -1;
+        for (int i = dispatched; i < edits.size(); i++) {
+            var edit = edits.get(i);
+            var state = edit.target().state();
+            if (state.isAir() || area != null && !area.contains(edit.pos())) {
+                continue;
+            }
+            var target = material.on(edit.before().image().state());
+            if (target.equals(edit.target())) {
+                continue;
+            }
+            if (only != null) {
+                String previous = BlockStateParser.serialize(state);
+                String name = only.contains(":") ? only : "minecraft:" + only;
+                if (!name.equals(previous) && !previous.startsWith(name + "[")) {
+                    continue;
+                }
+            }
+            if (first < 0) {
+                first = i;
+            }
+            edits.set(i, new Edit(edit.pos(), edit.before(), target, edit.support()));
+            updated++;
+        }
+        if (updated != 0) {
+            if (material.image().state().isAir()) {
+                undispatchedPlacements -= updated;
+                displayOutline = null;
+            }
+            var revision = new JsonObject();
+            revision.addProperty("fromIndex", first);
+            revision.add("at", Values.point(edits.get(first).pos()));
+            revision.addProperty("block",
+                    leafSpec == null ? BlockStateParser.serialize(material.image().state()) : leafSpec);
+            revision.addProperty("count", updated);
+            if (area != null) {
+                revision.add("area", Values.box(area));
+            }
+            if (only != null) {
+                revision.addProperty("only", only);
+            }
+            revisions.add(revision);
+        }
+        return updated;
+    }
+
+    public void tick(ServerLevel level, ServerPlayer player) {
+        collectAt(level.getGameTime());
+        if (finished() || phase == Phase.PREVIEW || inFlight != null || level.getGameTime() < earliestTick) {
+            return;
+        }
+        if (player == null || player.level() != level || !player.getUUID().equals(owner)
+                || !NativeBatch.canBuild(player)) {
+            stop("Owner left the world or lost permission");
+            return;
+        }
+        var failure = dependencyFailure(level);
+        if (failure != null) {
+            stop(failure);
+            return;
+        }
+
+        phase = Phase.RUNNING;
+        if (dispatched < edits.size()) {
+            // Keep the model's order, including paths which revisit an earlier chunk.
+            long chunk = ChunkPos.asLong(edits.get(dispatched).pos());
+            int end = dispatched + 1;
+            while (end < edits.size() && end - dispatched < pace && ChunkPos.asLong(edits.get(end).pos()) == chunk) {
+                end++;
+            }
+            // Never cut a door, bed or double chest in half to meet a pacing target.
+            if (end < edits.size() && ChunkPos.asLong(edits.get(end).pos()) == chunk
+                    && edits.get(end).pos().equals(BlockLinks.partner(edits.get(end - 1)))) {
+                end++;
+            }
+            var batch = edits.subList(dispatched, end);
+            for (var edit : batch) {
+                if (!edit.target().state().isAir()) {
+                    undispatchedPlacements--;
+                }
+            }
+            dispatched = end;
+            inFlight = NativeBatch.submit(player, batch, () -> canWriteBatch(level));
+        }
+        collectAt(level.getGameTime());
+    }
+
+    private void collectAt(long tick) {
+        int previous = processed;
+        collect();
+        if (previous != processed) {
+            earliestTick = tick + interval;
+        }
+    }
+
+    private boolean canWriteBatch(ServerLevel level) {
+        if (phase != Phase.RUNNING) {
+            return false;
+        }
+        var failure = dependencyFailure(level);
+        if (failure != null) {
+            // The native guard can run before submit returns its receipt.
+            markStopping(failure);
+            return false;
+        }
+        return true;
+    }
+
+    private String dependencyFailure(ServerLevel level) {
+        for (var entry : dependencies.entrySet()) {
+            var pos = entry.getKey();
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null) {
+                return "A reference point at " + pos.toShortString() + " is unknown because its chunk is unloaded. "
+                        + "Read that point again before replanning or split the action into smaller parts.";
+            }
+            if (!entry.getValue().equals(ObservedBlock.read(chunk, pos))) {
+                return "A reference point changed at " + pos.toShortString()
+                        + ". Read that point again before replanning.";
+            }
+        }
+        return null;
+    }
+
+    private void collect() {
+        if (inFlight != null) {
+            if (!inFlight.isDone()) {
+                return;
+            }
+            var result = inFlight.join();
+            for (var change : result.changes()) {
+                changes.add(change);
+                support.record(change);
+            }
+            skipped.putAll(result.skipped());
+            processed = dispatched;
+            inFlight = null;
+        }
+        if (phase == Phase.STOPPING) {
+            phase = Phase.STOPPED;
+        } else if (phase == Phase.RUNNING && processed == edits.size()) {
+            phase = skipped.isEmpty() ? Phase.COMPLETE : Phase.CONFLICT;
+        }
+        if (finished()) {
+            dependencies = Map.of();
+            displayOutline = null;
+        }
+    }
+}

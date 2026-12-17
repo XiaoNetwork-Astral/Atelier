@@ -1,0 +1,174 @@
+package dev.axiomatelier.test;
+
+import com.moulberry.axiom.AxiomServer;
+import com.moulberry.axiom.restrictions.AxiomPermission;
+import com.moulberry.axiom.screen.AxiomIntroductionScreen;
+
+import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+
+import dev.axiomatelier.client.AxiomAtelierClient;
+import dev.axiomatelier.client.ui.ConnectionScreenTest;
+import dev.axiomatelier.edit.NativeBatch;
+
+public final class RiverTest implements FabricClientGameTest {
+    private static final Logger LOGGER = LoggerFactory.getLogger(RiverTest.class);
+
+    @Override
+    public void runTest(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            long handle = client.getWindow().getWindow();
+            if (GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_VISIBLE) != GLFW.GLFW_FALSE) {
+                throw new AssertionError("Game tests must not expose a foreground window");
+            }
+        });
+        LOGGER.info("Atelier test window is hidden");
+        int port = Integer.getInteger("atelier.test.peerPort", 0);
+        if (port != 0) {
+            PeerClient.join(context, port);
+            return;
+        }
+        if (Boolean.getBoolean("atelier.test.peer")) {
+            DedicatedTest.run(context);
+            return;
+        }
+        var builder = context.worldBuilder().adjustSettings(settings -> {
+            settings.setGameMode(WorldCreationUiState.SelectedGameMode.CREATIVE);
+            settings.setAllowCommands(true);
+        });
+        TestWorldSave save;
+        try (var world = builder.create()) {
+            save = world.getWorldSave();
+            world.getServer().runOnServer(server -> {
+                RiverFixture.reset(server.overworld(), false);
+                var player = server.getPlayerList().getPlayers().getFirst();
+                player.teleportTo(15.5, 80, -1.5);
+            });
+            context.waitFor(client -> client.level.getBlockState(RiverFixture.PROTECTED).is(Blocks.GOLD_BLOCK), 200);
+            awaitAxiom(context, world.getServer());
+            // Fresh test profiles see the Axiom tutorial after the permission handshake.
+            context.waitTicks(5);
+            context.runOnClient(client -> {
+                if (client.screen instanceof AxiomIntroductionScreen tutorial) {
+                    tutorial.onClose();
+                }
+            });
+            context.waitFor(client -> !client.isPaused(), 20);
+            if (Boolean.getBoolean("atelier.test.probe")) {
+                ChannelTest.external(context);
+                context.waitFor(client -> AxiomAtelierClient.session().link().idle(), 60);
+                return;
+            }
+            if (System.getProperty("atelier.test.codex") != null) {
+                CodexGameTest.run(context);
+                context.waitFor(client -> AxiomAtelierClient.session().link().idle(), 60);
+                return;
+            }
+            if (System.getProperty("atelier.test.creative") != null) {
+                CreativeTest.prepare(context, world.getServer());
+                if (!CreativeTest.requiresReopen())
+                    return;
+            } else if (Boolean.getBoolean("atelier.test.liveResume")) {
+                LiveResumeTest.prepare(context, world.getServer());
+            } else {
+                integrated(context, world);
+            }
+            context.waitFor(client -> AxiomAtelierClient.session().link().idle(), 60);
+        }
+        try (var reopened = save.open()) {
+            awaitAxiom(context, reopened.getServer());
+            if (System.getProperty("atelier.test.creative") != null) {
+                CreativeTest.resume(context, reopened.getServer());
+            } else if (Boolean.getBoolean("atelier.test.liveResume")) {
+                LiveResumeTest.run(context, reopened.getServer());
+            } else {
+                ResumeTest.resume(context, reopened.getServer());
+            }
+            context.waitFor(client -> AxiomAtelierClient.session().link().idle(), 60);
+        }
+        if (Boolean.getBoolean("atelier.test.dedicated")) {
+            DedicatedTest.run(context);
+        }
+        LOGGER.info("Atelier river test passed");
+    }
+
+    private static void integrated(ClientGameTestContext context, TestSingleplayerContext world) {
+        context.runOnClient(AnchorsTest::run);
+        ConnectionScreenTest.run(context);
+        checkRiver(context, world);
+        world.getServer().runOnServer(server -> {
+            SurveyTest.run(server.overworld());
+            SceneDataTest.run(server.getPlayerList().getPlayers().getFirst());
+            StampTest.run(server.getPlayerList().getPlayers().getFirst());
+            LinksTest.run(server.getPlayerList().getPlayers().getFirst());
+            StructuresTest.run(server.getPlayerList().getPlayers().getFirst());
+            TerrainTest.run(server.getPlayerList().getPlayers().getFirst());
+            RevisionTest.run(server.overworld());
+        });
+        AxiomBaseline.run(context, world);
+        NativeEditTest.run(context, world);
+        RemoteSurveyTest.run(context, world);
+        HistoryTest.run(context, world);
+        CameraTest.run(context, world);
+        if (Boolean.getBoolean("atelier.test.profile")) {
+            CameraProfile.run(context, world.getServer());
+        }
+        WorkflowTest.run(context, world);
+        ChannelTest.run(context);
+        context.runOnClient(client -> NativeShapeTest.run());
+        BrushTest.run(context, world);
+        LargeBuildTest.run(context, world);
+        ProviderTest.run(context, world);
+        ResumeTest.prepare(context, world.getServer());
+    }
+
+    static void awaitAxiom(ClientGameTestContext context, TestServerContext serverContext) {
+        for (int i = 0; i < 120; i++) {
+            if (serverContext.computeOnServer(server -> !server.getPlayerList().getPlayers().isEmpty()
+                    && NativeBatch.canBuild(server.getPlayerList().getPlayers().getFirst()))) {
+                LOGGER.info("Atelier test player ready after {} ticks", i);
+                return;
+            }
+            context.waitTick();
+        }
+        serverContext.runOnServer(server -> {
+            var player = server.getPlayerList().getPlayers().getFirst();
+            throw new AssertionError("Axiom unavailable: creative=" + player.isCreative()
+                    + ", active=" + AxiomServer.canUseAxiom(player)
+                    + ", build=" + AxiomServer.hasPermission(player, AxiomPermission.BUILD_SECTION));
+        });
+    }
+
+    private static void checkRiver(ClientGameTestContext context, TestSingleplayerContext world) {
+        world.getServer().runOnServer(server -> checkTerrain(server.overworld()));
+        context.runOnClient(client -> checkTerrain(client.level));
+    }
+
+    private static void checkTerrain(Level level) {
+        if (!level.getBlockState(RiverFixture.NORTH).is(Blocks.GRASS_BLOCK)
+                || !level.getBlockState(RiverFixture.SOUTH).is(Blocks.GRASS_BLOCK)
+                || !level.getBlockState(new BlockPos(15, 72, 8)).is(Blocks.WATER)
+                || level.getBlockState(RiverFixture.WEST) != RiverFixture.TARGET
+                || !level.getBlockState(RiverFixture.EAST).isAir()
+                || !level.getBlockState(RiverFixture.PROTECTED).is(Blocks.GOLD_BLOCK)) {
+            throw new AssertionError("Unexpected river, bank or marker at chunk border");
+        }
+        for (var pos : BlockBox.of(new BlockPos(13, 65, -2), new BlockPos(17, 67, 18))) {
+            if (!level.getBlockState(pos).isAir()) {
+                throw new AssertionError("Tunnel obstructed at " + pos);
+            }
+        }
+    }
+}

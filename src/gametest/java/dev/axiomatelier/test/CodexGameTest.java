@@ -1,0 +1,287 @@
+package dev.axiomatelier.test;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
+
+import dev.axiomatelier.client.AxiomAtelierClient;
+import dev.axiomatelier.protocol.CodexSocket;
+import dev.axiomatelier.protocol.CodexThreads;
+
+final class CodexGameTest {
+    private static final Logger LOGGER = LoggerFactory.getLogger(CodexGameTest.class);
+
+    private CodexGameTest() {
+    }
+
+    static void run(ClientGameTestContext context) {
+        var session = AxiomAtelierClient.session();
+        var game = context.computeOnClient(client -> client.gameDirectory.toPath());
+        var events = new CopyOnWriteArrayList<JsonObject>();
+        try (var fixture = CodexFixture.start(Path.of(System.getProperty("atelier.test.codex")), game)) {
+            try (var external = connect(context, fixture, events)) {
+                // The local API is synthetic. Verify the provider before sending either user's text.
+                var config = await(context, external.request("config/read", new JsonObject()))
+                        .getAsJsonObject("config");
+                require("fixture".equals(config.get("model_provider").getAsString()), "Unexpected test provider");
+                String id = attach(context, fixture, "");
+                // App Server creates a persistent rollout when the first turn is sent.
+                context.runOnClient(client -> session.send("Start the local test"));
+                context.waitFor(client -> session.lines().size() >= 2 && !session.busy(), 600);
+                context.runOnClient(client -> require(session.lines().size() == 2, "Duplicate first turn"));
+                var params = new JsonObject();
+                params.addProperty("threadId", id);
+                params.addProperty("excludeTurns", true);
+                var resumed = await(context, external.request("thread/resume", params));
+                require("fixture".equals(resumed.get("modelProvider").getAsString()), "Unexpected model provider");
+                LOGGER.info("Codex test connected two clients to the same local thread");
+                var input = new JsonObject();
+                input.addProperty("threadId", id);
+                var values = new JsonArray();
+                var text = new JsonObject();
+                text.addProperty("type", "text");
+                text.addProperty("text", "Inspect the river");
+                values.add(text);
+                input.add("input", values);
+                await(context, external.request("turn/start", input));
+                context.waitFor(client -> session.lines().size() >= 4 && !session.busy(), 600);
+                context.runOnClient(client -> {
+                    var lines = session.lines();
+                    require(lines.size() == 4 && lines.get(2).text().equals("Inspect the river")
+                            && lines.getLast().text().equals("Atelier fixture response"),
+                            "External messages did not reach the game exactly once");
+                    session.anchors().add(RiverFixture.NORTH);
+                    session.send("换成深色木板");
+                    session.anchors().clear();
+                });
+                context.waitFor(client -> session.lines().size() >= 6 && !session.busy(), 600);
+                require(fixture.lastUserText().equals("换成深色木板"), "The submitted user text was altered");
+                require(fixture.requests() == 3, "The test unexpectedly issued a duplicate turn");
+                require(events.stream().filter(event -> event.has("method")
+                        && event.get("method").getAsString().equals("item/completed"))
+                        .anyMatch(event -> event.toString().contains("换成深色木板")),
+                        "The external client did not see the in-game message");
+                var tool = new JsonObject();
+                tool.addProperty("threadId", id);
+                tool.addProperty("server", "atelier");
+                tool.addProperty("tool", "atelier_context");
+                tool.add("arguments", new JsonObject());
+                var result = await(context, external.request("mcpServer/tool/call", tool));
+                require(result.toString().contains("submitted") && result.toString().contains("clientUserMessageId"),
+                        "MCP did not return the submitted selection");
+                var snapshot = StdioClient.read(result, 0);
+                require(snapshot.getAsJsonArray("points").isEmpty()
+                        && snapshot.getAsJsonObject("submitted").getAsJsonArray("points").size() == 1,
+                        "The submitted point followed a later selection change");
+                context.runOnClient(client -> {
+                    var lines = session.lines();
+                    require(lines.size() == 6 && lines.get(4).text().equals("换成深色木板")
+                            && lines.getLast().text().equals("Atelier fixture response"), "Duplicate or leaked item");
+                    session.disconnect();
+                });
+                context.waitFor(client -> session.link().idle(), 60);
+                require(attach(context, fixture, id).equals(id), "Reconnected to a different thread");
+                context.waitTicks(5);
+                context.runOnClient(client -> require(session.lines().size() == 6, "Reconnect duplicated messages"));
+                require(fixture.requests() == 3, "Reconnecting started another turn");
+                var after = await(context, external.request("mcpServer/tool/call", tool));
+                require(after.toString().contains("Codex"), "No working MCP bridge after reconnect");
+                consecutiveSelections(context, external, tool);
+                edit(context, external, tool);
+                LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
+                context.runOnClient(client -> session.disconnect());
+                context.waitFor(client -> session.link().idle(), 60);
+                var separate = await(context, external.request("thread/start", new JsonObject()));
+                require("fixture".equals(separate.get("modelProvider").getAsString()), "Unexpected provider");
+                String second = separate.getAsJsonObject("thread").get("id").getAsString();
+                input.addProperty("threadId", second);
+                text.addProperty("text", "A separate external thread");
+                await(context, external.request("turn/start", input));
+                context.waitFor(client -> events.stream().anyMatch(event -> event.has("method")
+                        && event.get("method").getAsString().equals("turn/completed")
+                        && event.toString().contains(second)), 600);
+                try {
+                    attach(context, fixture, second);
+                    throw new AssertionError("A tool-less thread was reported as ready");
+                } catch (java.util.concurrent.CompletionException e) {
+                    require(e.getCause() instanceof CodexSocket.RpcException, "Unexpected attach failure");
+                }
+                context.runOnClient(client -> {
+                    require(!session.connected(), "The failed connection was retained");
+                    try {
+                        session.connectMcp();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                });
+                var launcher = CodexThreads.launcher(Path.of(System.getProperty("atelier.test.jar")),
+                        session.descriptor());
+                String equipped = await(context, CodexThreads.open(external, "", launcher)).get("id").getAsString();
+                input.addProperty("threadId", equipped);
+                text.addProperty("text", "Start a town");
+                await(context, external.request("turn/start", input));
+                context.waitFor(client -> events.stream().anyMatch(event -> event.has("method")
+                        && event.get("method").getAsString().equals("turn/completed")
+                        && event.toString().contains(equipped)), 600);
+                require(attach(context, fixture, equipped).equals(equipped), "Could not attach to an external thread");
+                context.runOnClient(client -> require(session.lines().size() == 2
+                        && session.lines().getFirst().text().equals("Start a town"), "Incorrect external history"));
+                tool.addProperty("threadId", equipped);
+                require(await(context, external.request("mcpServer/tool/call", tool)).toString().contains("Codex"),
+                        "External thread did not get an MCP server");
+                tool.addProperty("tool", "atelier_message");
+                var staleArguments = new JsonObject();
+                staleArguments.addProperty("text", "Do not display a duplicate");
+                tool.add("arguments", staleArguments);
+                try {
+                    var cached = await(context, external.request("mcpServer/tool/call", tool));
+                    require(cached.toString().contains("Reply directly in the connected Codex thread"),
+                            "The shared bridge did not handle the previously discovered message tool");
+                } catch (java.util.concurrent.CompletionException e) {
+                    require(e.getCause() instanceof CodexSocket.RpcException
+                            && e.getCause().getMessage().contains("atelier_message"), "Unexpected cached tool error");
+                }
+                context.runOnClient(client -> require(session.lines().size() == 2, "Cached tool displayed a reply"));
+                LOGGER.info("Atelier E attached to an externally created thread");
+                switchWithQueuedMessage(context);
+            } finally {
+                context.runOnClient(client -> session.disconnect());
+            }
+        }
+    }
+
+    private static void consecutiveSelections(ClientGameTestContext context, CodexSocket external, JsonObject tool) {
+        var session = AxiomAtelierClient.session();
+        int initial = context.computeOnClient(client -> session.lines().size());
+        context.runOnClient(client -> {
+            session.anchors().clear();
+            session.anchors().add(RiverFixture.NORTH);
+            session.send("Inspect the north endpoint");
+            session.anchors().clear();
+            session.anchors().add(RiverFixture.SOUTH);
+            session.send("Inspect the south endpoint");
+            session.anchors().clear();
+        });
+        context.waitFor(client -> session.lines().size() > initial + 2 && !session.busy(), 600);
+        var current = StdioClient.read(await(context, external.request("mcpServer/tool/call", tool)), 0);
+        var previous = current.getAsJsonArray("submittedMessages").asList().stream()
+                .map(entry -> entry.getAsJsonObject())
+                .filter(entry -> entry.get("message").getAsString().equals("Inspect the north endpoint"))
+                .findFirst().orElseThrow();
+        var args = new JsonObject();
+        args.add("message_id", previous.get("clientUserMessageId"));
+        tool.add("arguments", args);
+        var north = StdioClient.read(await(context, external.request("mcpServer/tool/call", tool)), 0);
+        var point = north.getAsJsonObject("submitted").getAsJsonArray("points").get(0).getAsJsonObject();
+        require(point.getAsJsonArray("from").get(0).getAsInt() == RiverFixture.NORTH.getX()
+                && point.getAsJsonArray("from").get(2).getAsInt() == RiverFixture.NORTH.getZ(),
+                "The first of two messages lost its selection");
+        tool.add("arguments", new JsonObject());
+
+        int beforeExternal = context.computeOnClient(client -> session.lines().size());
+        var outside = JsonParser.parseString("""
+                {"input":[{"type":"text","text":"Look at today’s work"}]}
+                """).getAsJsonObject();
+        outside.add("threadId", tool.get("threadId"));
+        await(context, external.request("turn/start", outside));
+        context.waitFor(client -> session.lines().size() >= beforeExternal + 2 && !session.busy(), 600);
+        var independent = StdioClient.read(await(context, external.request("mcpServer/tool/call", tool)), 0);
+        require(!independent.has("submitted"), "An external user message inherited an unrelated selection");
+    }
+
+    private static void switchWithQueuedMessage(ClientGameTestContext context) {
+        var session = AxiomAtelierClient.session();
+        context.runOnClient(client -> {
+            session.send("First message for Codex");
+            session.send("Only for the attached Codex thread");
+            session.disconnect();
+            try {
+                session.connectMcp();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            require(session.lines().stream().anyMatch(line -> line.text().equals("Only for the attached Codex thread")
+                    && line.status().equals(I18n.get("atelier.undelivered"))), "The cancelled message was not marked");
+        });
+        try (var successor = new StdioClient(context, session.descriptor())) {
+            require(successor.raw("context", "{}").getAsJsonArray("content").size() == 1,
+                    "The new client received text for the previous thread");
+        }
+    }
+
+    private static void edit(ClientGameTestContext context, CodexSocket client, JsonObject tool) {
+        var pos = new BlockPos(11, 110, 4);
+        tool.addProperty("tool", "atelier_build");
+        tool.add("arguments", JsonParser.parseString("""
+                {"parts":[{"from":[11,110,4],"block":"polished_andesite"}]}
+                """));
+        var accepted = StdioClient.read(await(context, client.request("mcpServer/tool/call", tool)), 0);
+        context.waitFor(game -> game.level.getBlockState(pos).is(Blocks.POLISHED_ANDESITE), 200);
+        tool.addProperty("tool", "atelier_action");
+        var undo = new JsonObject();
+        undo.addProperty("op", "undo");
+        undo.add("action", accepted.get("action"));
+        tool.add("arguments", undo);
+        await(context, client.request("mcpServer/tool/call", tool));
+        context.waitFor(game -> game.level.getBlockState(pos).isAir(), 200);
+        tool.addProperty("tool", "atelier_context");
+        tool.add("arguments", new JsonObject());
+    }
+
+    private static String attach(ClientGameTestContext context, CodexFixture fixture, String thread) {
+        return await(context, context.computeOnClient(client -> {
+            try {
+                return AxiomAtelierClient.session().connectCodex(fixture.endpoint(), thread,
+                        Path.of(System.getProperty("atelier.test.jar")));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }));
+    }
+
+    private static CodexSocket connect(ClientGameTestContext context, CodexFixture fixture, List<JsonObject> events) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < end) {
+            try (var probe = new Socket()) {
+                probe.connect(new InetSocketAddress("127.0.0.1", fixture.endpoint().getPort()), 200);
+            } catch (IOException e) {
+                context.waitTicks(2);
+                continue;
+            }
+            var socket = await(context, CodexSocket.connect(fixture.endpoint(), events::add, () -> {
+            }));
+            await(context, CodexThreads.initialize(socket));
+            return socket;
+        }
+        throw new AssertionError("Local fixture did not bind");
+    }
+
+    private static <T> T await(ClientGameTestContext context, CompletableFuture<T> future) {
+        context.waitFor(client -> future.isDone(), 1200);
+        return future.join();
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+}

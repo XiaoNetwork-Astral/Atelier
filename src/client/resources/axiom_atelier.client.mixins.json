@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "dev.axiomatelier.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "SpriteContentsAccessor"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

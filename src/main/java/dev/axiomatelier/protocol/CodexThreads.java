@@ -1,0 +1,120 @@
+package dev.axiomatelier.protocol;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+/** Uses a per-thread MCP override. Nothing is written to the player's Codex settings. */
+public final class CodexThreads {
+    private static final int HISTORY_PAGE_SIZE = 16;
+    private static final int HISTORY_PAGES = 4;
+
+    private CodexThreads() {
+    }
+
+    public static CompletableFuture<Void> initialize(CodexSocket socket) {
+        var info = new JsonObject();
+        info.addProperty("name", "axiom_atelier");
+        info.addProperty("title", "Axiom Atelier");
+        info.addProperty("version", "0.1.0");
+        var params = new JsonObject();
+        params.add("clientInfo", info);
+        return socket.request("initialize", params)
+                .thenAccept(result -> socket.notify("initialized", new JsonObject()));
+    }
+
+    public static JsonObject launcher(Path jar, Path descriptor) {
+        return launcher(jar, descriptor, false);
+    }
+
+    public static JsonObject launcher(Path jar, Path descriptor, boolean resume) {
+        var config = new JsonObject();
+        var args = new JsonArray();
+        args.add("-jar");
+        args.add(jar.toAbsolutePath().toString());
+        args.add(descriptor.toAbsolutePath().toString());
+        if (resume) {
+            args.add("--resume");
+        }
+        config.addProperty("command", Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        config.add("args", args);
+        return config;
+    }
+
+    public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server) {
+        var entry = server.deepCopy();
+        entry.addProperty("required", true);
+        var servers = new JsonObject();
+        servers.add("atelier", entry);
+        var config = new JsonObject();
+        config.add("mcp_servers", servers);
+        var params = new JsonObject();
+        params.add("config", config);
+        if (existing.isBlank()) {
+            return socket.request("thread/start", params).thenApply(result -> result.getAsJsonObject("thread"));
+        }
+        params.addProperty("threadId", existing);
+        params.addProperty("excludeTurns", true);
+        return socket.request("thread/resume", params).thenCompose(result -> {
+            var thread = result.getAsJsonObject("thread");
+            if (!existing.equals(thread.get("id").getAsString())) {
+                throw new IllegalStateException("App Server returned a different thread");
+            }
+            var recent = new ArrayList<JsonElement>();
+            return history(socket, existing, null, HISTORY_PAGES, recent).thenApply(ignored -> {
+                var turns = new JsonArray();
+                for (var turn : recent.reversed()) {
+                    turns.add(turn);
+                }
+                thread.add("turns", turns);
+                return thread;
+            });
+        });
+    }
+
+    private static CompletableFuture<Void> history(CodexSocket socket, String thread, String cursor, int pages,
+            List<JsonElement> turns) {
+        var params = new JsonObject();
+        params.addProperty("threadId", thread);
+        params.addProperty("limit", HISTORY_PAGE_SIZE);
+        params.addProperty("itemsView", "summary");
+        if (cursor != null) {
+            params.addProperty("cursor", cursor);
+        }
+        return socket.request("thread/turns/list", params).thenCompose(page -> {
+            page.getAsJsonArray("data").forEach(turns::add);
+            var next = page.get("nextCursor");
+            if (pages == 1 || next == null || next.isJsonNull()) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return history(socket, thread, next.getAsString(), pages - 1, turns);
+        });
+    }
+
+    /** A running thread can ignore a resume-time configuration override. Check the actual connection. */
+    public static CompletableFuture<JsonObject> verify(CodexSocket socket, JsonObject thread, String expected) {
+        var params = new JsonObject();
+        params.add("threadId", thread.get("id"));
+        params.addProperty("server", "atelier");
+        params.addProperty("tool", "atelier_context");
+        var args = new JsonObject();
+        args.addProperty("help", "connection");
+        params.add("arguments", args);
+        return socket.request("mcpServer/tool/call", params).thenApply(result -> {
+            var text = result.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString();
+            var info = JsonParser.parseString(text).getAsJsonObject();
+            if (!info.has("connection") || !expected.equals(info.get("connection").getAsString())
+                    || !info.has("peer")) {
+                throw new IllegalStateException("This thread does not have the current game's Atelier connection");
+            }
+            thread.add("atelierBridgePeer", info.get("peer"));
+            return thread;
+        });
+    }
+}

@@ -1,0 +1,198 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version '1.19.7'
+    id 'com.diffplug.spotless' version '8.1.0'
+}
+
+group = 'dev.axiomatelier'
+version = '0.1.0-dev'
+
+loom {
+    splitEnvironmentSourceSets()
+    mods {
+        axiom_atelier {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'axiom_atelier_tests'
+        enableGameTests = false
+        enableClientGameTests = true
+    }
+}
+
+repositories {
+    mavenCentral()
+    exclusiveContent {
+        forRepository {
+            maven { url = 'https://api.modrinth.com/maven' }
+        }
+        filter { includeModule 'maven.modrinth', 'axiom' }
+    }
+}
+
+def axiomReleases = ['6.2.0': 'UBkr095o', '6.2.1': '3nYHVRvb']
+def axiomVersion = providers.gradleProperty('axiomVersion').getOrElse('6.2.0')
+if (!axiomReleases.containsKey(axiomVersion)) {
+    throw new GradleException("Unknown Axiom build for Minecraft 1.21.8: $axiomVersion")
+}
+def axiom = "maven.modrinth:axiom:${axiomReleases[axiomVersion]}"
+def fabricApiModule = 'net.fabricmc.fabric-api:fabric-api:0.136.1+1.21.8'
+def clientTestApi = 'net.fabricmc.fabric-api:fabric-client-gametest-api-v1:4.2.5+8a98c3fc2c'
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.8'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+    modImplementation fabricApiModule
+    modImplementation(axiom) { transitive = false }
+    modGametestImplementation(clientTestApi) { transitive = false }
+
+    // Loom strips nested mod declarations during remapping. Loader already supplies MixinExtras.
+    def release = configurations.detachedConfiguration(dependencies.create(axiom))
+    release.transitive = false
+    modImplementation files(zipTree(release.singleFile).matching {
+        include 'META-INF/jars/axiomclientapi.jar', 'META-INF/jars/lattice-*.jar', 'META-INF/jars/mixinconstraints-*.jar'
+    })
+
+    productionRuntimeMods(fabricApiModule) { transitive = false }
+    productionRuntimeMods(axiom) { transitive = false }
+
+    testImplementation platform('org.junit:junit-bom:5.14.5')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+def verifyEntrypoints = { task ->
+    def log = task.runDir.file('logs/latest.log').get().asFile.getText('UTF-8')
+    def client = task instanceof net.fabricmc.loom.task.prod.ClientProductionRunTask
+    if (!log.contains("Axiom Atelier initialized with Axiom $axiomVersion")
+            || log.contains('Axiom Atelier client initialized') != client) {
+        throw new GradleException("Unexpected Atelier entrypoints in ${task.path}. Check ${task.runDir.get()}/logs/latest.log")
+    }
+}
+
+tasks.register('smokeServer', net.fabricmc.loom.task.prod.ServerProductionRunTask) {
+    group = 'verification'
+    description = 'Load the packaged mod on a dedicated server, then exit before starting a world.'
+    runDir = layout.buildDirectory.dir("smoke/server-$axiomVersion")
+    programArgs.add('--initSettings')
+    jvmArgs.add('-Djava.awt.headless=true')
+    doLast verifyEntrypoints
+}
+
+def smokeWindowJar = tasks.register('smokeWindowJar', Jar) {
+    dependsOn tasks.named('gametestClasses')
+    archiveClassifier = 'smoke-window-dev'
+    destinationDirectory = layout.buildDirectory.dir('smoke/support')
+    from(sourceSets.gametest.output.classesDirs) {
+        include 'dev/axiomatelier/test/mixin/TestWindowMixin.class'
+    }
+    from 'src/smoke/resources'
+}
+
+def remapSmokeWindowJar = tasks.register('remapSmokeWindowJar', net.fabricmc.loom.task.RemapJarTask) {
+    inputFile = smokeWindowJar.flatMap { it.archiveFile }
+    archiveClassifier = 'smoke-window'
+    destinationDirectory = layout.buildDirectory.dir('smoke/support')
+    addNestedDependencies = false
+    classpath.from(sourceSets.gametest.compileClasspath)
+}
+
+tasks.register('smokeClient', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
+    group = 'verification'
+    description = 'Load the packaged mod on a test client, then exit without opening a world.'
+    runDir = layout.buildDirectory.dir("smoke/client-$axiomVersion")
+    def runner = dependencies.create(clientTestApi)
+    runner.transitive = false
+    mods.from(configurations.detachedConfiguration(runner))
+    mods.from(remapSmokeWindowJar.flatMap { it.archiveFile })
+    jvmArgs.add('-Dfabric.client.gametest')
+    jvmArgs.add('-Djava.awt.headless=true')
+    doLast verifyEntrypoints
+}
+
+tasks.named('runClientGameTest') {
+    dependsOn tasks.remapJar
+    systemProperty 'atelier.test.jar', tasks.remapJar.archiveFile.get().asFile.absolutePath
+    systemProperty 'atelier.test.profile', providers.gradleProperty('atelierCameraProfile').getOrElse('false')
+    systemProperty 'atelier.test.profileShots', providers.gradleProperty('atelierProfileShots').getOrElse('0')
+    if (providers.gradleProperty('atelierCreative').isPresent()) {
+        systemProperty 'atelier.test.creative', providers.gradleProperty('atelierCreative').get()
+        for (def field : ['requests', 'seconds', 'trial']) {
+            def option = providers.gradleProperty('atelierCreative.' + field)
+            if (option.isPresent()) {
+                systemProperty 'atelier.test.creative.' + field, option.get()
+            }
+        }
+    }
+    systemProperty 'atelier.test.probe', providers.gradleProperty('atelierMcpProbe').getOrElse('false')
+    systemProperty 'atelier.test.liveResume', providers.gradleProperty('atelierLiveResume').getOrElse('false')
+    if (providers.gradleProperty('atelierCodexExecutable').isPresent()) {
+        systemProperty 'atelier.test.codex', providers.gradleProperty('atelierCodexExecutable').get()
+    }
+    jvmArgs '-Djava.awt.headless=true'
+    if (providers.gradleProperty('atelierTestEulaAccepted').getOrElse('false').toBoolean()) {
+        systemProperty 'atelier.test.dedicated', 'true'
+        // Fabric's packet synchronizer can time out on dedicated-server TCP traffic.
+        systemProperty 'fabric.client.gametest.disableNetworkSynchronizer', 'true'
+        if (providers.gradleProperty('atelierPeerTest').getOrElse('false').toBoolean()) {
+            systemProperty 'atelier.test.peer', 'true'
+        }
+        def isolated = layout.buildDirectory.dir('run/clientGameTest')
+        def expected = layout.projectDirectory.asFile.canonicalFile.toPath().resolve('build/run/clientGameTest')
+        doFirst {
+            def game = isolated.get().asFile
+            if (game.canonicalFile.toPath() != expected) {
+                throw new GradleException('Dedicated tests must use their isolated game directory')
+            }
+            game.mkdirs()
+            new File(game, 'eula.txt').setText('eula=true\n', 'UTF-8')
+        }
+    }
+}
+
+check {
+    dependsOn tasks.named('gametestClasses')
+}
+
+test {
+    useJUnitPlatform()
+}
+
+jar {
+    manifest.attributes('Main-Class': 'dev.axiomatelier.bridge.StdioBridge')
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filteringCharset = 'UTF-8'
+    filesMatching('fabric.mod.json') {
+        expand version: inputs.properties.version
+    }
+}
+
+spotless {
+    java {
+        target 'src/**/*.java'
+        importOrder 'java', 'javax', 'com', 'org', 'io', 'net', '', 'dev.axiomatelier'
+        removeUnusedImports()
+        forbidWildcardImports()
+        eclipse('4.35').configFile('config/formatter.xml')
+        trimTrailingWhitespace()
+        endWithNewline()
+    }
+}

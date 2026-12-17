@@ -1,0 +1,207 @@
+package dev.axiomatelier.test;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+/** Isolated app-server and a local, deterministic Responses API for game tests. */
+final class CodexFixture implements AutoCloseable {
+    private final HttpServer model;
+    private final Process process;
+    private final URI endpoint;
+    private final AtomicInteger requests = new AtomicInteger();
+    private final AtomicReference<String> lastUserText = new AtomicReference<>("");
+
+    private CodexFixture(HttpServer model, Process process, int port) {
+        this.model = model;
+        this.process = process;
+        this.endpoint = URI.create("ws://127.0.0.1:" + port);
+    }
+
+    static CodexFixture start(Path executable, Path isolatedDirectory) {
+        HttpServer model = null;
+        Process process = null;
+        try {
+            Path base = Files.createTempDirectory(Files.createDirectories(isolatedDirectory), "codex-fixture-")
+                    .toAbsolutePath();
+            Path home = Files.createDirectory(base.resolve("home"));
+            Path codex = Files.createDirectory(base.resolve("codex"));
+            Path workspace = Files.createDirectory(base.resolve("workspace"));
+            Files.createDirectory(workspace.resolve(".git"));
+            Path appdata = Files.createDirectory(base.resolve("appdata"));
+            Path localAppdata = Files.createDirectory(base.resolve("localappdata"));
+            Path temp = Files.createDirectory(base.resolve("temp"));
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            model = HttpServer.create(new InetSocketAddress(loopback, 0), 0);
+            int modelPort = model.getAddress().getPort();
+            Files.writeString(codex.resolve("config.toml"), """
+                    model = "gpt-5.4"
+                    model_provider = "fixture"
+                    sandbox_mode = "read-only"
+                    check_for_update_on_startup = false
+                    [analytics]
+                    enabled = false
+                    [model_providers.fixture]
+                    name = "Local fixture"
+                    base_url = "http://127.0.0.1:%d/v1"
+                    wire_api = "responses"
+                    supports_websockets = false
+                    request_max_retries = 0
+                    stream_max_retries = 0
+                    """.formatted(modelPort), StandardCharsets.UTF_8);
+            int port;
+            try (var reservation = new ServerSocket(0, 1, loopback)) {
+                port = reservation.getLocalPort();
+            }
+            var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "--listen",
+                    "ws://127.0.0.1:" + port).directory(workspace.toFile())
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD);
+            var environment = builder.environment();
+            environment.keySet().removeIf(key -> !List.of("SystemRoot", "WINDIR").stream()
+                    .anyMatch(key::equalsIgnoreCase));
+            environment.put("CODEX_HOME", codex.toString());
+            environment.put("HOME", home.toString());
+            environment.put("USERPROFILE", home.toString());
+            environment.put("APPDATA", appdata.toString());
+            environment.put("LOCALAPPDATA", localAppdata.toString());
+            environment.put("TEMP", temp.toString());
+            environment.put("TMP", temp.toString());
+            environment.put("XDG_CONFIG_HOME", home.resolve("config").toString());
+            environment.put("XDG_DATA_HOME", home.resolve("data").toString());
+            environment.put("XDG_CACHE_HOME", home.resolve("cache").toString());
+            environment.put("HTTP_PROXY", "http://127.0.0.1:9");
+            environment.put("HTTPS_PROXY", "http://127.0.0.1:9");
+            environment.put("ALL_PROXY", "http://127.0.0.1:9");
+            environment.put("NO_PROXY", "127.0.0.1,localhost");
+            process = builder.start();
+            CodexFixture fixture = new CodexFixture(model, process, port);
+            model.createContext("/", fixture::handle);
+            model.start();
+            return fixture;
+        } catch (IOException | RuntimeException e) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            if (model != null) {
+                model.stop(0);
+            }
+            if (e instanceof IOException io) {
+                throw new UncheckedIOException(io);
+            }
+            throw (RuntimeException) e;
+        }
+    }
+
+    URI endpoint() {
+        return endpoint;
+    }
+
+    int requests() {
+        return requests.get();
+    }
+
+    String lastUserText() {
+        return lastUserText.get();
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            String path = exchange.getRequestURI().getPath();
+            if (exchange.getRequestMethod().equals("GET") && path.endsWith("/models")) {
+                send(exchange, "application/json", "{\"object\":\"list\",\"data\":[]}");
+                return;
+            }
+            if (!exchange.getRequestMethod().equals("POST") || !path.equals("/v1/responses")) {
+                exchange.sendResponseHeaders(404, -1);
+                return;
+            }
+            byte[] body = exchange.getRequestBody().readNBytes(4 * 1024 * 1024 + 1);
+            if (body.length > 4 * 1024 * 1024) {
+                exchange.sendResponseHeaders(413, -1);
+                return;
+            }
+            try {
+                var input = JsonParser.parseString(new String(body, StandardCharsets.UTF_8))
+                        .getAsJsonObject().getAsJsonArray("input");
+                if (input != null) {
+                    for (var element : input) {
+                        if (!element.isJsonObject()) {
+                            continue;
+                        }
+                        var item = element.getAsJsonObject();
+                        if (!item.has("role") || !"user".equals(item.get("role").getAsString())
+                                || !item.has("content") || !item.get("content").isJsonArray()) {
+                            continue;
+                        }
+                        for (var content : item.getAsJsonArray("content")) {
+                            if (content.isJsonObject() && content.getAsJsonObject().has("text")) {
+                                lastUserText.set(content.getAsJsonObject().get("text").getAsString());
+                            }
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            requests.incrementAndGet();
+            String id = "resp_" + UUID.randomUUID().toString().replace("-", "");
+            String message = "msg_" + UUID.randomUUID().toString().replace("-", "");
+            String bodyText = """
+                    event: response.created
+                    data: {"type":"response.created","response":{"id":"%s"}}
+
+                    event: response.output_item.done
+                    data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","id":"%s",\
+                    "content":[{"type":"output_text","text":"Atelier fixture response"}]}}
+
+                    event: response.completed
+                    data: {"type":"response.completed","response":{"id":"%s","usage":{"input_tokens":0,\
+                    "input_tokens_details":null,"output_tokens":0,"output_tokens_details":null,"total_tokens":0}}}
+
+                    """
+                    .formatted(id, message, id);
+            send(exchange, "text/event-stream", bodyText);
+        }
+    }
+
+    private static void send(HttpExchange exchange, String type, String content) throws IOException {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", type);
+        exchange.sendResponseHeaders(200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+    }
+
+    @Override
+    public void close() {
+        process.destroy();
+        try {
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+        } finally {
+            model.stop(0);
+            lastUserText.set("");
+        }
+    }
+}

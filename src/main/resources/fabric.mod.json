@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "axiom_atelier",
+  "version": "${version}",
+  "name": "Axiom Atelier",
+  "description": "在 Minecraft 世界中通过自然语言委托 AI 建造。",
+  "environment": "*",
+  "mixins": [
+    "axiom_atelier.mixins.json",
+    {
+      "config": "axiom_atelier.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "entrypoints": {
+    "main": [
+      "dev.axiomatelier.AxiomAtelier"
+    ],
+    "client": [
+      "dev.axiomatelier.client.AxiomAtelierClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.2",
+    "minecraft": "1.21.8",
+    "java": ">=21",
+    "fabric-api": "*",
+    "axiom": ["6.2.0", "6.2.1"]
+  }
+}

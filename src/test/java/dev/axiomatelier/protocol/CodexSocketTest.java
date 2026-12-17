@@ -1,0 +1,154 @@
+package dev.axiomatelier.protocol;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.junit.jupiter.api.Test;
+
+final class CodexSocketTest {
+    @Test
+    void rejectsNonLoopbackAndCredentialsWithoutConnecting() {
+        for (String url : List.of("ws://localhost:1234", "ws://127.0.0.2:1234", "wss://127.0.0.1:1234",
+                "ws://user@127.0.0.1:1234", "ws://127.0.0.1:1234/?token=secret",
+                "ws://127.0.0.1:1234/path", "ws://127.0.0.1")) {
+            assertTrue(CodexSocket.connect(URI.create(url), value -> {
+            }, () -> {
+            }).isCompletedExceptionally());
+        }
+    }
+
+    @Test
+    void exchangesFragmentedEventsAndConcurrentResponsesAndRejectsServerRequests() throws Exception {
+        List<JsonObject> events = new CopyOnWriteArrayList<>();
+        AtomicInteger disconnected = new AtomicInteger();
+        CountDownLatch disconnectedSignal = new CountDownLatch(1);
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            CompletableFuture<CodexSocket> connecting = CodexSocket.connect(
+                    URI.create("ws://127.0.0.1:" + listener.getLocalPort()), events::add, () -> {
+                        disconnected.incrementAndGet();
+                        disconnectedSignal.countDown();
+                    });
+            try (Socket peer = listener.accept()) {
+                peer.setSoTimeout(3000);
+                handshake(peer);
+                try (CodexSocket client = connecting.get(3, TimeUnit.SECONDS)) {
+                    CompletableFuture<JsonObject> first = client.request("first", new JsonObject());
+                    CompletableFuture<JsonObject> second = client.request("second", new JsonObject());
+                    JsonObject firstWire = parse(readFrame(peer));
+                    JsonObject secondWire = parse(readFrame(peer));
+                    assertFalse(firstWire.has("jsonrpc"));
+                    assertEquals("first", firstWire.get("method").getAsString());
+                    send(peer, 0x01, "{\"method\":\"item/");
+                    send(peer, 0x80, "event\",\"params\":{}}");
+                    send(peer, 0x81,
+                            "{\"id\":" + secondWire.get("id") + ",\"error\":{\"code\":-32001,\"message\":\"busy\"}}");
+                    send(peer, 0x81, "{\"id\":" + firstWire.get("id") + ",\"result\":{\"ok\":true}}");
+                    assertTrue(first.get(3, TimeUnit.SECONDS).get("ok").getAsBoolean());
+                    ExecutionException failure = assertThrows(ExecutionException.class,
+                            () -> second.get(3, TimeUnit.SECONDS));
+                    assertEquals(-32001, ((CodexSocket.RpcException) failure.getCause()).code());
+                    assertEquals("item/event", events.get(0).get("method").getAsString());
+                    send(peer, 0x81, "{\"id\":\"approval\",\"method\":\"item/approve\",\"params\":{}}");
+                    JsonObject rejected = parse(readFrame(peer));
+                    assertEquals("approval", rejected.get("id").getAsString());
+                    assertEquals(-32601, rejected.getAsJsonObject("error").get("code").getAsInt());
+                    client.notify("initialized", new JsonObject());
+                    assertEquals("initialized", parse(readFrame(peer)).get("method").getAsString());
+                    CompletableFuture<JsonObject> pending = client.request("pending", new JsonObject());
+                    readFrame(peer);
+                    peer.close();
+                    assertThrows(ExecutionException.class, () -> pending.get(3, TimeUnit.SECONDS));
+                }
+                assertTrue(disconnectedSignal.await(3, TimeUnit.SECONDS));
+                assertEquals(1, disconnected.get());
+            }
+        }
+    }
+
+    private static JsonObject parse(String json) {
+        return JsonParser.parseString(json).getAsJsonObject();
+    }
+
+    private static void handshake(Socket peer) throws Exception {
+        InputStream in = peer.getInputStream();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        int state = 0;
+        while (state < 4) {
+            int b = in.read();
+            if (b < 0)
+                throw new IllegalStateException("EOF during handshake");
+            bytes.write(b);
+            state = switch (state) {
+                case 0 -> b == '\r' ? 1 : 0;
+                case 1 -> b == '\n' ? 2 : 0;
+                case 2 -> b == '\r' ? 3 : 0;
+                default -> b == '\n' ? 4 : 0;
+            };
+        }
+        String key = null;
+        for (String line : bytes.toString(StandardCharsets.ISO_8859_1).split("\r\n")) {
+            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("sec-websocket-key:")) {
+                key = line.substring(line.indexOf(':') + 1).trim();
+            }
+        }
+        assertNotNull(key);
+        String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
+                .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.US_ASCII)));
+        peer.getOutputStream().write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                + "Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+        peer.getOutputStream().flush();
+    }
+
+    private static void send(Socket peer, int opcode, String text) throws Exception {
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
+        assertTrue(data.length < 126);
+        OutputStream out = peer.getOutputStream();
+        out.write(opcode);
+        out.write(data.length);
+        out.write(data);
+        out.flush();
+    }
+
+    private static String readFrame(Socket peer) throws Exception {
+        InputStream in = peer.getInputStream();
+        int opcode = in.read();
+        int length = in.read();
+        assertEquals(1, opcode & 15);
+        assertTrue((length & 128) != 0);
+        length &= 127;
+        if (length == 126)
+            length = (in.read() << 8) | in.read();
+        assertTrue(length < 65536);
+        byte[] mask = in.readNBytes(4);
+        byte[] payload = in.readNBytes(length);
+        assertEquals(length, payload.length);
+        for (int i = 0; i < length; i++)
+            payload[i] ^= mask[i % 4];
+        return new String(payload, StandardCharsets.UTF_8);
+    }
+}
