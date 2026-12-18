@@ -68,6 +68,21 @@ public final class BuildPlan {
     private boolean checkStampTargets;
     private Stamp.Footprint stampFootprint;
 
+    public static int pace(JsonObject args) {
+        if (args.has("pace") || !args.has("parts") || args.has("interval"))
+            return Values.integer(args, "pace", 32, 1, 2048);
+        // Large fills benefit from chunk-local ordering. Keep small or shaped details at normal speed.
+        for (var element : args.getAsJsonArray("parts")) {
+            var part = element.getAsJsonObject();
+            if (part.has("to") && Values.text(part, "shape", part.has("width") ? "line" : "box").equals("box")) {
+                var size = Values.box(part).aabb();
+                if (size.getXsize() * size.getYsize() * size.getZsize() >= 512)
+                    return 256;
+            }
+        }
+        return 32;
+    }
+
     public static BuildPlan parse(ServerLevel level, JsonObject args) {
         var plan = new BuildPlan();
         plan.constraints(args);
@@ -75,7 +90,7 @@ public final class BuildPlan {
         if (parts == null || parts.isEmpty() || parts.size() > 128) {
             throw new IllegalArgumentException("Provide between 1 and 128 parts");
         }
-        int pace = Values.integer(args, "pace", 32, 1, 2048);
+        int pace = pace(args);
         boolean fastBoxBatches = pace > 32 && Values.integer(args, "interval", 0, 0, 200) == 0;
         var batchMask = BuildMaterials.only(level, args.get("only"));
         int index = 0;

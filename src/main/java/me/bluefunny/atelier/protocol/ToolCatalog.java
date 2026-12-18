@@ -37,7 +37,7 @@ public final class ToolCatalog {
                 object("name from", "name", text, "from", point, "to", point));
         add(tools, "survey",
                 "只读。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
-                        + "walk 顶层 from/to 取脚下地面整块，options.area 可限界。范围含两端，最多读 32768 格、64 区块，section 最多 512 段。",
+                        + "walk 顶层 from/to 取脚下地面整块或直楼梯，options.area 可限界。范围含两端，最多读 32768 格、64 区块，section 最多 512 段。",
                 object("from", "from", point, "to", point, "block", text,
                         "mode",
                         choices("summary", "heightmap", "section", "clearance", "match", "corridor", "terrain",
@@ -84,8 +84,10 @@ public final class ToolCatalog {
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
-                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 在非施工时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
-                object("op", "op", choices("ask", "permission", "resize", "delegate", "status", "report"), "name", text,
+                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。仅 direct 调试时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 通知其中方块，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                object("op", "op",
+                        choices("ask", "permission", "resize", "outline", "update", "delegate", "status", "report"),
+                        "name", text,
                         "task",
                         text, "region", integer, "area", range, "selection", text, "readOnly", flag, "question", text,
                         "choices",
@@ -102,7 +104,7 @@ public final class ToolCatalog {
     public static JsonObject help(String topic) {
         String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
         String edit = """
-                options 可含 label、preview、pace（每批 1–2048 格）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                options 可含 label、preview、pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
                 inside（强制边界）、protect（方块名或范围的数组）、
                 depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
                 from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
@@ -194,7 +196,7 @@ public final class ToolCatalog {
                         walk 用顶层 from/to 指定脚下地面块，勿在 options 重复。默认水平外扩 4 格、高度上下各 2 层，另预留 2 格头顶净空。\
                         options.area:{from,to} 可限界，须包含端点及头顶净空。status 为 connected、disconnected 或 unknown。\
                         失败可能给 nearest、obstacles，options.detail=true 取明细。
-                        walk 按四方向、1 格宽和 2 格净空搜索，相邻高度差最多 1 格，只认可干燥整块碰撞面；门、水、梯子和半砖等按保守规则处理。这不是实际玩家移动模拟，unknown 不能视为走通或堵死。
+                        walk 按四方向、1 格宽和 2 格净空搜索，相邻高度差最多 1 格，支持干燥整块和朝向匹配的直楼梯；门、水、梯子和半砖等按保守规则处理。这不是实际玩家移动模拟，unknown 不能视为走通或堵死。
                         corridor 从下界测每列净空，可选 options.requiredHeight。terrain 估坡度和相对 referenceY 的填挖。
                         connectivity 以 options.start 和 end 检查框内六邻接空气，cavities 查空腔。options.detail=true 取明细。
                         作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。

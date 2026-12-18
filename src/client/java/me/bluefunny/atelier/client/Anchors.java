@@ -91,6 +91,16 @@ public final class Anchors {
         locks.computeIfAbsent(id, key -> new HashMap<>()).put(owner, phase);
     }
 
+    void discardChild(Task owner, int id) {
+        var tasks = locks.get(id);
+        if (tasks != null && tasks.remove(owner) != null && tasks.isEmpty()) {
+            locks.remove(id);
+            var a = find(id);
+            if (a != null && parent(a) != 0)
+                removeAnchor(a);
+        }
+    }
+
     void release(Task owner) {
         locks.values().removeIf(owners -> {
             owners.remove(owner);
@@ -453,7 +463,7 @@ public final class Anchors {
         var old = a.bounds();
         if (!here(a) || parent(a) != 0 || !heldBy(a.id(), session) || foreign(a, session)
                 || old.equals(next) || hidden(old) || hidden(next)
-                || "building".equals(activity(a, System.nanoTime())))
+                || dragging(a))
             return false;
         if (!(next.contains(old.min()) && next.contains(old.max()))
                 && !(old.contains(next.min()) && old.contains(next.max())))
@@ -594,7 +604,7 @@ public final class Anchors {
         return snapshot;
     }
 
-    private JsonObject describe(Anchor anchor) {
+    JsonObject describe(Anchor anchor) {
         JsonObject point = new JsonObject();
         point.addProperty("id", anchor.id());
         if (parent(anchor) != 0)

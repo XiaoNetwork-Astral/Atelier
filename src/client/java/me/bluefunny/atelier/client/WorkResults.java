@@ -7,13 +7,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.BlockBox;
 import net.minecraft.world.phys.AABB;
 
 import me.bluefunny.atelier.protocol.Values;
@@ -27,11 +31,24 @@ public final class WorkResults {
     private final ArrayDeque<Toast> notices = new ArrayDeque<>();
     private Job current;
     private long nextTask;
-    private final java.util.function.LongSupplier session;
+    private final AtelierSession session;
     private int tick;
-    private record Toast(String state, String message, int start) {
+    private static final long LIFETIME = 5_000_000_000L;
+    private static final long SLIDE = 160_000_000L;
+    private static final class Toast {
+        final String state, message;
+        final long start;
+        long end;
+        Toast(String state, String message, long now) {
+            this.state = state;
+            this.message = message;
+            start = now;
+            end = now + LIFETIME;
+        }
+        void dismiss(long now) {
+            end = Math.min(end, now + SLIDE);
+        }
     }
-    private int visibleTicks;
     private static final class Visit {
         final List<AABB> areas = new ArrayList<>();
         int nearby;
@@ -39,7 +56,9 @@ public final class WorkResults {
     private static final class Job {
         final Anchors.Task owner;
         String phase;
-        boolean claimed;
+        boolean claimed, reserving;
+        final UUID task = UUID.randomUUID();
+        final Map<Integer, BlockBox> reserved = new HashMap<>();
         Job(Anchors.Task owner, String phase) {
             this.owner = owner;
             this.phase = phase;
@@ -51,9 +70,9 @@ public final class WorkResults {
         int skipped, quiet;
         boolean stopped, sealed, disconnected;
     }
-    WorkResults(Anchors anchors, java.util.function.LongSupplier session) {
+    WorkResults(AtelierSession session) {
         this.session = session;
-        this.anchors = anchors;
+        this.anchors = session.anchors();
     }
     void removed(int id) {
         visits.remove(id);
@@ -62,7 +81,7 @@ public final class WorkResults {
             job.regions.remove(id);
     }
     boolean owns(int id) {
-        return anchors.heldBy(id, session.getAsLong());
+        return anchors.heldBy(id, session.identity);
     }
     boolean claimed() {
         return current != null && !current.regions.isEmpty();
@@ -70,8 +89,8 @@ public final class WorkResults {
     boolean controls(int id) {
         return current != null && current.regions.contains(id);
     }
-    void attach(int id, boolean direct) {
-        var j = job(direct ? "building" : "inspect");
+    void attach(int id) {
+        var j = job("inspect");
         j.claimed = true;
         lock(j, id);
     }
@@ -87,13 +106,13 @@ public final class WorkResults {
     }
     private Job job(String phase) {
         if (current == null) {
-            current = new Job(new Anchors.Task(session.getAsLong(), ++nextTask), phase);
+            current = new Job(new Anchors.Task(session.identity, ++nextTask), phase);
             jobs.add(current);
         }
         return current;
     }
 
-    JsonObject claim(JsonObject args, boolean direct) {
+    CompletableFuture<JsonObject> claim(JsonObject args) {
         if (!args.has("regions") || !args.get("regions").isJsonArray())
             throw new IllegalArgumentException("Pass regions as an array of selection IDs from context");
         var ids = args.getAsJsonArray("regions");
@@ -106,22 +125,114 @@ public final class WorkResults {
             region.add("id", value);
             int id = Values.integer(region, "id", 0, 1, Integer.MAX_VALUE);
             var a = available.stream().filter(candidate -> candidate.id() == id).findFirst().orElse(null);
-            if (a == null || anchors.parent(a) != 0 || anchors.hidden(a.bounds()) || anchors.locked(a)
-                    && (current == null || !current.regions.contains(id)))
+            if (a == null || anchors.parent(a) != 0 || anchors.hidden(a.bounds()))
                 throw new IllegalArgumentException("Selection unavailable. Refresh context before retrying.");
+            if (anchors.dragging(a))
+                throw new IllegalArgumentException("The player is adjusting this selection. Wait until the drag ends.");
+            if (anchors.locked(a) && !controls(id) || !anchors.readOnly(a) && available.stream()
+                    .anyMatch(b -> anchors.foreign(b, session.identity) && !anchors.readOnly(b)
+                            && b.bounds().aabb().intersects(a.bounds().aabb())))
+                throw new IllegalStateException("Another task already controls this selection or an overlapping area");
             selected.add(id);
         }
-        var job = job(direct ? "building" : "inspect");
-        job.claimed = true;
-        selected.forEach(id -> lock(job, id));
-        var reply = new JsonObject();
-        reply.add("regions", ids.deepCopy());
-        reply.addProperty("phase", job.phase);
-        return reply;
+        var job = job("inspect");
+        var next = new HashMap<>(job.reserved);
+        var snapshot = new HashMap<Integer, Anchors.Anchor>();
+        for (int id : selected) {
+            var a = anchors.find(id);
+            snapshot.put(id, a);
+            if (!anchors.readOnly(a))
+                next.put(id, a.bounds());
+        }
+        return reserve(job, next, () -> {
+            for (var a : snapshot.values())
+                if (anchors.find(a.id()) != a || anchors.dragging(a) || anchors.hidden(a.bounds())
+                        || anchors.foreign(a, session.identity) || anchors.readOnly(a) == next.containsKey(a.id()))
+                    throw new IllegalStateException("Selection changed during claim. Refresh context.");
+            job.claimed = true;
+            selected.forEach(id -> lock(job, id));
+            var reply = new JsonObject();
+            reply.add("regions", ids.deepCopy());
+            reply.addProperty("phase", job.phase);
+            return reply;
+        });
+    }
+
+    private JsonObject taskRequest(Job job) {
+        var args = new JsonObject();
+        args.addProperty("conversation", session.scope);
+        args.addProperty("task", job.task.toString());
+        return args;
+    }
+
+    private CompletableFuture<JsonObject> sync(Job job, Map<Integer, BlockBox> regions) {
+        var args = taskRequest(job);
+        var boxes = new JsonArray();
+        regions.forEach((id, b) -> {
+            var area = Values.box(b);
+            area.addProperty("id", id);
+            boxes.add(area);
+        });
+        args.add("regions", boxes);
+        return session.link().call("selection_claim", args);
+    }
+
+    private CompletableFuture<JsonObject> reserve(Job job, Map<Integer, BlockBox> next,
+            java.util.function.Supplier<JsonObject> commit) {
+        if (job.reserving)
+            return CompletableFuture.failedFuture(new IllegalStateException("Wait for the pending selection request"));
+        job.reserving = true;
+        return sync(job, next).thenApply(reply -> {
+            if (reply.has("error"))
+                throw new IllegalStateException(reply.get("error").getAsString());
+            if (current != job)
+                throw new IllegalStateException("Task expired");
+            var result = commit.get();
+            job.reserved.clear();
+            job.reserved.putAll(next);
+            return result;
+        }).whenComplete((reply, error) -> {
+            job.reserving = false;
+            if (error != null && current == job) {
+                sync(job, job.reserved);
+                if (job.regions.isEmpty() && job.areas.isEmpty())
+                    cancelDraft();
+            }
+        });
+    }
+
+    CompletableFuture<JsonObject> resize(int id, BlockBox area, java.util.function.BooleanSupplier valid) {
+        var next = new HashMap<>(current.reserved);
+        if (!anchors.readOnly(anchors.find(id)))
+            next.put(id, area);
+        return reserve(current, next, () -> {
+            if (!valid.getAsBoolean())
+                throw new IllegalStateException("The selection changed before approval");
+            return anchors.resize(anchors.find(id), area);
+        });
+    }
+
+    void discardChild(int id) {
+        if (current != null && current.regions.remove(id))
+            anchors.discardChild(current.owner, id);
+    }
+
+    CompletableFuture<JsonObject> updateArea(Anchors.Anchor child, boolean outline) {
+        var args = taskRequest(current);
+        args.addProperty("region", anchors.parent(child));
+        args.addProperty("child", child.id());
+        args.add("area", Values.box(child.bounds()));
+        return session.link().call(outline ? "selection_outline" : "selection_update", args);
+    }
+
+    private void release(Job job) {
+        anchors.release(job.owner);
+        if (job.reserving || !job.reserved.isEmpty())
+            sync(job, Map.of());
     }
 
     private void lock(Job job, int id) {
-        if (anchors.foreign(anchors.find(id), job.owner.session()))
+        if (anchors.dragging(anchors.find(id)) || anchors.foreign(anchors.find(id), job.owner.session()))
             return;
         job.regions.add(id);
         anchors.lock(job.owner, id, job.phase);
@@ -146,7 +257,7 @@ public final class WorkResults {
 
     void cancelDraft() {
         if (current != null && current.areas.isEmpty()) {
-            anchors.release(current.owner);
+            release(current);
             jobs.remove(current);
             current = null;
         }
@@ -183,11 +294,10 @@ public final class WorkResults {
     }
     void reset() {
         current = null;
-        jobs.forEach(job -> anchors.release(job.owner));
+        jobs.forEach(this::release);
         jobs.clear();
         running.clear();
         notices.clear();
-        visibleTicks = 0;
     }
     void receive(JsonObject event) {
         if (!Values.flag(event, "personal", false) || !event.has("action") || !event.has("bounds"))
@@ -246,7 +356,7 @@ public final class WorkResults {
     }
 
     private void finish(Job job) {
-        anchors.release(job.owner);
+        release(job);
         if (job.areas.isEmpty())
             return;
         String state = !job.reason.isEmpty()
@@ -308,34 +418,73 @@ public final class WorkResults {
                     visit.nearby = 0;
             }
         }
-        if (!mc.options.hideGui)
-            visibleTicks++;
-        notices.removeIf(t -> visibleTicks - t.start >= 76);
+        expire(System.nanoTime());
     }
+
+    private void expire(long now) {
+        notices.removeIf(t -> now >= t.end);
+    }
+
     public void clearReview() {
         notices.removeIf(t -> t.state.equals("planning") || t.state.equals("blocked"));
     }
     public void notify(String state, String message) {
-        clearReview();
+        long now = System.nanoTime();
+        expire(now);
+        if (state.equals("planning") || state.equals("blocked"))
+            clearReview();
         notices.removeIf(t -> t.message.equals(message));
-        if (notices.size() >= 2)
+        // Keep at most one outgoing card. The replacement enters after it slides away.
+        if (notices.size() > 3)
             notices.removeFirst();
-        notices.addLast(new Toast(state, message, visibleTicks));
+        if (notices.size() == 3)
+            notices.getFirst().dismiss(now);
+        notices.addLast(new Toast(state, message, now));
     }
+
     public ScreenRectangle noticeBounds(int width) {
+        expire(System.nanoTime());
         if (notices.isEmpty())
             return null;
         int height = 0;
-        for (var toast : notices)
+        int count = 0;
+        for (var toast : notices) {
+            if (++count > 3)
+                break;
             height += 25 + 11 * lines(toast, width).size();
+        }
         int w = Math.min(width - 12, 222);
         return new ScreenRectangle(width - w - 6, 7, w, height);
     }
 
     public void draw(GuiGraphics g) {
-        int y = 7;
-        for (var toast : notices.reversed())
-            y += drawToast(g, toast, y) + 4;
+        layout(g, g.guiWidth(), -1, -1);
+    }
+
+    public boolean dismiss(int width, double x, double y) {
+        return layout(null, width, x, y);
+    }
+
+    private boolean layout(GuiGraphics g, int screenWidth, double mouseX, double mouseY) {
+        long now = System.nanoTime();
+        expire(now);
+        int y = 7, count = notices.size();
+        for (var toast : notices.reversed()) {
+            if (count-- > 3)
+                continue;
+            var rows = lines(toast, screenWidth);
+            int w = width(toast, screenWidth), height = 21 + rows.size() * 11;
+            double slide = Math.max(0, 1 - Math.min(now - toast.start, toast.end - now) / (double) SLIDE);
+            int x = screenWidth - w - 6 + (int) ((w + 6) * slide * slide);
+            if (g != null)
+                drawToast(g, toast, x, y, w, height, rows, now);
+            else if (mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + height) {
+                toast.dismiss(now);
+                return true;
+            }
+            y += height + 4;
+        }
+        return false;
     }
     private static int width(Toast toast, int screenWidth) {
         return Math.min(screenWidth - 12, Math.clamp(Minecraft.getInstance().font.width(toast.message) + 20, 128, 222));
@@ -344,21 +493,18 @@ public final class WorkResults {
         return Minecraft.getInstance().font.split(net.minecraft.network.chat.Component.literal(toast.message),
                 width(toast, screenWidth) - 17);
     }
-    private int drawToast(GuiGraphics g, Toast toast, int y) {
+    private void drawToast(GuiGraphics g, Toast toast, int x, int y, int w, int height,
+            List<net.minecraft.util.FormattedCharSequence> rows, long now) {
         var font = Minecraft.getInstance().font;
         int color = Anchors.tint(toast.state, false);
-        int age = visibleTicks - toast.start;
         boolean error = toast.state.equals("failed") || toast.state.equals("conflict") || toast.state.equals("blocked");
         String title = (error ? "!  " : "") + Anchors.state(toast.state);
-        var rows = lines(toast, g.guiWidth());
-        int w = width(toast, g.guiWidth()), height = 21 + rows.size() * 11;
-        int x = g.guiWidth() - w - 6;
-        x += (int) (w * Math.pow(Math.max(0, 1 - Math.min(age, 76 - age) / 5.0), 2));
         g.fill(x, y, x + w, y + height, 0xf1101f2b);
         g.fill(x, y, x + 2, y + height, color);
         g.drawString(font, title, x + 9, y + 6, color, false);
         for (int i = 0; i < rows.size(); i++)
             g.drawString(font, rows.get(i), x + 9, y + 18 + i * 11, 0xffe9f4fa, false);
-        return height;
+        int remaining = (int) (w * (toast.end - now) / LIFETIME);
+        g.fill(x, y + height - 1, x + remaining, y + height, color);
     }
 }

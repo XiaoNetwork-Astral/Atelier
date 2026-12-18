@@ -45,6 +45,7 @@ public final class AtelierServer {
             for (var sites : worlds.values()) {
                 var site = sites.get(handler.player.getUUID());
                 if (site != null) {
+                    site.clearClaims();
                     site.stop("Disconnected");
                 }
             }
@@ -95,6 +96,8 @@ public final class AtelierServer {
                 CompletableFuture.completedFuture(site(player).rewind(player, tool, args));
             case "design_revise", "design_present", "design_approve", "design_discard" ->
                 CompletableFuture.completedFuture(site(player).design(player, tool, args));
+            case "selection_claim", "selection_outline", "selection_update" ->
+                CompletableFuture.completedFuture(site(player).selection(player, tool, args));
             case "selection_masks" -> {
                 SelectionAccess.sendMasks(player);
                 yield CompletableFuture.completedFuture(new JsonObject());
@@ -140,8 +143,8 @@ public final class AtelierServer {
     }
 
     private Worksite site(ServerPlayer player) {
-        return worlds.computeIfAbsent(player.level(), level -> new HashMap<>())
-                .computeIfAbsent(player.getUUID(), ignored -> new Worksite(player));
+        var sites = worlds.computeIfAbsent(player.level(), level -> new HashMap<>());
+        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites));
     }
 
     private static JsonObject failed(Throwable failure) {

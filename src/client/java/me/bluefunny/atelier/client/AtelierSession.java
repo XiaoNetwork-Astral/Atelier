@@ -78,7 +78,7 @@ public final class AtelierSession {
         presets = new PlacementPresets(directory.resolve("placement-rules.json"));
         workspace = new Workspace(directory.resolve("workspace.properties"));
         conversations = new Conversations(this);
-        results = new WorkResults(anchors, () -> identity);
+        results = new WorkResults(this);
         team = new Team(this);
         anchors.onRemove(id -> conversations.all().forEach(s -> s.results.removed(id)));
     }
@@ -90,7 +90,7 @@ public final class AtelierSession {
         workspace = root.workspace;
         conversations = root.conversations;
         world = root.world;
-        results = new WorkResults(anchors, () -> identity);
+        results = new WorkResults(this);
         team = new Team(this);
         this.assignment = assignment;
         design.renderer(root.renderer);
@@ -1515,7 +1515,7 @@ public final class AtelierSession {
         if (worker != null)
             worker.check(tool, args);
         if (tool.equals("atelier_team")) {
-            if (constructionPaused || design.reviewing())
+            if ((constructionPaused || design.reviewing()) && !"resize".equals(Values.text(args, "op", "")))
                 throw new IllegalStateException("Wait for the player.");
             return team.call(worker, args).thenApply(AtelierSession::content);
         }
@@ -1524,10 +1524,11 @@ public final class AtelierSession {
             if (op.equals("claim")) {
                 if (constructionPaused || design.reviewing())
                     return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
-                var receipt = results.claim(args, design.direct());
-                for (var id : receipt.getAsJsonArray("regions"))
-                    team.claimed(id.getAsInt());
-                return CompletableFuture.completedFuture(content(receipt));
+                return results.claim(args).thenApply(receipt -> {
+                    for (var id : receipt.getAsJsonArray("regions"))
+                        team.claimed(id.getAsInt());
+                    return content(receipt);
+                });
             }
             if ((op.equals("present") || op.equals("finish")) && team.working())
                 return CompletableFuture.completedFuture(error("Finish delegated work and questions first."));
@@ -1704,7 +1705,7 @@ public final class AtelierSession {
         return failure;
     }
 
-    private static String describe(Throwable failure) {
+    static String describe(Throwable failure) {
         failure = unwrap(failure);
         if (failure instanceof IllegalArgumentException || failure instanceof IllegalStateException
                 || failure instanceof java.util.concurrent.TimeoutException) {

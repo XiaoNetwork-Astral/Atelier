@@ -7,12 +7,14 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.RedStoneWireBlock;
 
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
@@ -52,21 +54,70 @@ public final class ConversationTest {
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-session-" + id);
     }
-    private static void claim(AtelierSession s, int region) {
-        s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")).join();
-        require(s.results().owns(region), "Missing session lock");
+    private static void claim(ClientGameTestContext context, AtelierSession s, int region) {
+        var claim = context
+                .computeOnClient(c -> s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")));
+        context.waitFor(c -> claim.isDone(), 100);
+        require(!claim.join().has("isError") && context.computeOnClient(c -> s.results().owns(region)),
+                "Missing session lock");
     }
     private static CompletableFuture<JsonObject> build(AtelierSession s, int x) {
         return s.invoke("atelier_build", data("{'parts':[{'from':[" + x + ",100,2],'to':[" + x
                 + ",100,10],'block':'stone'}],'options':{'pace':1,'interval':6}}"));
     }
-    public static void run(ClientGameTestContext context) {
+    private static void verifyUpdates(ClientGameTestContext context, TestServerContext server, AtelierSession session,
+            int first) {
+        BlockPos wire = new BlockPos(12, 100, 4);
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            level.setBlock(wire.below(), Blocks.STONE.defaultBlockState(), 2);
+            level.setBlock(wire, Blocks.REDSTONE_WIRE.defaultBlockState(), 2);
+            level.setBlock(wire.north(), Blocks.REDSTONE_BLOCK.defaultBlockState(), 2);
+            require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 0,
+                    "Fixture updated before notification");
+        });
+        var outline = context.computeOnClient(c -> {
+            if (!session.design().direct())
+                session.design().toggle();
+            try {
+                session.team().call(null, data("{'op':'update','region':" + first + "}"));
+                throw new AssertionError("Allowed update of an entire parent");
+            } catch (IllegalArgumentException expected) {
+                require(expected.getMessage().contains("child"), "Wrong update error");
+            }
+            return session.team().call(null, data(
+                    "{'op':'outline','region':" + first + ",'name':'电路','area':{'from':[12,100,4],'to':[12,100,4]}}"));
+        });
+        context.waitFor(c -> outline.isDone(), 100);
+        int child = outline.join().get("id").getAsInt();
+        var result = context.computeOnClient(c -> {
+            require(session.anchors().parent(session.anchors().find(child)) == first, "Missing update outline");
+            return session.team().call(null, data("{'op':'update','region':" + child + "}"));
+        });
+        context.waitFor(c -> result.isDone(), 100);
+        require(result.join().has("notified") && result.join().get("notified").getAsInt() == 1,
+                "Unexpected update receipt " + result.join());
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 15, "Wire stayed unpowered");
+            for (var pos : java.util.List.of(wire, wire.north(), wire.below()))
+                level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+        });
+        context.runOnClient(c -> session.results().discardChild(child));
+    }
+    public static void run(ClientGameTestContext context, TestServerContext server) {
         var reload = context.computeOnClient(c -> {
             c.getLanguageManager().setSelected("zh_cn");
             return c.reloadResourcePacks();
         });
         context.waitFor(c -> reload.isDone() && c.getOverlay() == null, 400);
         reload.join();
+        var bulk = data("{'parts':[{'shape':'box','from':[0,80,0],'to':[7,87,7],'block':'air'}]}");
+        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 256, "Bulk fill still paced like details");
+        bulk.addProperty("interval", 2);
+        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 32, "Explicit timing ignored");
+        bulk.addProperty("pace", 7);
+        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 7, "Explicit pace ignored");
         var root = AtelierClient.session();
         var anchors = root.anchors();
         var book = root.conversations();
@@ -78,16 +129,41 @@ public final class ConversationTest {
             root.draft("灯室");
             c.setScreen(new AtelierScreen(root, anchors));
             book.create();
-            require(book.all().isEmpty() && button(c, "atelier.create_selection") != null
-                    && !button(c, "atelier.conversation.new").active, "Created a session with no selection");
+            require(book.all().isEmpty() && button(c, "atelier.create_selection") == null
+                    && !button(c, "atelier.need_selection").active, "Created a session with no selection");
         });
         snap(context, "no-selection");
+        context.runOnClient(c -> {
+            var results = root.results();
+            anchors.begin(new BlockPos(8, 100, 2));
+            try {
+                results.claim(data("{'regions':[" + anchors.lastId() + "]}"));
+                throw new AssertionError("Claimed an active drag");
+            } catch (IllegalArgumentException expected) {
+                require(anchors.dragging(), "Claim interrupted a drag");
+            }
+            anchors.finishDrag();
+            anchors.clear();
+            for (int i = 1; i <= 4; i++)
+                results.notify("complete", "测试 " + i);
+        });
+        snap(context, "toasts");
+        context.runOnClient(c -> {
+            var results = root.results();
+            int width = c.screen.width;
+            require(results.noticeBounds(width).height() == 3 * 36, "Incorrect toast limit");
+            require(!results.dismiss(width, 0, 0) && results.dismiss(width, width - 36, 54), "Toast hit boxes");
+        });
+        context.waitTicks(6);
+        context.runOnClient(
+                c -> require(root.results().noticeBounds(c.screen.width).height() == 2 * 36, "Toast did not dismiss"));
+        context.waitFor(c -> root.results().noticeBounds(c.screen.width) == null, 200);
         context.runOnClient(c -> {
             anchors.add(new BlockPos(10, 100, 2));
             c.screen.tick();
             anchors.clear();
             c.screen.tick();
-            require(button(c, "atelier.create_selection") != null && !button(c, "atelier.conversation.new").active
+            require(button(c, "atelier.create_selection") == null && !button(c, "atelier.need_selection").active
                     && root.draft().equals("灯室"), "Clearing selections lost the prompt or draft");
             anchors.add(new BlockPos(12, 100, 2));
             anchors.extend(new BlockPos(12, 100, 10));
@@ -124,7 +200,8 @@ public final class ConversationTest {
             var a = anchors.entries().getLast();
             anchors.rename(anchors.managed().indexOf(a), "引桥落点");
             anchors.permission(anchors.find(a.id()), Anchors.Permission.READ);
-            second.team().call(null, data("{'op':'permission','region':" + a.id() + ",'question':'允许在这里铺设接坡吗？'}"));
+            second.team().call(null, data("{'op':'permission','region':" + a.id()
+                    + ",'question':'已在原选区正下方标出「日轮神殿地宫」（13×14 格，Y=57~62）。是否允许写入这个 AI 选区，建造小密室和通往殿内的楼梯？'}"));
             return anchors.entries().getFirst().id();
         });
         int other = context.computeOnClient(c -> anchors.entries().getLast().id());
@@ -159,13 +236,15 @@ public final class ConversationTest {
         context.waitTicks(6);
         boolean direct = context.computeOnClient(c -> root.design().direct());
         var previous = context.computeOnClient(c -> anchors.find(first));
-        var resizeReply = context.computeOnClient(c -> {
+        context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.allow");
             require(!anchors.readOnly(anchors.find(other)), "Approval not applied");
             if (direct)
                 root.design().toggle();
-            claim(root, first);
-            claim(second, other);
+        });
+        claim(context, root, first);
+        claim(context, second, other);
+        var resizeReply = context.computeOnClient(c -> {
             require(book.linked(first) == root && book.linked(other) == second, "Crossed ownership");
             require(root.results().phase().equals("inspect"),
                     "Expected inspection for resize, got " + root.results().phase());
@@ -182,24 +261,30 @@ public final class ConversationTest {
             } catch (IllegalArgumentException expected) {
                 require(second.team().question() == null, "Foreign resize prompted");
             }
-            var stale = team.call(null, expand);
             root.results().phase("building");
-            team.question().answer(0);
-            require(stale.isDone() && previous.equals(anchors.find(first)), "Accepted resize during construction");
-            root.results().phase("inspect");
             book.select(root);
             return team.call(null, expand);
         });
         snap(context, "resize");
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.resize.accept");
+        });
+        context.waitFor(c -> resizeReply.isDone(), 100);
+        var shrink = context.computeOnClient(c -> {
             require(anchors.find(first).from().equals(new BlockPos(11, 99, 1))
                     && anchors.locked(anchors.find(first)) && book.linked(first) == root, "Lost ownership on resize");
-            root.team().call(null, data("{'op':'resize','region':" + first
+            var response = root.team().call(null, data("{'op':'resize','region':" + first
                     + ",'area':{'from':[12,100,2],'to':[12,100,10]}}"));
             root.team().question().answer(0);
+            return response;
+        });
+        context.waitFor(c -> shrink.isDone(), 100);
+        verifyUpdates(context, server, root, first);
+        context.runOnClient(c -> {
+            require(root.results().phase().equals("building"), "Resize changed the phase");
+            root.results().phase("inspect");
             require(previous.equals(anchors.find(first)) && book.linked(first) == root, "Resize did not round trip");
-            if (direct)
+            if (direct != root.design().direct())
                 root.design().toggle();
         });
         context.waitFor(c -> resizeReply.isDone() && root.link().idle(), 100);
@@ -286,11 +371,16 @@ public final class ConversationTest {
             require(button(c, "atelier.conversation.open") != null, "Missing backlink");
         });
         snap(context, "management");
-        context.runOnClient(c -> {
+        var delegated = context.computeOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.open");
             require(c.screen instanceof AtelierScreen, "Backlink didn't raise chat");
-            root.team().call(null, data("{'op':'delegate','region':" + first
+            return root.team().call(null, data("{'op':'delegate','region':" + first
                     + ",'name':'核对岸线','selection':'外侧','area':{'from':[20,100,3],'to':[21,101,4]},'task':'检查外侧'}"));
+        });
+        context.waitFor(c -> root.team().agent(3) != null || delegated.isDone(), 100);
+        if (delegated.isDone())
+            delegated.join();
+        context.runOnClient(c -> {
             var external = anchors.find(root.team().agent(3).info().get("region").getAsInt());
             var parent = anchors.find(anchors.parent(external));
             require(parent != null && parent.ai() && anchors.readOnly(parent) && anchors.readOnly(external)
@@ -323,7 +413,18 @@ public final class ConversationTest {
         require(!a.join().has("isError") && !b.join().has("isError"), "Build failed " + a.join() + b.join());
         context.waitFor(c -> root.results().building() && second.results().building(), 40);
         context.waitFor(c -> c.level.getBlockState(new BlockPos(12, 100, 2)).is(Blocks.STONE), 40);
+        var liveResize = context.computeOnClient(c -> {
+            var reply = root.invoke("atelier_team", data("{'op':'resize','region':" + first
+                    + ",'area':{'from':[12,99,2],'to':[12,100,10]}}"));
+            require(!reply.isDone() && anchors.find(first).equals(previous), "Live resize bypassed confirmation");
+            root.team().question().answer(0);
+            return reply;
+        });
+        context.waitFor(c -> liveResize.isDone(), 40);
+        require(!liveResize.join().has("isError"), "Live resize failed " + liveResize.join());
         context.runOnClient(c -> {
+            require(anchors.find(first).from().getY() == 99 && book.linked(first) == root
+                    && root.results().building(), "Live resize lost the running job");
             require(c.level.getBlockState(new BlockPos(12, 100, 10)).isAir() && root.results().building(),
                     "Testing stop too late");
             root.interrupt();
@@ -367,10 +468,8 @@ public final class ConversationTest {
                     && root.chatApi().options().model().equals("local-model"), "Model choice leaked");
             return book.active();
         });
-        context.runOnClient(c -> {
-            claim(root, first);
-            claim(otherPlan, other);
-        });
+        claim(context, root, first);
+        claim(context, otherPlan, other);
         var left = context.computeOnClient(c -> build(root, 13));
         var right = context.computeOnClient(c -> build(otherPlan, 18));
         context.waitFor(c -> left.isDone() && right.isDone(), 100);

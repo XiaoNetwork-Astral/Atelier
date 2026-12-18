@@ -55,8 +55,6 @@ public final class Design {
     }
     public void toggle() {
         direct = !direct;
-        if (!hasDraft() && !session.results().building())
-            session.results().phase(direct ? "building" : "inspect");
     }
     boolean revise() {
         if (approving || presenting)

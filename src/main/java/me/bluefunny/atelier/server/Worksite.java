@@ -15,6 +15,7 @@ import com.google.gson.JsonObject;
 
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -205,6 +206,8 @@ final class Worksite {
             throw new IllegalStateException("Review expired");
         for (var a : actions) {
             access().checkWrite(a.edits());
+            checkClaims(a.agent().substring(a.agent().lastIndexOf('@') + 1),
+                    a.edits().stream().map(NativeBatch.Edit::pos).toList());
             a.validateDesign(level, player);
         }
         // Complete the entire preflight before dispatching the first cell.
@@ -234,7 +237,16 @@ final class Worksite {
             CompletableFuture<JsonObject> receipt) {
     }
 
+    private final Map<UUID, Worksite> peers;
+    private final Map<UUID, Claim> claims = new HashMap<>();
+
     Worksite(ServerPlayer player) {
+        this(player, new HashMap<>());
+        peers.put(owner, this);
+    }
+
+    Worksite(ServerPlayer player, Map<UUID, Worksite> peers) {
+        this.peers = peers;
         level = player.level();
         owner = player.getUUID();
         book = ProjectBook.get(level, owner);
@@ -243,6 +255,113 @@ final class Worksite {
         marks.restoreProtections(owner, book.protectionAreas(owner));
         marks.restoreReviews(level, owner, book.reviewAreas(owner));
         displayName = player.getScoreboardName();
+    }
+
+    // Mutated only on the server thread. A task replaces its entire claim atomically.
+    private record Claim(String conversation, Map<Integer, BlockBox> areas, Map<Integer, BlockBox> outlines) {
+    }
+
+    void clearClaims() {
+        claims.clear();
+    }
+
+    private void checkClaims(String conversation, java.util.Collection<BlockPos> positions) {
+        for (var site : peers.values()) {
+            for (var claim : site.claims.values()) {
+                if (site == this && claim.conversation.equals(conversation))
+                    continue;
+                for (var box : claim.areas.values())
+                    if (positions.stream().anyMatch(box::contains))
+                        throw new IllegalStateException("Another conversation has reserved this selection");
+            }
+        }
+    }
+
+    private void available(String conversation, BlockBox area) {
+        access().checkRead(area);
+        for (var site : peers.values()) {
+            for (var claim : site.claims.values())
+                if ((site != this || !claim.conversation.equals(conversation)) &&
+                        claim.areas.values().stream().anyMatch(b -> b.aabb().intersects(area.aabb())))
+                    throw new IllegalStateException("Selection overlaps another player's or conversation's claim");
+            for (var action : site.history.pending())
+                if (!action.finished() && (site != this || !action.agent().endsWith("@" + conversation))
+                        && action.edits().stream().anyMatch(e -> area.contains(e.pos())))
+                    throw new IllegalStateException("Another conversation is editing this area");
+        }
+    }
+
+    JsonObject selection(ServerPlayer player, String tool, JsonObject args) {
+        UUID task = Values.id(args, "task");
+        String conversation = Values.id(args, "conversation").toString();
+        var claim = claims.get(task);
+        if (claim != null && !conversation.equals(claim.conversation))
+            throw new IllegalArgumentException("This claim belongs to a different conversation");
+        var reply = new JsonObject();
+        if (tool.equals("selection_claim")) {
+            var regions = args.getAsJsonArray("regions");
+            if (regions.isEmpty()) {
+                claims.remove(task);
+                return reply;
+            }
+            if (regions.size() > 128 || claim == null && claims.size() >= 128 || !WorldSurvey.canRead(player))
+                throw new IllegalArgumentException("Selection limit or access denied");
+            var next = new HashMap<Integer, BlockBox>();
+            for (var entry : regions) {
+                var region = entry.getAsJsonObject();
+                var area = Values.box(region);
+                int id = Values.integer(region, "id", 0, 1, Integer.MAX_VALUE);
+                available(conversation, area);
+                var old = claim == null ? null : claim.areas.get(id);
+                if (old != null && !area.equals(old) && old.contains(area.min()) && old.contains(area.max())) {
+                    for (var a : history.pending())
+                        if (!a.finished() && a.agent().endsWith("@" + conversation)
+                                && a.edits().stream().skip(a.processed())
+                                        .anyMatch(e -> old.contains(e.pos()) && !area.contains(e.pos())))
+                            throw new IllegalStateException(
+                                    "The smaller boundary cuts through queued edits. Revise those edits first.");
+                }
+                next.put(id, area);
+            }
+            claims.put(task, new Claim(conversation, next, claim == null ? new HashMap<>() : claim.outlines));
+            return reply;
+        }
+        requireBuild(player);
+        int id = Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+        int child = Values.integer(args, "child", 0, 1, Integer.MAX_VALUE);
+        var parent = claim == null ? null : claim.areas.get(id);
+        var box = Values.box(args.getAsJsonObject("area"));
+        if (parent == null || child == id || !parent.contains(box.min()) || !parent.contains(box.max())
+                || parent.equals(box) || box.aabb().getXsize() * box.aabb().getYsize() * box.aabb().getZsize() > 4096)
+            throw new IllegalArgumentException("Choose a smaller child within a claimed parent (up to 4096 blocks)");
+        var rules = access();
+        rules.checkRead(box);
+        if (rules.readOnly().stream().anyMatch(b -> b.aabb().intersects(box.aabb()))
+                || book.protections().values().stream().anyMatch(b -> b.aabb().intersects(box.aabb())))
+            throw new IllegalArgumentException("The update area intersects a protected region");
+        if (tool.equals("selection_outline")) {
+            if (claim.outlines.size() >= 128)
+                throw new IllegalArgumentException("Too many update selections");
+            claim.outlines.put(child, box);
+            return reply;
+        }
+        if (!box.equals(claim.outlines.get(child)))
+            throw new IllegalArgumentException("Outline this update area first");
+        for (var pos : box)
+            if (!level.hasChunkAt(pos) || !NativeBatch.mayEdit(player, pos) || marks.changed(scope, pos))
+                throw new IllegalStateException("Update area contains an unavailable or player-edited block");
+        int count = 0;
+        for (var pos : box) {
+            if (!level.getBlockState(pos).isAir()) {
+                // Deliver to the target, not to all six of its neighbours. Vanilla propagation may continue.
+                level.neighborChanged(pos.immutable(), net.minecraft.world.level.block.Blocks.AIR, null);
+                count++;
+            }
+        }
+        reply.addProperty("notified", count);
+        reply.addProperty("verify",
+                "Survey again after game ticks. Secondary changes can propagate outside the child.");
+        return reply;
     }
 
     private SelectionAccess access() {
@@ -302,7 +421,7 @@ final class Worksite {
         if (design != null && reviews.containsKey(design))
             throw new IllegalStateException("Design is already presented");
         boolean preview = design != null || Values.flag(args, "preview", false);
-        int pace = Values.integer(args, "pace", 32, 1, 2048);
+        int pace = BuildPlan.pace(args);
         int interval = Values.integer(args, "interval", 0, 0, 200);
         var receipt = new CompletableFuture<JsonObject>();
         var pending = new PendingPlan(args, agent, label, receipt);
@@ -401,6 +520,7 @@ final class Worksite {
             positions.add(pos);
         }
         String scope = Values.text(args, "conversation", "");
+        checkClaims(scope, positions);
         if (!scope.isEmpty())
             for (var action : history.pending())
                 if (!action.finished() && !action.agent().endsWith("@" + scope)
@@ -688,11 +808,13 @@ final class Worksite {
 
     private void requireBuild(ServerPlayer player) {
         if (player.level() != level || !owner.equals(player.getUUID()) || !NativeBatch.canBuild(player)) {
-            throw new IllegalStateException("Creative mode and Axiom building permission are required");
+            throw new IllegalStateException("Axiom building permission is required");
         }
     }
 
     void tick() {
+        if (!claims.isEmpty() && level.getPlayerByUUID(owner) == null)
+            clearClaims();
         if (history.pending().isEmpty()) {
             return;
         }

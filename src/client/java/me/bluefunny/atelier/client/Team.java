@@ -124,7 +124,7 @@ public final class Team {
             if (resize) {
                 if (target == null || !valid())
                     throw new IllegalArgumentException(
-                            "Only enlarge or shrink a controlled parent before construction, within available space.");
+                            "Only enlarge or shrink a controlled parent within available space.");
                 text = I18n.get("atelier.team.resize", range(bounds), range(proposed));
                 choices.add(I18n.get("atelier.team.resize.accept"));
                 choices.add(I18n.get("atelier.team.resize.reject"));
@@ -177,9 +177,6 @@ public final class Team {
             if (proposed != null)
                 return worker == null && a != null && bounds.equals(a.bounds())
                         && anchors.revision(a) == revisionAtRequest && owner.results().controls(region)
-                        && !owner.results().phase().equals("building") && !owner.design().reviewing()
-                        && agents.stream()
-                                .noneMatch(agent -> agent.active && agent.bounds.aabb().intersects(bounds.aabb()))
                         && anchors.canResize(a, proposed, owner.identity);
             return a != null && anchors.here(a) && anchors.parent(a) == 0 && bounds.equals(a.bounds())
                     && anchors.revision(a) == revisionAtRequest
@@ -206,9 +203,23 @@ public final class Team {
             var answer = new JsonObject();
             answer.addProperty("answer", text);
             if (region != 0) {
-                if (index == 0 && proposed != null)
-                    answer.add("selection", anchors.resize(anchors.find(region), proposed));
-                else if (index == 0)
+                if (index == 0 && proposed != null) {
+                    owner.results().resize(region, proposed, this::valid).thenCompose(selection -> {
+                        answer.add("selection", selection);
+                        answer.addProperty("allowed", true);
+                        return owner.accessReady();
+                    }).whenComplete((ignored, failure) -> {
+                        if (failure == null) {
+                            owner.event(I18n.get("atelier.team.answer", text), region, 0, "answered");
+                            reply.complete(answer);
+                        } else {
+                            owner.event(I18n.get("atelier.resize.conflict"), region, 0, "answered");
+                            reply.complete(Values.error(AtelierSession.describe(failure)));
+                        }
+                    });
+                    return;
+                }
+                if (index == 0)
                     anchors.permission(anchors.find(region), Anchors.Permission.WRITE);
                 answer.addProperty("allowed", index == 0);
             }
@@ -228,6 +239,40 @@ public final class Team {
             throw new IllegalStateException("Assignment expired");
         String op = Values.required(args, "op");
         switch (op) {
+            case "outline", "update" -> {
+                if (worker != null || !owner.design().direct() || owner.design().hasDraft())
+                    throw new IllegalStateException("Only the main agent in direct mode may update live blocks");
+                boolean outline = op.equals("outline");
+                int id = Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+                var region = anchors.find(id);
+                if (region == null || !owner.results().controls(id) || anchors.readOnly(region)
+                        || !anchors.here(region) || anchors.hidden(region.bounds())
+                        || outline != (anchors.parent(region) == 0))
+                    throw new IllegalArgumentException(
+                            "Outline a smaller area of a controlled writable parent, then use its child ID");
+                var area = outline ? Values.box(args.getAsJsonObject("area")) : region.bounds();
+                if (agents.stream().anyMatch(a -> a.active && a.bounds.aabb().intersects(area.aabb())))
+                    throw new IllegalStateException("A worker is using this area");
+                if (!outline)
+                    return owner.results().updateArea(region, false);
+                if (area.equals(region.bounds())
+                        || area.aabb().getXsize() * area.aabb().getYsize() * area.aabb().getZsize() > 4096)
+                    throw new IllegalArgumentException("Use a smaller child area of at most 4096 cells");
+                var child = anchors.child(region, area, shortText(Values.required(args, "name"), 30), false);
+                owner.results().attach(child.id());
+                return owner.results().updateArea(child, true).handle((receipt, failure) -> {
+                    if (failure != null) {
+                        owner.results().discardChild(child.id());
+                        return Values.error(AtelierSession.describe(failure));
+                    }
+                    if (receipt.has("error") || !owner.results().controls(child.id())) {
+                        owner.results().discardChild(child.id());
+                        return receipt.has("error") ? receipt : Values.error("Task expired");
+                    }
+                    owner.event(I18n.get("atelier.update.outline", child.title()), child.id(), 0, "selection");
+                    return anchors.describe(child);
+                });
+            }
             case "permission", "resize", "ask" -> {
                 if (questions.size() >= 16)
                     throw new IllegalArgumentException("Resolve pending questions first");
@@ -304,11 +349,20 @@ public final class Team {
             parent = anchors.find(anchors.mark(Minecraft.getInstance(), mark).get("id").getAsInt());
             if (anchors.parent(parent) != 0 || anchors.locked(parent) && !owner.results().controls(parent.id()))
                 throw new IllegalStateException("Selection in use");
-            owner.results().attach(parent.id(), owner.design().direct());
-            claimed(parent.id());
+            var request = new JsonObject();
+            var ids = new JsonArray();
+            int added = parent.id();
+            ids.add(added);
+            request.add("regions", ids);
+            return owner.results().claim(request).thenCompose(reply -> {
+                claimed(added);
+                var expanded = args.deepCopy();
+                expanded.addProperty("region", added);
+                return delegate(null, expanded);
+            });
         }
         var child = anchors.child(parent, bounds, label, read);
-        owner.results().attach(child.id(), owner.design().direct());
+        owner.results().attach(child.id());
         var agent = new Agent(worker, name, task, child, depth);
         agents.add(agent);
         revision++;

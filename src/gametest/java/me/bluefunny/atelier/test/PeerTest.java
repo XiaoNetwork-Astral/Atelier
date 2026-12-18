@@ -101,6 +101,7 @@ public final class PeerTest {
             String request;
             try (var peer = new StdioClient(context, process.descriptor())) {
                 sharedPermissions(context, owner, peer);
+                sharedClaims(context, owner, peer);
                 var site = peer.call("survey", """
                         {"from":[18,108,0],"to":[18,108,16]}
                         """);
@@ -153,7 +154,7 @@ public final class PeerTest {
                 server.runOnServer(game -> {
                     var level = game.overworld();
                     require(level.getBlockState(new BlockPos(15, 108, 3)).is(Blocks.EMERALD_BLOCK)
-                            && level.getBlockState(new BlockPos(16, 108, 3)).is(Blocks.COPPER_BLOCK),
+                            && level.getBlockState(new BlockPos(16, 108, 3)).is(Blocks.WAXED_COPPER_BLOCK),
                             "Conflict should affect only the cell edited by the first player");
                     for (int z = 1; z <= 16; z++) {
                         require(level.getBlockState(new BlockPos(12, 108, z)).is(Blocks.PRISMARINE)
@@ -177,6 +178,35 @@ public final class PeerTest {
         } finally {
             DISPLAY_EVENTS.clear();
         }
+    }
+
+    private static void sharedClaims(ClientGameTestContext context, StdioClient owner, StdioClient peer) {
+        var session = me.bluefunny.atelier.client.AtelierClient.session();
+        var anchors = session.anchors();
+        var area = context.computeOnClient(c -> {
+            anchors.add(PeerClient.ANCHOR.west());
+            anchors.extend(PeerClient.ANCHOR);
+            return anchors.managed().getLast();
+        });
+        context.waitFor(c -> session.link().idle(), 80);
+        int remote = peer.call("context", "{}").getAsJsonArray("points").get(0).getAsJsonObject().get("id").getAsInt();
+        String claim = "{\"op\":\"claim\",\"regions\":[%d]}";
+        String finish = "{\"op\":\"finish\"}";
+        owner.call("action", claim.formatted(area.id()));
+        var denied = peer.raw("action", claim.formatted(remote));
+        require(denied.has("isError") && denied.toString().contains("overlap"),
+                "Overlapping peer claim succeeded: " + denied);
+        require(peer.raw("build", "{\"parts\":[{\"from\":[18,108,1],\"block\":\"gold_block\"}]}").has("isError"),
+                "Peer bypassed the reservation");
+        owner.call("action", finish);
+        context.waitFor(c -> !anchors.locked(area) && session.link().idle(), 100);
+        peer.call("action", claim.formatted(remote));
+        require(owner.raw("action", claim.formatted(area.id())).has("isError"),
+                "Reversed claim bypassed the reservation");
+        peer.call("action", finish);
+        context.runOnClient(c -> anchors.remove(anchors.managed().size() - 1));
+        context.waitFor(c -> session.link().idle(), 80);
+        LOGGER.info("Atelier peer overlapping claims and release passed");
     }
 
     private static void sharedPermissions(ClientGameTestContext context, StdioClient owner, StdioClient peer) {
@@ -690,16 +720,25 @@ public final class PeerTest {
         owner.call("build", request);
         require(awaitProgress(context, owner, id, 5).get("changed").getAsInt() == 1,
                 "Permission scenario should reach its first batch before revocation");
-        server.runCommand("gamemode adventure " + name);
+        server.runCommand("gamemode spectator " + name);
         try {
+            context.waitTicks(3);
+            require(server.computeOnServer(game -> NativeBatch.canBuild(game.getPlayerList().getPlayerByName(name))),
+                    "Spectating with Axiom privileges should not prevent building");
+            require(awaitProgress(context, owner, id, 5, 2).get("changed").getAsInt() == 2,
+                    "Switching to spectator interrupted the build");
+            require(server.computeOnServer(game -> game.overworld().getBlockState(new BlockPos(11, 108, 25))
+                    .is(Blocks.REDSTONE_BLOCK)), "Spectator batch was not written to the world");
+            server.runCommand("deop " + name);
+            context.waitTicks(4);
             require(server.computeOnServer(game -> !NativeBatch.canBuild(game.getPlayerList().getPlayerByName(name))),
-                    "The player still has build authorization after leaving creative mode");
+                    "The player still has build authorization after deop");
             for (int i = 0; i < 60; i++) {
                 var status = owner.call("action", operation("status", id));
                 if (status.get("phase").getAsString().equals("stopped")) {
-                    require(status.get("changed").getAsInt() == 1 && status.get("unconfirmed").getAsInt() == 0
+                    require(status.get("changed").getAsInt() == 2 && status.get("unconfirmed").getAsInt() == 0
                             && status.get("reason").getAsString().contains("permission"),
-                            "Revocation did not retain only the confirmed batch: " + status);
+                            "Revocation did not retain only the confirmed batches: " + status);
                     break;
                 }
                 require(i < 59, "Action did not stop after permission was revoked: " + status);
@@ -707,19 +746,21 @@ public final class PeerTest {
             }
             toolError(owner.raw("build", "{\"parts\":[{\"from\":[11,108,29],\"block\":\"redstone_block\"}]}"));
         } finally {
+            server.runCommand("op " + name);
             server.runCommand("gamemode creative " + name);
+            context.waitTicks(4);
         }
         require(server.computeOnServer(game -> NativeBatch.canBuild(game.getPlayerList().getPlayerByName(name))),
                 "The test player did not regain build authorization");
         var recovered = owner.call("build", request);
-        require(recovered.get("phase").getAsString().equals("stopped") && recovered.get("changed").getAsInt() == 1,
+        require(recovered.get("phase").getAsString().equals("stopped") && recovered.get("changed").getAsInt() == 2,
                 "Regaining permission resumed the revoked action: " + recovered);
         context.waitTicks(105);
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(new BlockPos(11, 108, 24)).is(Blocks.REDSTONE_BLOCK),
                     "Permission revocation rolled back the confirmed write");
-            for (var position : BlockBox.of(new BlockPos(11, 108, 25), new BlockPos(11, 108, 29))) {
+            for (var position : BlockBox.of(new BlockPos(11, 108, 26), new BlockPos(11, 108, 29))) {
                 require(level.getBlockState(position).isAir(), "Write appeared after revocation at " + position);
             }
         });
@@ -756,12 +797,17 @@ public final class PeerTest {
     }
 
     static JsonObject awaitProgress(ClientGameTestContext context, StdioClient client, String id, int total) {
+        return awaitProgress(context, client, id, total, 1);
+    }
+
+    private static JsonObject awaitProgress(ClientGameTestContext context, StdioClient client, String id, int total,
+            int minimum) {
         for (int i = 0; i < 80; i++) {
             var status = client.call("action", operation("status", id));
             String phase = status.get("phase").getAsString();
             int changed = status.get("changed").getAsInt();
             require(phase.equals("queued") || phase.equals("running"), "Action left its active phase: " + status);
-            if (changed > 0 && changed < total)
+            if (changed >= minimum && changed < total)
                 return status;
             context.waitTicks(2);
         }

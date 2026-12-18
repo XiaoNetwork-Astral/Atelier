@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.resources.ResourceLocation;
@@ -170,6 +172,18 @@ public final class Workspace {
             if (exit != null && System.nanoTime() - exit.start() > 160_000_000L)
                 exit = null;
         });
+        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            ScreenEvents.afterRender(screen).register((view, graphics, x, y, delta) -> {
+                if (client.screen == view && client.level != null && !client.options.hideGui)
+                    me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
+                            .draw(graphics);
+            });
+            ScreenMouseEvents.allowMouseClick(screen)
+                    .register((view, x, y, button) -> button != 0 || client.screen != view || client.level == null
+                            || client.options.hideGui
+                            || !me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
+                                    .dismiss(view.width, x, y));
+        });
         HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
                 ResourceLocation.fromNamespaceAndPath("atelier", "chat"),
                 (graphics, tick) -> {
@@ -182,7 +196,7 @@ public final class Workspace {
                             && mc.level != null && mc.player != null
                             && !mc.options.hideGui)
                         passive.hud(graphics);
-                    if (mc.level != null && !mc.options.hideGui)
+                    if (mc.screen == null && mc.level != null && !mc.options.hideGui)
                         me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                                 .draw(graphics);
                 });
