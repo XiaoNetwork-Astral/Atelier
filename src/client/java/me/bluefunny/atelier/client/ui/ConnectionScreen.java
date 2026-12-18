@@ -143,8 +143,8 @@ public final class ConnectionScreen extends Window {
             option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
             toggle("hideRegions", "atelier.display", true);
             toggle("hideCards", "atelier.display.cards", true);
-            toggle("hideProjection", "atelier.display.projection", true);
             toggle("throughBlocks", "atelier.through", false);
+            toggle("hideProjection", "atelier.display.projection", true);
             defaultAccess(false);
             defaultAccess(true);
         } else if (page == 3) {
