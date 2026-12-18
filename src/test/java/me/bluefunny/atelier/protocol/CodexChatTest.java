@@ -132,6 +132,21 @@ final class CodexChatTest {
     }
 
     @Test
+    void completesOnceEvenIfTheLastSteerAcknowledgementArrivesLate() {
+        var h = new Harness();
+        h.chat.event(event("turn/started", THREAD, turn("current")));
+        h.mailbox.submit("Keep the arch", null);
+        h.chat.deliver();
+        var ended = turn("current");
+        ended.addProperty("status", "completed");
+        h.chat.event(event("turn/completed", THREAD, ended));
+        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion());
+        h.onlyRequest("turn/steer").reply().complete(new JsonObject());
+        assertEquals("completed", h.chat.pollCompletion());
+        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion());
+    }
+
+    @Test
     void displaysOnlySelectedThreadUserAndAssistantMessages() {
         Harness harness = new Harness();
         harness.chat.event(itemEvent("thread-other", userItem("other-u", "not here", "client-x")));

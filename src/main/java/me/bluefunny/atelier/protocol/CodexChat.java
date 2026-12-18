@@ -32,7 +32,18 @@ public final class CodexChat {
         return models;
     }
     private String turn;
+    private String completion;
     private String turnModel = "";
+
+    // A turn can finish before the server acknowledges its last start or steer request.
+    public String pollCompletion() {
+        if (busy())
+            return null;
+        String status = completion;
+        completion = null;
+        return status;
+    }
+
     public String speaker() {
         return turnModel.isBlank() ? models.model() : turnModel;
     }
@@ -111,6 +122,7 @@ public final class CodexChat {
                     String actual = text(params.getAsJsonObject("turn"), "model");
                     turnModel = actual.isBlank() ? models.model() : actual;
                 }
+                completion = null;
                 turn = nextTurn;
                 turnEvents++;
                 if (interruptOnStart) {
@@ -120,6 +132,7 @@ public final class CodexChat {
             }
             case "turn/completed" -> {
                 if (text(params.getAsJsonObject("turn"), "id").equals(turn)) {
+                    completion = text(params.getAsJsonObject("turn"), "status");
                     endTurn();
                     deliver();
                 }
@@ -218,6 +231,7 @@ public final class CodexChat {
             }
             // A fast response may have completed its entire turn before the start acknowledgement.
             if (expected == null && version == turnEvents) {
+                completion = null;
                 turn = text(result.getAsJsonObject("turn"), "id");
             }
             complete(Delivery.ACCEPTED);
@@ -244,6 +258,8 @@ public final class CodexChat {
                 if (!previous.equals(active)) {
                     endTurn();
                     turn = active;
+                    if (turn != null)
+                        completion = null;
                 }
             }
             if (!previous.equals(turn)) {

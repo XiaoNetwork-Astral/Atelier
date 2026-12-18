@@ -432,19 +432,7 @@ public final class AtelierSession {
                 return;
             }
             if (codex != null) {
-                boolean active = codex.busy();
                 codex.event(event);
-                if (active && !codex.busy() && "turn/completed".equals(Values.text(event, "method", ""))) {
-                    var turn = event.getAsJsonObject("params").getAsJsonObject("turn");
-                    String status = Values.text(turn, "status", "");
-                    if ("failed".equals(status) || "interrupted".equals(status)) {
-                        if ("failed".equals(status))
-                            results.lostConnection();
-                        constructionPaused = true;
-                        stop(true);
-                    } else
-                        design.finishTurn();
-                }
             } else if (connecting && event.has("method")) {
                 String method = event.get("method").getAsString();
                 if (method.startsWith("turn/") || method.equals("item/started") || method.equals("item/completed")) {
@@ -687,6 +675,16 @@ public final class AtelierSession {
                 else
                     waiting.completeExceptionally(error);
             });
+        }
+        String completion = codex == null ? null : codex.pollCompletion();
+        if (completion != null) {
+            if ("failed".equals(completion) || "interrupted".equals(completion)) {
+                if ("failed".equals(completion))
+                    results.lostConnection();
+                constructionPaused = true;
+                stop(true);
+            } else
+                design.finishTurn();
         }
         if (loop != null && apiWorking && !loop.busy())
             design.finishTurn();
