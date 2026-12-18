@@ -758,11 +758,9 @@ public final class AtelierScreen extends Window {
                 g.fill(right, top + 28, right + 1, bottom, 0x606fa7be);
                 g.drawString(font, Component.translatable("atelier.agents"), right + 9, top + 38, muted, false);
                 var agents = session.team().agents();
-                if (agents.isEmpty()) {
-                    boolean empty = root.conversations().all().isEmpty();
-                    String message = Component
-                            .translatable(empty ? "atelier.conversation.empty" : "atelier.agent.empty").getString();
-                    int labelY = top + (empty ? 62 : 90);
+                if (agents.isEmpty() && root.conversations().all().isEmpty()) {
+                    String message = Component.translatable("atelier.conversation.empty").getString();
+                    int labelY = top + 62;
                     for (var line : font.split(Component.literal(message), tree - 16)) {
                         g.drawString(font, line, right + 8, labelY, muted, false);
                         labelY += 11;
