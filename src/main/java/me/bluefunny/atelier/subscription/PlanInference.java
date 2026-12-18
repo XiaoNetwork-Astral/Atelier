@@ -64,6 +64,10 @@ public final class PlanInference implements ModelConnection {
     public String model() {
         return model;
     }
+    @Override
+    public PlanInference fork() {
+        return new PlanInference(token, model, vision, effort);
+    }
     public String effort() {
         return effort;
     }

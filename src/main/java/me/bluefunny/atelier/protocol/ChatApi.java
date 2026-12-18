@@ -35,6 +35,12 @@ public final class ChatApi implements ModelConnection {
     public ApiOptions options() {
         return options;
     }
+    @Override
+    public ChatApi fork() {
+        if (closed)
+            throw new IllegalStateException("Connection closed");
+        return new ChatApi(endpoint, key, options);
+    }
     public URI endpoint() {
         return endpoint;
     }

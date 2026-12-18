@@ -52,6 +52,18 @@ public final class CodexModels {
         revision++;
     }
 
+    public void inherit(CodexModels source) {
+        if (source.model.isBlank())
+            return;
+        if (catalog.isEmpty())
+            catalog = source.catalog;
+        model = source.model;
+        effort = source.effort;
+        override = true;
+        submitted = false;
+        revision++;
+    }
+
     public void select(ModelChoice choice, String level) {
         if (!catalog.contains(choice) || !level.isEmpty() && !choice.efforts().contains(level))
             throw new IllegalArgumentException("Unsupported Codex selection");
