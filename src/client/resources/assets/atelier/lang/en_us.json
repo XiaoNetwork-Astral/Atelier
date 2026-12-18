@@ -307,5 +307,7 @@
   "atelier.conversation.delete": "Delete",
   "atelier.conversation.confirm_delete": "Confirm delete",
   "atelier.agent.empty": "No subagents yet",
-  "atelier.design.confirm_discard": "Confirm discard"
+  "atelier.design.confirm_discard": "Confirm discard",
+  "atelier.service_tier": "Service tier",
+  "atelier.reload_effort": "Refresh reasoning levels"
 }

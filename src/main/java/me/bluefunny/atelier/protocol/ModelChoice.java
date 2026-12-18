@@ -6,8 +6,17 @@ import java.util.List;
 import com.google.gson.JsonObject;
 
 /** A model and the controls actually advertised by the connected service. */
-public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort) {
+public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers) {
+    public record Tier(String id, String name) {
+    }
+    public ModelChoice(String id, String name, List<String> efforts, String defaultEffort) {
+        this(id, name, efforts, defaultEffort, List.of());
+    }
+    public String display() {
+        return id.toLowerCase(java.util.Locale.ROOT);
+    }
     public ModelChoice {
+        tiers = List.copyOf(tiers);
         if (id.isBlank())
             throw new IllegalArgumentException("Missing model ID");
         if (name.isBlank())
@@ -34,8 +43,21 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
                     levels.add(level);
             }
         }
+        var tiers = new ArrayList<Tier>();
+        if (!subscription) {
+            var advertised = model.has("serviceTiers") ? model.get("serviceTiers") : model.get("additionalSpeedTiers");
+            if (advertised != null && advertised.isJsonArray())
+                for (var item : advertised.getAsJsonArray()) {
+                    var tier = item.isJsonObject()
+                            ? text(item.getAsJsonObject(), "id")
+                            : item.isJsonPrimitive() ? item.getAsString() : "";
+                    var label = item.isJsonObject() ? text(item.getAsJsonObject(), "name") : "";
+                    if (!tier.isBlank() && tiers.stream().noneMatch(t -> t.id().equals(tier)))
+                        tiers.add(new Tier(tier, label.isBlank() ? tier : label));
+                }
+        }
         return new ModelChoice(id, text(model, subscription ? "display_name" : "displayName"), levels,
-                text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"));
+                text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"), tiers);
     }
 
     static String text(JsonObject source, String... keys) {

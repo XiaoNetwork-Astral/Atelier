@@ -96,8 +96,8 @@ public final class SubscriptionScreen extends ConnectionForm {
             }
             if (!models.isEmpty()) {
                 var selected = models.get(modelIndex);
-                var labels = models.stream().map(m -> (Component) Component.literal(m.name())).toList();
-                y = option("atelier.model", y, selected.name(), labels, modelIndex, index -> {
+                var labels = models.stream().map(m -> (Component) Component.literal(m.display())).toList();
+                y = option("atelier.model", y, selected.display(), labels, modelIndex, index -> {
                     modelIndex = index;
                     effort = models.get(index).defaultEffort();
                 });

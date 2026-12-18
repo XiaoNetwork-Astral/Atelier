@@ -47,21 +47,27 @@ final class CodexChatTest {
         assertEquals("initial · medium", models.label("default"));
         models.refresh((method, params) -> {
             assertEquals("model/list", method);
-            return CompletableFuture.completedFuture(object(params.has("cursor") ? """
-                    {"data":[{"model":"next","displayName":"Next","defaultReasoningEffort":"low",
-                        "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}
-                    """ : """
-                    {"data":[{"model":"initial"},{"model":"hidden","hidden":true}],"nextCursor":"more"}
-                    """));
+            return CompletableFuture.completedFuture(object(params.has("cursor")
+                    ? """
+                            {"data":[{"model":"next","displayName":"Next","defaultReasoningEffort":"low","serviceTiers":[{"id":"priority","name":"Fast"}],
+                                "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}
+                            """
+                    : """
+                            {"data":[{"model":"initial"},{"model":"hidden","hidden":true}],"nextCursor":"more"}
+                            """));
         }, Runnable::run);
         assertFalse(models.loading());
         assertEquals(2, models.catalog().size());
         var next = models.catalog().getLast();
         assertThrows(IllegalArgumentException.class, () -> models.select(next, "unknown"));
         models.select(next, "high");
+        assertEquals("next", next.display());
+        assertThrows(IllegalArgumentException.class, () -> models.tier("unsupported"));
+        models.tier("priority");
         harness.mailbox.submit("Start", null);
         harness.chat.deliver();
         Request start = harness.onlyRequest("turn/start");
+        assertEquals("priority", start.params().get("serviceTier").getAsString());
         assertEquals("next", start.params().get("model").getAsString());
         assertEquals("high", start.params().get("effort").getAsString());
         start.reply().complete(turn("turn-1"));
@@ -70,7 +76,7 @@ final class CodexChatTest {
         models.select(models.catalog().getFirst(), "");
         assertEquals("next", harness.chat.speaker(), "Changing the next turn must not rename the active author");
         var steer = harness.requestAt(1, "turn/steer").params();
-        assertFalse(steer.has("model") || steer.has("effort"));
+        assertFalse(steer.has("model") || steer.has("effort") || steer.has("serviceTier"));
     }
 
     @Test

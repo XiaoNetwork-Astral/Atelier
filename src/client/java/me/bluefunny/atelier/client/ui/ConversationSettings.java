@@ -17,6 +17,8 @@ final class ConversationSettings extends Window {
     private String name, model = "", effort = "", notice = "";
     private int catalog;
     private boolean refreshing;
+    private String tier = "";
+    private int doneRow;
 
     ConversationSettings(AtelierScreen parent, AtelierSession session) {
         super(Component.translatable("atelier.conversation.settings"), parent);
@@ -27,6 +29,7 @@ final class ConversationSettings extends Window {
             model = options.model();
             effort = options.effort();
         } else if (session.codexModels() != null) {
+            tier = session.codexModels().tier();
             model = session.codexModels().model();
             effort = session.codexModels().effort();
         } else if (session.planProvider() != null) {
@@ -53,6 +56,8 @@ final class ConversationSettings extends Window {
         place(w, h, body.left(), body.top());
         addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
         edit(28, "atelier.conversation.name", name, 36, text -> name = text);
+        boolean remote = session.codexModels() != null || session.planProvider() != null;
+        doneRow = adjustable ? 106 : 80;
         if (adjustable) {
             List<String> levels;
             if (session.chatApi() != null) {
@@ -64,41 +69,57 @@ final class ConversationSettings extends Window {
                     catalog = codex.revision();
                 var options = codex == null ? session.planModels() : codex.catalog();
                 var current = options.stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
-                var labels = options.stream().map(item -> (Component) Component.literal(item.name())).toList();
+                var labels = options.stream().map(item -> (Component) Component.literal(item.display())).toList();
                 var pick = Panel.action(Component.translatable("atelier.model"),
                         b -> choices(b, labels, current == null ? -1 : options.indexOf(current), i -> {
                             var selected = options.get(i);
+                            if (!model.equals(selected.id()))
+                                tier = "";
                             model = selected.id();
                             effort = selected.defaultEffort();
                         })).aligned().dropdown()
                         .value(current != null
-                                ? current.name()
-                                : model.isBlank() ? Component.translatable("atelier.model.auto").getString() : model);
-                addRenderableWidget(pick.bounds(x + 10, y + 54, w - 20, 20)).active = !labels.isEmpty();
+                                ? current.display()
+                                : model.isBlank()
+                                        ? Component.translatable("atelier.model.auto").getString()
+                                        : model.toLowerCase(java.util.Locale.ROOT));
+                addRenderableWidget(pick.bounds(x + 10, y + 54, w - 46, 20)).active = !labels.isEmpty();
+                if (codex != null && current != null && (!current.tiers().isEmpty() || !tier.isEmpty())) {
+                    var tiers = new java.util.ArrayList<>(current.tiers());
+                    tiers.addFirst(new me.bluefunny.atelier.protocol.ModelChoice.Tier("",
+                            Component.translatable("atelier.model.auto").getString()));
+                    var names = tiers.stream().map(t -> (Component) Component.literal(t.name())).toList();
+                    int selected = java.util.stream.IntStream.range(0, tiers.size())
+                            .filter(i -> tiers.get(i).id().equals(tier)).findFirst().orElse(0);
+                    addRenderableWidget(Panel
+                            .action(Component.translatable("atelier.service_tier"),
+                                    b -> choices(b, names, selected, i -> tier = tiers.get(i).id()))
+                            .aligned().dropdown().value(tiers.get(selected).name())
+                            .bounds(x + 10, y + 106, w - 20, 20));
+                    doneRow += 26;
+                }
                 levels = current == null ? List.of() : current.efforts();
+                if (current != null && !effort.isBlank() && !levels.contains(effort))
+                    effort = current.defaultEffort();
             }
             var menu = Panel
                     .action(Component.translatable("atelier.effort"),
                             b -> choices(b, levels.stream().map(Panel::level).toList(), levels.indexOf(effort),
                                     i -> effort = levels.get(i)))
                     .aligned().dropdown().value(Panel.level(effort).getString());
-            addRenderableWidget(menu.bounds(x + 10, y + 80, w - 20, 20)).active = !levels.isEmpty();
+            addRenderableWidget(menu.bounds(x + 10, y + 80, w - (remote ? 46 : 20), 20)).active = !levels.isEmpty();
         } else if (session.localMcp()) {
             addRenderableWidget(
                     Panel.button(x + 10, y + 54, w - 20, Component.translatable("atelier.copy"), this::copy));
         }
-        boolean catalogAvailable = session.codexModels() != null || session.planProvider() != null;
-        int row = adjustable ? 106 : 80;
-        int size = catalogAvailable ? (w - 24) / 2 : w - 20;
-        if (catalogAvailable) {
-            addRenderableWidget(
-                    Panel.button(x + 10, y + row, size, Component.translatable("atelier.subscription.reload_models"),
-                            this::refresh)).active = !refreshing
-                                    && (session.codexModels() == null || !session.codexModels().loading());
+        if (remote) {
+            boolean enabled = !refreshing && (session.codexModels() == null || !session.codexModels().loading());
+            addRenderableWidget(Panel.icon(x + w - 31, y + 54, "atelier.subscription.reload_models", Panel.Icon.REFRESH,
+                    this::refresh)).active = enabled;
+            addRenderableWidget(Panel.icon(x + w - 31, y + 80, "atelier.reload_effort", Panel.Icon.REFRESH,
+                    this::refresh)).active = enabled;
         }
-        addRenderableWidget(Panel
-                .button(x + w - 10 - size, y + row, size, Component.translatable("gui.done"), this::save)
-                .selected(true));
+        addRenderableWidget(Panel.button(x + 10, y + doneRow, w - 20, Component.translatable("gui.done"), this::save));
     }
     private void refresh() {
         notice = "";
@@ -173,6 +194,8 @@ final class ConversationSettings extends Window {
                     && (effort.isEmpty() || choice.efforts().contains(effort))
                     && (!model.equals(settings.model()) || !effort.equals(settings.effort())))
                 settings.select(choice, effort);
+            if (choice != null && (tier.isEmpty() || choice.tiers().stream().anyMatch(t -> t.id().equals(tier))))
+                settings.tier(tier);
         }
         session.title(name);
         session.conversations().select(session);
@@ -194,7 +217,7 @@ final class ConversationSettings extends Window {
             g.drawString(font, Component.translatable("atelier.model"), x + 12, y + 60, tint(Panel.INK), false);
         if (!notice.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
-                    y + Math.min(h - 10, session.localMcp() ? 106 : 132),
+                    y + Math.min(h - 10, doneRow + 25),
                     notice.equals("atelier.copied") ? tint(Panel.GREEN) : tint(Panel.RED), false);
         widgets(g, mx, my, delta);
     }

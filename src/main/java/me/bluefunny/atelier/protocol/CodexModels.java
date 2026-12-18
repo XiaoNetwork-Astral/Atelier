@@ -14,6 +14,20 @@ public final class CodexModels {
     private boolean override, submitted, loading;
     private int revision;
 
+    private String tier = "";
+    private boolean tierChanged;
+    public String tier() {
+        return tier;
+    }
+    public void tier(String value) {
+        if (!value.isEmpty() && (current() == null || current().tiers().stream().noneMatch(t -> t.id().equals(value))))
+            throw new IllegalArgumentException("Unsupported service tier");
+        if (!tier.equals(value)) {
+            tier = value;
+            tierChanged = true;
+            revision++;
+        }
+    }
     public String model() {
         return model;
     }
@@ -36,6 +50,8 @@ public final class CodexModels {
         return loading;
     }
     void attached(JsonObject thread) {
+        tier = ModelChoice.text(thread, "serviceTier");
+        tierChanged = false;
         model = ModelChoice.text(thread, "model");
         effort = ModelChoice.text(thread, "reasoningEffort");
         override = submitted = false;
@@ -75,6 +91,9 @@ public final class CodexModels {
     public void select(ModelChoice choice, String level) {
         if (!catalog.contains(choice) || !level.isEmpty() && !choice.efforts().contains(level))
             throw new IllegalArgumentException("Unsupported Codex selection");
+        if (!choice.id().equals(model) && !tier.isBlank()
+                && choice.tiers().stream().noneMatch(t -> t.id().equals(tier)))
+            tier("");
         model = choice.id();
         effort = level;
         override = true;
@@ -83,6 +102,8 @@ public final class CodexModels {
     }
 
     void apply(JsonObject params) {
+        if (tierChanged)
+            params.addProperty("serviceTier", tier.isEmpty() ? (String) null : tier);
         if (override) {
             submitted = true;
             params.addProperty("model", model);

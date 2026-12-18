@@ -267,14 +267,16 @@ public final class ConnectionScreen extends Window {
         String auto = Component.translatable("atelier.model.auto").getString();
         var model = addRow(Panel.action(Component.translatable("atelier.model"),
                 source -> choices(source,
-                        items.stream().map(choice -> (Component) Component.literal(choice.name())).toList(),
+                        items.stream().map(choice -> (Component) Component.literal(choice.display())).toList(),
                         current == null ? -1 : items.indexOf(current), i -> {
                             var target = items.get(i);
                             if (target != current)
                                 session.workspace().remember(Mode.CODEX, target.id(), target.defaultEffort());
                         }))
                 .aligned().dropdown()
-                .value(current != null ? current.name() : defaults.model().isEmpty() ? auto : defaults.model()));
+                .value(current != null
+                        ? current.display()
+                        : defaults.model().isEmpty() ? auto : defaults.model().toLowerCase(java.util.Locale.ROOT)));
         model.active &= !items.isEmpty() && !settings.loading();
         var efforts = current == null ? java.util.List.<String>of() : current.efforts();
         var level = addRow(Panel

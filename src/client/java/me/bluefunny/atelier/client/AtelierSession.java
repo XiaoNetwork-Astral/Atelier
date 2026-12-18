@@ -261,11 +261,13 @@ public final class AtelierSession {
 
     public String speaker() {
         if (codex != null)
-            return codex.speaker().isBlank() ? I18n.get("atelier.assistant") : codex.speaker();
+            return codex.speaker().isBlank()
+                    ? I18n.get("atelier.assistant")
+                    : codex.speaker().toLowerCase(java.util.Locale.ROOT);
         if (api instanceof ChatApi chat)
-            return chat.options().model();
+            return chat.options().model().toLowerCase(java.util.Locale.ROOT);
         if (api instanceof PlanInference plan)
-            return plan.model();
+            return plan.model().toLowerCase(java.util.Locale.ROOT);
         return claudeChannel ? "Claude Code" : I18n.get("atelier.assistant");
     }
 
@@ -626,7 +628,9 @@ public final class AtelierSession {
             }
             codex = new CodexChat(client, mailbox, id, view.transcript,
                     entry -> {
-                        String author = entry.user() ? I18n.get("atelier.you") : entry.model();
+                        String author = entry.user()
+                                ? I18n.get("atelier.you")
+                                : entry.model() == null ? null : entry.model().toLowerCase(java.util.Locale.ROOT);
                         append(new Line(author == null || author.isBlank() ? speaker() : author, entry.text(), "",
                                 entry.user()));
                     },
