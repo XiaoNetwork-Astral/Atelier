@@ -476,7 +476,7 @@ public final class ConnectionScreen extends Window {
 
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, 1);
+        Panel.frame(g, x, y, w, h, opacity);
         g.fill(x + 2, y + 1, x + rail, y + h, 0x8010212d);
         g.fill(x + rail, y + 1, x + rail + 1, y + h, 0x55568396);
         g.drawString(font, Component.translatable("atelier.settings"), x + 12, y + 12, Panel.MUTED, false);

@@ -15,6 +15,51 @@ abstract class Window extends Screen {
     private List<Window> windows = new ArrayList<>();
     private Window dragParent;
     private long opened, refreshed;
+    protected float opacity = 1;
+    protected long blurred;
+
+    final void suspend() {
+        var workspace = AtelierClient.session().workspace();
+        if (workspace.flag("closeOnEscape") || minecraft.level == null)
+            return;
+        for (var window : windows) {
+            window.blurred = System.nanoTime();
+            window.dragging = false;
+            window.dragParent = null;
+            window.closeMenu();
+        }
+        workspace.suspend(this);
+        switchTo(null);
+    }
+
+    final void discard() {
+        for (var window : windows)
+            window.dispose();
+        windows.clear();
+    }
+
+    final void hud(GuiGraphics g) {
+        for (var window : List.copyOf(windows)) {
+            if (window.width != g.guiWidth() || window.height != g.guiHeight())
+                window.resize(minecraft, g.guiWidth(), g.guiHeight());
+            if (window instanceof AtelierScreen chat)
+                chat.hudChat(g);
+            else
+                window.dim(g, 0f);
+            g.nextStratum();
+        }
+    }
+
+    private void dim(GuiGraphics g, float delta) {
+        float progress = Math.clamp((System.nanoTime() - blurred) / 260_000_000f, 0f, 1f);
+        opacity = 1 - .55f * progress * (2 - progress);
+        try {
+            paint(g, -1, -1, delta);
+        } finally {
+            opacity = 1;
+        }
+    }
+
     private static final float OPEN_NS = 185_000_000f;
 
     protected final void refreshContent() {
@@ -75,8 +120,8 @@ abstract class Window extends Screen {
     }
 
     protected final void resumeWindow() {
-        windows = new ArrayList<>();
-        windows.add(this);
+        if (windows.isEmpty())
+            windows.add(this);
         opened = System.nanoTime() - (long) OPEN_NS;
         refreshed = 0;
     }
@@ -96,6 +141,7 @@ abstract class Window extends Screen {
         if (this == net.minecraft.client.Minecraft.getInstance().screen)
             return;
         var current = windows.getLast();
+        current.blurred = System.nanoTime();
         windows.remove(this);
         windows.add(this);
         current.switchTo(this);
@@ -111,7 +157,8 @@ abstract class Window extends Screen {
     }
 
     protected final boolean present() {
-        return !windows.isEmpty() && minecraft.screen == windows.getLast() && windows.contains(this);
+        return !windows.isEmpty() && (minecraft.screen == windows.getLast()
+                || AtelierClient.session().workspace().suspended(windows.getLast())) && windows.contains(this);
     }
 
     @Override
@@ -136,6 +183,8 @@ abstract class Window extends Screen {
 
     @Override
     public final void added() {
+        if (this instanceof AtelierScreen)
+            AtelierClient.session().workspace().suspend(null);
         if (windows.isEmpty())
             windows.add(this);
         if (opened == 0)
@@ -212,6 +261,7 @@ abstract class Window extends Screen {
     }
 
     protected void outside() {
+        suspend();
     }
 
     private List<Panel.Action> menu;
@@ -391,7 +441,10 @@ abstract class Window extends Screen {
             if (window != this) {
                 if (window.width != width || window.height != height)
                     window.resize(minecraft, width, height);
-                window.paint(g, -1, -1, delta);
+                if (embedded() && window instanceof AtelierScreen)
+                    window.paint(g, -1, -1, delta);
+                else
+                    window.dim(g, delta);
                 g.nextStratum();
             }
         }
@@ -424,6 +477,10 @@ abstract class Window extends Screen {
     protected abstract void paint(GuiGraphics g, int mx, int my, float delta);
 
     protected final void widgets(GuiGraphics g, int mx, int my, float delta) {
+        if (!(this instanceof AtelierScreen))
+            for (var child : children())
+                if (child instanceof AbstractWidget widget)
+                    widget.setAlpha(opacity);
         super.render(g, mx, my, delta);
         if (menu != null && menu.size() > menuRows) {
             var item = menu.get(menuStart);

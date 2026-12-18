@@ -20,7 +20,7 @@ import me.bluefunny.atelier.client.AtelierSession.Mode;
 public final class Workspace {
     private final Path file;
     private final Properties settings = new Properties();
-    private AtelierScreen passive;
+    private Window passive;
     private Window.Exit exit;
     void exit(Window.Exit exit) {
         this.exit = exit;
@@ -29,12 +29,26 @@ public final class Workspace {
         if (exit != null && !exit.render(g))
             exit = null;
     }
-    AtelierScreen resume() {
-        var screen = passive;
+    Window focus() {
+        var front = passive;
         passive = null;
-        if (screen != null)
-            screen.resume();
-        return screen;
+        if (front != null) {
+            var chat = front.find(AtelierScreen.class);
+            if (chat != null)
+                chat.resume();
+            front.resumeWindow();
+        }
+        return front;
+    }
+    AtelierScreen resume() {
+        if (passive == null || passive.find(AtelierScreen.class) == null)
+            return null;
+        var front = focus();
+        var chat = front.find(AtelierScreen.class);
+        if (front != chat)
+            front.discard();
+        chat.resumeWindow();
+        return chat;
     }
     public Permission defaultPermission(boolean ai) {
         if (!ai && flag("playerDeny"))
@@ -54,9 +68,13 @@ public final class Workspace {
         }
     }
     public ScreenRectangle chatBounds(int width, int height) {
-        return passive == null ? null : passive.bounds(width, height);
+        var chat = passive == null ? null : passive.find(AtelierScreen.class);
+        return chat == null ? null : chat.bounds(width, height);
     }
 
+    boolean suspended(Window front) {
+        return front == passive;
+    }
     boolean hasPassive() {
         return passive != null;
     }
@@ -90,7 +108,7 @@ public final class Workspace {
     void set(String key, boolean value) {
         settings.setProperty(key, Boolean.toString(value));
         if (key.equals("closeOnEscape") && value)
-            passive = null;
+            suspend(null);
         save();
     }
     public record Defaults(String model, String effort) {
@@ -151,11 +169,13 @@ public final class Workspace {
                 });
     }
 
-    void passive(AtelierScreen screen) {
+    void suspend(Window screen) {
+        if (passive != null && passive != screen)
+            passive.discard();
         passive = screen;
     }
     public void leave() {
         exit = null;
-        passive = null;
+        suspend(null);
     }
 }

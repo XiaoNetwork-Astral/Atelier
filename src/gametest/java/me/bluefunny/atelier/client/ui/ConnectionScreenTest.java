@@ -719,6 +719,10 @@ public final class ConnectionScreenTest {
             front.mouseDragged(x - 25, y + 16, 0, -25, 16);
             front.mouseReleased(x - 25, y + 16, 0);
             require(close.getX() != x + 50 || close.getY() != y - 3, "Independent window drag");
+            front.mouseClicked(0, 0, 0);
+            require(client.screen == null && session.workspace().hasPassive(), "No passive stack");
+            client.setScreen(session.workspace().focus());
+            require(client.screen == front && front.find(AtelierScreen.class) == chat, "Window stack lost on focus");
             front.onClose();
             require(client.screen == chat, "Chat instance lost on settings close");
         });

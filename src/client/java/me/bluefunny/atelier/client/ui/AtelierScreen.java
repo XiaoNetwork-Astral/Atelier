@@ -109,7 +109,7 @@ public final class AtelierScreen extends Window {
         return (plan.ready() ? 1 : 0) | (plan.hasDraft() ? 2 : 0) | (plan.direct() ? 4 : 0) | (plan.locked() ? 8 : 0)
                 | (session.stoppable() ? 16 : 0);
     }
-    private long blurred, resumed;
+    private long resumed;
     private float fromOpacity;
 
     void resume() {
@@ -166,7 +166,6 @@ public final class AtelierScreen extends Window {
         cachedLines = null;
         hits.clear();
         layout(width, height);
-        state.passive(null);
         place(panelWidth, panelHeight, left, top);
         ready = session.ready();
         designControls = controls();
@@ -299,7 +298,7 @@ public final class AtelierScreen extends Window {
                     q.answer(index);
                 else if (index == 0) {
                     onClose();
-                    state.passive(null);
+                    state.suspend(null);
                     return;
                 } else
                     plan.approve();
@@ -539,8 +538,10 @@ public final class AtelierScreen extends Window {
     public void onClose() {
         blurred = System.nanoTime();
         boolean close = state.flag("closeOnEscape");
-        state.passive(close ? null : this);
-        dismiss(close);
+        if (close)
+            dismiss(true);
+        else
+            suspend();
     }
 
     ScreenRectangle bounds(int width, int height) {
@@ -548,7 +549,7 @@ public final class AtelierScreen extends Window {
         return new ScreenRectangle(left, top, panelWidth, panelHeight);
     }
 
-    void hud(GuiGraphics g) {
+    void hudChat(GuiGraphics g) {
         layout(g.guiWidth(), g.guiHeight());
         drawPanel(g, -1, -1, passiveOpacity(System.nanoTime()), true);
     }
@@ -556,10 +557,10 @@ public final class AtelierScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         float t = resumed == 0 ? 1f : Math.clamp((System.nanoTime() - resumed) / 180_000_000f, 0f, 1f);
-        drawPanel(g, mx, my, 1 - (1 - fromOpacity) * (1 - t) * (1 - t), false);
+        drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false);
         for (var widget : children())
             if (widget instanceof net.minecraft.client.gui.components.AbstractWidget control)
-                control.setAlpha(t);
+                control.setAlpha(t * opacity);
         widgets(g, mx, my, delta);
         paintRefresh(g, left + 10, top + 30, panelWidth - 20, panelHeight - 40);
     }

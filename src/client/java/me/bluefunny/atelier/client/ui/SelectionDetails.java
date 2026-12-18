@@ -231,9 +231,9 @@ final class SelectionDetails extends Window {
         if (a == null)
             return;
         if (embedded())
-            g.fill(x, y, x + w, y + h, 0xff101f2b);
+            g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
         else
-            Panel.frame(g, x, y, w, h, 1);
+            Panel.frame(g, x, y, w, h, opacity);
         g.drawString(font, Panel.fit(font, a.title(), w - 88), x + (source == null ? 11 : 30), y + 10, Panel.AQUA,
                 false);
         if (anchors.locked(a))

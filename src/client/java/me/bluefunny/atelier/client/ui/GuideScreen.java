@@ -157,7 +157,7 @@ public final class GuideScreen extends Window {
         int x = left + w / 2;
         float t = Math.clamp((System.nanoTime() - entered) / 290_000_000f, 0f, 1f);
         float eased = 1 - (1 - t) * (1 - t) * (1 - t);
-        Panel.frame(g, left, top, w, h, page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1);
+        Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
         g.fill(left + 14, top + 31, left + w - 14, top + 32, 0x55568396);
         int progress = Math.round(track * (previousProgress + (progress() - previousProgress) * eased));

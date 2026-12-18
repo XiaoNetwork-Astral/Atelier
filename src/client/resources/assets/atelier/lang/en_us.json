@@ -296,5 +296,8 @@
   "atelier.api.invalid_options": "Check temperature, top P, token limit and timeout.",
   "atelier.api.default_images": "Enable images for new connections",
   "atelier.api.images": "Images",
-  "atelier.agent.settings": "Subagents"
+  "atelier.agent.settings": "Subagents",
+  "key.atelier.focus": "Refocus Atelier windows",
+  "atelier.search": "Search",
+  "atelier.search.empty": "No matches"
 }

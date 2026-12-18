@@ -42,6 +42,8 @@ public final class AtelierControls {
                 GLFW.GLFW_KEY_J, "key.categories.atelier"));
         KeyMapping details = KeyBindingHelper
                 .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
+        KeyMapping focus = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.atelier.focus",
+                GLFW.GLFW_KEY_U, "key.categories.atelier"));
         session.workspace().register();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (anchors.dragging()) {
@@ -52,6 +54,11 @@ public final class AtelierControls {
                 } else {
                     anchors.drag(aim(client, Screen.hasAltDown()));
                 }
+            }
+            while (focus.consumeClick()) {
+                if (client.screen == null && client.level != null && client.player != null
+                        && session.workspace().hasPassive())
+                    client.setScreen(session.workspace().focus());
             }
             while (details.consumeClick()) {
                 if (client.screen == null && client.player != null && client.level != null
@@ -65,8 +72,14 @@ public final class AtelierControls {
             }
             while (open.consumeClick()) {
                 if (client.player != null && client.level != null && client.screen == null) {
-                    var previous = session.workspace().resume();
-                    client.setScreen(previous == null ? new AtelierScreen(session, anchors) : previous);
+                    var previous = session.workspace().focus();
+                    if (previous == null)
+                        client.setScreen(new AtelierScreen(session, anchors));
+                    else {
+                        client.setScreen(previous);
+                        if (previous.find(AtelierScreen.class) == null)
+                            previous.open(new AtelierScreen(session, anchors));
+                    }
                 }
             }
             while (select.consumeClick()) {

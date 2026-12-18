@@ -187,7 +187,7 @@ final class ConversationSettings extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        g.fill(x, y, x + w, y + h, 0xff101f2b);
+        g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
         g.drawString(font, getTitle(), x + 31, y + 10, Panel.AQUA, false);
         g.drawString(font, Component.translatable("atelier.conversation.name"), x + 12, y + 34, Panel.INK, false);
         if (session.chatApi() != null)
