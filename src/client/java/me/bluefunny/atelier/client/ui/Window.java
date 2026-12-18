@@ -53,11 +53,12 @@ abstract class Window extends Screen {
     }
 
     final void hud(GuiGraphics g) {
+        boolean covered = windows.stream().anyMatch(Window::embedded);
         for (var window : List.copyOf(windows)) {
             if (window.width != g.guiWidth() || window.height != g.guiHeight())
                 window.resize(minecraft, g.guiWidth(), g.guiHeight());
             if (window instanceof AtelierScreen chat)
-                chat.hudChat(g);
+                chat.hudChat(g, covered);
             else
                 window.dim(g, 0f);
             g.nextStratum();

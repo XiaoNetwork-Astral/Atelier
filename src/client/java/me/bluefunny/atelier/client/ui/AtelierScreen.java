@@ -691,9 +691,9 @@ public final class AtelierScreen extends Window {
         return new ScreenRectangle(left, top, panelWidth, panelHeight);
     }
 
-    void hudChat(GuiGraphics g) {
+    void hudChat(GuiGraphics g, boolean covered) {
         layout(g.guiWidth(), g.guiHeight());
-        drawPanel(g, -1, -1, passiveOpacity(System.nanoTime()), true);
+        drawPanel(g, -1, -1, passiveOpacity(System.nanoTime()), true, covered);
     }
 
     @Override
@@ -713,7 +713,7 @@ public final class AtelierScreen extends Window {
             pendingButton.selected(manager != null && manager.pending());
             manageButton.selected(manager != null && !manager.pending());
         }
-        drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false);
+        drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false, false);
         for (var widget : children())
             if (widget instanceof net.minecraft.client.gui.components.AbstractWidget control) {
                 float a = t * opacity;
@@ -736,7 +736,7 @@ public final class AtelierScreen extends Window {
         paintRefresh(g, left + 10, top + 30, panelWidth - 20, panelHeight - 40);
     }
 
-    private void drawPanel(GuiGraphics g, int mx, int my, float opacity, boolean passive) {
+    private void drawPanel(GuiGraphics g, int mx, int my, float opacity, boolean passive, boolean covered) {
         int right = left + panelWidth, bottom = top + panelHeight;
         int ink = Panel.alpha(Panel.INK, opacity), muted = Panel.alpha(Panel.MUTED, opacity);
         Panel.frame(g, left, top, panelWidth, panelHeight, opacity);
@@ -747,6 +747,8 @@ public final class AtelierScreen extends Window {
                 Panel.alpha(root.ready() ? Panel.GREEN : Panel.RED, opacity));
         g.drawString(font, badge, start, top + 10, muted, false);
         g.drawString(font, "Atelier", left + 11, top + 10, ink, false);
+        if (covered)
+            return;
         int body = passive ? left : bodyLeft();
         if (!passive && (session.ready() || rail + tree > 0)) {
             right = bodyRight();
