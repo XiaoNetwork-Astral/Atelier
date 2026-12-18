@@ -223,7 +223,12 @@ public final class WorkResults {
         job.skipped += event.get("skipped").getAsInt();
         if (phase.equals("stopped")) {
             String reason = Values.text(event, "reason", "");
-            if (job.disconnected && reason.equals("Stopped by player"))
+            if (event.has("referencePoint"))
+                job.reason = I18n.get(Values.flag(event, "referenceUnloaded", false)
+                        ? "atelier.reason.unloaded"
+                        : "atelier.reason.reference",
+                        Values.point(event, "referencePoint").toShortString());
+            else if (job.disconnected && reason.equals("Stopped by player"))
                 job.reason = I18n.get("atelier.reason.connection");
             else if (reason.equals("Stopped by player"))
                 job.stopped = true;
@@ -247,7 +252,9 @@ public final class WorkResults {
         String state = !job.reason.isEmpty()
                 ? "failed"
                 : job.skipped > 0 ? "conflict" : job.stopped ? "stopped" : "complete";
-        String detail = job.skipped > 0 ? I18n.get("atelier.conflicts", job.skipped) : job.reason;
+        String detail = job.reason;
+        if (job.skipped > 0)
+            detail += (detail.isEmpty() ? "" : "  ") + I18n.get("atelier.conflicts", job.skipped);
         String label = null;
         for (var a : anchors.entries()) {
             if (!job.regions.contains(a.id()))
@@ -316,27 +323,42 @@ public final class WorkResults {
         notices.addLast(new Toast(state, message, visibleTicks));
     }
     public ScreenRectangle noticeBounds(int width) {
-        return notices.isEmpty() ? null : new ScreenRectangle(width - 228, 7, 222, notices.size() * 36);
+        if (notices.isEmpty())
+            return null;
+        int height = 0;
+        for (var toast : notices)
+            height += 25 + 11 * lines(toast, width).size();
+        int w = Math.min(width - 12, 222);
+        return new ScreenRectangle(width - w - 6, 7, w, height);
     }
 
     public void draw(GuiGraphics g) {
-        int line = 0;
+        int y = 7;
         for (var toast : notices.reversed())
-            drawToast(g, toast, line++);
+            y += drawToast(g, toast, y) + 4;
     }
-    private void drawToast(GuiGraphics g, Toast toast, int line) {
+    private static int width(Toast toast, int screenWidth) {
+        return Math.min(screenWidth - 12, Math.clamp(Minecraft.getInstance().font.width(toast.message) + 20, 128, 222));
+    }
+    private static List<net.minecraft.util.FormattedCharSequence> lines(Toast toast, int screenWidth) {
+        return Minecraft.getInstance().font.split(net.minecraft.network.chat.Component.literal(toast.message),
+                width(toast, screenWidth) - 17);
+    }
+    private int drawToast(GuiGraphics g, Toast toast, int y) {
         var font = Minecraft.getInstance().font;
         int color = Anchors.tint(toast.state, false);
         int age = visibleTicks - toast.start;
         boolean error = toast.state.equals("failed") || toast.state.equals("conflict") || toast.state.equals("blocked");
         String title = (error ? "!  " : "") + Anchors.state(toast.state);
-        int w = Math.min(g.guiWidth() - 12, Math.clamp(font.width(toast.message) + 20, 128, 222));
+        var rows = lines(toast, g.guiWidth());
+        int w = width(toast, g.guiWidth()), height = 21 + rows.size() * 11;
         int x = g.guiWidth() - w - 6;
-        int y = 7 + 36 * line;
         x += (int) (w * Math.pow(Math.max(0, 1 - Math.min(age, 76 - age) / 5.0), 2));
-        g.fill(x, y, x + w, y + 32, 0xf1101f2b);
-        g.fill(x, y, x + 2, y + 32, color);
+        g.fill(x, y, x + w, y + height, 0xf1101f2b);
+        g.fill(x, y, x + 2, y + height, color);
         g.drawString(font, title, x + 9, y + 6, color, false);
-        g.drawString(font, font.plainSubstrByWidth(toast.message, w - 17), x + 9, y + 18, 0xffe9f4fa, false);
+        for (int i = 0; i < rows.size(); i++)
+            g.drawString(font, rows.get(i), x + 9, y + 18 + i * 11, 0xffe9f4fa, false);
+        return height;
     }
 }

@@ -72,7 +72,10 @@ public final class NativeBatch implements Consumer<PositionSet> {
     private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
     private final CompletableFuture<Result> result = new CompletableFuture<>();
 
-    private NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active) {
+    private final Consumer<Change> verified;
+
+    private NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active, Consumer<Change> verified) {
+        this.verified = verified;
         this.level = player.level();
         this.owner = player.getUUID();
         this.active = active;
@@ -97,10 +100,15 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public static CompletableFuture<Result> submit(ServerPlayer player, List<Edit> edits, BooleanSupplier active) {
+        return submit(player, edits, active, null);
+    }
+
+    static CompletableFuture<Result> submit(ServerPlayer player, List<Edit> edits, BooleanSupplier active,
+            Consumer<Change> verified) {
         if (edits.isEmpty()) {
             return CompletableFuture.completedFuture(new Result(List.of(), Map.of()));
         }
-        var batch = new NativeBatch(player, edits, active);
+        var batch = new NativeBatch(player, edits, active, verified);
         if (!canBuild(player) || !active.getAsBoolean()) {
             batch.reject("not authorized or stopped");
         } else {
@@ -177,7 +185,10 @@ public final class NativeBatch implements Consumer<PositionSet> {
             for (var edit : pending.values()) {
                 var after = ObservedBlock.read(chunk, edit.pos);
                 if (!edit.before.image().equals(after.image())) {
-                    changes.add(new Change(edit.pos, edit.before, after, edit.pinned));
+                    var change = new Change(edit.pos, edit.before, after, edit.pinned);
+                    changes.add(change);
+                    if (verified != null && edit.target.matches(after.image()))
+                        verified.accept(change);
                 }
                 if (!edit.target.matches(after.image())) {
                     skipped.put(edit.pos, "readback differs");

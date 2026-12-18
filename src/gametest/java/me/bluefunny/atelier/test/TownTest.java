@@ -70,7 +70,9 @@ final class TownTest {
         mcp.call("action", "{\"op\":\"start\",\"action\":\"" + staleId + "\"}");
         JsonObject stopped = await(context, mcp, staleId);
         require(stopped.get("phase").getAsString().equals("stopped") && stopped.get("changed").getAsInt() == 0
-                && stopped.has("reason") && stopped.get("reason").getAsString().contains("reference point"),
+                && stopped.has("reason") && stopped.get("reason").getAsString().contains("reference point")
+                && me.bluefunny.atelier.protocol.Values.point(stopped, "referencePoint").equals(new BlockPos(0, 94, 0))
+                && !stopped.get("referenceUnloaded").getAsBoolean(),
                 "Moved door did not invalidate the old approach: " + stopped);
         finish(context, mcp, "build", """
                 {"options":{"depends":[[3,94,0]]},

@@ -131,7 +131,7 @@ final class DesignTest {
             design.discard();
         });
         String facade = """
-                {"preview":false,"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
+                {"preview":false,"options":{"depends":[[17,81,5]],"pace":1},"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
                  {"from":[14,83,5],"to":[16,83,5],"block":"oak_stairs[facing=west]"}]}
                 """;
         String side = """

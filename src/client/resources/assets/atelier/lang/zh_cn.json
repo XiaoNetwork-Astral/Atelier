@@ -371,5 +371,7 @@
   "atelier.diff.property.north": "北侧",
   "atelier.diff.property.east": "东侧",
   "atelier.diff.property.west": "西侧",
-  "atelier.diff.property.south": "南侧"
+  "atelier.diff.property.south": "南侧",
+  "atelier.reason.reference": "参考方块（%s）已变化。请让 AI 重新勘察后再继续。",
+  "atelier.reason.unloaded": "参考方块（%s）所在区块未加载。请靠近后让 AI 重新勘察。"
 }

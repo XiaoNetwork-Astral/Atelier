@@ -38,6 +38,11 @@ public final class ActionReport {
         }
         if (!action.reason().isEmpty()) {
             result.addProperty("reason", action.reason());
+            var issue = action.referenceIssue();
+            if (issue != null) {
+                result.add("referencePoint", Values.point(issue.position()));
+                result.addProperty("referenceUnloaded", issue.unloaded());
+            }
         } else if (action.edits().isEmpty() && !action.excluded().isEmpty()) {
             String reason = action.excluded().values().iterator().next();
             if (action.feedback().has("projectProtection") && !reason.equals("project protection")) {

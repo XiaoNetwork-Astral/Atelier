@@ -40,6 +40,7 @@ public final class BuildAction {
     private final SupportCheck support = new SupportCheck();
     private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
     private Map<BlockPos, ObservedBlock> dependencies;
+    private Map<BlockPos, ObservedBlock> approvedReferences;
     private Map<BlockPos, String> excluded = Map.of();
     private JsonObject feedback = new JsonObject();
     private JsonObject displayOutline;
@@ -87,10 +88,28 @@ public final class BuildAction {
         displayOutline = null;
     }
 
-    public void approve(long tick) {
-        committed = true;
-        start(tick);
+    // A later part may place a block used as a reference by an earlier part. Only
+    // verified writes from this one approval can advance its expected revision.
+    public static void approveDesign(List<BuildAction> actions, long tick) {
+        var first = actions.getFirst();
+        var references = new java.util.HashMap<BlockPos, ObservedBlock>();
+        for (var action : actions) {
+            if (!action.staged() || action.phase != Phase.PREVIEW || !first.owner.equals(action.owner)
+                    || !first.design.equals(action.design))
+                throw new IllegalStateException("Design changed");
+            references.putAll(action.dependencies);
+        }
+        for (var action : actions) {
+            action.approvedReferences = references.isEmpty() ? null : references;
+            action.committed = true;
+            action.start(tick);
+        }
     }
+
+    private void verified(Change change) {
+        approvedReferences.replace(change.pos(), change.before(), change.after());
+    }
+
     public void validateDesign(ServerLevel level, ServerPlayer player) {
         if (!staged() || phase != Phase.PREVIEW || dependencyFailure(level) != null)
             throw new IllegalStateException("Design changed");
@@ -238,6 +257,8 @@ public final class BuildAction {
     }
 
     private void markStopping(String cause) {
+        if (referenceIssue != null)
+            org.slf4j.LoggerFactory.getLogger("Atelier").warn("Action {} stopped: {}", id, cause);
         reason = cause;
         phase = Phase.STOPPING;
     }
@@ -342,7 +363,8 @@ public final class BuildAction {
                 }
             }
             dispatched = end;
-            inFlight = NativeBatch.submit(player, batch, () -> canWriteBatch(level));
+            inFlight = NativeBatch.submit(player, batch, () -> canWriteBatch(level),
+                    approvedReferences == null ? null : this::verified);
         }
         collectAt(level.getGameTime());
     }
@@ -368,15 +390,30 @@ public final class BuildAction {
         return true;
     }
 
+    public record ReferenceIssue(BlockPos position, boolean unloaded) {
+    }
+
+    private ReferenceIssue referenceIssue;
+
+    public ReferenceIssue referenceIssue() {
+        return referenceIssue;
+    }
+
     private String dependencyFailure(ServerLevel level) {
+        referenceIssue = null;
         for (var entry : dependencies.entrySet()) {
             var pos = entry.getKey();
             var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
             if (chunk == null) {
+                if (!staged())
+                    referenceIssue = new ReferenceIssue(pos, true);
                 return "A reference point at " + pos.toShortString() + " is unknown because its chunk is unloaded. "
                         + "Read that point again before replanning or split the action into smaller parts.";
             }
-            if (!entry.getValue().equals(ObservedBlock.read(chunk, pos))) {
+            var expected = approvedReferences == null ? entry.getValue() : approvedReferences.get(pos);
+            if (!expected.equals(ObservedBlock.read(chunk, pos))) {
+                if (!staged())
+                    referenceIssue = new ReferenceIssue(pos, false);
                 return "A reference point changed at " + pos.toShortString()
                         + ". Read that point again before replanning.";
             }
@@ -405,6 +442,7 @@ public final class BuildAction {
         }
         if (finished()) {
             dependencies = Map.of();
+            approvedReferences = null;
             displayOutline = null;
         }
     }

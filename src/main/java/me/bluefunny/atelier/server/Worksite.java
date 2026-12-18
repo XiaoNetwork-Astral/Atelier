@@ -208,9 +208,9 @@ final class Worksite {
             a.validateDesign(level, player);
         }
         // Complete the entire preflight before dispatching the first cell.
+        BuildAction.approveDesign(actions, level.getGameTime() + 6);
         reviews.remove(id);
         for (var a : actions) {
-            a.approve(level.getGameTime() + 6);
             book.progress(level, a);
             publish(a, true);
         }
