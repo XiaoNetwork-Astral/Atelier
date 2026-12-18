@@ -83,9 +83,26 @@ public final class CodexThreads {
     }
 
     public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server) {
+        return socket.request("config/read", new JsonObject()).thenCompose(result -> {
+            var inherited = result.getAsJsonObject("config").get("mcp_servers");
+            var servers = new JsonObject();
+            // Thread overrides merge by name. Never pass inherited URLs, commands or secrets back.
+            if (inherited != null && inherited.isJsonObject()) {
+                for (String name : inherited.getAsJsonObject().keySet()) {
+                    var disabled = new JsonObject();
+                    disabled.addProperty("enabled", false);
+                    servers.add(name, disabled);
+                }
+            }
+            return open(socket, existing, server, servers);
+        });
+    }
+
+    private static CompletableFuture<JsonObject> open(CodexSocket socket, String existing,
+            JsonObject server, JsonObject servers) {
         var entry = server.deepCopy();
+        entry.addProperty("enabled", true);
         entry.addProperty("required", true);
-        var servers = new JsonObject();
         servers.add("atelier", entry);
         var config = new JsonObject();
         config.add("mcp_servers", servers);

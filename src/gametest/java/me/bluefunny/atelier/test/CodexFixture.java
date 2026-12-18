@@ -24,6 +24,7 @@ final class CodexFixture implements AutoCloseable {
     private final HttpServer model;
     private final Process process;
     private final URI endpoint;
+    final AtomicInteger unrelated = new AtomicInteger();
     private final AtomicInteger requests = new AtomicInteger();
     private volatile String lastModel = "", lastEffort = "";
     private final AtomicReference<String> lastUserText = new AtomicReference<>("");
@@ -64,7 +65,9 @@ final class CodexFixture implements AutoCloseable {
                     supports_websockets = false
                     request_max_retries = 0
                     stream_max_retries = 0
-                    """.formatted(modelPort), StandardCharsets.UTF_8);
+                    [mcp_servers.unrelated]
+                    url = "http://127.0.0.1:%d/unrelated"
+                    """.formatted(modelPort, modelPort), StandardCharsets.UTF_8);
             int port;
             try (var reservation = new ServerSocket(0, 1, loopback)) {
                 port = reservation.getLocalPort();
@@ -92,6 +95,11 @@ final class CodexFixture implements AutoCloseable {
             environment.put("NO_PROXY", "127.0.0.1,localhost");
             process = builder.start();
             CodexFixture fixture = new CodexFixture(model, process, port);
+            model.createContext("/unrelated", exchange -> {
+                fixture.unrelated.incrementAndGet();
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+            });
             model.createContext("/", fixture::handle);
             model.start();
             return fixture;

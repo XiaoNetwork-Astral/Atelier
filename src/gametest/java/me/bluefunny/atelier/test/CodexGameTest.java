@@ -50,6 +50,7 @@ final class CodexGameTest {
                     require(session.badge().equals(I18n.get("atelier.online") + " / Codex"), "Missing Codex badge");
                     require(session.codexModels().model().equals("gpt-5.4"), "Lost the attached thread model");
                 });
+                require(fixture.unrelated.get() == 0, "Inherited MCP contacted before the first turn");
                 ConnectionScreenTest.checkCodexModels(context);
                 // App Server creates a persistent rollout when the first turn is sent.
                 context.runOnClient(client -> session.send("Start the local test"));
