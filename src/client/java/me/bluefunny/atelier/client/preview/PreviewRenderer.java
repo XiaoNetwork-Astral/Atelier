@@ -261,6 +261,7 @@ public final class PreviewRenderer {
             }
         }
 
+        int[] effects = {96};
         VertexConsumer color = context.consumers().getBuffer(COLOR_TYPE);
         for (Preview preview : previews.values()) {
             double reveal = preview.reveal(now);
@@ -271,26 +272,18 @@ public final class PreviewRenderer {
                 }
             }
             preview.advanceTrail(now);
-            if (preview.animating()) {
-                int[] visiblePointers = {0};
-                preview.visitPlacements((cell, time, leader) -> {
-                    if (leader && visiblePointers[0] < 12 && cell.box.distanceToSqr(camera) < MODEL_DISTANCE_SQUARED) {
-                        drawMarker(poses, color, context, cell.point(time), (float) Math.min(1, (1 - time) * 4));
-                        visiblePointers[0]++;
-                    }
-                });
-            } else if (preview.showsSelection() && !preview.projection) {
-                Vec3 pointer = preview.pointer(reveal, now);
-                if (pointer != null && pointer.distanceToSqr(camera) < MAX_DISTANCE_SQUARED)
-                    drawMarker(poses, color, context, pointer, 1);
-            }
+            preview.visitPlacements((cell, time) -> {
+                if (effects[0] > 0 && (cell.removal() || cell.adjustment()) && inView(context, cell, camera)) {
+                    effects[0]--;
+                    drawChange(client, poses, color, cell, time);
+                }
+            });
         }
         VertexConsumer veil = context.consumers().getBuffer(DISSOLVE_TYPE);
         int[] remaining = {384};
         for (Preview preview : previews.values()) {
-            preview.visitPlacements((cell, time, leader) -> {
-                if (remaining[0] > 0 && cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED &&
-                        (context.frustum() == null || context.frustum().isVisible(cell.box))) {
+            preview.visitPlacements((cell, time) -> {
+                if (remaining[0] > 0 && !cell.removal() && !cell.adjustment() && inView(context, cell, camera)) {
                     remaining[0]--;
                     drawDissolve(client, poses, veil, cell, time);
                 }
@@ -499,13 +492,37 @@ public final class PreviewRenderer {
         }
     }
 
-    private static void drawMarker(PoseStack poses, VertexConsumer color, WorldRenderContext context, Vec3 point,
-            float opacity) {
+    private static boolean inView(WorldRenderContext context, Preview.Cell cell, Vec3 camera) {
+        return cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED
+                && (context.frustum() == null || context.frustum().isVisible(cell.box));
+    }
+
+    private static void drawChange(Minecraft client, PoseStack poses, VertexConsumer buffer, Preview.Cell cell,
+            double time) {
+        var block = client.level.getBlockState(cell.pos);
+        if (cell.removal() ? !block.isAir() : !block.is(cell.state.getBlock()))
+            return;
         poses.pushPose();
-        Vec3 towardCamera = context.camera().getPosition().subtract(point).normalize().scale(0.68);
-        poses.translate(point.x + towardCamera.x, point.y + 0.72 + towardCamera.y, point.z + towardCamera.z);
-        poses.mulPose(context.camera().rotation());
-        drawPointer(poses, color, opacity);
+        poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
+        if (cell.removal()) {
+            // Eight fragments separate, fall and shrink over the confirmed cell's lifetime.
+            double radius = .23 * (1 - time), spread = .25 + time * .27;
+            double fall = .58 * time * time - .17 * time;
+            for (int i = 0; i < 8; i++) {
+                double x = .5 + ((i & 1) == 0 ? -spread : spread);
+                double y = .5 + ((i & 2) == 0 ? -spread : spread) - fall;
+                double z = .5 + ((i & 4) == 0 ? -spread : spread);
+                var piece = new AABB(x - radius, y - radius, z - radius, x + radius, y + radius, z + radius);
+                PreviewGeometry.boxFaces(poses, buffer, piece, 1f, .45f, .28f, (float) (.38 * (1 - time)));
+            }
+        } else {
+            // Sweep the actual new shape so an adjusted stair or slab keeps its silhouette.
+            for (var shape : block.getShape(client.level, cell.pos).toAabbs()) {
+                var band = PreviewGeometry.slice(shape.inflate(.006), Direction.UP,
+                        Math.max(0, time - .09), Math.min(1, time + .09));
+                PreviewGeometry.boxFaces(poses, buffer, band, .28f, .95f, 1f, (float) (.52 * Math.sin(Math.PI * time)));
+            }
+        }
         poses.popPose();
     }
 
@@ -588,21 +605,6 @@ public final class PreviewRenderer {
                 }
             }
         }
-    }
-
-    private static void drawPointer(PoseStack p, VertexConsumer b, float alpha) {
-        pointerShape(p, b, 1.15f, 0, 0.05f, 0.10f, 0.14f, alpha);
-        pointerShape(p, b, 0.91f, 0.006f, 0.94f, 0.97f, 1f, alpha);
-        PreviewGeometry.face(p, b, 0.075f, 0.11f, 0.012f, 0.12f, 0.11f, 0.012f, 0.12f, -0.05f, 0.012f,
-                0.075f, -0.05f, 0.012f, 0.28f, 0.67f, 0.91f, alpha);
-    }
-
-    private static void pointerShape(PoseStack p, VertexConsumer b, float s, float z, float r, float g, float blue,
-            float alpha) {
-        PreviewGeometry.face(p, b, 0, 0.27f * s, z, 0, -0.24f * s, z, 0.12f * s, -0.12f * s, z,
-                0.27f * s, -0.09f * s, z, r, g, blue, alpha);
-        PreviewGeometry.face(p, b, 0.12f * s, -0.10f * s, z, 0.20f * s, -0.30f * s, z, 0.29f * s, -0.26f * s, z,
-                0.21f * s, -0.07f * s, z, r, g, blue, alpha);
     }
 
     private record ModelParts(BlockStateModel model, List<BlockModelPart> parts) {

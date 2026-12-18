@@ -136,6 +136,8 @@ public final class ActionReport {
             return result;
         }
         var cells = new JsonArray();
+        // Public animation needs only the kind of edit, never the previous block or its data.
+        var adjusted = new JsonArray();
         int offset = action.processed();
         int end = Math.min(edits.size(), offset + WINDOW);
         var bounds = action.bounds();
@@ -143,8 +145,12 @@ public final class ActionReport {
             var edit = edits.get(i);
             var point = Values.point(edit.pos());
             point.add(Block.getId(edit.target().state()));
+            if (!edit.target().state().isAir() && !edit.before().image().state().isAir())
+                adjusted.add(i);
             cells.add(point);
         }
+        if (!adjusted.isEmpty())
+            result.add("adjusted", adjusted);
         result.addProperty("offset", offset);
         result.add("cells", cells);
         result.add("from", Values.point(bounds.min()));

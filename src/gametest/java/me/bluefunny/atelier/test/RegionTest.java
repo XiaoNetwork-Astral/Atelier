@@ -34,6 +34,7 @@ final class RegionTest {
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         var session = AtelierClient.session();
         var a = session.anchors();
+        context.runOnClient(c -> me.bluefunny.atelier.client.preview.PreviewMotionChecks.run());
         extendedReach(context, world, 45);
         extendedReach(context, world, 145);
         drag(context);

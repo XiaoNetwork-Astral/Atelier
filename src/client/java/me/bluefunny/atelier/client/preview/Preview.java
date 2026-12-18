@@ -39,7 +39,6 @@ final class Preview {
     boolean projection;
     boolean personal;
     AABB bounds;
-    BlockPos cursor;
     boolean removal;
     boolean placement;
     int changed;
@@ -51,10 +50,8 @@ final class Preview {
     private long revealStart;
     private double sweepDistance;
     private long frame;
-    private record Placement(Cell cell, long started, boolean pointer) {
+    private record Placement(Cell cell, long started) {
     }
-    private long lastPointerFrame;
-    private Vec3 pointer;
 
     void apply(JsonObject event, long now) {
         label = event.has("label") ? event.get("label").getAsString() : label;
@@ -66,10 +63,6 @@ final class Preview {
             JsonObject area = event.getAsJsonObject("bounds");
             bounds = BlockBox.of(position(area.getAsJsonArray("from")), position(area.getAsJsonArray("to"))).aabb();
         }
-        if (event.has("cursor")) {
-            cursor = position(event.getAsJsonArray("cursor"));
-        }
-
         int progress = integer(event, "processed", processed);
         int confirmed = integer(event, "changed", progress);
         if (event.has("missed")) {
@@ -87,17 +80,15 @@ final class Preview {
             int count = last - first;
             // Sample very large updates across the entire confirmed batch, never across unbuilt cells.
             int shown = Math.min(count, MAX_TRAIL);
-            int pointers = Math.min(12, Math.max(1, (int) Math.ceil(Math.sqrt(shown))));
+            int lanes = Math.min(12, Math.max(1, (int) Math.ceil(Math.sqrt(shown))));
             for (int n = 0; n < shown; n++) {
                 Cell cell = at(first + n * count / shown);
-                if (cell.skipped || cell.removal())
+                if (cell.skipped)
                     continue;
                 if (trail.size() == MAX_TRAIL)
                     trail.removeFirst();
-                int lane = n * pointers / shown;
-                boolean leader = n == 0 || (n - 1) * pointers / shown != lane;
-                long delay = (long) (80_000_000.0 * (n * pointers % shown) / shown);
-                trail.addLast(new Placement(cell, now + delay, leader));
+                long delay = (long) (80_000_000.0 * (n * lanes % shown) / shown);
+                trail.addLast(new Placement(cell, now + delay));
             }
         }
         changed = confirmed;
@@ -126,6 +117,13 @@ final class Preview {
                 cell.before = Block.stateById(entry.get(4).getAsInt());
             window.add(cell);
             positions.put(cell.pos, cell);
+        }
+        if (event.has("adjusted")) {
+            for (var index : event.getAsJsonArray("adjusted")) {
+                int i = index.getAsInt() - start;
+                if (i >= 0 && i < window.size())
+                    window.get(i).replacing = true;
+            }
         }
         if (cells.isEmpty() && start == 0) {
             revealStart = now;
@@ -187,7 +185,7 @@ final class Preview {
     void visitPlacements(PlacementVisitor visitor) {
         for (var p : trail) {
             if (frame >= p.started)
-                visitor.draw(p.cell, (frame - p.started) / (double) DISSOLVE_NANOS, p.pointer);
+                visitor.draw(p.cell, (frame - p.started) / (double) DISSOLVE_NANOS);
         }
     }
 
@@ -201,42 +199,6 @@ final class Preview {
         }
         double duration = Math.clamp(160 + sweepDistance * 7, 230, 460) * 1_000_000;
         return sweepDistance * Math.clamp((now - revealStart) / duration, 0, 1);
-    }
-
-    Vec3 pointer(double reveal, long now) {
-        if (reveal < sweepDistance && !cells.isEmpty()) {
-            int first = 0;
-            int end = cells.size();
-            while (first + 1 < end) {
-                int next = (first + end) / 2;
-                if (cells.get(next).distance <= reveal) {
-                    first = next;
-                } else {
-                    end = next;
-                }
-            }
-            Cell cell = cells.get(first);
-            double local = reveal - cell.distance;
-            if (local <= 1 || end == cells.size()) {
-                pointer = cell.point(Math.min(1, local));
-            } else {
-                Cell next = cells.get(end);
-                pointer = cell.point(1).lerp(next.point(0), (local - 1) / (next.distance - cell.distance - 1));
-            }
-        } else if (cursor != null) {
-            // Keep the pointer at the end of a held preview, where the selection finished expanding.
-            Vec3 target = phase.equals("preview") && offset == 0 && !cells.isEmpty()
-                    ? cells.getLast().point(1)
-                    : cursor.getCenter();
-            if (pointer == null) {
-                pointer = target;
-            } else {
-                double delta = Math.min(0.2, (now - lastPointerFrame) / 1_000_000_000.0);
-                pointer = pointer.lerp(target, 1 - Math.exp(-delta * 12));
-            }
-        }
-        lastPointerFrame = now;
-        return pointer;
     }
 
     boolean approximate() {
@@ -349,6 +311,7 @@ final class Preview {
         final AABB box;
         final BlockState state;
         BlockState before;
+        boolean replacing;
         int hiddenFaces;
         final int index;
         Direction enter;
@@ -369,11 +332,8 @@ final class Preview {
             return state.isAir();
         }
 
-        Vec3 point(double progress) {
-            Direction direction = progress <= 0.5 ? enter : exit;
-            double along = progress - 0.5;
-            return pos.getCenter().add(direction.getStepX() * along, direction.getStepY() * along,
-                    direction.getStepZ() * along);
+        boolean adjustment() {
+            return !removal() && (replacing || (before != null && !before.isAir()));
         }
     }
 
@@ -393,6 +353,6 @@ final class Preview {
 
     @FunctionalInterface
     interface PlacementVisitor {
-        void draw(Cell cell, double progress, boolean pointer);
+        void draw(Cell cell, double progress);
     }
 }

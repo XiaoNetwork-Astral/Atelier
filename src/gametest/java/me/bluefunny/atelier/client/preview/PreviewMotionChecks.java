@@ -23,6 +23,7 @@ public final class PreviewMotionChecks {
     public static void run() {
         followsReverseTurn();
         animatesDefaultBatch();
+        animatesConfirmedEdits();
         distinguishesSeparatedParts();
     }
 
@@ -31,12 +32,12 @@ public final class PreviewMotionChecks {
         List<BlockPos> cells = List.of(new BlockPos(4, 150, 1), new BlockPos(3, 150, 1), new BlockPos(2, 150, 1),
                 new BlockPos(2, 150, 0));
         preview.apply(window(cells, true), START);
-        Vec3 first = preview.pointer(preview.reveal(START), START);
-        Vec3 middle = preview.pointer(preview.reveal(START + 100_000_000L), START + 100_000_000L);
-        Vec3 turn = preview.pointer(preview.reveal(START + 204_000_000L), START + 204_000_000L);
-        require(first.x == 5 && first.z == 1.5, "Removal sweep did not start at the first cell's westbound entry");
-        require(middle.x < first.x && middle.z == first.z, "Reverse sweep expanded in the wrong direction");
-        require(turn.x == 2.5 && turn.z < first.z, "Pointer cut across the turn");
+        preview.collectNearby(new Vec3(3, 150, 1), 128 * 128);
+        var visible = preview.nearby.getFirst().cells;
+        require(preview.reveal(START) == 0 && preview.reveal(START + 100_000_000L) < visible.get(2).distance
+                && preview.reveal(START + 204_000_000L) > visible.getLast().distance, "Wrong sweep timing");
+        require(visible.getFirst().enter == Direction.WEST && visible.get(2).exit == Direction.NORTH,
+                "Reverse sweep cut across a turn");
         AABB part = PreviewGeometry.slice(new AABB(cells.getFirst()), Direction.WEST, 0, 0.25);
         require(part.minX == 4.75 && part.maxX == 5 && part.getXsize() == 0.25,
                 "Partial selection did not grow inward from the entry face");
@@ -56,18 +57,41 @@ public final class PreviewMotionChecks {
         progress.addProperty("changed", column.size());
         preview.apply(progress, confirmation);
         preview.advanceTrail(confirmation + 120_000_000L);
-        var pointers = new ArrayList<Integer>();
         var cells = new ArrayList<Integer>();
-        preview.visitPlacements((cell, time, leader) -> {
-            require(time > 0 && time < 1, "Unexpected dissolve time");
-            if (leader)
-                pointers.add(cell.index);
+        preview.visitPlacements((cell, time) -> {
+            require(time > 0 && time < 1 && !cell.removal() && !cell.adjustment(), "Unexpected placement animation");
             cells.add(cell.index);
         });
-        require(cells.size() == 14 && pointers.size() >= 3 && pointers.getLast() >= 10,
-                "Batch did not light several work fronts");
+        require(cells.size() == 14 && cells.getLast() == 13, "Lost simultaneous placements");
         preview.advanceTrail(confirmation + 430_000_000L);
         require(!preview.animating(), "Material overlay outlived confirmed placements");
+    }
+
+    private static void animatesConfirmedEdits() {
+        var preview = new Preview();
+        var event = window(List.of(BlockPos.ZERO, BlockPos.ZERO.above(), BlockPos.ZERO.below()), false);
+        var adjusted = new JsonArray();
+        adjusted.add(1);
+        event.add("adjusted", adjusted);
+        event.getAsJsonArray("cells").get(0).getAsJsonArray().set(3,
+                new com.google.gson.JsonPrimitive(Block.getId(Blocks.AIR.defaultBlockState())));
+        preview.apply(event, START);
+        require(!preview.animating(), "Preview alone animated changes");
+        var done = new JsonObject();
+        done.addProperty("phase", "complete");
+        done.addProperty("processed", 3);
+        done.addProperty("changed", 2);
+        var missed = new JsonArray();
+        missed.add(2);
+        done.add("missed", missed);
+        preview.apply(done, START + 10_000_000L);
+        preview.advanceTrail(START + 120_000_000L);
+        var cells = new ArrayList<Preview.Cell>();
+        preview.visitPlacements((cell, time) -> cells.add(cell));
+        require(cells.size() == 2 && cells.getFirst().removal() && cells.getLast().adjustment(),
+                "Mixed batch lost an effect or animated a skipped edit");
+        preview.advanceTrail(START + 460_000_000L);
+        require(!preview.animating(), "Effects did not expire");
     }
 
     private static void distinguishesSeparatedParts() {
