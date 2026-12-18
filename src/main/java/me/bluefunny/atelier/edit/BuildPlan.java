@@ -333,6 +333,12 @@ public final class BuildPlan {
         }
     }
 
+    public boolean allowsNeighbor(ServerLevel level, BlockPos pos,
+            net.minecraft.world.level.block.state.BlockState state) {
+        return (inside == null || inside.contains(pos)) && !protectedAreas.contains(pos) &&
+                protectedMaterials.stream().noneMatch(name -> BuildMaterials.match(level, name).test(state));
+    }
+
     public java.util.Set<BlockPos> proposedPositions(Draft draft) {
         var positions = new java.util.HashSet<>(targets.keySet());
         positions.removeAll(draft.excluded().keySet());

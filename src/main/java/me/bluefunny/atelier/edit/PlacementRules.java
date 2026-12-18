@@ -127,7 +127,8 @@ public final class PlacementRules {
 
     public static void connect(ServerLevel level, List<NativeBatch.Edit> edits, Collection<BuildAction> pending,
             UUID version,
-            Set<BlockPos> replaced) {
+            Set<BlockPos> replaced, java.util.function.Function<BlockPos, NativeBatch.Edit> previous,
+            java.util.function.Predicate<BlockPos> readable) {
         var cells = new HashMap<BlockPos, NativeBatch.Edit>();
         if (version != null)
             for (var action : pending)
@@ -137,6 +138,15 @@ public final class PlacementRules {
                             cells.put(edit.pos(), edit);
         for (var edit : edits)
             cells.put(edit.pos(), edit);
+        for (var edit : edits)
+            for (var direction : Direction.Plane.HORIZONTAL) {
+                var neighbor = edit.pos().relative(direction);
+                if (!cells.containsKey(neighbor) && !replaced.contains(neighbor) && readable.test(neighbor)) {
+                    var prior = previous.apply(neighbor);
+                    if (prior != null)
+                        cells.put(neighbor, prior);
+                }
+            }
         var updated = new LinkedHashMap<BlockPos, NativeBatch.Edit>();
         for (var edit : edits)
             updated.put(edit.pos(), edit);
@@ -150,6 +160,8 @@ public final class PlacementRules {
             int count = 0;
             for (var dir : Direction.Plane.HORIZONTAL) {
                 var neighbor = pos.relative(dir);
+                if (!readable.test(neighbor))
+                    continue;
                 var next = cells.get(neighbor);
                 var chunk = level.getChunkSource().getChunkNow(neighbor.getX() >> 4, neighbor.getZ() >> 4);
                 if (chunk == null && next == null)

@@ -229,6 +229,13 @@ final class DesignTest {
                 me.bluefunny.atelier.edit.PlacementRules.defaults(Blocks.OAK_LEAVES)));
         mcp.call("action", "{\"op\":\"finish\"}");
         context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new com.google.gson.JsonObject()));
+        mcp.call("build", """
+                {"parts":[{"from":[12,92,8],"block":"oak_fence"}]}
+                """);
+        context.waitFor(c -> c.level.getBlockState(sample.west()).is(Blocks.OAK_FENCE)
+                && c.level.getBlockState(sample.west()).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
+                && c.level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.WEST), 80);
+        mcp.call("action", "{\"op\":\"finish\"}");
         var rewindTarget = new BlockPos(13, 90, 8);
         for (boolean conflict : new boolean[]{false, true}) {
             var message = context.computeOnClient(c -> {

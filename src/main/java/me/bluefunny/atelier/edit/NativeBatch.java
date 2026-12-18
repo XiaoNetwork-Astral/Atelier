@@ -56,7 +56,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
         }
     }
 
-    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after) {
+    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after, java.util.Set<String> pinned) {
     }
 
     public record Result(List<Change> changes, Map<BlockPos, String> skipped) {
@@ -177,7 +177,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
             for (var edit : pending.values()) {
                 var after = ObservedBlock.read(chunk, edit.pos);
                 if (!edit.before.image().equals(after.image())) {
-                    changes.add(new Change(edit.pos, edit.before, after));
+                    changes.add(new Change(edit.pos, edit.before, after, edit.pinned));
                 }
                 if (!edit.target.matches(after.image())) {
                     skipped.put(edit.pos, "readback differs");

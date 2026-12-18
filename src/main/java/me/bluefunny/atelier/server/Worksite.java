@@ -288,8 +288,13 @@ final class Worksite {
                     var draft = plan.prepare(player, view, pos -> marks.changed(scope, pos),
                             pos -> marks.stale(scope, pos), book.protections());
                     var replaced = plan.proposedPositions(draft);
-                    me.bluefunny.atelier.edit.PlacementRules.connect(level, draft.edits(), history.pending(), design,
-                            replaced);
+                    if (args.has("parts")) {
+                        var rules = access();
+                        me.bluefunny.atelier.edit.PlacementRules.connect(level, draft.edits(), history.pending(),
+                                design, replaced,
+                                pos -> adjacent(player, args, plan, pos),
+                                pos -> rules.hidden().stream().noneMatch(mask -> mask.contains(pos)));
+                    }
                     checkAssignment(args, draft.edits());
                     if (!preview)
                         access().checkWrite(draft.edits());
@@ -315,7 +320,9 @@ final class Worksite {
                         action.stage(design);
                     action.recordPlan(draft, plan.feedback());
                     for (var edit : action.edits()) {
-                        marks.watch(scope, level.getChunkAt(edit.pos()), edit.pos());
+                        var chunk = level.getChunkSource().getChunkNow(edit.pos().getX() >> 4, edit.pos().getZ() >> 4);
+                        if (chunk != null)
+                            marks.watch(scope, chunk, edit.pos());
                     }
                     if (!preview) {
                         action.start(level.getGameTime() + 6);
@@ -730,10 +737,36 @@ final class Worksite {
         publish(action, false);
     }
 
+    private record Joined(BuildHistory project, String agent, NativeBatch.Change change) {
+    }
+    private final Map<BlockPos, Joined> joined = new HashMap<>();
+
+    private NativeBatch.Edit adjacent(ServerPlayer player, JsonObject args, BuildPlan plan, BlockPos pos) {
+        var old = joined.get(pos);
+        var group = Values.text(args, "conversation", "");
+        if (old == null || old.project() != history || group.isEmpty() || !old.agent().endsWith("@" + group))
+            return null;
+        var observed = old.change().after();
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || !NativeBatch.mayEdit(player, pos)
+                || !plan.allowsNeighbor(level, pos, observed.image().state())
+                || book.protections().values().stream().anyMatch(box -> box.contains(pos))
+                || !observed.equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos)))
+            return null;
+        var update = new NativeBatch.Edit(pos, observed, observed.image(), null, old.change().pinned());
+        if (access().restricted(List.of(update)))
+            return null;
+        return update;
+    }
+
     private void record(BuildAction action, int previous) {
         var changes = action.changes();
         for (int i = previous; i < changes.size(); i++) {
             var change = changes.get(i);
+            if (change.pinned() != null)
+                joined.put(change.pos(), new Joined(history, action.agent(), change));
+            else
+                joined.remove(change.pos());
             marks.confirm(scope, level, change);
         }
         book.progress(level, action);
