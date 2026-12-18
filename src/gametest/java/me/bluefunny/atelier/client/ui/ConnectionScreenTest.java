@@ -78,7 +78,12 @@ public final class ConnectionScreenTest {
             require(client.screen == null, "Axiom cancel opened another guide");
         });
         context.waitTicks(4);
-        context.runOnClient(client -> require(client.screen == null, "Unsolicited guide after cancel"));
+        context.runOnClient(client -> {
+            require(client.screen == null, "Unsolicited guide after cancel");
+            client.player.connection.sendCommand("atelierintro");
+        });
+        context.waitForScreen(GuideScreen.class);
+        context.runOnClient(client -> client.screen.onClose());
     }
 
     private static void navigate(Minecraft client, Component action) {
@@ -176,7 +181,15 @@ public final class ConnectionScreenTest {
             press(client, "atelier.conversation.settings");
             press(client, "atelier.subscription.reload_models");
         });
-        context.waitFor(c -> !session.codexModels().loading(), 600);
+        context.waitFor(c -> !session.codexModels().loading() && c.screen.children().stream()
+                .anyMatch(widget -> widget instanceof Button b && b.active
+                        && b.getMessage().equals(Component.translatable("atelier.reload_tier"))),
+                600);
+        context.runOnClient(client -> press(client, "atelier.reload_tier"));
+        context.waitFor(c -> !session.codexModels().loading() && c.screen.children().stream()
+                .anyMatch(widget -> widget instanceof Button b && b.active
+                        && b.getMessage().equals(Component.translatable("atelier.reload_tier"))),
+                600);
         context.runOnClient(client -> {
             var settings = session.codexModels();
             var target = settings.catalog().stream().filter(item -> item.efforts().contains("high")).findFirst()
@@ -187,7 +200,10 @@ public final class ConnectionScreenTest {
                     .orElseThrow().onPress();
             press(client, "atelier.effort");
             press(client, "high");
+            press(client, "atelier.service_tier");
+            press(client, "default");
             press(client, "gui.done");
+            require(settings.tier().equals("default"), "Standard speed override was not applied");
             require(settings.model().equals(target.id()) && settings.effort().equals("high"), "Selection not applied");
         });
         context.waitTicks(7);
