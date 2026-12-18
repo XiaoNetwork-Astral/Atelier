@@ -490,8 +490,11 @@ public final class AtelierSession {
                 }
             }
             codex = new CodexChat(client, mailbox, id, view.transcript,
-                    entry -> append(new Line(entry.user() ? I18n.get("atelier.you") : speaker(), entry.text(), "",
-                            entry.user())),
+                    entry -> {
+                        String author = entry.user() ? I18n.get("atelier.you") : entry.model();
+                        append(new Line(author == null || author.isBlank() ? speaker() : author, entry.text(), "",
+                                entry.user()));
+                    },
                     this::codexReceipt, socket::request, () -> {
                         if (!connecting) {
                             constructionPaused = false;

@@ -100,6 +100,9 @@ public final class CodexChat {
                 var previous = item.getAsJsonObject();
                 if ("inProgress".equals(text(previous, "status"))) {
                     turn = text(previous, "id");
+                    String model = text(previous, "model");
+                    if (!model.isBlank())
+                        turnModel = model;
                 }
             }
         }
@@ -118,10 +121,9 @@ public final class CodexChat {
                 if (turn != null && !turn.equals(nextTurn)) {
                     endTurn();
                 }
-                if (!nextTurn.equals(turn)) {
-                    String actual = text(params.getAsJsonObject("turn"), "model");
+                String actual = text(params.getAsJsonObject("turn"), "model");
+                if (!actual.isBlank() || !nextTurn.equals(turn))
                     turnModel = actual.isBlank() ? models.model() : actual;
-                }
                 completion = null;
                 turn = nextTurn;
                 turnEvents++;

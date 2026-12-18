@@ -16,7 +16,10 @@ import com.google.gson.JsonObject;
 public final class CodexTranscript {
     private static final int SELECTION_LIMIT = 64;
 
-    public record Entry(String id, boolean user, String text, String clientId) {
+    public record Entry(String id, boolean user, String text, String clientId, String model) {
+        public Entry(String id, boolean user, String text, String clientId) {
+            this(id, user, text, clientId, null);
+        }
     }
 
     private final Set<String> seenIds = new HashSet<>();
@@ -154,13 +157,15 @@ public final class CodexTranscript {
             if (!turnElement.isJsonObject()) {
                 continue;
             }
-            JsonArray items = array(turnElement.getAsJsonObject(), "items");
+            var turn = turnElement.getAsJsonObject();
+            String model = string(turn, "model");
+            JsonArray items = array(turn, "items");
             if (items == null) {
                 continue;
             }
             for (JsonElement itemElement : items) {
                 if (itemElement.isJsonObject()) {
-                    accept(itemElement.getAsJsonObject()).ifPresent(entries::add);
+                    accept(itemElement.getAsJsonObject(), model).ifPresent(entries::add);
                 }
             }
         }
@@ -169,6 +174,10 @@ public final class CodexTranscript {
 
     /** Accepts the {@code params.item} payload of an {@code item/completed} notification. */
     public Optional<Entry> accept(JsonObject item) {
+        return accept(item, null);
+    }
+
+    private Optional<Entry> accept(JsonObject item, String turnModel) {
         if (item == null) {
             return Optional.empty();
         }
@@ -199,7 +208,8 @@ public final class CodexTranscript {
         if (text == null || text.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new Entry(id, false, text, null));
+        String model = string(item, "model");
+        return Optional.of(new Entry(id, false, text, null, model == null || model.isBlank() ? turnModel : model));
     }
 
     private static boolean isModeratedAway(JsonObject item) {

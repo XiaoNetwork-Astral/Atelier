@@ -90,6 +90,20 @@ final class CodexChatTest {
     }
 
     @Test
+    void historyUsesReportedModelsBeforeFallingBackToThreadSettings() {
+        Harness harness = new Harness();
+        harness.chat.history(object("""
+                {"model":"default","turns":[
+                 {"model":"first","items":[{"id":"a","type":"agentMessage","text":"First"}]},
+                 {"id":"second","status":"inProgress","model":"second","items":[
+                 {"id":"b","type":"agentMessage","text":"Second","model":"override"}]}]}
+                """));
+        assertEquals("first", harness.displayed.getFirst().model());
+        assertEquals("override", harness.displayed.getLast().model());
+        assertEquals("second", harness.chat.speaker());
+    }
+
+    @Test
     void classifiesAttachmentErrorsWithoutIncludingPrivateDetails() {
         var error = new CodexSocket.RpcException(-32600, "no rollout found for private thread");
         var failed = CodexThreads.stage(CompletableFuture.failedFuture(error), "resume");
