@@ -259,6 +259,7 @@ final class DesignTest {
                 {"from":[13,93,8],"block":"copper_block"},
                 {"from":[14,93,8],"block":"copper_block","waxed":false},
                 {"from":[15,93,8],"block":"oak_leaves[distance=1]"},
+                {"from":[14,94,8],"block":"barrel"},
                 {"from":[13,94,8],"block":"oak_sign"},
                 {"from":[16,93,8],"block":"oak_leaves[persistent=true]"}]}
                 """);
@@ -267,7 +268,14 @@ final class DesignTest {
             var level = server.overworld();
             require(level.getBlockEntity(
                     sample.above(2)) instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
-                    && sign.getFrontText().getMessage(0, false).getString().equals("Atelier"), "Missing sign text");
+                    && sign.getFrontText().getMessage(0, false).getString().equals("Atelier")
+                    && sign.getFrontText().hasGlowingText()
+                    && sign.getFrontText().getColor() == net.minecraft.world.item.DyeColor.RED,
+                    "Missing sign text or SNBT");
+            require(level.getBlockEntity(
+                    sample.east().above(2)) instanceof net.minecraft.world.level.block.entity.BarrelBlockEntity barrel
+                    && barrel.getItem(3).is(net.minecraft.world.item.Items.APPLE)
+                    && barrel.getItem(3).getCount() == 5, "Missing nested barrel data");
             require(level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
                     && level.getBlockState(sample.east()).getValue(net.minecraft.world.level.block.FenceBlock.WEST)
                     && !level.getBlockState(sample.east(2)).getValue(net.minecraft.world.level.block.FenceBlock.WEST),
@@ -283,6 +291,7 @@ final class DesignTest {
         context.runOnClient(c -> session.presets().save(Blocks.OAK_LEAVES,
                 me.bluefunny.atelier.edit.PlacementRules.defaults(Blocks.OAK_LEAVES)));
         mcp.call("action", "{\"op\":\"finish\"}");
+        context.runOnClient(c -> session.presets().save(Blocks.BARREL, new com.google.gson.JsonObject()));
         context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new com.google.gson.JsonObject()));
         mcp.call("build", """
                 {"parts":[{"from":[12,92,8],"block":"oak_fence"}]}

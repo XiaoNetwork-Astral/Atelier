@@ -88,7 +88,18 @@ public final class PlacementRules {
             else if (HoneycombItem.WAX_OFF_BY_BLOCK.get().containsKey(block))
                 state = HoneycombItem.WAX_OFF_BY_BLOCK.get().get(block).withPropertiesOf(state);
         }
-        return new BuildMaterials.Material(advanced(level, state, rule),
+        var image = advanced(level, state, rule);
+        if (rule.has(PlacementNbt.KEY)) {
+            try {
+                var overlay = PlacementNbt.parse(rule.get(PlacementNbt.KEY).getAsString());
+                if (!overlay.isEmpty())
+                    image = new BlockImage(state,
+                            PlacementNbt.apply(level.registryAccess(), state, image.data(), overlay));
+            } catch (com.mojang.brigadier.exceptions.CommandSyntaxException | StackOverflowError ex) {
+                throw new IllegalArgumentException("Invalid SNBT rule for " + key);
+            }
+        }
+        return new BuildMaterials.Material(image,
                 block instanceof LeavesBlock ? parsed.properties().keySet() : null,
                 connected(block) ? Set.copyOf(pinned) : null);
     }

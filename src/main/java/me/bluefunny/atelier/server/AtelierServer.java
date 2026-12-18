@@ -65,6 +65,14 @@ public final class AtelierServer {
                 throw new IllegalStateException("Player changed dimension");
             }
             var args = JsonParser.parseString(request.arguments()).getAsJsonObject();
+            if (request.tool().equals("atelier_build")
+                    && request.arguments().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
+                var options = args.deepCopy();
+                var rules = options.remove("placementRules");
+                if (rules == null || rules.toString().length() > AtelierPackets.MAX_PLACEMENT_RULES_LENGTH
+                        || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+                    throw new IllegalArgumentException("Build or placement rule data too large");
+            }
             result = dispatch(player, request.tool(), args);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);

@@ -371,5 +371,13 @@
   "atelier.rules.west": "西侧连接",
   "atelier.rules.south": "南侧连接",
   "atelier.display.cards": "显示选区信息卡",
-  "atelier.display.projection": "显示方案投影"
+  "atelier.display.projection": "显示方案投影",
+  "atelier.rules.nbt": "编辑 NBT",
+  "atelier.rules.nbt.example": "填入默认值",
+  "atelier.rules.nbt.hint": "填写 SNBT 覆盖同名字段，清空可移除。",
+  "atelier.rules.nbt.clear": "请先清空编辑框，再填入默认值。",
+  "atelier.rules.nbt.unavailable": "无法读取此方块的默认数据。",
+  "atelier.rules.nbt.large": "规则超出传输长度限制。",
+  "atelier.rules.nbt.invalid": "请检查此方块的 NBT 字段类型。",
+  "atelier.rules.nbt.syntax": "第 %s 个字符附近的 SNBT 语法有误。"
 }

@@ -35,7 +35,7 @@ final class BuildMaterials {
             if (image.data() != null && before.hasBlockEntity()) {
                 if (before.is(image.state().getBlock()))
                     return BlockImage.of(before);
-                throw new IllegalArgumentException("Display data cannot replace an existing block entity");
+                throw new IllegalArgumentException("Placement rules cannot overwrite an existing block entity");
             }
             return on(before);
         }

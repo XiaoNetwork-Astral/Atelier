@@ -12,6 +12,7 @@ import net.minecraft.resources.ResourceLocation;
 public final class AtelierPackets {
     private static final int MAX_TOOL_LENGTH = 64;
     public static final int MAX_ARGUMENTS_LENGTH = 10_000;
+    public static final int MAX_PLACEMENT_RULES_LENGTH = 65_536;
     public static final int MAX_STRUCTURE_BYTES = 120_000;
     private static final int MAX_REPLY_LENGTH = 200_000;
     private static final int MAX_DISPLAY_LENGTH = 200_000;
@@ -49,6 +50,8 @@ public final class AtelierPackets {
     }
 
     public static int argumentLimit(String tool) {
+        if ("atelier_build".equals(tool))
+            return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;
         return "structure_import".equals(tool)
                 ? MAX_ARGUMENTS_LENGTH + MAX_STRUCTURE_BYTES / 3 * 4 + 10
                 : MAX_ARGUMENTS_LENGTH;

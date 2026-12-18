@@ -15,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -983,11 +984,17 @@ public final class ConnectionScreenTest {
         context.runOnClient(c -> c.setScreen(null));
     }
 
+    private static MultiLineEditBox nbtEditor(Minecraft c) {
+        return c.screen.children().stream().filter(MultiLineEditBox.class::isInstance)
+                .map(MultiLineEditBox.class::cast).findFirst().orElseThrow();
+    }
+
     public static void placement(ClientGameTestContext context) {
         var session = AtelierClient.session();
         context.runOnClient(c -> {
             c.setScreen(new ConnectionScreen(null, session));
             session.presets().save(net.minecraft.world.level.block.Blocks.OAK_SIGN, new com.google.gson.JsonObject());
+            session.presets().save(net.minecraft.world.level.block.Blocks.BARREL, new com.google.gson.JsonObject());
             press(c, "atelier.rules.tab");
             press(c, "atelier.rules.manage");
             require(c.screen instanceof PlacementScreen, "Missing rule manager");
@@ -1010,9 +1017,43 @@ public final class ConnectionScreenTest {
         context.waitTicks(7);
         context.takeScreenshot("atelier-placement-detail");
         context.runOnClient(c -> {
+            press(c, "atelier.rules.nbt");
+            press(c, "atelier.rules.nbt.example");
+            require(nbtEditor(c).getValue().contains("front_text"), "Missing editable sign template");
+            nbtEditor(c).setValue("{broken:");
+            press(c, "gui.done");
+            require(nbtEditor(c).getValue().equals("{broken:"), "Lost malformed input");
+            nbtEditor(c).setValue("{front_text:{has_glowing_text:1b,color:'red'}}");
+            press(c, "gui.done");
             press(c, "atelier.rules.save");
             require(session.presets().get(net.minecraft.world.level.block.Blocks.OAK_SIGN).has("$text0"),
                     "Missing sign rule");
+            press(c, "atelier.rules.add");
+            var search = (Panel.Field) c.screen.children().stream().filter(Panel.Field.class::isInstance).findFirst()
+                    .orElseThrow();
+            search.setValue("minecraft:barrel");
+            press(c, "block.minecraft.barrel");
+            press(c, "atelier.rules.advanced");
+            press(c, "atelier.rules.nbt");
+            nbtEditor(c).setValue("""
+                    {
+                      Items: [
+                        {Slot: 3b, id: "minecraft:apple", count: 5}
+                      ]
+                    }""");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-placement-nbt");
+        context.runOnClient(c -> {
+            String entered = nbtEditor(c).getValue();
+            press(c, "gui.done");
+            press(c, "atelier.rules.nbt");
+            nbtEditor(c).setValue("{}");
+            press(c, "gui.cancel");
+            press(c, "atelier.rules.save");
+            require(session.presets().get(net.minecraft.world.level.block.Blocks.BARREL)
+                    .get(me.bluefunny.atelier.edit.PlacementNbt.KEY).getAsString().equals(entered),
+                    "Cancelling replaced an NBT rule");
             c.screen.onClose();
             c.setScreen(null);
         });

@@ -371,5 +371,13 @@
   "atelier.rules.west": "West",
   "atelier.rules.south": "South",
   "atelier.display.cards": "Show selection cards",
-  "atelier.display.projection": "Show design projection"
+  "atelier.display.projection": "Show design projection",
+  "atelier.rules.nbt": "Edit NBT",
+  "atelier.rules.nbt.example": "Fill defaults",
+  "atelier.rules.nbt.hint": "SNBT overrides matching fields. Clear to remove.",
+  "atelier.rules.nbt.clear": "Clear the editor before inserting defaults.",
+  "atelier.rules.nbt.unavailable": "No template available for this block.",
+  "atelier.rules.nbt.large": "Rule exceeds the network size limit.",
+  "atelier.rules.nbt.invalid": "Check the NBT types for this block.",
+  "atelier.rules.nbt.syntax": "Invalid SNBT near character %s."
 }
