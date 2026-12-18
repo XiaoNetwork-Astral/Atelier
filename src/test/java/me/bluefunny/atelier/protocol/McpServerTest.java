@@ -185,6 +185,7 @@ final class McpServerTest {
         assertFalse(normal.getAsJsonObject("capabilities").has("experimental"));
         String instructions = normal.get("instructions").getAsString();
         assertTrue(instructions.contains(BuildingGuidance.INSTRUCTIONS));
+        assertTrue(instructions.contains("游戏对话只显示纯文本"));
         assertTrue(instructions.contains("submittedMessages"));
         assertFalse(instructions.contains("切换到增强 Codex"));
         assertTrue(instructions.contains("atelier_message"));
