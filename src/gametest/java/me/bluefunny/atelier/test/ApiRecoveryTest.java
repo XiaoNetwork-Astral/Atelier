@@ -60,19 +60,21 @@ final class ApiRecoveryTest {
         String status = actionArgs("status", id);
         String details = actionArgs("details", id);
         try {
-            context.runOnClient(client -> {
+            long displayStart = context.computeOnClient(client -> {
                 session.connectApi(model);
                 session.send("Build the eight-cell quartz strip in the recovery fixture.");
                 require(session.status().endsWith(I18n.get("atelier.thinking")), "Unexpected initial API timer");
                 // Age only the display timestamp, keeping the model and server on their normal schedules.
+                long timestamp = System.nanoTime() - TimeUnit.SECONDS.toNanos(38);
                 try {
                     var startTime = session.getClass().getDeclaredField("apiTurnStartedNanos");
                     startTime.setAccessible(true);
-                    startTime.setLong(session, System.nanoTime() - TimeUnit.SECONDS.toNanos(38));
+                    startTime.setLong(session, timestamp);
                 } catch (ReflectiveOperationException failure) {
                     throw new AssertionError("Could not simulate a long API turn", failure);
                 }
                 require(session.status().endsWith(I18n.get("atelier.api.elapsed", 38)), "API elapsed time missing");
+                return timestamp;
             });
             context.waitFor(client -> model.accepted != null
                     && client.level.getBlockState(start).is(Blocks.QUARTZ_BLOCK), 120);
@@ -82,8 +84,13 @@ final class ApiRecoveryTest {
             }
             requireReceipt(running, id, "running");
             context.runOnClient(client -> {
-                require(session.status().contains(I18n.get("atelier.thinking") + " · "),
-                        "The next model request reset the turn timer");
+                long before = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - displayStart);
+                String label = session.status();
+                long after = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - displayStart);
+                require(label.contains(I18n.get("atelier.thinking"))
+                        && (label.endsWith(I18n.get("atelier.api.elapsed", before))
+                                || label.endsWith(I18n.get("atelier.api.elapsed", after))),
+                        "The next model request reset the turn timer: " + label);
                 model.outage.completeExceptionally(new IOException("Fixture outage"));
             });
             context.waitFor(client -> !session.busy() && session.link().idle()
