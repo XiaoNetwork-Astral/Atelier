@@ -68,7 +68,7 @@ final class PlacementScreen extends Window {
         if (detail || adding)
             addRenderableWidget(Panel.icon(x + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
         else
-            addRenderableWidget(Panel.icon(x + w / 2 - 27, y + 5, "atelier.rules.add", Panel.Icon.ADD, () -> {
+            addRenderableWidget(Panel.icon(x + w - 32, y + h - 52, "atelier.rules.add", Panel.Icon.ADD, () -> {
                 adding = true;
                 reset();
             }));
@@ -149,7 +149,7 @@ final class PlacementScreen extends Window {
         var candidates = registry.stream().filter(b -> presets.get(b).isEmpty() == adding).toList();
         int top = y + 33;
         for (var block : slice(search.filter(candidates, b -> b.getName().getString() + " " + PlacementRules.id(b)),
-                (h - 60) / 31)) {
+                (h - (adding ? 60 : 86)) / 31)) {
             addRenderableWidget(new Entry(block, top, w - (adding ? 20 : 89)));
             if (!adding)
                 remove(block, x + w - 74, top + 4, 64);
