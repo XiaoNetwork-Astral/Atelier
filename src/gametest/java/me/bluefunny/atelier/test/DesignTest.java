@@ -2,6 +2,11 @@ package me.bluefunny.atelier.test;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 import com.google.gson.JsonParser;
 
@@ -17,6 +22,13 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.PlacementPresets;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.BuildAction;
+import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
 final class DesignTest {
@@ -26,6 +38,38 @@ final class DesignTest {
         if (!success)
             throw new AssertionError(message);
     }
+    private static void designBudget() {
+        UUID owner = UUID.randomUUID(), version = UUID.randomUUID();
+        var history = new BuildHistory(owner);
+        var before = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 0);
+        var edit = new NativeBatch.Edit(BlockPos.ZERO, before, BlockImage.of(Blocks.STONE.defaultBlockState()));
+        var action = history
+                .add(new BuildAction(UUID.randomUUID(), owner, "test", "draft", 1, List.of(edit), Map.of()));
+        action.stage(version);
+        int limit = 4 * BuildPlan.MAX_TARGETS;
+        history.checkProjection(version, Set.of(), limit - 1);
+        history.checkProjection(version, Set.of(BlockPos.ZERO), limit);
+        history.checkProjection(version, null, limit);
+        try {
+            history.checkProjection(UUID.randomUUID(), Set.of(BlockPos.ZERO), limit);
+            throw new AssertionError("A different design reused a staged cell's budget");
+        } catch (IllegalArgumentException expected) {
+            require(expected.getMessage().contains(String.valueOf(limit + 1)) && action.edits().size() == 1,
+                    "Incorrect projection limit or partial update");
+        }
+        var ids = new HashSet<String>();
+        for (int i = 0; i < 300; i++)
+            ids.add(UUID.randomUUID().toString());
+        var request = AtelierPackets.designActions(ids);
+        require(request.toString().length() < AtelierPackets.MAX_ARGUMENTS_LENGTH
+                && AtelierPackets.matchesDesign(ids, request), "Long design failed to fit a review request");
+        ids.remove(ids.iterator().next());
+        require(!AtelierPackets.matchesDesign(ids, request), "Changed design passed a stale review");
+        require(AtelierPackets.matchesDesign(Set.of("a", "b"), JsonParser.parseString("['b','a']"))
+                && !AtelierPackets.matchesDesign(Set.of("a", "b"), JsonParser.parseString("['a','a']")),
+                "Invalid legacy review validation");
+    }
+
     private static void missingMod() {
         try {
             var path = Files.createTempFile("atelier-rules", ".json");
@@ -55,7 +99,10 @@ final class DesignTest {
     }
 
     static void run(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
-        context.runOnClient(c -> missingMod());
+        context.runOnClient(c -> {
+            designBudget();
+            missingMod();
+        });
         var session = AtelierClient.session();
         var design = session.design();
         var a = session.anchors();
@@ -313,7 +360,7 @@ final class DesignTest {
         for (boolean conflict : new boolean[]{false, true}) {
             var message = context.computeOnClient(c -> {
                 require(session.send("Rewind test"), "Rewind request");
-                return session.lines().size() - 1;
+                return session.lines().size();
             });
             mcp.call("context", "{}");
             mcp.call("build", "{\"parts\":[{\"from\":[13,90,8],\"to\":[14,90,8],\"block\":\"stone\"}]}");

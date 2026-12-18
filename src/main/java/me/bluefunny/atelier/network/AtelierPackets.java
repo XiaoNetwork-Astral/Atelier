@@ -1,6 +1,16 @@
 package me.bluefunny.atelier.network;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Objects;
+import java.util.Set;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonPrimitive;
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -50,18 +60,28 @@ public final class AtelierPackets {
     }
 
     // Review the exact set, even when listing every UUID would overflow a control packet.
-    public static com.google.gson.JsonElement designActions(java.util.Set<String> ids) {
-        var ordered = new com.google.gson.JsonArray();
+    public static JsonElement designActions(Set<String> ids) {
+        var ordered = new JsonArray();
         ids.stream().sorted().forEach(ordered::add);
         if (ids.size() <= 200)
             return ordered;
         try {
-            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(ordered.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return new com.google.gson.JsonPrimitive(java.util.HexFormat.of().formatHex(hash));
-        } catch (java.security.NoSuchAlgorithmException e) {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(ordered.toString().getBytes(StandardCharsets.UTF_8));
+            return new JsonPrimitive(HexFormat.of().formatHex(hash));
+        } catch (NoSuchAlgorithmException e) {
             throw new AssertionError(e);
         }
+    }
+
+    public static boolean matchesDesign(Set<String> ids, JsonElement supplied) {
+        if (supplied == null || !supplied.isJsonArray())
+            return designActions(ids).equals(supplied);
+        var remaining = new HashSet<>(ids);
+        for (var id : supplied.getAsJsonArray())
+            if (!id.isJsonPrimitive() || !remaining.remove(id.getAsString()))
+                return false;
+        return remaining.isEmpty();
     }
 
     public static int argumentLimit(String tool) {

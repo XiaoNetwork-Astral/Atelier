@@ -193,7 +193,7 @@ final class Worksite {
                 if (!occupied.add(edit.pos()))
                     throw new IllegalArgumentException("Overlapping edits. Combine the affected parts into one build.");
         }
-        if (!AtelierPackets.designActions(ids).equals(args.get("actions")))
+        if (!AtelierPackets.matchesDesign(ids, args.get("actions")))
             throw new IllegalStateException("Review the entire current design");
         if (operation.equals("design_present")) {
             reviews.put(id, actions);
