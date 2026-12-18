@@ -17,7 +17,13 @@ public final class Conversations {
     private AtelierSession active;
     private int revision;
     private boolean opening, rootRemoved;
-    private int sequence = 1;
+    int nextNumber() {
+        var occupied = new java.util.BitSet();
+        for (var session : sessions)
+            if (session.usesDefaultTitle())
+                occupied.set(session.number);
+        return occupied.nextClearBit(1);
+    }
 
     Conversations(AtelierSession root) {
         this.root = active = root;
@@ -100,7 +106,7 @@ public final class Conversations {
         syncInitial();
         var source = active;
         var next = new AtelierSession(source, null);
-        next.number = ++sequence;
+        next.number = nextNumber();
         sessions.add(next);
         opening = true;
         revision++;
@@ -130,7 +136,6 @@ public final class Conversations {
         var prior = all();
         sessions.clear();
         rootRemoved = false;
-        sequence = 1;
         root.number = 1;
         active = root;
         opening = false;

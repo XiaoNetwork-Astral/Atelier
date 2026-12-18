@@ -356,6 +356,15 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "atelier.conversation.new");
             require(book.all().size() == 1 && book.active() != root && book.active().ready(),
                     "Could not create after deleting all sessions");
+            var firstNew = book.active();
+            require(firstNew.number == 1, "Deleted sessions held numbers");
+            firstNew.title("Custom");
+            book.create();
+            var nextNew = book.active();
+            require(nextNew.number == 1, "Renamed session held number");
+            firstNew.title("");
+            require(firstNew.number == 2 && nextNew.number == 1, "Cleared title changed existing numbers");
+            require(book.remove(nextNew), "Could not remove test session");
             for (int i = 0; i < 10; i++)
                 book.create();
             c.screen.tick();

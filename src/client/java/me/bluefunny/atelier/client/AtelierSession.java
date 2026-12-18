@@ -104,7 +104,15 @@ public final class AtelierSession {
         return title == null ? I18n.get("atelier.conversation", number) : title;
     }
     public void title(String value) {
-        title = value.strip().isEmpty() ? null : value.strip();
+        String name = value.strip();
+        if (title == null && name.equals(title()))
+            return;
+        if (name.isEmpty() && title != null)
+            number = conversations.nextNumber();
+        title = name.isEmpty() ? null : name;
+    }
+    boolean usesDefaultTitle() {
+        return title == null;
     }
     public String phase() {
         return design.ready() ? "planning" : results.phase();
