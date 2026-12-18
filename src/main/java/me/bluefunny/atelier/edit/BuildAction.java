@@ -56,9 +56,27 @@ public final class BuildAction {
     public boolean staged() {
         return design != null && !committed;
     }
+    private List<Edit> snapshot;
+    public List<Edit> draftSnapshot() {
+        if (snapshot == null)
+            snapshot = List.copyOf(edits);
+        return snapshot;
+    }
+    public void restoreDraft(List<Edit> previous) {
+        if (!staged() || phase != Phase.PREVIEW)
+            throw new IllegalStateException("Draft already closed");
+        edits.clear();
+        edits.addAll(previous);
+        refreshBounds();
+    }
     public boolean supersede(java.util.Set<BlockPos> positions) {
         if (!staged() || phase != Phase.PREVIEW || !edits.removeIf(e -> positions.contains(e.pos())))
             return false;
+        refreshBounds();
+        return true;
+    }
+    private void refreshBounds() {
+        snapshot = null;
         bounds = null;
         undispatchedPlacements = 0;
         for (var edit : edits) {
@@ -67,7 +85,6 @@ public final class BuildAction {
                 undispatchedPlacements++;
         }
         displayOutline = null;
-        return true;
     }
 
     public void approve(long tick) {

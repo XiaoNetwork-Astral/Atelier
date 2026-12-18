@@ -1112,6 +1112,8 @@ public final class AtelierSession {
         long current = generation;
         var args = rewindArgs(p);
         team.guard(null, args);
+        if (work)
+            design.beginRestore(args);
         restoring = true;
         return (work
                 ? link.call("rewind_apply", args).thenCompose(this::waitForRestore)
@@ -1121,7 +1123,9 @@ public final class AtelierSession {
                         return CompletableFuture.completedFuture(report.get("conflict").getAsInt());
                     if (current != generation)
                         throw new IllegalStateException("Connection changed");
-                    if (work && design.hasDraft())
+                    if (Values.flag(report, "restoredDraft", false))
+                        design.restored();
+                    else if (work && design.hasDraft())
                         design.discard();
                     if (!conversation)
                         return CompletableFuture.completedFuture(0);
@@ -1141,6 +1145,7 @@ public final class AtelierSession {
                                 return 0;
                             });
                 }).whenComplete((result, error) -> {
+                    design.endRestore();
                     restoring = false;
                     if (error != null)
                         setNotice(I18n.get("atelier.failed", describe(error)));

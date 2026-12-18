@@ -45,7 +45,7 @@ public final class Design {
         return failed && pending == 0;
     }
     public boolean locked() {
-        return approving || presenting || pending > 0 || session.busy();
+        return restoring || approving || presenting || pending > 0 || session.busy();
     }
     public int size() {
         return actions.values().stream().mapToInt(Integer::intValue).sum();
@@ -72,6 +72,24 @@ public final class Design {
     public boolean projected() {
         return loaded.values().stream().anyMatch(event -> !event.getAsJsonArray("cells").isEmpty());
     }
+    private boolean restoring;
+    void beginRestore(JsonObject args) {
+        if (version != null) {
+            args.addProperty("version", version);
+            restoring = true;
+        }
+    }
+    void endRestore() {
+        restoring = false;
+    }
+    void restored() {
+        ready = false;
+        failed = false;
+        if (size() > 0)
+            present();
+        else
+            discard();
+    }
     public void discard() {
         if (version == null || approving)
             return;
@@ -83,7 +101,7 @@ public final class Design {
     void reset() {
         session.results().clearReview();
         version = null;
-        ready = presenting = approving = failed = false;
+        ready = presenting = approving = failed = restoring = false;
         pending = 0;
         actions.clear();
         pages.clear();
@@ -214,7 +232,7 @@ public final class Design {
             }
             return true;
         }
-        if ((!presenting && pending == 0) || !Values.required(event, "design").equals(version)
+        if ((!restoring && !presenting && pending == 0) || !Values.required(event, "design").equals(version)
                 || (presenting && !actions.containsKey(id)))
             return false;
         int planned = event.get("planned").getAsInt();

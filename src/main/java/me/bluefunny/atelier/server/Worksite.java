@@ -35,7 +35,8 @@ final class Worksite {
     private final UUID owner;
     private final Map<String, BuildHistory> projects = new HashMap<>();
     private final Map<UUID, Set<ServerPlayer>> viewers = new HashMap<>();
-    private record Boundary(String conversation, BuildHistory project, int size, Map<UUID, Integer> offsets) {
+    private record Boundary(String conversation, BuildHistory project, int size, Map<UUID, Integer> offsets,
+            Map<UUID, List<NativeBatch.Edit>> drafts) {
     }
     private final Map<UUID, Boundary> boundaries = new java.util.LinkedHashMap<>();
 
@@ -46,11 +47,16 @@ final class Worksite {
         var result = new JsonObject();
         if (operation.equals("rewind_mark")) {
             var offsets = new HashMap<UUID, Integer>();
-            for (var a : history.pending())
+            var drafts = new HashMap<UUID, List<NativeBatch.Edit>>();
+            for (var a : history.pending()) {
                 offsets.put(a.id(), a.changes().size());
+                if (a.staged() && !a.finished() && a.agent().endsWith("@" + conversation))
+                    drafts.put(a.id(), a.draftSnapshot());
+            }
             if (boundaries.size() >= 4096)
                 boundaries.remove(boundaries.keySet().iterator().next());
-            boundaries.putIfAbsent(marker, new Boundary(conversation, history, history.actions().size(), offsets));
+            boundaries.putIfAbsent(marker,
+                    new Boundary(conversation, history, history.actions().size(), offsets, drafts));
             return result;
         }
         var boundary = boundaries.get(marker);
@@ -91,8 +97,40 @@ final class Worksite {
             return result;
         }
         edits.values().removeIf(e -> e.target().equals(e.before().image()));
-        if (edits.isEmpty())
+        if (edits.isEmpty()) {
+            if (args.has("version") && !boundary.drafts().isEmpty()) {
+                UUID version = Values.id(args, "version");
+                var staged = history.pending().stream()
+                        .filter(a -> a.staged() && !a.finished() && version.equals(a.design())
+                                && a.agent().endsWith("@" + conversation))
+                        .toList();
+                if (!staged.stream().map(BuildAction::id).toList().containsAll(boundary.drafts().keySet()))
+                    throw new IllegalStateException("Previous draft is no longer available");
+                for (var a : staged) {
+                    var saved = boundary.drafts().getOrDefault(a.id(), List.of());
+                    access().checkWrite(saved);
+                    checkAssignment(args, saved);
+                    for (var e : saved) {
+                        var pos = e.pos();
+                        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                        if (chunk == null
+                                || !e.before().equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos)))
+                            conflicts.add(pos);
+                    }
+                }
+                if (!conflicts.isEmpty()) {
+                    result.addProperty("conflict", conflicts.size());
+                    return result;
+                }
+                reviews.remove(version);
+                for (var a : staged) {
+                    a.restoreDraft(boundary.drafts().getOrDefault(a.id(), List.of()));
+                    project(player, a);
+                }
+                result.addProperty("restoredDraft", true);
+            }
             return result;
+        }
         var batch = List.copyOf(edits.values());
         checkAssignment(args, batch);
         access().checkWrite(batch);

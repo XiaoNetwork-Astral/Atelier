@@ -70,6 +70,13 @@ final class DesignTest {
         mcp.call("build", large.replace("stone", "gold_block").replace("15,108,15", "0,100,0"));
         context.runOnClient(
                 c -> require(design.size() == 2304 && design.projected(), "Revision duplicated existing cells"));
+        var recovered = context
+                .computeOnClient(c -> session.rewind(session.lines().stream().filter(line -> line.player()
+                        && line.text().equals("调整设计方案")).findFirst().orElseThrow(), false, true));
+        context.waitFor(c -> recovered.isDone() && design.ready(), 80);
+        require(recovered.join() == 0 && design.size() == 2304, "Rewind lost previous draft");
+        context.runOnClient(c -> require(session.send("调整设计方案"), "Retry revision"));
+        mcp.call("context", "{}");
         mcp.call("build", large.replace("stone", "air"));
         context.runOnClient(c -> {
             require(design.size() == 0, "Restoring the site left pending edits");
