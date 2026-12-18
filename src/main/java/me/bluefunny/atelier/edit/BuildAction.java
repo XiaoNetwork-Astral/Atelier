@@ -236,6 +236,10 @@ public final class BuildAction {
         return undispatchedPlacements;
     }
 
+    boolean inFlight() {
+        return inFlight != null;
+    }
+
     public boolean finished() {
         return phase == Phase.COMPLETE || phase == Phase.CONFLICT || phase == Phase.STOPPED;
     }

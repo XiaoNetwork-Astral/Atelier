@@ -49,6 +49,21 @@ public final class AtelierPackets {
     private AtelierPackets() {
     }
 
+    // Review the exact set, even when listing every UUID would overflow a control packet.
+    public static com.google.gson.JsonElement designActions(java.util.Set<String> ids) {
+        var ordered = new com.google.gson.JsonArray();
+        ids.stream().sorted().forEach(ordered::add);
+        if (ids.size() <= 200)
+            return ordered;
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(ordered.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return new com.google.gson.JsonPrimitive(java.util.HexFormat.of().formatHex(hash));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     public static int argumentLimit(String tool) {
         if ("atelier_build".equals(tool))
             return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;

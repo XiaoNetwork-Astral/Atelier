@@ -123,6 +123,7 @@ final class Worksite {
                     result.addProperty("conflict", conflicts.size());
                     return result;
                 }
+                history.checkProjection(version, null, boundary.drafts().values().stream().mapToInt(List::size).sum());
                 reviews.remove(version);
                 for (var a : staged) {
                     a.restoreDraft(boundary.drafts().getOrDefault(a.id(), List.of()));
@@ -181,7 +182,7 @@ final class Worksite {
         if (actions.isEmpty() || planning.values().stream()
                 .anyMatch(p -> id.toString().equals(Values.text(p.arguments(), "review", ""))))
             throw new IllegalStateException("No complete design available");
-        var ids = new JsonArray();
+        var ids = new HashSet<String>();
         var occupied = new HashSet<BlockPos>();
         for (var a : actions) {
             access().checkRead(a.bounds());
@@ -192,8 +193,7 @@ final class Worksite {
                 if (!occupied.add(edit.pos()))
                     throw new IllegalArgumentException("Overlapping edits. Combine the affected parts into one build.");
         }
-        if (!args.has("actions")
-                || !new HashSet<>(ids.asList()).equals(new HashSet<>(args.getAsJsonArray("actions").asList())))
+        if (!AtelierPackets.designActions(ids).equals(args.get("actions")))
             throw new IllegalStateException("Review the entire current design");
         if (operation.equals("design_present")) {
             reviews.put(id, actions);
@@ -409,7 +409,8 @@ final class Worksite {
             return existing.receipt();
         }
         requireBuild(player);
-        if (history.pending().size() + planning.size() >= 16) {
+        if (planning.size() + history.pending().stream().filter(a -> !a.staged() && !a.finished())
+                .count() >= BuildHistory.MAX_CONCURRENT) {
             throw new IllegalStateException("Finish or stop some outstanding actions before adding more");
         }
         String label = Values.text(args, "label", "Atelier");
@@ -463,10 +464,12 @@ final class Worksite {
                             for (var edit : draft.edits())
                                 replaced.add(edit.pos());
                         }
-                        for (var old : history.pending()) {
-                            if (!design.equals(old.design()) || !old.staged())
-                                continue;
+                        var previous = history.pending().stream()
+                                .filter(old -> design.equals(old.design()) && old.staged() && !old.finished()).toList();
+                        for (var old : previous)
                             access().checkRead(old.bounds());
+                        history.checkProjection(design, replaced, draft.edits().size());
+                        for (var old : previous) {
                             if (old.supersede(replaced))
                                 project(player, old);
                         }

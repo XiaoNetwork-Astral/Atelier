@@ -23,6 +23,8 @@ import me.bluefunny.atelier.edit.NativeBatch.Edit;
 
 /** One player's actions in one dimension. The receipt survives a dropped client connection. */
 public final class BuildHistory {
+    public static final int MAX_CONCURRENT = 16;
+    private static final int DESIGN_BLOCKS = 4 * BuildPlan.MAX_TARGETS;
     private final UUID owner;
     private final LinkedHashMap<UUID, BuildAction> actions = new LinkedHashMap<>();
     private final Map<UUID, List<Step>> steps = new HashMap<>();
@@ -69,6 +71,22 @@ public final class BuildHistory {
         return Collections.unmodifiableList(pending);
     }
 
+    // Count the post-revision draft before mutating a single existing action.
+    public void checkProjection(UUID version, Set<BlockPos> replaced, int incoming) {
+        long blocks = incoming;
+        for (var action : pending) {
+            if (!action.staged() || action.finished())
+                continue;
+            if (!version.equals(action.design()))
+                blocks += action.edits().size();
+            else if (replaced != null)
+                blocks += action.edits().stream().filter(edit -> !replaced.contains(edit.pos())).count();
+        }
+        if (blocks > DESIGN_BLOCKS)
+            throw new IllegalArgumentException("Pending designs would contain " + blocks + " blocks (limit "
+                    + DESIGN_BLOCKS + "). Present the current design or reduce its footprint.");
+    }
+
     public BuildAction tick(ServerLevel level, ServerPlayer player) {
         // One native batch per owner per tick. Rotate jobs so a distant chunk cannot starve local work.
         for (int i = 0; i < pending.size(); i++) {
@@ -77,7 +95,9 @@ public final class BuildHistory {
                 continue;
             }
             pending.remove(i);
-            action.tick(level, player);
+            // A single approval can queue many parts. Keep polling dispatched batches at capacity.
+            if (action.inFlight() || pending.stream().filter(BuildAction::inFlight).count() < MAX_CONCURRENT)
+                action.tick(level, player);
             if (!action.finished()) {
                 pending.add(action);
             }

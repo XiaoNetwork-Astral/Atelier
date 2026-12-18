@@ -43,14 +43,15 @@ import me.bluefunny.atelier.client.ui.Workspace;
 public final class PreviewRenderer {
     private static final ResourceLocation HOVER_HUD = ResourceLocation.fromNamespaceAndPath(
             "atelier", "preview_hover");
-    private static final int MAX_ACTIONS = 32;
+    private static final int MAX_TRANSIENT_ACTIONS = 32;
     private static final int FRAME_CELLS = 4096;
     private static final double MAX_DISTANCE_SQUARED = 128 * 128;
     private static final double MODEL_DISTANCE_SQUARED = 48 * 48;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final RenderPipeline MODEL_PIPELINE = RenderPipelines.register(RenderPipeline.builder(
             RenderPipelines.ENTITY_SNIPPET).withLocation("atelier/preview_model")
-            .withShaderDefine("ALPHA_CUTOUT", 0.1f).withSampler("Sampler1")
+            .withFragmentShader(ResourceLocation.fromNamespaceAndPath("atelier", "core/preview_model"))
+            .withSampler("Sampler1")
             .withBlend(BlendFunction.TRANSLUCENT).withCull(true).withDepthWrite(true).build());
     private static final RenderPipeline COLOR_PIPELINE = RenderPipelines.register(RenderPipeline.builder(
             RenderPipelines.DEBUG_FILLED_SNIPPET).withLocation("atelier/preview_color")
@@ -222,7 +223,8 @@ public final class PreviewRenderer {
             if (Preview.terminal(event.get("phase").getAsString())) {
                 return;
             }
-            if (previews.size() >= MAX_ACTIONS) {
+            if (!event.has("design") && previews.size() >= MAX_TRANSIENT_ACTIONS
+                    && previews.values().stream().filter(p -> !p.projection).count() >= MAX_TRANSIENT_ACTIONS) {
                 var victim = previews.entrySet().stream().filter(e -> !e.getValue().projection).findFirst();
                 if (victim.isEmpty())
                     return;
@@ -303,7 +305,7 @@ public final class PreviewRenderer {
             for (Preview.Cell cell : preview.drawn) {
                 if (!cell.removal() && (cell.hiddenFaces != 63 || cell.pos.getY() == topLayer)
                         && cell.distance + 1 <= reveal
-                        && cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED) {
+                        && (preview.projection || cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED)) {
                     drawModel(client, poses, tint, cell);
                 }
             }

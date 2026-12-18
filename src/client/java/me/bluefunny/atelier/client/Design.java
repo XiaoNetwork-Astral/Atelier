@@ -154,9 +154,7 @@ public final class Design {
     private JsonObject request() {
         var args = new JsonObject();
         args.addProperty("version", version);
-        var ids = new JsonArray();
-        actions.keySet().forEach(ids::add);
-        args.add("actions", ids);
+        args.add("actions", me.bluefunny.atelier.network.AtelierPackets.designActions(actions.keySet()));
         return args;
     }
     public CompletableFuture<JsonObject> present() {

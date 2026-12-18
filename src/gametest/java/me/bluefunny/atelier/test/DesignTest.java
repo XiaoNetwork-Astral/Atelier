@@ -91,7 +91,20 @@ final class DesignTest {
             session.draft("");
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
+        for (int i = 0; i < 35; i++) {
+            String pos = "[" + i % 7 + ",100," + i / 7 + "]";
+            mcp.call("build", "{\"parts\":[{\"from\":" + pos + ",\"to\":" + pos + ",\"block\":\"stone\"}]}");
+        }
+        mcp.call("action", "{\"op\":\"present\"}");
+        context.waitFor(c -> design.ready() && design.size() == 35, 100);
+        context.runOnClient(c -> design.discard());
         mcp.call("build", large);
+        context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, new Vec3(8, 157, 8)));
+        mcp.call("build", large.replace("100", "155").replace("108", "158").replace("stone", "gold_block"));
+        context.waitTicks(35);
+        context.takeScreenshot("atelier-projection-distant");
+        mcp.call("build", large.replace("100", "155").replace("108", "158").replace("stone", "air"));
+        context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target)));
         context.runOnClient(c -> require(design.projected() && !design.ready(), "First step was not projected"));
         String present = "{\"op\":\"present\"}";
         mcp.call("action", present);
