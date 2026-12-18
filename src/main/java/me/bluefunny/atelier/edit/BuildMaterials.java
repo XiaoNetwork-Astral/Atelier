@@ -11,7 +11,6 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
@@ -26,7 +25,21 @@ final class BuildMaterials {
     private BuildMaterials() {
     }
 
-    record Material(BlockImage image, Set<Property<?>> leafProperties) {
+    record Material(BlockImage image, Set<Property<?>> leafProperties, Set<String> pinned) {
+        Material(BlockImage image, Set<Property<?>> leafProperties) {
+            this(image, leafProperties, null);
+        }
+        BlockImage place(BlockPos pos, BlockState before, java.util.Map<BlockPos, Set<String>> pins) {
+            if (pinned != null)
+                pins.put(pos, pinned);
+            if (image.data() != null && before.hasBlockEntity()) {
+                if (before.is(image.state().getBlock()))
+                    return BlockImage.of(before);
+                throw new IllegalArgumentException("Display data cannot replace an existing block entity");
+            }
+            return on(before);
+        }
+
         BlockImage on(BlockState before) {
             if (leafProperties == null || !before.is(image.state().getBlock())) {
                 return image;
@@ -45,25 +58,16 @@ final class BuildMaterials {
     }
 
     static Material direct(ServerLevel level, String specification) {
-        var parsed = Values.parseState(level, specification);
-        var state = parsed.blockState();
-        if (!(state.getBlock() instanceof LeavesBlock)) {
-            return new Material(BlockImage.of(state), null);
-        }
-        var explicit = parsed.properties().keySet();
-        if (!explicit.contains(LeavesBlock.PERSISTENT)) {
-            state = state.setValue(LeavesBlock.PERSISTENT, true);
-        }
-        return new Material(BlockImage.of(state), explicit);
+        return PlacementRules.resolve(level, specification, null, new JsonObject());
     }
-
-    static BiFunction<BlockPos, BlockState, BlockImage> read(ServerLevel level, JsonObject part) {
+    static BiFunction<BlockPos, BlockState, BlockImage> read(ServerLevel level, JsonObject part, JsonObject rules,
+            java.util.Map<BlockPos, Set<String>> pins) {
         if (!part.has("palette")) {
             if (part.has("seed")) {
                 throw new IllegalArgumentException("seed applies only to a palette");
             }
-            var fixed = direct(level, Values.required(part, "block"));
-            return (pos, before) -> fixed.on(before);
+            var fixed = PlacementRules.resolve(level, Values.required(part, "block"), rules, part);
+            return (pos, before) -> fixed.place(pos, before, pins);
         }
         if (part.has("block")) {
             throw new IllegalArgumentException("Provide either block or palette for a part");
@@ -80,12 +84,12 @@ final class BuildMaterials {
                 throw new IllegalArgumentException("Each palette entry needs a block and an optional weight");
             }
             var entry = value.getAsJsonObject();
-            var material = direct(level, Values.required(entry, "block"));
+            var material = PlacementRules.resolve(level, Values.required(entry, "block"), rules, entry);
             weight += Values.integer(entry, "weight", 1, 1, 1_000_000);
             entries.add(new Entry(material, weight));
         }
         long seed = readSeed(part);
-        return (pos, before) -> pick(entries, pos, seed).on(before);
+        return (pos, before) -> pick(entries, pos, seed).place(pos, before, pins);
     }
 
     static Predicate<BlockState> only(ServerLevel level, JsonElement value) {
@@ -112,8 +116,9 @@ final class BuildMaterials {
             case "air" -> BlockState::isAir;
             case "solid" -> state -> !state.isAir() && state.getFluidState().isEmpty();
             default -> {
-                var match = Values.state(level, only);
-                yield only.contains("[") ? state -> state == match : state -> state.is(match.getBlock());
+                var match = Values.parseState(level, only);
+                yield state -> state.is(match.blockState().getBlock()) && match.properties().entrySet().stream()
+                        .allMatch(e -> e.getValue().equals(state.getValues().get(e.getKey())));
             }
         };
     }

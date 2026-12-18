@@ -51,6 +51,7 @@ public final class BuildPlan {
             Map<BlockPos, String> excluded) {
     }
 
+    private final Map<BlockPos, java.util.Set<String>> pins = new HashMap<>();
     private final Map<BlockPos, Part> targets = new LinkedHashMap<>();
     private final Map<BlockPos, NativeBatch.Support> supports = new HashMap<>();
     private final Map<BlockPos, NativeBatch.Support> stampAnchors = new HashMap<>();
@@ -80,7 +81,7 @@ public final class BuildPlan {
         int index = 0;
         for (var item : parts) {
             var part = item.getAsJsonObject();
-            var materials = BuildMaterials.read(level, part);
+            var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), plan.pins);
             var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
             var target = new Part(materials, (pos, state) -> mask.test(state));
             plan.emit(part, index++, fastBoxBatches, pos -> plan.put(pos, target));
@@ -428,7 +429,7 @@ public final class BuildPlan {
                 }
                 var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
                 edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,
-                        support));
+                        support, pins.get(pos)));
             }
         }
         if (!stampAnchors.isEmpty()) {

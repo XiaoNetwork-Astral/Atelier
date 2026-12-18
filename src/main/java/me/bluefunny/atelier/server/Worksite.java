@@ -287,13 +287,15 @@ final class Worksite {
                     }
                     var draft = plan.prepare(player, view, pos -> marks.changed(scope, pos),
                             pos -> marks.stale(scope, pos), book.protections());
+                    var replaced = plan.proposedPositions(draft);
+                    me.bluefunny.atelier.edit.PlacementRules.connect(level, draft.edits(), history.pending(), design,
+                            replaced);
                     checkAssignment(args, draft.edits());
                     if (!preview)
                         access().checkWrite(draft.edits());
                     if (design != null) {
                         if (reviews.containsKey(design))
                             throw new IllegalStateException("Design already under review");
-                        var replaced = plan.proposedPositions(draft);
                         if (args.has("assignment") || args.has("reserved")) {
                             replaced.clear();
                             for (var edit : draft.edits())
@@ -313,7 +315,7 @@ final class Worksite {
                         action.stage(design);
                     action.recordPlan(draft, plan.feedback());
                     for (var edit : action.edits()) {
-                        marks.watch(scope, view.chunk(edit.pos()), edit.pos());
+                        marks.watch(scope, level.getChunkAt(edit.pos()), edit.pos());
                     }
                     if (!preview) {
                         action.start(level.getGameTime() + 6);

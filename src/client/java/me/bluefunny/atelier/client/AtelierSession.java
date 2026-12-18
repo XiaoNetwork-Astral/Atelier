@@ -56,6 +56,10 @@ public final class AtelierSession {
     final String scope = UUID.randomUUID().toString();
     final AtelierSession root;
     private final Anchors anchors;
+    private final PlacementPresets presets;
+    public PlacementPresets presets() {
+        return presets;
+    }
     private final Workspace workspace;
     private final WorkResults results;
     private final Conversations conversations;
@@ -71,6 +75,7 @@ public final class AtelierSession {
         root = this;
         assignment = null;
         anchors = new Anchors();
+        presets = new PlacementPresets(directory.resolve("placement-rules.json"));
         workspace = new Workspace(directory.resolve("workspace.properties"));
         conversations = new Conversations(this);
         results = new WorkResults(anchors, () -> identity);
@@ -81,6 +86,7 @@ public final class AtelierSession {
     AtelierSession(AtelierSession parent, Team.Agent assignment) {
         root = parent.root;
         anchors = root.anchors;
+        presets = root.presets;
         workspace = root.workspace;
         conversations = root.conversations;
         world = root.world;
@@ -1577,6 +1583,7 @@ public final class AtelierSession {
                     args.addProperty("request", UUID.randomUUID().toString());
                 }
                 String mode = codex != null ? "Codex" : api != null ? apiMode() : claudeChannel ? "Claude" : "MCP";
+                presets.attach(args);
                 args.addProperty("agent", mode + "-" + authorization + "@" + scope);
                 args.addProperty("conversation", scope);
                 if (changesWorld(tool, args))

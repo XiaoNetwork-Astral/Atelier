@@ -191,6 +191,38 @@ final class DesignTest {
                 "Steer or idle gap completed an active build"));
         mcp.call("action", "{\"op\":\"finish\"}");
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
+        var sample = new BlockPos(13, 92, 8);
+        context.runOnClient(c -> {
+            var rule = new com.google.gson.JsonObject();
+            rule.addProperty("persistent", "false");
+            require(session.presets().save(Blocks.OAK_LEAVES, rule), "Save rules");
+        });
+        mcp.call("build", """
+                {"parts":[{"from":[13,92,8],"to":[14,92,8],"block":"oak_fence"},
+                {"from":[15,92,8],"block":"oak_fence[west=false]"},
+                {"from":[13,93,8],"block":"copper_block"},
+                {"from":[14,93,8],"block":"copper_block","waxed":false},
+                {"from":[15,93,8],"block":"oak_leaves[distance=1]"},
+                {"from":[16,93,8],"block":"oak_leaves[persistent=true]"}]}
+                """);
+        context.waitFor(c -> c.level.getBlockState(sample.east(3).above()).is(Blocks.OAK_LEAVES), 80);
+        world.getServer().runOnServer(server -> {
+            var level = server.overworld();
+            require(level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
+                    && level.getBlockState(sample.east()).getValue(net.minecraft.world.level.block.FenceBlock.WEST)
+                    && !level.getBlockState(sample.east(2)).getValue(net.minecraft.world.level.block.FenceBlock.WEST),
+                    "Fence auto and pinned state");
+            require(level.getBlockState(sample.above()).is(Blocks.WAXED_COPPER_BLOCK)
+                    && level.getBlockState(sample.above().east()).is(Blocks.COPPER_BLOCK), "Wax defaults");
+            require(!level.getBlockState(sample.above().east(2))
+                    .getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+                    && level.getBlockState(sample.above().east(3))
+                            .getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT),
+                    "Leaf presets");
+        });
+        context.runOnClient(c -> session.presets().save(Blocks.OAK_LEAVES,
+                me.bluefunny.atelier.edit.PlacementRules.defaults(Blocks.OAK_LEAVES)));
+        mcp.call("action", "{\"op\":\"finish\"}");
         var rewindTarget = new BlockPos(13, 90, 8);
         for (boolean conflict : new boolean[]{false, true}) {
             var message = context.computeOnClient(c -> {

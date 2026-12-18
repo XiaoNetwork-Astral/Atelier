@@ -42,7 +42,11 @@ public final class NativeBatch implements Consumer<PositionSet> {
         }
     }
 
-    public record Edit(BlockPos pos, ObservedBlock before, BlockImage target, Support support) {
+    public record Edit(BlockPos pos, ObservedBlock before, BlockImage target, Support support,
+            java.util.Set<String> pinned) {
+        public Edit(BlockPos pos, ObservedBlock before, BlockImage target, Support support) {
+            this(pos, before, target, support, null);
+        }
         public Edit(BlockPos pos, ObservedBlock before, BlockImage target) {
             this(pos, before, target, null);
         }

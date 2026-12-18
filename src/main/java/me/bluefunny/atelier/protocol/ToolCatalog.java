@@ -132,6 +132,7 @@ public final class ToolCatalog {
                         端头只连向内一侧，独立柱用默认状态。lantern[hanging=true] 挂在上方支撑，hanging=false 放在下方支撑上。用小范围 survey section 核对。
                         options.only 筛选整批可覆盖的原方块，parts[].only 只筛选该部件。两者同时指定时须都匹配。
                         only 可为 air、solid、原方块或 1–16 项任一匹配的字符串数组，默认 all。裸方块名匹配种类，带属性匹配完整状态。
+                        栅栏、玻璃板和墙默认按邻接方块自动连接，树叶默认持久，铜默认涂蜡。玩家可改默认，显式指定的状态优先；铜可传 waxed:false 保持未涂蜡。\
                         单项可用 palette:[{block,weight}] 替代 block，1–16 项，weight 为 1–1000000 的整数（默认 1）；\
                         seed 为该项的有符号 64 位整数（默认 0）。相同材料表和种子按绝对坐标选材，重试和分片一致。
                         options.select 是非空空间对象数组的并集，只施工交集；options.protect 可混合方块名与空间对象。空间对象可为 {from,to}、{positions:[[x,\
