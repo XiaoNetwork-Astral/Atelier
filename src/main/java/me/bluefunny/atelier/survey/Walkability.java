@@ -19,7 +19,10 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.StairsShape;
 
 import me.bluefunny.atelier.protocol.Values;
 
@@ -31,7 +34,7 @@ final class Walkability {
     private static final int[] HEIGHT_CHANGES = {0, 1, -1};
 
     private enum Kind {
-        UNREAD, CLEAR, FULL, PARTIAL, FLUID
+        UNREAD, CLEAR, FULL, STAIR, PARTIAL, FLUID
     }
 
     private record Cell(Kind kind, BlockState state) {
@@ -205,7 +208,8 @@ final class Walkability {
             result.addProperty("connected", status.equals("connected"));
         }
         result.addProperty("definition",
-                "Four directions within bounds. Dry full blocks, one-cell width, two clear cells, one-level steps" +
+                "Four directions within bounds. Dry full blocks and straight stairs, one-cell width, two clear cells, one-level steps"
+                        +
                         " with jump clearance. Partial or dynamic shapes are conservative; no climbing, swimming or" +
                         " opening blocks.");
         return result;
@@ -224,6 +228,15 @@ final class Walkability {
             return standing;
         }
         var lower = from.getY() < to.getY() ? from : to;
+        var higher = lower == from ? to : from;
+        var stair = cells.computeIfAbsent(higher, this::readCell);
+        if (stair.kind() == Kind.STAIR) {
+            // A correctly oriented stair rises in half steps and requires no jump.
+            var facing = stair.state().getValue(StairBlock.FACING);
+            if (!lower.relative(facing).above().equals(higher))
+                return new Issue(higher, "stair_orientation", stair.state());
+            return standing;
+        }
         var overhead = cellIssue(lower.above(HEADROOM + 1), Kind.CLEAR, "step_headroom");
         return blocked(overhead) || standing == null ? overhead : standing;
     }
@@ -252,7 +265,7 @@ final class Walkability {
             return new Issue(pos, "outside_bounds", null);
         }
         var cell = cells.computeIfAbsent(pos, this::readCell);
-        if (cell.kind() == required) {
+        if (cell.kind() == required || required == Kind.FULL && cell.kind() == Kind.STAIR) {
             return null;
         }
         return new Issue(pos, cell.kind() == Kind.UNREAD ? "unread" : reason, cell.state());
@@ -267,6 +280,8 @@ final class Walkability {
         if (!state.getFluidState().isEmpty()) {
             return new Cell(Kind.FLUID, state);
         }
+        if (state.getBlock() instanceof StairBlock && state.getValue(StairBlock.SHAPE) == StairsShape.STRAIGHT)
+            return new Cell(state.getValue(StairBlock.HALF) == Half.TOP ? Kind.FULL : Kind.STAIR, state);
         if (state.getBlock().hasDynamicShape()) {
             return new Cell(Kind.PARTIAL, state);
         }

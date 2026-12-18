@@ -378,7 +378,7 @@ public final class Structures {
     }
 
     private static void authorize(ServerPlayer player, boolean importing, boolean contents) {
-        if (!WorldSurvey.canRead(player) || !player.isCreative()
+        if (!WorldSurvey.canRead(player) || (!importing && !player.isCreative())
                 || !AxiomServer.canUseAxiom(player,
                         importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS)
                 || (importing && !NativeBatch.canBuild(player))) {

@@ -340,14 +340,15 @@ final class SiteAuditTest {
         var refreshed = mcp.call("build", """
                 {"parts":[{"from":[5,189,12],"to":[6,189,12],"block":"stone_bricks"}]}
                 """);
-        require(refreshed.get("planned").getAsInt() == 1 && refreshed.toString().contains("edited by a player"),
-                "Fresh survey did not preserve just the player's lever change: " + refreshed);
-        require(await(context, mcp, refreshed.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "The refreshed wire position was not built");
+        require(refreshed.get("planned").getAsInt() == 2,
+                "Using a lever should not create a manual placement mark: " + refreshed);
+        require(await(context, mcp, refreshed.get("action").getAsString()).get("changed").getAsInt() == 2,
+                "The refreshed lever and wire positions were not built");
         server.runOnServer(game -> {
             var level = game.overworld();
-            require(level.getBlockState(lever).is(Blocks.LEVER) && level.getBlockState(wire).is(Blocks.STONE_BRICKS),
-                    "The lever was overwritten or the wire position was not built");
+            require(level.getBlockState(lever).is(Blocks.STONE_BRICKS)
+                    && level.getBlockState(wire).is(Blocks.STONE_BRICKS),
+                    "The lever or wire was incorrectly protected after an interaction");
         });
     }
 

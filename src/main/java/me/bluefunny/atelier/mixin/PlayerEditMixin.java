@@ -38,9 +38,8 @@ abstract class PlayerEditMixin {
     @WrapMethod(method = "useItemOn")
     private InteractionResult recordInteraction(ServerPlayer source, Level level, ItemStack stack,
             InteractionHand hand, BlockHitResult hit, Operation<InteractionResult> original) {
-        Set<BlockPos> positions = new HashSet<>();
-        addExisting(positions, level, hit.getBlockPos());
-        return PlayerEdit.by(source.getUUID(), positions, () -> original.call(source, level, stack, hand, hit));
+        // BlockItemPlacementMixin supplies the actual targets only when placement starts.
+        return PlayerEdit.by(source.getUUID(), Set.of(), () -> original.call(source, level, stack, hand, hit));
     }
 
     @org.spongepowered.asm.mixin.Unique

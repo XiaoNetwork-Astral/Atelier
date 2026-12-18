@@ -128,7 +128,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public static boolean canBuild(ServerPlayer player) {
-        return !player.hasDisconnected() && player.isCreative()
+        return !player.hasDisconnected()
                 && AxiomServer.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
     }
 

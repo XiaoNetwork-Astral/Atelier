@@ -824,6 +824,22 @@ public final class SurveyTest {
             require(!raised.get("connected").getAsBoolean(), "A partial collision shape became a full step: " + raised);
         }
         options.add("to", Values.point(end.above()));
+        for (var facing : List.of(net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.WEST)) {
+            var stair = Blocks.OAK_STAIRS.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.StairBlock.FACING, facing);
+            for (boolean reverse : List.of(true, false)) {
+                var route = options.deepCopy();
+                if (reverse) {
+                    route.add("from", Values.point(end.above()));
+                    route.add("to", Values.point(start));
+                }
+                var crossing = Survey.measure(narrow, "walk", 1, pos -> pos.getY() == 0
+                        ? stone
+                        : pos.getY() != 1 || pos.getX() < 0 ? air : pos.getX() == 0 ? stair : stone, route);
+                require(crossing.get("connected").getAsBoolean() == (facing == net.minecraft.core.Direction.EAST),
+                        "Stair facing ignored " + crossing);
+            }
+        }
         var up = Survey.measure(narrow, "walk", 1,
                 pos -> (pos.getX() >= 0 ? pos.getY() <= 1 : pos.getY() == 0) ? stone : air, options);
         var ceiling = Survey.measure(narrow, "walk", 1, pos -> (pos.getX() >= 0
