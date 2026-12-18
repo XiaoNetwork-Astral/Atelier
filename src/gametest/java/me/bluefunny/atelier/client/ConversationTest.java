@@ -93,7 +93,8 @@ public final class ConversationTest {
             anchors.extend(new BlockPos(12, 100, 10));
             anchors.rename(0, "旧塔与礁岸");
             c.screen.tick();
-            Button pending = button(c, "atelier.conversation.pending"), manage = button(c, "atelier.conversation.manage");
+            Button pending = button(c, "atelier.conversation.pending"),
+                    manage = button(c, "atelier.conversation.manage");
             pending.onPress();
             for (var target : java.util.List.of(manage, pending)) {
                 require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0)
@@ -156,15 +157,51 @@ public final class ConversationTest {
             c.screen.onClose();
         });
         context.waitTicks(6);
-        context.runOnClient(c -> {
+        var resizeReply = context.computeOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.allow");
             require(!anchors.readOnly(anchors.find(other)), "Approval not applied");
+            boolean direct = root.design().direct();
+            if (direct)
+                root.design().toggle();
             claim(root, first);
             claim(second, other);
             require(book.linked(first) == root && book.linked(other) == second, "Crossed ownership");
+            var previous = anchors.find(first);
+            require(root.results().phase().equals("inspect"),
+                    "Expected inspection for resize, got " + root.results().phase());
+            var expand = data("{'op':'resize','region':" + first + ",'area':{'from':[11,99,1],'to':[13,101,11]}}");
+            var shrink = data("{'op':'resize','region':" + first + ",'area':{'from':[12,100,2],'to':[12,100,10]}}");
+            var team = root.team();
+            var denied = team.call(null, expand);
+            require(!denied.isDone() && previous.equals(anchors.find(first)), "Resized before approval");
+            team.question().answer(1);
+            require(!denied.join().get("allowed").getAsBoolean() && previous.equals(anchors.find(first)),
+                    "Declining changed the selection");
+            try {
+                second.team().call(null, expand);
+                throw new AssertionError("Foreign resize");
+            } catch (IllegalArgumentException expected) {
+                require(second.team().question() == null, "Foreign resize prompted");
+            }
+            var stale = team.call(null, expand);
+            root.results().phase("building");
+            team.question().answer(0);
+            require(stale.isDone() && previous.equals(anchors.find(first)), "Accepted resize during construction");
+            root.results().phase("inspect");
+            var accepted = team.call(null, expand);
+            team.question().answer(0);
+            require(anchors.find(first).from().equals(new BlockPos(11, 99, 1))
+                    && anchors.locked(anchors.find(first)) && book.linked(first) == root, "Lost ownership on resize");
+            team.call(null, shrink);
+            team.question().answer(0);
+            require(previous.equals(anchors.find(first)) && book.linked(first) == root, "Resize did not round trip");
+            if (direct)
+                root.design().toggle();
             book.select(root);
+            return accepted;
         });
-        context.waitFor(c -> root.link().idle(), 100);
+        context.waitFor(c -> resizeReply.isDone() && root.link().idle(), 100);
+        require(resizeReply.join().has("selection"), "Missing resized selection receipt");
         context.runOnClient(c -> {
             root.team().call(null, data(
                     "{'op':'delegate','region':" + first + ",'name':'塔顶设计','selection':'灯室','task':'沿用旧塔身，保留入口。'}"));

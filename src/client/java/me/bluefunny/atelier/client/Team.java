@@ -106,18 +106,32 @@ public final class Team {
         private final String text;
         private final int region;
         private final long revisionAtRequest;
-        private final BlockBox bounds;
+        private final BlockBox bounds, proposed;
         private final List<String> choices = new ArrayList<>();
         private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private String draft = "";
-        Question(Agent worker, JsonObject args, boolean permission) {
+        Question(Agent worker, JsonObject args, String op) {
             this.worker = worker;
-            text = shortText(Values.required(args, "question"), 120);
-            region = permission ? Values.integer(args, "region", 0, 1, Integer.MAX_VALUE) : 0;
+            boolean resize = op.equals("resize");
+            region = op.equals("ask") ? 0 : Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
             var target = anchors.find(region);
             revisionAtRequest = target == null ? 0 : anchors.revision(target);
             bounds = target == null ? null : target.bounds();
-            if (permission) {
+            if (resize && (!args.has("area") || !args.get("area").isJsonObject()
+                    || !args.getAsJsonObject("area").has("to")))
+                throw new IllegalArgumentException("Pass the complete new area with from and to.");
+            proposed = resize ? Values.box(args.getAsJsonObject("area")) : null;
+            if (resize) {
+                if (target == null || !valid())
+                    throw new IllegalArgumentException(
+                            "Only enlarge or shrink a controlled parent before construction, within available space.");
+                text = I18n.get("atelier.team.resize", range(bounds), range(proposed));
+                choices.add(I18n.get("atelier.team.resize.accept"));
+                choices.add(I18n.get("atelier.team.resize.reject"));
+                return;
+            }
+            text = shortText(Values.required(args, "question"), 120);
+            if (op.equals("permission")) {
                 if (region == 0 || worker != null || !valid() || owner.conversations().linked(region) != null)
                     throw new IllegalArgumentException("Request access before claiming a read-only parent selection.");
                 choices.add(I18n.get("atelier.team.allow"));
@@ -129,6 +143,9 @@ public final class Team {
                 for (var choice : values)
                     choices.add(shortText(choice.getAsString(), 40));
             }
+        }
+        private static String range(BlockBox box) {
+            return "[" + box.min().toShortString() + "] – [" + box.max().toShortString() + "]";
         }
         public int region() {
             return region;
@@ -151,6 +168,13 @@ public final class Team {
             if (region == 0)
                 return bounds == null;
             var a = anchors.find(region);
+            if (proposed != null)
+                return worker == null && a != null && bounds.equals(a.bounds())
+                        && anchors.revision(a) == revisionAtRequest && owner.results().controls(region)
+                        && !owner.results().phase().equals("building") && !owner.design().reviewing()
+                        && agents.stream()
+                                .noneMatch(agent -> agent.active && agent.bounds.aabb().intersects(bounds.aabb()))
+                        && anchors.canResize(a, proposed, owner.identity);
             return a != null && anchors.here(a) && anchors.parent(a) == 0 && bounds.equals(a.bounds())
                     && anchors.revision(a) == revisionAtRequest
                     && !anchors.locked(a) && anchors.readOnly(a) && !anchors.hidden(bounds);
@@ -176,7 +200,9 @@ public final class Team {
             var answer = new JsonObject();
             answer.addProperty("answer", text);
             if (region != 0) {
-                if (index == 0)
+                if (index == 0 && proposed != null)
+                    answer.add("selection", anchors.resize(anchors.find(region), proposed));
+                else if (index == 0)
                     anchors.permission(anchors.find(region), Anchors.Permission.WRITE);
                 answer.addProperty("allowed", index == 0);
             }
@@ -196,10 +222,10 @@ public final class Team {
             throw new IllegalStateException("Assignment expired");
         String op = Values.required(args, "op");
         switch (op) {
-            case "permission", "ask" -> {
+            case "permission", "resize", "ask" -> {
                 if (questions.size() >= 16)
                     throw new IllegalArgumentException("Resolve pending questions first");
-                Question q = new Question(worker, args, op.equals("permission"));
+                Question q = new Question(worker, args, op);
                 questions.add(q);
                 revision++;
                 owner.event(q.text(), q.region(), 0, q.region() != 0 ? "permission" : "question");

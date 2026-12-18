@@ -356,5 +356,20 @@
   "atelier.rules.none": "没有可编辑的属性",
   "atelier.display.cards": "显示选区信息卡",
   "atelier.display.projection": "显示方案投影",
-  "atelier.reload_tier": "刷新服务等级"
+  "atelier.reload_tier": "刷新服务等级",
+  "atelier.team.resize": "将范围从 %s 调整为 %s？",
+  "atelier.team.resize.accept": "确认调整",
+  "atelier.team.resize.reject": "保持原范围",
+  "atelier.diff.property.persistent": "树叶",
+  "atelier.diff.property.waterlogged": "含水状态",
+  "atelier.diff.property.axis": "轴向",
+  "atelier.diff.property.half": "位置",
+  "atelier.diff.property.facing": "朝向",
+  "atelier.diff.property.shape": "形状",
+  "atelier.diff.property.distance": "距树干距离",
+  "atelier.diff.property.type": "类型",
+  "atelier.diff.property.north": "北侧",
+  "atelier.diff.property.east": "东侧",
+  "atelier.diff.property.west": "西侧",
+  "atelier.diff.property.south": "南侧"
 }

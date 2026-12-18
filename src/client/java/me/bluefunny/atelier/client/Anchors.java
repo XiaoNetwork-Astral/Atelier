@@ -449,6 +449,47 @@ public final class Anchors {
         return describe(marker);
     }
 
+    boolean canResize(Anchor a, BlockBox next, long session) {
+        var old = a.bounds();
+        if (!here(a) || parent(a) != 0 || !heldBy(a.id(), session) || foreign(a, session)
+                || old.equals(next) || hidden(old) || hidden(next)
+                || "building".equals(activity(a, System.nanoTime())))
+            return false;
+        if (!(next.contains(old.min()) && next.contains(old.max()))
+                && !(old.contains(next.min()) && old.contains(next.max())))
+            return false;
+        var level = Minecraft.getInstance().level;
+        if (level == null)
+            return false;
+        for (var point : List.of(next.min(), next.max()))
+            if (!level.isInWorldBounds(point) || !level.getWorldBorder().isWithinBounds(point))
+                return false;
+        for (var other : anchors) {
+            if (!here(other) || other.id() == a.id())
+                continue;
+            var box = other.bounds();
+            if (parent(other) == a.id() && (!next.contains(box.min()) || !next.contains(box.max())))
+                return false;
+            if (foreign(other, session) && next.aabb().intersects(box.aabb()))
+                return false;
+        }
+        return true;
+    }
+
+    JsonObject resize(Anchor a, BlockBox next) {
+        int index = anchors.indexOf(a);
+        var replacement = a.resized(next);
+        anchors.set(index, replacement);
+        // Undoing an older rename must not restore the old geometry.
+        edits.replaceAll(edit -> edit.index() == index && edit.previous() != null
+                ? new Edit(index, edit.previous().resized(next))
+                : edit);
+        revisions.merge(a.id(), 1L, Long::sum);
+        if (readOnly(a))
+            changed.run();
+        return describe(replacement);
+    }
+
     public boolean rename(int index, String value) {
         var old = managed().get(index);
         index = anchors.indexOf(old);
@@ -634,6 +675,17 @@ public final class Anchors {
 
     public record Anchor(int id, BlockPos from, BlockPos to, boolean box, String name, int number, boolean ai,
             String dimension) {
+        private Anchor resized(BlockBox next) {
+            var min = next.min();
+            var max = next.max();
+            var first = new BlockPos(from.getX() <= to.getX() ? min.getX() : max.getX(),
+                    from.getY() <= to.getY() ? min.getY() : max.getY(),
+                    from.getZ() <= to.getZ() ? min.getZ() : max.getZ());
+            var second = new BlockPos(from.getX() <= to.getX() ? max.getX() : min.getX(),
+                    from.getY() <= to.getY() ? max.getY() : min.getY(),
+                    from.getZ() <= to.getZ() ? max.getZ() : min.getZ());
+            return new Anchor(id, first, second, true, name, number, ai, dimension);
+        }
         Anchor withEnd(BlockPos end, boolean range) {
             return new Anchor(id, from, end, range, name, number, ai, dimension);
         }

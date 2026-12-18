@@ -356,5 +356,20 @@
   "atelier.rules.none": "No editable properties",
   "atelier.display.cards": "Show selection cards",
   "atelier.display.projection": "Show design projection",
-  "atelier.reload_tier": "Refresh service tiers"
+  "atelier.reload_tier": "Refresh service tiers",
+  "atelier.team.resize": "Resize from %s to %s?",
+  "atelier.team.resize.accept": "Resize selection",
+  "atelier.team.resize.reject": "Keep current bounds",
+  "atelier.diff.property.persistent": "Leaves",
+  "atelier.diff.property.waterlogged": "Water",
+  "atelier.diff.property.axis": "Axis",
+  "atelier.diff.property.half": "Half",
+  "atelier.diff.property.facing": "Facing",
+  "atelier.diff.property.shape": "Shape",
+  "atelier.diff.property.distance": "Distance to log",
+  "atelier.diff.property.type": "Type",
+  "atelier.diff.property.north": "North",
+  "atelier.diff.property.east": "East",
+  "atelier.diff.property.west": "West",
+  "atelier.diff.property.south": "South"
 }

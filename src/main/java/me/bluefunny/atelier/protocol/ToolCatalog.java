@@ -84,8 +84,9 @@ public final class ToolCatalog {
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
-                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
-                object("op", "op", choices("ask", "permission", "delegate", "status", "report"), "name", text, "task",
+                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 在非施工时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                object("op", "op", choices("ask", "permission", "resize", "delegate", "status", "report"), "name", text,
+                        "task",
                         text, "region", integer, "area", range, "selection", text, "readOnly", flag, "question", text,
                         "choices",
                         array(text), "worker", integer, "text", text));
