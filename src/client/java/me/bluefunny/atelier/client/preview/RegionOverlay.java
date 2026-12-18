@@ -29,6 +29,7 @@ import me.bluefunny.atelier.client.ui.SelectionTool;
 
 final class RegionOverlay {
     private static final RenderType EDGE = outline("region", 2.0, false);
+    private static final RenderType GRID = outline("grid", 1.4, false);
     private static final RenderType FOCUS = outline("focus", 3.5, false);
     private static final RenderType HIDDEN = outline("occluded", 2, true);
     private static final RenderType THROUGH_FILL = RenderType.create("atelier_region_through", 1536, false, true,
@@ -51,7 +52,7 @@ final class RegionOverlay {
                         .createCompositeState(false));
     }
 
-    private record Outline(AABB box, int color, boolean active) {
+    private record Outline(AABB box, int color, boolean active, AABB grid) {
     }
     private final List<Outline> visible = new ArrayList<>();
     private final Map<Integer, AABB> previous = new LinkedHashMap<>();
@@ -118,7 +119,10 @@ final class RegionOverlay {
             String activity = anchors.activity(a, now);
             int color = anchors.color(a, activity);
             visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color,
-                    hover || (!inside && anchors.dragging(a))));
+                    hover || (!inside && anchors.dragging(a)),
+                    (hover || inside || anchors.dragging(a)) && target.distanceToSqr(camera) <= 196
+                            ? target.move(-camera.x, -camera.y, -camera.z)
+                            : null));
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get("atelier.owner", client.player.getName().getString());
                 String permission = I18n.get("atelier.permission", I18n.get(anchors.permission(a).key));
@@ -134,7 +138,7 @@ final class RegionOverlay {
         if (air != null && !anchors.dragging() && hits.stream().noneMatch(a -> a.isPoint() && a.from().equals(air))) {
             live.add(0);
             var cursor = follow(0, new AABB(air).inflate(.014));
-            visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z), Anchors.IDLE_COLOR, false));
+            visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z), Anchors.IDLE_COLOR, false, null));
         }
         previous.keySet().retainAll(live);
         cards.entrySet().removeIf(e -> !live.contains(e.getKey()) || e.getValue().expired(now));
@@ -163,7 +167,10 @@ final class RegionOverlay {
         var placed = new ArrayList<RegionCallout.Rect>();
         var session = AtelierClient.session();
         int w = g.guiWidth(), h = g.guiHeight();
-        reserve(placed, session.workspace().chatBounds(w, h));
+        var chat = session.workspace().chatBounds(w, h);
+        var passive = chat == null
+                ? null
+                : new RegionCallout.Rect(chat.left(), chat.top(), chat.width(), chat.height());
         reserve(placed, session.conversations().active().results().noticeBounds(w));
         reserve(placed, SelectionTool.hintBounds());
         placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
@@ -176,7 +183,7 @@ final class RegionOverlay {
             if (card.fresh(frame))
                 card.include(bounds);
         for (var card : order) {
-            card.draw(g, placed, bounds, frame);
+            card.draw(g, placed, passive, bounds, frame);
             if (placed.size() - occupied >= Math.max(2, h / 58 * 2))
                 break;
         }
@@ -202,6 +209,7 @@ final class RegionOverlay {
         buffers.endBatch(fill);
         if (through)
             lines(poses, HIDDEN, .42f);
+        lines(poses, GRID, .55f);
         lines(poses, EDGE, 1f);
         lines(poses, FOCUS, 1f);
     }
@@ -210,9 +218,13 @@ final class RegionOverlay {
         var buffers = Minecraft.getInstance().renderBuffers().bufferSource();
         var out = buffers.getBuffer(type);
         for (var item : visible) {
-            if (type != HIDDEN && item.active != (type == FOCUS))
-                continue;
             int tint = item.color;
+            if ((type == GRID || type == HIDDEN) && item.grid != null)
+                PreviewGeometry.grid(poses, out, item.grid, .35f + .65f * ((tint >> 16) & 255) / 255f,
+                        .35f + .65f * ((tint >> 8) & 255) / 255f, .35f + .65f * (tint & 255) / 255f,
+                        type == GRID ? alpha : .2f);
+            if (type == GRID || type != HIDDEN && item.active != (type == FOCUS))
+                continue;
             ShapeRenderer.renderLineBox(poses, out, item.box, (tint >> 16 & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, alpha);
         }

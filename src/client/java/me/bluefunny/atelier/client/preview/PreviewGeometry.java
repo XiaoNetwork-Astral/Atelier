@@ -46,6 +46,39 @@ final class PreviewGeometry {
         }
     }
 
+    // Clip to a fixed distance even for huge regions. Both faces can be ahead of an inside camera.
+    static void grid(PoseStack poses, VertexConsumer out, AABB box, float r, float g, float b, float opacity) {
+        for (int axis = 0; axis < 3; axis++) {
+            var t = AXES[axis];
+            float start = (float) Math.max(-14, box.min(t));
+            float end = (float) Math.min(14, box.max(t));
+            if (end <= start)
+                continue;
+            for (int side = 1; side <= 2; side++) {
+                var normal = AXES[(axis + side) % 3];
+                var across = AXES[(axis + 3 - side) % 3];
+                for (int face = 0; face < 2; face++) {
+                    boolean lower = face == 0;
+                    if (!box.contains(0, 0, 0) && lower != (Math.abs(box.min(normal)) <= Math.abs(box.max(normal))))
+                        continue;
+                    float plane = (float) (lower ? box.min(normal) : box.max(normal));
+                    float alpha = opacity * (1 - Math.abs(plane) / 14);
+                    if (alpha <= 0)
+                        continue;
+                    double first = box.min(across) + .014;
+                    int from = Math.max(1, (int) Math.ceil(-14 - first));
+                    int to = (int) Math.floor(Math.min(14, box.max(across) - .5) - first);
+                    for (int i = from; i <= to; i++) {
+                        float tick = (float) (first + i);
+                        float u = side == 1 ? plane : tick, v = side == 1 ? tick : plane;
+                        lineVertex(poses, out, axis, start, u, v, r, g, b, alpha);
+                        lineVertex(poses, out, axis, end, u, v, r, g, b, alpha);
+                    }
+                }
+            }
+        }
+    }
+
     private static void lineVertex(PoseStack poses, VertexConsumer buffer, int axis, float t, float u, float v,
             float red, float green, float blue, float alpha) {
         float x = axis == 0 ? t : axis == 1 ? v : u;

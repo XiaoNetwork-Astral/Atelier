@@ -129,7 +129,7 @@ final class RegionCallout {
             }
     }
 
-    void draw(GuiGraphics g, List<Rect> placed, float[] bounds, long now) {
+    void draw(GuiGraphics g, List<Rect> placed, Rect passive, float[] bounds, long now) {
         if (expired(now) || edges.isEmpty())
             return;
         var font = Minecraft.getInstance().font;
@@ -149,12 +149,14 @@ final class RegionCallout {
         Rect best = null;
         double cost = Double.MAX_VALUE;
         int chosen = 0;
-        for (int dir = 0; dir < 6; dir++) {
+        for (int dir = 0; dir < 8; dir++) {
             // Screen margins are fallback positions when the chat covers the nearby candidates.
-            int direction = dir % 4;
+            int direction = dir >= 6 ? dir - 6 : dir % 4;
             int left = switch (dir) {
                 case 0 -> r;
                 case 1 -> l;
+                case 6 -> w / 2 + 38;
+                case 7 -> w / 2 - width - 38;
                 case 4 -> w - width - 6;
                 case 5 -> 6;
                 default -> cx;
@@ -168,8 +170,12 @@ final class RegionCallout {
                 if (collides(rect, placed))
                     continue;
                 boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + HEIGHT <= minY - 5;
-                double rank = (outside ? 0 : 10000) + (direction == side ? 0 : 28) + dir * 5 + Math.abs(n) * 46 +
-                        Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5) * .08;
+                double distance = Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5);
+                int margin = Math.min(py, h - py - HEIGHT);
+                double rank = (outside ? 0 : 65) + (direction == side ? 0 : 18) + Math.abs(n) * 6
+                        + distance * .36 + Math.max(0, 28 - margin) * 3 + (dir < 2 ? 0 : 10);
+                if (passive != null && rect.overlaps(passive))
+                    rank += 88;
                 if (rank < cost) {
                     best = rect;
                     cost = rank;
@@ -213,7 +219,8 @@ final class RegionCallout {
                 if (Math.abs(target.u - attach) < 12) {
                     for (int delta = -18; delta <= 18; delta += 36) {
                         var shifted = new Rect(left + delta, top, width, HEIGHT);
-                        if (shifted.x >= 6 && shifted.x + width <= w - 6 && !collides(shifted, placed)) {
+                        if (shifted.x >= 6 && shifted.x + width <= w - 6 && !collides(shifted, placed)
+                                && (passive == null || !shifted.overlaps(passive))) {
                             rect = shifted;
                             left = rect.x;
                             break;
