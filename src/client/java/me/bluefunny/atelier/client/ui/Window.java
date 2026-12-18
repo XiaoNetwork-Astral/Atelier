@@ -16,6 +16,9 @@ abstract class Window extends Screen {
     private Window dragParent;
     private long opened, refreshed;
     protected float opacity = 1;
+    final int tint(int color) {
+        return Panel.alpha(color, opacity);
+    }
     protected long blurred;
 
     final void suspend() {

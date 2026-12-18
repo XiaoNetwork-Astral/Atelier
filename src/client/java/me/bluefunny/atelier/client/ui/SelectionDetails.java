@@ -234,12 +234,12 @@ final class SelectionDetails extends Window {
             g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
         else
             Panel.frame(g, x, y, w, h, opacity);
-        g.drawString(font, Panel.fit(font, a.title(), w - 88), x + (source == null ? 11 : 30), y + 10, Panel.AQUA,
+        g.drawString(font, Panel.fit(font, a.title(), w - 88), x + (source == null ? 11 : 30), y + 10, tint(Panel.AQUA),
                 false);
         if (anchors.locked(a))
-            Panel.Icon.LOCK.draw(g, x + w - (source == null ? 38 : 16), y + 14, Panel.MUTED);
+            Panel.Icon.LOCK.draw(g, x + w - (source == null ? 38 : 16), y + 14, tint(Panel.MUTED));
         if (a.ai())
-            g.drawString(font, "AI", x + w - (source == null ? 62 : 40), y + 10, Anchors.AI_COLOR, false);
+            g.drawString(font, "AI", x + w - (source == null ? 62 : 40), y + 10, tint(Anchors.AI_COLOR), false);
         int rows = linked == null ? 5 : 6;
         int area = actionsTop();
         int first = y + Math.min(28, Math.max(20, area - rows * 10));
@@ -249,41 +249,41 @@ final class SelectionDetails extends Window {
             step = 11;
         }
         g.drawString(font, Component.translatable("atelier.owner", minecraft.player.getName().getString()), x + 11,
-                first, Panel.INK, false);
+                first, tint(Panel.INK), false);
         String dim = a.worldName().equals(a.dimension()) ? a.dimension() : a.worldName() + " (" + a.dimension() + ")";
         g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), w - 22),
-                x + 11, first + step, Panel.MUTED, false);
+                x + 11, first + step, tint(Panel.MUTED), false);
         int begin = x + 11;
         String range = Component.translatable("atelier.range").getString();
-        g.drawString(font, range, begin, first + step * 2, Panel.MUTED, false);
+        g.drawString(font, range, begin, first + step * 2, tint(Panel.MUTED), false);
         new RegionCoordinates(font, java.util.List.of(a)).draw(g, font, a, begin + font.width(range), first + step * 2,
-                w - 22 - font.width(range));
+                w - 22 - font.width(range), opacity);
         boolean compact = first - y + step * (rows - 1) + 10 > area;
         if (!compact)
             g.drawString(font,
                     Component.translatable("atelier.permission", Component.translatable(anchors.permission(a).key)),
                     begin,
-                    first + step * 3, Panel.MUTED, false);
+                    first + step * 3, tint(Panel.MUTED), false);
         String state = Component.translatable("atelier.state").getString();
         String activity = anchors.activity(a, System.nanoTime());
         int statusY = first + step * (compact ? 3 : 4);
-        g.drawString(font, state, begin, statusY, Panel.MUTED, false);
+        g.drawString(font, state, begin, statusY, tint(Panel.MUTED), false);
         g.drawString(font, Anchors.state(activity), begin + font.width(state), statusY,
-                anchors.color(a, activity), false);
+                tint(anchors.color(a, activity)), false);
         if (linked != null) {
             int sx = compact ? begin + w / 3 : begin;
             g.drawString(font, Panel.fit(font,
                     Component.translatable("atelier.conversation.linked", linked.title()).getString(), x + w - 10 - sx),
-                    sx, compact ? statusY : statusY + step, Panel.MUTED, false);
+                    sx, compact ? statusY : statusY + step, tint(Panel.MUTED), false);
         }
         String problem = (linked == null ? AtelierClient.session() : linked).results().problem(a);
         if (error.isEmpty() && !problem.isEmpty()) {
-            g.drawString(font, Panel.fit(font, "! " + problem, w - 74), begin, y + h - 16, 0xffffed58, false);
+            g.drawString(font, Panel.fit(font, "! " + problem, w - 74), begin, y + h - 16, tint(0xffffed58), false);
             if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(problem) > w - 74)
                 g.setTooltipForNextFrame(font, Component.literal(problem), mx, my);
         }
         if (!error.isEmpty())
-            g.drawString(font, Component.translatable(error), x + 11, y + h - 16, Panel.RED, false);
+            g.drawString(font, Component.translatable(error), x + 11, y + h - 16, tint(Panel.RED), false);
         widgets(g, mx, my, delta);
         paintRefresh(g, x + 10, y + area, w - 20, source == null ? 69 : 44);
     }

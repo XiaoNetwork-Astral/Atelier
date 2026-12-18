@@ -477,9 +477,9 @@ public final class ConnectionScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.frame(g, x, y, w, h, opacity);
-        g.fill(x + 2, y + 1, x + rail, y + h, 0x8010212d);
-        g.fill(x + rail, y + 1, x + rail + 1, y + h, 0x55568396);
-        g.drawString(font, Component.translatable("atelier.settings"), x + 12, y + 12, Panel.MUTED, false);
+        g.fill(x + 2, y + 1, x + rail, y + h, tint(0x8010212d));
+        g.fill(x + rail, y + 1, x + rail + 1, y + h, tint(0x55568396));
+        g.drawString(font, Component.translatable("atelier.settings"), x + 12, y + 12, tint(Panel.MUTED), false);
         String heading = switch (view) {
             case HOME -> sections[page];
             case MODES -> "atelier.modes";
@@ -507,20 +507,22 @@ public final class ConnectionScreen extends Window {
                 Panel.fit(font, (form == null ? Component.translatable(heading) : form.title).getString(),
                         end - start - 6),
                 start, y + 12,
-                Panel.INK, false);
+                tint(Panel.INK), false);
         g.drawString(font, badge, end, y + 12,
-                ready ? Panel.GREEN : active == Mode.MCP || active == Mode.CLAUDE ? Panel.AQUA : Panel.RED,
+                ready
+                        ? tint(Panel.GREEN)
+                        : active == Mode.MCP || active == Mode.CLAUDE ? tint(Panel.AQUA) : tint(Panel.RED),
                 false);
-        g.fill(x + rail + 12, y + 29, x + w - 14, y + 30, 0x55568396);
+        g.fill(x + rail + 12, y + 29, x + w - 14, y + 30, tint(0x55568396));
         if (form != null)
             form.paint(g, mx, my, delta);
         else {
             g.enableScissor(x + rail, y + 32, x + w, y + h - 4);
-            g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, messageColor);
+            g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
             g.disableScissor();
             if (limit > 0) {
                 int bar = y + 34 + scroll * (h - 57) / limit;
-                g.fill(x + w - 6, bar, x + w - 4, bar + 16, Panel.AQUA);
+                g.fill(x + w - 6, bar, x + w - 4, bar + 16, tint(Panel.AQUA));
             }
         }
         widgets(g, mx, my, delta);

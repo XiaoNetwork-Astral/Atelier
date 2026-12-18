@@ -188,14 +188,14 @@ final class ConversationSettings extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
-        g.drawString(font, getTitle(), x + 31, y + 10, Panel.AQUA, false);
-        g.drawString(font, Component.translatable("atelier.conversation.name"), x + 12, y + 34, Panel.INK, false);
+        g.drawString(font, getTitle(), x + 31, y + 10, tint(Panel.AQUA), false);
+        g.drawString(font, Component.translatable("atelier.conversation.name"), x + 12, y + 34, tint(Panel.INK), false);
         if (session.chatApi() != null)
-            g.drawString(font, Component.translatable("atelier.model"), x + 12, y + 60, Panel.INK, false);
+            g.drawString(font, Component.translatable("atelier.model"), x + 12, y + 60, tint(Panel.INK), false);
         if (!notice.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
                     y + Math.min(h - 10, session.localMcp() ? 106 : 132),
-                    notice.equals("atelier.copied") ? Panel.GREEN : Panel.RED, false);
+                    notice.equals("atelier.copied") ? tint(Panel.GREEN) : tint(Panel.RED), false);
         widgets(g, mx, my, delta);
     }
 }

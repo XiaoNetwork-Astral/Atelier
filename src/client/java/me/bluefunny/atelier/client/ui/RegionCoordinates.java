@@ -27,7 +27,7 @@ final class RegionCoordinates {
         return new String[]{"" + p.getX(), "" + p.getY(), "" + p.getZ(), "" + q.getX(), "" + q.getY(), "" + q.getZ()};
     }
 
-    void draw(GuiGraphics g, Font font, Anchors.Anchor a, int left, int top, int width) {
+    void draw(GuiGraphics g, Font font, Anchors.Anchor a, int left, int top, int width, float opacity) {
         int gap = 5, arrow = font.width("→") + 10;
         int label = Arrays.stream(LABELS).mapToInt(font::width).max().orElseThrow() + 2;
         int size = Arrays.stream(columns).sum() + gap * 4 + arrow + 6 * label;
@@ -38,13 +38,13 @@ final class RegionCoordinates {
         int pos = 0;
         for (int i = 0; i < 6; i++) {
             if (i == 3) {
-                g.drawString(font, "→", pos + 5, 0, Panel.MUTED, false);
+                g.drawString(font, "→", pos + 5, 0, Panel.alpha(Panel.MUTED, opacity), false);
                 pos += arrow;
             } else if (i != 0)
                 pos += gap;
-            g.drawString(font, LABELS[i % 3], pos, 0, COLORS[i % 3], false);
+            g.drawString(font, LABELS[i % 3], pos, 0, Panel.alpha(COLORS[i % 3], opacity), false);
             pos += label + columns[i];
-            g.drawString(font, values[i], pos - font.width(values[i]), 0, COLORS[i % 3], false);
+            g.drawString(font, values[i], pos - font.width(values[i]), 0, Panel.alpha(COLORS[i % 3], opacity), false);
         }
         g.pose().popMatrix();
     }

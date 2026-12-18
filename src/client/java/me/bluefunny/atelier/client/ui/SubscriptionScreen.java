@@ -452,7 +452,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     }
 
     private int drawText(GuiGraphics graphics, Component text, int y, int color) {
-        graphics.drawWordWrap(font, text, contentX, y, contentWidth, color);
+        graphics.drawWordWrap(font, text, contentX, y, contentWidth, host.tint(color));
         return y + textHeight(text) + 4;
     }
 

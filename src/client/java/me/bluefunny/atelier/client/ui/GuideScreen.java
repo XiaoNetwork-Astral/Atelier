@@ -159,12 +159,12 @@ public final class GuideScreen extends Window {
         float eased = 1 - (1 - t) * (1 - t) * (1 - t);
         Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
-        g.fill(left + 14, top + 31, left + w - 14, top + 32, 0x55568396);
+        g.fill(left + 14, top + 31, left + w - 14, top + 32, tint(0x55568396));
         int progress = Math.round(track * (previousProgress + (progress() - previousProgress) * eased));
-        g.fill(left + 14, top + 31, left + 14 + progress, top + 32, Panel.AQUA);
+        g.fill(left + 14, top + 31, left + 14 + progress, top + 32, tint(Panel.AQUA));
         int offset = Math.round(direction * 13 * (1 - eased));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
-        int ink = Panel.alpha(Panel.INK, .15f + .85f * eased);
+        int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);
         g.drawString(font, heading, x - font.width(heading) / 2 + offset, top + 12, ink, false);
         boolean choice = page() == Page.CONNECT;
         int end = top + h - (choice ? 65 : 38);
@@ -181,15 +181,15 @@ public final class GuideScreen extends Window {
     }
 
     private void illustrate(GuiGraphics g, int x, int y, float t) {
-        int aqua = Panel.alpha(Panel.AQUA, t);
+        int aqua = Panel.alpha(tint(Panel.AQUA), t);
         int span = Math.round(42 * t);
         switch (page()) {
             case AREA, REFERENCE -> {
                 int w = Math.max(1, span);
                 int h = Math.max(1, Math.round(16 * t));
-                g.fill(x - 21, y - 8, x - 21 + w, y - 8 + h, 0x3037b0cf);
+                g.fill(x - 21, y - 8, x - 21 + w, y - 8 + h, tint(0x3037b0cf));
                 g.renderOutline(x - 21, y - 8, w, h, aqua);
-                g.fill(x - 23, y - 10, x - 18, y - 5, Panel.INK);
+                g.fill(x - 23, y - 10, x - 18, y - 5, tint(Panel.INK));
                 g.fill(x - 23 + w, y - 10 + h, x - 18 + w, y - 5 + h, aqua);
                 if (page() == Page.REFERENCE)
                     Panel.Icon.BOX.draw(g, x, y, aqua);
@@ -200,13 +200,13 @@ public final class GuideScreen extends Window {
                 Panel.Icon.LINK.draw(g, x + 28, y, aqua);
             }
             case SEND, FOCUS -> {
-                g.fill(x - 38, y - 10, x + 38, y + 10, 0xff0c1924);
+                g.fill(x - 38, y - 10, x + 38, y + 10, tint(0xff0c1924));
                 g.fill(x - 34, y, x - 34 + span, y + 1, aqua);
                 if (page() == Page.SEND) {
                     if (t < .5f)
                         Panel.Icon.SEND.draw(g, x + 29, y, aqua);
                     else
-                        Panel.Icon.STOP.draw(g, x + 29, y, Panel.WARN);
+                        Panel.Icon.STOP.draw(g, x + 29, y, tint(Panel.WARN));
                 } else {
                     Panel.Icon.CLOSE.draw(g, x + 27, y, aqua);
                 }

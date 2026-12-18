@@ -163,7 +163,7 @@ final class CodexScreen extends ConnectionForm {
             var text = Component.translatable(invalidPort ? "atelier.codex.port_invalid" : "atelier.codex.copied");
             int center = invalidPort ? contentX + contentWidth / 2 : copy.getX() + copy.getWidth() / 2;
             graphics.drawString(font, text, center - font.width(text) / 2, copy.getY() + 24,
-                    invalidPort ? Panel.RED : Panel.GREEN, false);
+                    invalidPort ? host.tint(Panel.RED) : host.tint(Panel.GREEN), false);
         }
         y = drawText(graphics, Component.translatable("atelier.codex.thread"), copy.getY() + 40, 0xffbed6e6);
         y += 48;
@@ -172,7 +172,7 @@ final class CodexScreen extends ConnectionForm {
     }
 
     private int drawText(GuiGraphics graphics, Component value, int y, int color) {
-        graphics.drawWordWrap(font, value, contentX, y, contentWidth, color);
+        graphics.drawWordWrap(font, value, contentX, y, contentWidth, host.tint(color));
         return y + textHeight(value) + 4;
     }
 

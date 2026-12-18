@@ -407,20 +407,21 @@ public final class ApiScreen extends ConnectionForm {
     protected void paint(GuiGraphics g, int mouseX, int mouseY, float delta) {
         g.enableScissor(left, top, left + width - 22, top + height - 2);
         for (var label : labels)
-            g.drawString(font, label.getValue(), left, top + label.getKey(), Panel.MUTED, false);
+            g.drawString(font, label.getValue(), left, top + label.getKey(), host.tint(Panel.MUTED), false);
         int y = top + row;
         if (httpDestination != null && (home() || page == Page.ENDPOINT)) {
             int warning = home() ? y : top + labels.getFirst().getKey() + 35;
-            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 22), left, warning, Panel.WARN,
+            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 22), left, warning,
+                    host.tint(Panel.WARN),
                     false);
             if (home())
                 y += 12;
         }
-        g.drawWordWrap(font, notice, left, y, width - 22, applied ? Panel.GREEN : Panel.RED);
+        g.drawWordWrap(font, notice, left, y, width - 22, applied ? host.tint(Panel.GREEN) : host.tint(Panel.RED));
         g.disableScissor();
         if (limit > 0) {
             int yBar = top + 2 + scroll * (height - 20) / limit;
-            g.fill(left + width - 16, yBar, left + width - 14, yBar + 16, Panel.AQUA);
+            g.fill(left + width - 16, yBar, left + width - 14, yBar + 16, host.tint(Panel.AQUA));
         }
     }
 

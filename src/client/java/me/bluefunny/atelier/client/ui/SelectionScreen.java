@@ -134,24 +134,24 @@ public final class SelectionScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.frame(g, x, y, w, h, opacity);
-        g.drawString(font, title, x + 12, y + 11, Panel.AQUA, false);
+        g.drawString(font, title, x + 12, y + 11, tint(Panel.AQUA), false);
         if (entries.isEmpty()) {
             String msg = Component.translatable(search.empty() ? "atelier.regions_empty" : "atelier.search.empty")
                     .getString();
-            g.drawString(font, msg, x + (w - font.width(msg)) / 2, y + (h - 8) / 2, Panel.MUTED, false);
+            g.drawString(font, msg, x + (w - font.width(msg)) / 2, y + (h - 8) / 2, tint(Panel.MUTED), false);
         } else {
             String count = (page + 1) + " / " + pages;
-            g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, Panel.MUTED, false);
+            g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
         if (!error.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(error).getString(), w / 2 - 34), x + 11,
-                    y + h - 20, Panel.RED, false);
+                    y + h - 20, tint(Panel.RED), false);
         if (error.isEmpty() && !entries.isEmpty()) {
             String tip = Component.translatable("atelier.fast").getString();
             float scale = Math.min(1f, (w / 2f - 35) / font.width(tip));
             g.pose().pushMatrix();
             g.pose().translate(x + 11, y + h - 20).scale(scale);
-            g.drawString(font, tip, 0, 0, Panel.MUTED, false);
+            g.drawString(font, tip, 0, 0, tint(Panel.MUTED), false);
             g.pose().popMatrix();
         }
         widgets(g, mx, my, delta);
@@ -212,23 +212,23 @@ public final class SelectionScreen extends Window {
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int left = getX(), top = getY(), right = left + getWidth();
             if (anchors.parent(a) != 0) {
-                g.fill(left - 11, top - 15, left - 10, top + 14, Panel.MUTED);
-                g.fill(left - 11, top + 14, left - 3, top + 15, Panel.MUTED);
+                g.fill(left - 11, top - 15, left - 10, top + 14, tint(Panel.MUTED));
+                g.fill(left - 11, top + 14, left - 3, top + 15, tint(Panel.MUTED));
             }
             if (a.ai()) {
-                g.renderOutline(left - 3, top - 2, w - 14 - (left - x - 10), w < 385 ? 53 : 32, Anchors.AI_COLOR);
-                g.fill(left - 3, top - 12, left + 17, top - 1, Anchors.AI_COLOR);
-                g.drawString(font, "AI", left + 2, top - 10, 0xff171229, false);
+                g.renderOutline(left - 3, top - 2, w - 14 - (left - x - 10), w < 385 ? 53 : 32, tint(Anchors.AI_COLOR));
+                g.fill(left - 3, top - 12, left + 17, top - 1, tint(Anchors.AI_COLOR));
+                g.drawString(font, "AI", left + 2, top - 10, tint(0xff171229), false);
             }
             String activity = anchors.activity(a, System.nanoTime());
             boolean working = !activity.equals("idle");
-            int accent = anchors.color(a, activity);
+            int accent = tint(anchors.color(a, activity));
             if (working || isHoveredOrFocused()) {
-                g.fill(left, top, right, top + 28, isHoveredOrFocused() ? 0xbb274655 : 0x70254656);
+                g.fill(left, top, right, top + 28, isHoveredOrFocused() ? tint(0xbb274655) : tint(0x70254656));
                 g.fill(left, top, left + 2, top + 28, accent);
             }
             int end = right - 20;
-            Panel.Icon.NEXT.draw(g, right - 10, top + 14, isHoveredOrFocused() ? Panel.AQUA : Panel.MUTED);
+            Panel.Icon.NEXT.draw(g, right - 10, top + 14, isHoveredOrFocused() ? tint(Panel.AQUA) : tint(Panel.MUTED));
             String tag = Anchors.state(activity);
             end -= font.width(tag);
             g.drawString(font, tag, end, top + 10, accent, false);
@@ -238,8 +238,8 @@ public final class SelectionScreen extends Window {
                 name += "  /  " + linked.title();
             if (!anchors.here(a))
                 name += "  [" + a.worldName() + "]";
-            g.drawString(font, Panel.fit(font, name, end - left - 15), left + 7, top + 4, Panel.INK, false);
-            coordinates.draw(g, font, a, left + 7, top + 16, end - left - 14);
+            g.drawString(font, Panel.fit(font, name, end - left - 15), left + 7, top + 4, tint(Panel.INK), false);
+            coordinates.draw(g, font, a, left + 7, top + 16, end - left - 14, opacity);
 
         }
     }
