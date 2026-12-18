@@ -161,8 +161,18 @@ final class DesignTest {
         });
         mcp.call("action", claim);
         mcp.call("survey", "{\"from\":[15,81,5]}");
-        mcp.call("build", "{\"parts\":[{\"from\":[15,84,5],\"block\":\"stone\"}]}");
-        context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE), 80);
+        context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, new Vec3(15.5, 82.5, 5.5)));
+        context.waitTicks(6);
+        mcp.call("build", """
+                {"parts":[{"from":[15,84,5],"block":"stone"},
+                          {"from":[14,82,5],"block":"air"},
+                          {"from":[16,82,5],"block":"chiseled_stone_bricks"}]}
+                """);
+        context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE)
+                && c.level.isEmptyBlock(target.above().west())
+                && c.level.getBlockState(target.above().east()).is(Blocks.CHISELED_STONE_BRICKS), 80);
+        context.waitTick();
+        context.takeScreenshot("atelier-mixed-edits");
         context.runOnClient(c -> require(session.send("Continue the same task"), "Direct steer failed"));
         mcp.call("context", "{}");
         context.waitTicks(55);
