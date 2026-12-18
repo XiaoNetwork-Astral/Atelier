@@ -299,5 +299,7 @@
   "atelier.agent.settings": "Subagents",
   "key.atelier.focus": "Refocus Atelier windows",
   "atelier.search": "Search",
-  "atelier.search.empty": "No matches"
+  "atelier.search.empty": "No matches",
+  "atelier.create_selection": "Select targeted block",
+  "atelier.need_selection": "Create a selection first"
 }

@@ -77,6 +77,16 @@ public final class ConversationTest {
             root.title("北岬灯塔");
             root.draft("灯室");
             c.setScreen(new AtelierScreen(root, anchors));
+            book.create();
+            require(book.all().isEmpty() && button(c, "atelier.create_selection") != null
+                    && !button(c, "atelier.conversation.new").active, "Created a session with no selection");
+        });
+        snap(context, "no-selection");
+        context.runOnClient(c -> {
+            anchors.add(new BlockPos(12, 100, 2));
+            anchors.extend(new BlockPos(12, 100, 10));
+            anchors.rename(0, "旧塔与礁岸");
+            c.screen.tick();
             ConnectionScreenTest.press(c, "atelier.conversation.new");
         });
         context.waitTicks(3);
@@ -86,9 +96,7 @@ public final class ConversationTest {
             second.title("东港栈桥");
             second.draft("引桥");
             require(root.draft().equals("灯室"), "Shared drafts");
-            anchors.add(new BlockPos(12, 100, 2));
-            anchors.extend(new BlockPos(12, 100, 10));
-            anchors.rename(0, "旧塔与礁岸");
+
             anchors.add(new BlockPos(17, 100, 2));
             anchors.extend(new BlockPos(17, 100, 10));
             var a = anchors.entries().getLast();

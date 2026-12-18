@@ -299,5 +299,7 @@
   "atelier.agent.settings": "子代理",
   "key.atelier.focus": "重新聚焦 Atelier 窗口",
   "atelier.search": "搜索",
-  "atelier.search.empty": "没有匹配结果"
+  "atelier.search.empty": "没有匹配结果",
+  "atelier.create_selection": "选中准星所指的方块",
+  "atelier.need_selection": "请先创建一个选区"
 }

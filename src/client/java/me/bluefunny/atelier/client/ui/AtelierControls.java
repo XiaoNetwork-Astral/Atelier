@@ -109,6 +109,11 @@ public final class AtelierControls {
         target(client, anchors, Screen.hasShiftDown(), false, client.hitResult);
     }
 
+    static void selectTarget(Minecraft client, Anchors anchors) {
+        if (client.player != null && client.level != null && !anchors.hasSelection())
+            target(client, anchors, false, false, client.hitResult);
+    }
+
     static void corner(boolean second, HitResult hit) {
         Minecraft client = Minecraft.getInstance();
         var anchors = AtelierClient.session().anchors();

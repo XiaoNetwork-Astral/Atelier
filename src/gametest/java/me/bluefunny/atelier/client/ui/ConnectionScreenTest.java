@@ -139,7 +139,12 @@ public final class ConnectionScreenTest {
 
     public static void checkCodexModels(ClientGameTestContext context) {
         var session = AtelierClient.session();
-        context.runOnClient(client -> client.setScreen(new AtelierScreen(session, session.anchors())));
+        boolean add = context.computeOnClient(client -> !session.anchors().hasSelection());
+        context.runOnClient(client -> {
+            if (add)
+                session.anchors().add(client.player.blockPosition());
+            client.setScreen(new AtelierScreen(session, session.anchors()));
+        });
         context.waitTicks(7);
         context.takeScreenshot("atelier-codex-connected");
         context.runOnClient(ConnectionScreenTest::dragSettings);
@@ -188,7 +193,11 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(7);
         context.takeScreenshot("atelier-codex-settings");
-        context.runOnClient(client -> client.setScreen(null));
+        context.runOnClient(client -> {
+            client.setScreen(null);
+            if (add)
+                session.anchors().undo();
+        });
     }
 
     public static void startTour(ClientGameTestContext context) {

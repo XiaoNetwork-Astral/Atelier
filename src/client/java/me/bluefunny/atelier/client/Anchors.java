@@ -406,6 +406,10 @@ public final class Anchors {
         return true;
     }
 
+    public boolean hasSelection() {
+        return anchors.stream().anyMatch(this::here);
+    }
+
     public List<Anchor> entries() {
         return anchors.stream().filter(this::here).toList();
     }

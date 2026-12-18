@@ -20,7 +20,13 @@ public final class Conversations {
 
     Conversations(AtelierSession root) {
         this.root = active = root;
-        sessions.add(root);
+    }
+    public void syncInitial() {
+        if (sessions.isEmpty() && root.ready()
+                && (root.anchors().hasSelection() || !root.lines().isEmpty() || root.stoppable())) {
+            sessions.add(root);
+            revision++;
+        }
     }
     public int number(AtelierSession session) {
         return sessions.indexOf(session) + 1;
@@ -39,6 +45,8 @@ public final class Conversations {
     }
     List<AtelierSession> clients() {
         var result = new ArrayList<>(sessions);
+        if (!sessions.contains(root))
+            result.add(root);
         for (var session : sessions)
             session.team().clients(result);
         return result;
@@ -66,8 +74,9 @@ public final class Conversations {
         }
     }
     public void create() {
-        if (opening || !active.ready())
+        if (opening || !active.ready() || !root.anchors().hasSelection())
             return;
+        syncInitial();
         var source = active;
         var next = new AtelierSession(source, null);
         sessions.add(next);
@@ -98,7 +107,6 @@ public final class Conversations {
     void closeOthers() {
         var prior = all();
         sessions.clear();
-        sessions.add(root);
         active = root;
         opening = false;
         revision++;
@@ -107,8 +115,11 @@ public final class Conversations {
                 s.retire();
     }
     void tick() {
+        root.tick();
+        syncInitial();
         for (var s : all())
-            s.tick();
+            if (s != root)
+                s.tick();
         root.anchors().retireChildren();
     }
 }
