@@ -178,8 +178,15 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "gui.back");
             ConnectionScreenTest.press(c, "石砖平顶");
             require(root.team().question() == null, "Question not resolved");
-            if (button(c, "atelier.conversation.manage") == null)
+            boolean leftShown = button(c, "atelier.conversation.manage") != null;
+            c.setScreen(new AtelierScreen(root, anchors));
+            require((button(c, "atelier.conversation.manage") != null) == leftShown && button(c, "塔顶设计") != null,
+                    "Sidebar preference lost");
+            if (!leftShown)
                 ConnectionScreenTest.press(c, "atelier.conversations");
+        });
+        context.waitTicks(8);
+        context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
         });
         snap(context, "tree");

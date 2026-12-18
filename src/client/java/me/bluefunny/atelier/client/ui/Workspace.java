@@ -105,6 +105,12 @@ public final class Workspace {
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));
     }
 
+    void sidebars(boolean left, boolean right) {
+        settings.setProperty("hideSessions", Boolean.toString(!left));
+        settings.setProperty("showAgents", Boolean.toString(right));
+        save();
+    }
+
     void set(String key, boolean value) {
         settings.setProperty(key, Boolean.toString(value));
         if (key.equals("closeOnEscape") && value)
