@@ -122,7 +122,10 @@ final class RegionOverlay {
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get("atelier.owner", client.player.getName().getString());
                 String permission = I18n.get("atelier.permission", I18n.get(anchors.permission(a).key));
-                cards.computeIfAbsent(a.id(), k -> new RegionCallout()).update(context, box, a.title(), detail,
+                var linked = AtelierClient.session().conversations().linked(a.id());
+                var card = cards.computeIfAbsent(a.id(), k -> new RegionCallout());
+                card.conversation = linked == null ? "" : I18n.get("atelier.conversation.linked", linked.title());
+                card.update(context, box, a.title(), detail,
                         permission, Anchors.state(activity),
                         color, through, now);
             }
@@ -161,7 +164,7 @@ final class RegionOverlay {
         var session = AtelierClient.session();
         int w = g.guiWidth(), h = g.guiHeight();
         reserve(placed, session.workspace().chatBounds(w, h));
-        reserve(placed, session.results().noticeBounds(w));
+        reserve(placed, session.conversations().active().results().noticeBounds(w));
         reserve(placed, SelectionTool.hintBounds());
         placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
         placed.add(new RegionCallout.Rect(w / 2 - 20, h / 2 - 18, 40, 36));

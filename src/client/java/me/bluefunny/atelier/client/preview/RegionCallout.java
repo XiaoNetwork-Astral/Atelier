@@ -15,7 +15,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** A card is kept on its side while the projected silhouette moves underneath it. */
 final class RegionCallout {
-    private static final int HEIGHT = 52, GAP = 6;
+    private static final int GAP = 6;
+    String conversation = "";
     private final Vector4f[] corners = new Vector4f[8];
     private AABB box;
     private Vec3 camera;
@@ -133,9 +134,10 @@ final class RegionCallout {
             return;
         var font = Minecraft.getInstance().font;
         String label = I18n.get("atelier.state");
+        int HEIGHT = conversation.isBlank() ? 52 : 63;
         int w = g.guiWidth(), h = g.guiHeight();
         int width = Math.min(Math.min(226, w - 12),
-                Math.max(font.width(title),
+                Math.max(Math.max(font.width(title), font.width(conversation)),
                         Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
                         + 14);
         if (width < 35 || h < HEIGHT + 12)
@@ -235,6 +237,9 @@ final class RegionCallout {
         g.drawString(font, label, start, top + 40, fade(0xffacc9d6, opacity), false);
         g.drawString(font, font.plainSubstrByWidth(status, Math.max(1, width - 12 - font.width(label))),
                 start + font.width(label), top + 40, ink, false);
+        if (!conversation.isBlank())
+            g.drawString(font, font.plainSubstrByWidth(conversation, width - 12), start, top + 51,
+                    fade(0xffacc9d6, opacity), false);
     }
 
     private static boolean collides(Rect rect, List<Rect> placed) {
