@@ -51,6 +51,7 @@
   "atelier.preview.preview": "Preview",
   "atelier.codex.title": "Codex App Server",
   "atelier.codex.port": "Local App Server port",
+  "atelier.codex.home": "Run in %s from a private folder without AGENTS.md. It stores login data and threads. Sign in there if needed.",
   "atelier.codex.copy_launch": "Copy launch command",
   "atelier.codex.copied": "Copied!",
   "atelier.codex.new": "Leave blank to start a new thread",

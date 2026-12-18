@@ -51,6 +51,7 @@
   "atelier.preview.preview": "预览",
   "atelier.codex.title": "Codex App Server",
   "atelier.codex.port": "本地 App Server 端口",
+  "atelier.codex.home": "请在没有 AGENTS.md 的私有目录用 %s 运行。登录信息和会话将保存在该目录，首次使用可能需要登录。",
   "atelier.codex.copy_launch": "复制启动命令",
   "atelier.codex.copied": "复制成功！",
   "atelier.codex.new": "留空以创建新会话",

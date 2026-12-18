@@ -167,6 +167,7 @@ check {
 }
 
 test {
+    inputs.dir('src/client/resources/assets/atelier/lang')
     useJUnitPlatform()
 }
 

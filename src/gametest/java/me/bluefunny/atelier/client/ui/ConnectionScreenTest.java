@@ -445,7 +445,12 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-codex");
         context.runOnClient(c -> {
             var form = (CodexScreen) ((ConnectionScreen) c.screen).form;
-            form.copyLaunch(value -> require(value.equals("codex app-server --listen ws://127.0.0.1:4500"),
+            form.copyLaunch(value -> require(
+                    value.contains("codex app-server -c project_doc_max_bytes=0 --listen ws://127.0.0.1:4500")
+                            && (java.io.File.separatorChar == '\\'
+                                    ? value.contains("$env:CODEX_HOME = $PWD.Path")
+                                            && value.contains("finally { $env:CODEX_HOME = $old")
+                                    : value.startsWith("CODEX_HOME=\"$PWD\" ")),
                     "Wrong launch command"));
         });
         context.waitTicks(2);

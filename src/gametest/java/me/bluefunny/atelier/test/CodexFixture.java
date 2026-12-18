@@ -42,9 +42,12 @@ final class CodexFixture implements AutoCloseable {
             Path base = Files.createTempDirectory(Files.createDirectories(isolatedDirectory), "codex-fixture-")
                     .toAbsolutePath();
             Path home = Files.createDirectory(base.resolve("home"));
-            Path codex = Files.createDirectory(base.resolve("codex"));
             Path workspace = Files.createDirectory(base.resolve("workspace"));
-            Files.createDirectory(workspace.resolve(".git"));
+            Path codex = workspace;
+            Files.createDirectories(home.resolve(".codex"));
+            Files.writeString(home.resolve(".codex/AGENTS.md"), "UNWANTED_DEVELOPER_MARKER");
+            Files.createDirectory(base.resolve(".git"));
+            Files.writeString(base.resolve("AGENTS.md"), "UNWANTED_PROJECT_MARKER");
             Path appdata = Files.createDirectory(base.resolve("appdata"));
             Path localAppdata = Files.createDirectory(base.resolve("localappdata"));
             Path temp = Files.createDirectory(base.resolve("temp"));
@@ -72,7 +75,8 @@ final class CodexFixture implements AutoCloseable {
             try (var reservation = new ServerSocket(0, 1, loopback)) {
                 port = reservation.getLocalPort();
             }
-            var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "--listen",
+            var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "-c",
+                    "project_doc_max_bytes=0", "--listen",
                     "ws://127.0.0.1:" + port).directory(workspace.toFile())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -155,6 +159,10 @@ final class CodexFixture implements AutoCloseable {
             }
             try {
                 var request = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
+                if (request.toString().contains("UNWANTED_")) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
                 lastModel = request.get("model").getAsString();
                 lastEffort = request.has("reasoning") && request.getAsJsonObject("reasoning").has("effort")
                         ? request.getAsJsonObject("reasoning").get("effort").getAsString()

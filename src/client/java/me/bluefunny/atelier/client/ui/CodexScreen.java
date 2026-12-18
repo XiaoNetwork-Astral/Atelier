@@ -71,7 +71,7 @@ final class CodexScreen extends ConnectionForm {
                 Panel.action(copyLabel, button -> copyLaunch(minecraft.keyboardHandler::setClipboard))
                         .bounds(copyX, y, contentWidth - (copyX - contentX), 20));
         setVisible(copy, y);
-        y += 40;
+        y += 40 + textHeight(launchHint()) + 4;
         y += textHeight(Component.translatable("atelier.codex.thread")) + 4;
         thread = addRenderableWidget(new Panel.Field(font, contentX, y, contentWidth, 20,
                 Component.translatable("atelier.codex.thread")));
@@ -106,10 +106,22 @@ final class CodexScreen extends ConnectionForm {
         widget.active = widget.visible;
     }
 
+    private static boolean windows() {
+        return java.io.File.separatorChar == '\\';
+    }
+
+    private static Component launchHint() {
+        return Component.translatable("atelier.codex.home", windows() ? "PowerShell" : "sh");
+    }
+
     void copyLaunch(java.util.function.Consumer<String> clipboard) {
         var endpoint = endpoint();
         if (endpoint != null) {
-            clipboard.accept("codex app-server --listen " + endpoint);
+            String command = "codex app-server -c project_doc_max_bytes=0 --listen " + endpoint;
+            clipboard.accept(windows()
+                    ? "& { $old = $env:CODEX_HOME; try { $env:CODEX_HOME = $PWD.Path; " + command
+                            + " } finally { $env:CODEX_HOME = $old } }"
+                    : "CODEX_HOME=\"$PWD\" " + command);
             copiedUntil = System.nanoTime() + 2_000_000_000L;
         }
     }
@@ -165,7 +177,8 @@ final class CodexScreen extends ConnectionForm {
             graphics.drawString(font, text, center - font.width(text) / 2, copy.getY() + 24,
                     invalidPort ? host.tint(Panel.RED) : host.tint(Panel.GREEN), false);
         }
-        y = drawText(graphics, Component.translatable("atelier.codex.thread"), copy.getY() + 40, 0xffbed6e6);
+        y = drawText(graphics, launchHint(), copy.getY() + 40, Panel.MUTED);
+        y = drawText(graphics, Component.translatable("atelier.codex.thread"), y, 0xffbed6e6);
         y += 48;
         drawText(graphics, notice, y, connecting ? Panel.MUTED : Panel.RED);
         graphics.disableScissor();
