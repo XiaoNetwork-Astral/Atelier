@@ -41,8 +41,7 @@ final class Worksite {
     private final Map<UUID, PendingPlan> planning = new HashMap<>();
     private final String displayName;
     private final ProjectBook book;
-    private List<BuildAction> reviewed = List.of();
-    private UUID version;
+    private final Map<UUID, List<BuildAction>> reviews = new HashMap<>();
 
     // These operations are player control packets, never exported as model tools.
     JsonObject design(ServerPlayer player, String operation, JsonObject args) {
@@ -51,10 +50,7 @@ final class Worksite {
                 .toList();
         var report = new JsonObject();
         if (operation.equals("design_discard")) {
-            if (id.equals(version)) {
-                version = null;
-                reviewed = List.of();
-            }
+            reviews.remove(id);
             for (var a : actions)
                 stop(a, "Design discarded");
             for (var entry : Map.copyOf(planning).entrySet()) {
@@ -68,7 +64,8 @@ final class Worksite {
             return report;
         }
         requireBuild(player);
-        if (actions.isEmpty() || !planning.isEmpty())
+        if (actions.isEmpty() || planning.values().stream()
+                .anyMatch(p -> id.toString().equals(Values.text(p.arguments(), "review", ""))))
             throw new IllegalStateException("No complete design available");
         var ids = new JsonArray();
         var occupied = new HashSet<BlockPos>();
@@ -85,26 +82,25 @@ final class Worksite {
                 || !new HashSet<>(ids.asList()).equals(new HashSet<>(args.getAsJsonArray("actions").asList())))
             throw new IllegalStateException("Review the entire current design");
         if (operation.equals("design_present")) {
-            version = id;
-            reviewed = actions;
+            reviews.put(id, actions);
             for (var a : actions)
                 for (int i = 0; i < a.edits().size();) {
                     var page = ActionReport.projection(a, displayName, i);
+                    page.addProperty("agent", a.agent());
                     ServerPlayNetworking.send(player, new AtelierPackets.Display(page.toString()));
                     i += page.getAsJsonArray("projection").size();
                 }
             report.addProperty("presented", true);
             return report;
         }
-        if (!id.equals(version) || !reviewed.equals(actions))
+        if (!actions.equals(reviews.get(id)))
             throw new IllegalStateException("Review expired");
         for (var a : actions) {
             access().checkWrite(a.edits());
             a.validateDesign(level, player);
         }
         // Complete the entire preflight before dispatching the first cell.
-        version = null;
-        reviewed = List.of();
+        reviews.remove(id);
         for (var a : actions) {
             a.approve(level.getGameTime() + 6);
             book.progress(level, a);
@@ -183,7 +179,7 @@ final class Worksite {
             throw new IllegalArgumentException("Use a short action label and agent name");
         }
         UUID design = args.has("review") ? Values.id(args, "review") : null;
-        if (design != null && design.equals(version))
+        if (design != null && reviews.containsKey(design))
             throw new IllegalStateException("Design is already presented");
         boolean preview = design != null || Values.flag(args, "preview", false);
         int pace = Values.integer(args, "pace", 32, 1, 2048);
@@ -209,6 +205,7 @@ final class Worksite {
                     }
                     var draft = plan.prepare(player, view, pos -> marks.changed(scope, pos),
                             pos -> marks.stale(scope, pos), book.protections());
+                    checkAssignment(args, draft.edits());
                     if (!preview)
                         access().checkWrite(draft.edits());
                     var action = history.add(new BuildAction(request, owner, agent, label, pace, interval,
@@ -239,6 +236,28 @@ final class Worksite {
             receipt.completeExceptionally(failure);
         }
         return receipt;
+    }
+
+    // Validate the actual edits, including expanded shapes, stamps and structure imports.
+    private void checkAssignment(JsonObject args, List<NativeBatch.Edit> edits) {
+        var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
+        var excluded = args.has("reserved")
+                ? args.getAsJsonArray("reserved").asList().stream()
+                        .map(e -> Values.box(e.getAsJsonObject())).toList()
+                : List.<net.minecraft.core.BlockBox>of();
+        var positions = new HashSet<BlockPos>();
+        for (var edit : edits) {
+            var pos = edit.pos();
+            if (allowed != null && !allowed.contains(pos) || excluded.stream().anyMatch(box -> box.contains(pos)))
+                throw new IllegalStateException("Edit outside the assigned area or reserved by another agent");
+            positions.add(pos);
+        }
+        String scope = Values.text(args, "conversation", "");
+        if (!scope.isEmpty())
+            for (var action : history.pending())
+                if (!action.finished() && !action.agent().endsWith("@" + scope)
+                        && action.edits().stream().anyMatch(edit -> positions.contains(edit.pos())))
+                    throw new IllegalStateException("Another conversation is editing this block");
     }
 
     private static JsonObject receipt(BuildAction action) {
@@ -361,7 +380,7 @@ final class Worksite {
     JsonObject action(ServerPlayer player, JsonObject args) {
         String operation = Values.text(args, "op", args.has("action") ? "status" : "list");
         if (operation.equals("stop") && !args.has("action")) {
-            return stop("Stopped by player");
+            return stop("Stopped by player", Values.text(args, "conversation", ""));
         }
         if (operation.equals("list")) {
             var result = new JsonObject();
@@ -412,6 +431,8 @@ final class Worksite {
             throw new IllegalStateException("Only the saved receipt remains. Survey the site before continuing.");
         }
         var action = history.get(id);
+        if (Set.of("stop", "start", "replace_remaining").contains(operation))
+            checkOwner(args, action);
         switch (operation) {
             case "status" -> {
                 var result = ActionReport.summary(action);
@@ -436,6 +457,7 @@ final class Worksite {
             case "stop" -> stop(action, "Stopped by player");
             case "start" -> {
                 requireBuild(player);
+                checkAssignment(args, action.edits());
                 access().checkWrite(action.edits());
                 action.start(level.getGameTime() + 1);
                 book.progress(level, action);
@@ -449,6 +471,7 @@ final class Worksite {
                     throw new IllegalStateException("Undo and redo actions cannot be amended");
                 }
                 var area = args.has("area") ? Values.box(args.getAsJsonObject("area")) : null;
+                checkAssignment(args, action.edits().subList(action.processed(), action.edits().size()));
                 access().checkWrite(action.edits().subList(action.processed(), action.edits().size()));
                 int count = action.replaceRemaining(level, Values.required(args, "block"),
                         area, Values.text(args, "only", null));
@@ -488,9 +511,17 @@ final class Worksite {
         }
         var area = args.has("area") ? Values.box(args.getAsJsonObject("area")) : null;
         var protections = List.copyOf(book.protections().values());
-        var original = args.has("action") ? Values.id(args, "action") : history.latest(redo, area, protections);
+        String group = Values.text(args, "conversation", "");
+        var original = args.has("action")
+                ? Values.id(args, "action")
+                : history.latest(redo, area, protections, a -> group.isEmpty() || a.agent().endsWith("@" + group));
         if (!history.contains(original) && book.contains(original)) {
             throw new IllegalStateException("Only the saved receipt remains. Survey the site before continuing.");
+        }
+        if (history.contains(original)) {
+            var target = history.get(original);
+            checkOwner(args, target);
+            checkAssignment(args, target.edits().stream().filter(e -> area == null || area.contains(e.pos())).toList());
         }
         requireBuild(player);
         var action = history.inverse(request, original, redo, area, Values.text(args, "agent", "MCP"), protections,
@@ -545,17 +576,31 @@ final class Worksite {
     }
 
     JsonObject stop(String reason) {
+        return stop(reason, "");
+    }
+
+    private void checkOwner(JsonObject args, BuildAction action) {
+        String group = Values.text(args, "conversation", "");
+        if (!group.isEmpty() && !action.agent().endsWith("@" + group))
+            throw new IllegalStateException("The action belongs to another conversation");
+    }
+
+    private JsonObject stop(String reason, String group) {
         var result = new JsonObject();
         var affected = new JsonArray();
-        reviewed = List.of();
-        version = null;
-        var cancelled = Map.copyOf(planning);
+        java.util.function.Predicate<String> matches = agent -> group.isEmpty() || agent.endsWith("@" + group);
+        reviews.values().removeIf(actions -> actions.stream().anyMatch(a -> matches.test(a.agent())));
+        var cancelled = new HashMap<>(planning);
+        cancelled.values().removeIf(p -> !matches.test(p.agent()));
         for (var action : List.copyOf(history.pending())) {
+            if (!matches.test(action.agent()))
+                continue;
             stop(action, reason);
             if (!access().privateArea(action.bounds()))
                 affected.add(ActionReport.summary(action));
         }
-        history.stopAll(reason);
+        if (group.isEmpty())
+            history.stopAll(reason);
         for (var entry : cancelled.entrySet()) {
             var request = entry.getKey();
             var pending = entry.getValue();
@@ -574,6 +619,8 @@ final class Worksite {
     }
 
     private void stop(BuildAction action, String reason) {
+        if (action.design() != null)
+            reviews.remove(action.design());
         int previous = action.changes().size();
         action.stop(reason);
         record(action, previous);
@@ -606,7 +653,9 @@ final class Worksite {
         if (player != null && player.level() == level
                 && ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
             event.addProperty("personal", true);
+            event.addProperty("agent", action.agent());
             ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
+            event.remove("agent");
             event.remove("personal");
         }
         if (action.staged())

@@ -92,12 +92,15 @@ public final class BuildHistory {
     }
 
     public UUID latest(boolean redo, BlockBox area, List<BlockBox> protectedAreas) {
+        return latest(redo, area, protectedAreas, a -> true);
+    }
+    public UUID latest(boolean redo, BlockBox area, List<BlockBox> protectedAreas, Predicate<BuildAction> owned) {
         var states = new HashMap<UUID, Map<BlockPos, State>>();
         Predicate<BlockPos> selected = pos -> eligible(pos, area, protectedAreas);
         RestoredVersions versions = null;
         for (var candidate : actions.reversed().values()) {
             var step = inverses.get(candidate.id());
-            if (!candidate.finished() || candidate.changes().isEmpty()
+            if (!owned.test(candidate) || !candidate.finished() || candidate.changes().isEmpty()
                     || (redo ? step == null || !step.undone() : step != null)
                     || !overlaps(candidate, area)) {
                 continue;
