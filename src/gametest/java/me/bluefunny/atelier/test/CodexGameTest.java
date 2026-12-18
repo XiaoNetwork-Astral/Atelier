@@ -106,6 +106,8 @@ final class CodexGameTest {
                         "The submitted point followed a later selection change");
                 context.runOnClient(client -> {
                     var lines = session.lines();
+                    require(lines.get(4).player() && lines.get(4).status().isEmpty() && !lines.getLast().player()
+                            && lines.getLast().author().equals(session.speaker()), "Wrong speaker or visible receipt");
                     require(lines.size() == 6 && lines.get(4).text().equals("换成深色木板")
                             && lines.getLast().text().equals("Atelier fixture response"), "Duplicate or leaked item");
                     session.disconnect();
@@ -118,6 +120,19 @@ final class CodexGameTest {
                 var after = await(context, external.request("mcpServer/tool/call", tool));
                 require(after.toString().contains("Codex"), "No working MCP bridge after reconnect");
                 consecutiveSelections(context, external, tool);
+                context.runOnClient(client -> client
+                        .setScreen(new me.bluefunny.atelier.client.ui.AtelierScreen(session, session.anchors())));
+                context.waitTicks(12);
+                context.takeScreenshot("atelier-chat-latest");
+                context.runOnClient(client -> require(client.screen.mouseScrolled(100, client.screen.height / 2, 0, 1),
+                        "Wheel up ignored"));
+                context.waitTicks(3);
+                context.takeScreenshot("atelier-chat-older");
+                context.runOnClient(client -> require(client.screen.mouseScrolled(100, client.screen.height / 2, 0, -1),
+                        "Wheel down ignored"));
+                context.waitTicks(3);
+                context.takeScreenshot("atelier-chat-return");
+                context.runOnClient(client -> client.setScreen(null));
                 edit(context, external, tool);
                 LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
                 context.runOnClient(client -> session.disconnect());

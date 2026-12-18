@@ -141,6 +141,16 @@ public final class AtelierSession {
         return "";
     }
 
+    public String speaker() {
+        if (codex != null)
+            return codex.speaker().isBlank() ? I18n.get("atelier.assistant") : codex.speaker();
+        if (api instanceof ChatApi chat)
+            return chat.options().model();
+        if (api instanceof PlanInference plan)
+            return plan.model();
+        return claudeChannel ? "Claude Code" : I18n.get("atelier.assistant");
+    }
+
     public String liveText() {
         var live = api == null ? null : api.live();
         return live == null ? "" : live.text();
@@ -492,7 +502,8 @@ public final class AtelierSession {
                 }
             }
             codex = new CodexChat(client, mailbox, id, view.transcript,
-                    entry -> append(new Line(entry.user() ? I18n.get("atelier.you") : "Codex", entry.text(), "")),
+                    entry -> append(new Line(entry.user() ? I18n.get("atelier.you") : speaker(), entry.text(), "",
+                            entry.user())),
                     this::codexReceipt, socket::request, () -> {
                         if (!connecting) {
                             constructionPaused = false;
@@ -533,7 +544,7 @@ public final class AtelierSession {
             constructionPaused = false;
         }
         mark(message, switch (delivery) {
-            case ACCEPTED -> "atelier.submitted";
+            case ACCEPTED -> "";
             case REJECTED -> "atelier.codex.rejected";
             case UNKNOWN -> "atelier.codex.unknown";
         });
@@ -549,7 +560,7 @@ public final class AtelierSession {
         selectDestination(UUID.randomUUID().toString(), null);
         api = provider;
         loop = new AgentLoop(Minecraft.getInstance(), api::complete, (name, args) -> call(session, null, name, args),
-                body -> append(new Line("Atelier", body, "")),
+                body -> append(new Line(speaker(), body, "")),
                 reason -> modelFailed(session, reason), () -> {
                     if (generation == session && world != null && world == Minecraft.getInstance().level) {
                         apiTurnStartedNanos = System.nanoTime();
@@ -904,7 +915,7 @@ public final class AtelierSession {
             resumeMessages.add(message.id());
         }
         pendingLines.put(message.id(), lines.size());
-        append(new Line(I18n.get("atelier.you"), text, I18n.get("atelier.pending")));
+        append(new Line(I18n.get("atelier.you"), text, I18n.get("atelier.pending"), true));
         link.wake();
         deliver();
         return true;
@@ -958,7 +969,7 @@ public final class AtelierSession {
         var messages = mailbox.takeReady();
         if (!messages.isEmpty()) {
             loop.submit(messages);
-            messages.forEach(message -> mark(message.id(), "atelier.submitted"));
+            messages.forEach(message -> mark(message.id(), ""));
         }
     }
 
@@ -1247,7 +1258,7 @@ public final class AtelierSession {
                 if (text.length() > 8192) {
                     throw new IllegalArgumentException("Send a shorter message");
                 }
-                append(new Line("Atelier", text, ""));
+                append(new Line(speaker(), text, ""));
                 var reply = new JsonObject();
                 reply.addProperty("displayed", true);
                 return CompletableFuture.completedFuture(content(reply));
@@ -1390,7 +1401,8 @@ public final class AtelierSession {
         var index = "atelier.codex.unknown".equals(status) ? pendingLines.get(id) : pendingLines.remove(id);
         if (index != null) {
             var line = lines.get(index);
-            lines.set(index, new Line(line.author(), line.text(), I18n.get(status)));
+            lines.set(index,
+                    new Line(line.author(), line.text(), status.isEmpty() ? "" : I18n.get(status), line.player()));
             visible = null;
         }
     }

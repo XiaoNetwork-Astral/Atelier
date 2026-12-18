@@ -32,6 +32,10 @@ public final class CodexChat {
         return models;
     }
     private String turn;
+    private String turnModel = "";
+    public String speaker() {
+        return turnModel.isBlank() ? models.model() : turnModel;
+    }
     private String interruptedTurn;
     private String interruptingTurn;
     private long turnEvents;
@@ -78,6 +82,7 @@ public final class CodexChat {
 
     public void history(JsonObject history) {
         models.attached(history);
+        turnModel = models.model();
         var turns = history.getAsJsonArray("turns");
         if (turns != null) {
             for (var item : turns) {
@@ -101,6 +106,10 @@ public final class CodexChat {
                 String nextTurn = text(params.getAsJsonObject("turn"), "id");
                 if (turn != null && !turn.equals(nextTurn)) {
                     endTurn();
+                }
+                if (!nextTurn.equals(turn)) {
+                    String actual = text(params.getAsJsonObject("turn"), "model");
+                    turnModel = actual.isBlank() ? models.model() : actual;
                 }
                 turn = nextTurn;
                 turnEvents++;
@@ -191,6 +200,7 @@ public final class CodexChat {
             params.addProperty("expectedTurnId", expected);
         } else {
             models.apply(params);
+            turnModel = models.model();
         }
         request.apply(expected == null ? "turn/start" : "turn/steer", params).whenCompleteAsync((result, failure) -> {
             if (closed) {

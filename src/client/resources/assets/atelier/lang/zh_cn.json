@@ -59,7 +59,7 @@
   "atelier.failed": "模型请求失败，%s",
   "atelier.thinking": "处理中",
   "atelier.api.elapsed": "%s 秒",
-  "atelier.submitted": "已加入会话",
+  "atelier.assistant": "助手",
   "atelier.api": "API",
   "atelier.mcp": "本地 MCP，随工具回复投递",
   "atelier.offline": "未连接",

@@ -67,6 +67,8 @@ final class CodexChatTest {
         start.reply().complete(turn("turn-1"));
         harness.mailbox.submit("Adjust", null);
         harness.chat.deliver();
+        models.select(models.catalog().getFirst(), "");
+        assertEquals("next", harness.chat.speaker(), "Changing the next turn must not rename the active author");
         var steer = harness.requestAt(1, "turn/steer").params();
         assertFalse(steer.has("model") || steer.has("effort"));
     }

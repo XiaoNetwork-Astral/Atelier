@@ -59,7 +59,7 @@
   "atelier.failed": "Model request failed, %s",
   "atelier.thinking": "Working",
   "atelier.api.elapsed": "%ss",
-  "atelier.submitted": "In session",
+  "atelier.assistant": "Assistant",
   "atelier.api": "API",
   "atelier.mcp": "Local MCP, delivered with tool results",
   "atelier.offline": "Offline",

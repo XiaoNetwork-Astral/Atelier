@@ -17,7 +17,13 @@ import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierSession;
 
 public final class AtelierScreen extends Window {
-    public record Line(String author, String text, String status) {
+    public record Line(String author, String text, String status, boolean player) {
+        public Line(String author, String text, String status) {
+            this(author, text, status, false);
+        }
+    }
+
+    private record Row(FormattedCharSequence text, int color, boolean player) {
     }
 
     private final AtelierSession session;
@@ -47,8 +53,9 @@ public final class AtelierScreen extends Window {
     }
     private List<Line> cachedLines;
     private int cachedWrapWidth = -1;
-    private List<FormattedCharSequence> wrappedRows = List.of();
-    private Map<Line, List<FormattedCharSequence>> wrappedByLine = Map.of();
+    private String cachedLive = "", cachedActivity = "", cachedSpeaker = "";
+    private List<Row> wrappedRows = List.of();
+    private Map<Line, List<Row>> wrappedByLine = Map.of();
 
     public AtelierScreen(AtelierSession session, Anchors anchors) {
         super(Component.translatable("screen.atelier.title"), null);
@@ -201,7 +208,7 @@ public final class AtelierScreen extends Window {
     @Override
     protected boolean scroll(double x, double y, double dx, double dy) {
         if (x >= left && x < left + panelWidth && y > top + 28 && y < top + panelHeight - 40) {
-            scroll = Math.clamp(scroll - (int) Math.signum(dy) * 3, 0, maxScroll);
+            scroll = Math.clamp(scroll + (int) Math.signum(dy) * 3, 0, maxScroll);
             return true;
         }
         return false;
@@ -250,69 +257,77 @@ public final class AtelierScreen extends Window {
             g.drawString(font, hint, cx - font.width(hint) / 2, cy - 8, ink, false);
         } else {
             var current = session.lines();
-            if (!passive && !session.design().hasDraft()) {
-                String info = session.activityLabel();
-                String model = session.modelLabel();
-                String label = info.isBlank() ? model : model.isBlank() ? info : info + "  ·  " + model;
-                g.drawString(font, Panel.fit(font, label, panelWidth - 22), left + 11, bottom - 51, muted, false);
-            }
-            int wrapWidth = panelWidth - 26;
-            if (current != cachedLines || wrapWidth != cachedWrapWidth)
-                rebuildRows(current, wrapWidth);
-            int visibleRows = Math.max(1, (panelHeight - 101) / 11);
+            var partial = session.liveText();
+            var activity = session.activityLabel();
+            var speaker = session.speaker();
+            int wrapWidth = panelWidth - 42;
+            if (current != cachedLines || wrapWidth != cachedWrapWidth || !cachedLive.equals(partial)
+                    || !cachedActivity.equals(activity) || !cachedSpeaker.equals(speaker))
+                rebuildRows(current, wrapWidth, partial, activity, speaker);
+            int startY = top + 36;
+            int limit = bottom - (passive ? 9 : session.design().hasDraft() ? 65 : 40);
+            int visibleRows = Math.max(1, (limit - startY) / 12);
             maxScroll = Math.max(0, wrappedRows.size() - visibleRows);
-            scroll = Math.min(scroll, maxScroll);
+            scroll = Math.clamp(scroll, 0, maxScroll);
             int first = maxScroll - scroll;
-            String partial = session.liveText();
-            var partialRows = partial.isBlank() || scroll != 0
-                    ? List.<FormattedCharSequence>of()
-                    : font.split(Component.literal(partial), wrapWidth);
-            int previewRows = Math.min(3, Math.min(visibleRows, partialRows.size()));
-            if (current.isEmpty() && previewRows == 0) {
+            if (wrappedRows.isEmpty()) {
                 String prompt = Component.translatable("atelier.empty_chat").getString();
                 g.drawString(font, prompt, left + (panelWidth - font.width(prompt)) / 2, top + panelHeight / 2 - 4,
                         muted, false);
             }
-            g.enableScissor(left + 9, top + 31, right - 9, bottom - 64);
-            if (previewRows > 0)
-                first = Math.max(0, wrappedRows.size() - visibleRows + previewRows);
-            for (int i = first; i < Math.min(wrappedRows.size(), first + visibleRows - previewRows); i++)
-                g.drawString(font, wrappedRows.get(i), left + 12, top + 36 + (i - first) * 11, ink, false);
-            for (int i = 0; i < previewRows; i++)
-                g.drawString(font, partialRows.get(partialRows.size() - previewRows + i), left + 12,
-                        top + 36 + (visibleRows - previewRows + i) * 11, muted, false);
+            g.enableScissor(left + 9, top + 31, right - 9, limit);
+            for (int i = first; i < Math.min(wrappedRows.size(), first + visibleRows); i++) {
+                var row = wrappedRows.get(i);
+                int y = startY + (i - first) * 12;
+                if (row.player()) {
+                    g.fill(left + 10, y - 2, right - 11, y + 10, Panel.alpha(0xd8254254, opacity));
+                    g.fill(left + 10, y - 2, left + 12, y + 10, Panel.alpha(Panel.AQUA, opacity));
+                }
+                g.drawString(font, row.text(), left + (row.player() ? 18 : 12), y, Panel.alpha(row.color(), opacity),
+                        false);
+            }
             g.disableScissor();
             if (maxScroll > 0) {
-                int track = panelHeight - 104;
-                int y = top + 35 + (track - 12) * (maxScroll - scroll) / maxScroll;
+                int track = limit - startY;
+                int y = startY + (track - 12) * first / maxScroll;
                 g.fill(right - 6, y, right - 4, y + 12, muted);
             }
         }
     }
 
-    private void rebuildRows(List<Line> lines, int wrapWidth) {
-        List<Line> previousLines = cachedLines;
-        int previousRowCount = wrappedRows.size();
+    private void rebuildRows(List<Line> lines, int wrapWidth, String partial, String activity, String speaker) {
         boolean sameWidth = wrapWidth == cachedWrapWidth;
-        List<FormattedCharSequence> rows = new ArrayList<>();
-        Map<Line, List<FormattedCharSequence>> previous = sameWidth ? wrappedByLine : Map.of();
-        Map<Line, List<FormattedCharSequence>> current = new HashMap<>();
+        List<Row> rows = new ArrayList<>();
+        Map<Line, List<Row>> previous = sameWidth ? wrappedByLine : Map.of();
+        Map<Line, List<Row>> current = new HashMap<>();
         for (Line line : lines) {
-            List<FormattedCharSequence> lineRows = previous.get(line);
-            if (lineRows == null) {
+            var lineRows = previous.get(line);
+            if (lineRows == null)
                 lineRows = wrapLine(line, wrapWidth);
-            }
             current.put(line, lineRows);
+            if (!rows.isEmpty())
+                rows.add(new Row(FormattedCharSequence.EMPTY, Panel.INK, false));
             rows.addAll(lineRows);
-            rows.add(FormattedCharSequence.EMPTY);
         }
+        if (!partial.isBlank() || !activity.isBlank()) {
+            boolean reply = !partial.isBlank() || session.busy();
+            if (reply && (!partial.isBlank() || lines.isEmpty() || lines.getLast().player())) {
+                if (!rows.isEmpty())
+                    rows.add(new Row(FormattedCharSequence.EMPTY, Panel.INK, false));
+                rows.addAll(wrapLine(new Line(speaker, partial, ""), wrapWidth));
+            }
+            if (!activity.isBlank())
+                addText(rows, activity, wrapWidth, Panel.MUTED, false);
+        }
+        if (sameWidth && scroll > 0 && isPrefix(cachedLines, lines))
+            scroll = Math.max(0, scroll + rows.size() - wrappedRows.size());
         cachedLines = lines;
         cachedWrapWidth = wrapWidth;
+        cachedLive = partial;
+        cachedSpeaker = speaker;
+        cachedActivity = activity;
         wrappedRows = List.copyOf(rows);
         wrappedByLine = Map.copyOf(current);
-        if (sameWidth && scroll > 0 && isPrefix(previousLines, lines)) {
-            scroll += wrappedRows.size() - previousRowCount;
-        }
     }
 
     private static boolean isPrefix(List<Line> prefix, List<Line> values) {
@@ -327,13 +342,23 @@ public final class AtelierScreen extends Window {
         return true;
     }
 
-    private List<FormattedCharSequence> wrapLine(Line line, int wrapWidth) {
-        List<FormattedCharSequence> rows = new ArrayList<>();
-        String name = line.author() == null ? "" : line.author();
-        String state = line.status() == null || line.status().isBlank() ? "" : "  " + line.status();
-        rows.addAll(font.split(Component.literal(name + state), wrapWidth));
-        rows.addAll(font.split(Component.literal(line.text() == null ? "" : line.text()), wrapWidth));
+    private List<Row> wrapLine(Line line, int wrapWidth) {
+        var rows = new ArrayList<Row>();
+        addText(rows, line.author(), wrapWidth, line.player() ? Panel.AQUA : Panel.MUTED, line.player());
+        addText(rows, line.text(), wrapWidth, Panel.INK, line.player());
+        String status = line.status();
+        if (!status.isBlank() && !status.equals(Component.translatable("atelier.attached").getString())
+                && !status.equals(Component.translatable("atelier.channel_queued").getString()))
+            addText(rows, status, wrapWidth, status.equals(Component.translatable("atelier.pending").getString())
+                    ? Panel.MUTED
+                    : Panel.WARN, line.player());
         return List.copyOf(rows);
+    }
+
+    private void addText(List<Row> rows, String text, int width, int color, boolean player) {
+        if (!text.isEmpty())
+            for (var part : font.split(Component.literal(text), width))
+                rows.add(new Row(part, color, player));
     }
 
 }
