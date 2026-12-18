@@ -27,7 +27,7 @@ import me.bluefunny.atelier.protocol.ChatApi;
 public final class ApiScreen extends ConnectionForm {
     private enum Page {
         HOME("atelier.tab.ai"), ENDPOINT("atelier.api.interface"), MODEL("atelier.model.settings"), IO(
-                "atelier.api.io"), ADVANCED("atelier.advanced");
+                "atelier.api.io"), ADVANCED("atelier.advanced"), AGENTS("atelier.agent.settings");
 
         final String title;
         Page(String title) {
@@ -78,7 +78,7 @@ public final class ApiScreen extends ConnectionForm {
         return page == Page.HOME;
     }
     void back() {
-        show(Page.HOME);
+        show(page == Page.AGENTS ? Page.ADVANCED : Page.HOME);
     }
 
     private void show(Page next) {
@@ -110,12 +110,6 @@ public final class ApiScreen extends ConnectionForm {
                         Component.translatable(stream ? "atelier.api.stream" : "atelier.api.buffer").getString()
                                 + (vision ? " · " + Component.translatable("atelier.api.images").getString() : ""));
                 group(Page.ADVANCED, "");
-                for (boolean depth : new boolean[]{false, true}) {
-                    var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
-                            .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
-                    choice(depth ? "atelier.agent.depth" : "atelier.agent.count", levels,
-                            session.workspace().limit(depth), i -> session.workspace().limit(depth, i));
-                }
                 if (connected == null)
                     action("atelier.api.connect", this::connect).selected(true);
                 else {
@@ -168,7 +162,16 @@ public final class ApiScreen extends ConnectionForm {
                         .value(Component.translatable(vision ? "atelier.api.vision_on" : "atelier.api.vision_off")
                                 .getString());
             }
+            case AGENTS -> {
+                for (boolean depth : new boolean[]{false, true}) {
+                    var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
+                            .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
+                    choice(depth ? "atelier.agent.depth" : "atelier.agent.count", levels,
+                            session.workspace().limit(depth), i -> session.workspace().limit(depth, i));
+                }
+            }
             case ADVANCED -> {
+                group(Page.AGENTS, "");
                 var auto = Component.translatable("atelier.model.auto");
                 field("atelier.api.temperature", temperature, 12, auto, value -> temperature = value);
                 field("atelier.api.top_p", topP, 12, auto, value -> topP = value);

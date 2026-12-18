@@ -77,7 +77,7 @@ public final class ConnectionScreen extends Window {
     }
 
     private enum View {
-        HOME, MODES, HARNESS, EXPERIMENTAL, SERVER, ADVANCED, MODELS
+        HOME, MODES, HARNESS, EXPERIMENTAL, SERVER, ADVANCED, AGENTS, MODELS
     }
     private View view = View.HOME;
     private int row, catalogRevision;
@@ -137,10 +137,6 @@ public final class ConnectionScreen extends Window {
         row = 40 - scroll;
         if (page == 0) {
             ai();
-            if (view == View.HOME) {
-                agentLimit(false);
-                agentLimit(true);
-            }
         } else if (page == 1) {
             option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
             toggle("hideRegions", "atelier.display", true);
@@ -191,12 +187,15 @@ public final class ConnectionScreen extends Window {
             case HOME -> {
                 option("atelier.modes", () -> show(View.MODES))
                         .value(mode == null ? "" : Component.translatable(mode.label).getString()).arrow();
-                if (mode == null)
+                if (mode == null) {
+                    option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
                     return;
+                }
                 if (mode == Mode.MCP) {
                     if (active == Mode.MCP)
                         option("atelier.copy", this::copy);
                     option("atelier.mcp.manage", () -> show(View.SERVER)).arrow();
+                    option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
                     return;
                 }
                 if (mode == Mode.SUBSCRIPTION && session.subscriptionAccount() != null) {
@@ -216,8 +215,7 @@ public final class ConnectionScreen extends Window {
                         show(View.HOME);
                     });
                 }
-                if (mode == Mode.CODEX || mode == Mode.SUBSCRIPTION)
-                    option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
+                option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
             }
             case MODES -> {
                 option("atelier.harness", () -> show(View.HARNESS)).arrow();
@@ -232,9 +230,15 @@ public final class ConnectionScreen extends Window {
                 choice(Mode.CODEX);
                 choice(Mode.CLAUDE);
             }
+            case AGENTS -> {
+                agentLimit(false);
+                agentLimit(true);
+            }
             case ADVANCED -> {
+                option("atelier.agent.settings", () -> show(View.AGENTS)).arrow();
+                if (mode == null)
+                    return;
                 switch (mode) {
-                    case API, MCP, CLAUDE -> throw new IllegalStateException("No standalone advanced page");
                     case SUBSCRIPTION -> toggle("subscription.vision", "atelier.vision_default", false);
                     case CODEX -> {
                         toggle("codex.fresh", "atelier.codex.prefill", true);
@@ -482,6 +486,7 @@ public final class ConnectionScreen extends Window {
             case SERVER -> "atelier.mcp.manage";
             case MODELS -> "atelier.model.settings";
             case ADVANCED -> "atelier.advanced";
+            case AGENTS -> "atelier.agent.settings";
         };
         int start = x + rail
                 + (view == View.HOME && (form == null || form instanceof ApiScreen api && api.home()) ? 12 : 28);
@@ -549,7 +554,9 @@ public final class ConnectionScreen extends Window {
             return;
         }
         if (view != View.HOME)
-            show(view == View.HARNESS || view == View.EXPERIMENTAL ? View.MODES : View.HOME);
+            show(view == View.AGENTS
+                    ? View.ADVANCED
+                    : view == View.HARNESS || view == View.EXPERIMENTAL ? View.MODES : View.HOME);
         else
             super.onClose();
     }

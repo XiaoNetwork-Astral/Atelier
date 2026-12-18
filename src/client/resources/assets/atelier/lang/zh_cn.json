@@ -304,5 +304,6 @@
   "atelier.api.top_p": "采样范围（Top P）",
   "atelier.api.invalid_options": "请检查温度、Top P、输出上限和超时。",
   "atelier.api.default_images": "新连接默认启用图像输入",
-  "atelier.api.images": "含图像"
+  "atelier.api.images": "含图像",
+  "atelier.agent.settings": "子代理"
 }

@@ -622,8 +622,14 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-waiting");
         context.runOnClient(c -> {
             require(session.localMcp() && !session.ready(), "Waiting for peer");
-            require(!visibleButton(c, "atelier.advanced") && !visibleButton(c, "atelier.disconnect"),
+            require(visibleButton(c, "atelier.advanced") && !visibleButton(c, "atelier.disconnect"),
                     "Obsolete MCP controls");
+            require(!visibleButton(c, "atelier.agent.count"), "Agent limits on home page");
+            press(c, "atelier.advanced");
+            press(c, "atelier.agent.settings");
+            require(visibleButton(c, "atelier.agent.count") && visibleButton(c, "atelier.agent.depth"), "Agent limits");
+            c.screen.onClose();
+            c.screen.onClose();
             press(c, "atelier.mcp.manage");
             require(visibleButton(c, "atelier.copy") && visibleButton(c, "atelier.http.start"), "MCP service controls");
         });
@@ -657,7 +663,7 @@ public final class ConnectionScreenTest {
             press(c, "atelier.harness");
             press(c, "atelier.claude_open");
             require(session.localMcp() && !session.canAttach(), "Switch to Claude while waiting");
-            require(!visibleButton(c, "atelier.advanced") && visibleButton(c, "atelier.copy")
+            require(visibleButton(c, "atelier.advanced") && visibleButton(c, "atelier.copy")
                     && !visibleButton(c, "atelier.mcp.manage")
                     && !visibleButton(c, "atelier.vision_default"), "Claude controls");
             press(c, "atelier.disconnect");
