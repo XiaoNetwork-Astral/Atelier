@@ -176,7 +176,8 @@ final class Panel {
                 String suffix = fit(font, value,
                         Math.max(0, w - Math.min(font.width(getMessage()), w / 2) - right - 16));
                 if (!value.isEmpty())
-                    g.drawString(font, suffix, x + w - right - font.width(suffix), y + (h - 8) / 2, MUTED, false);
+                    g.drawString(font, suffix, x + w - right - font.width(suffix), y + (h - 8) / 2,
+                            Panel.alpha(MUTED, alpha), false);
                 String text = fit(font, getMessage().getString(),
                         w - font.width(suffix) - (value.isEmpty() ? 0 : 8)
                                 - (toggle != null ? 46 : arrow ? 28 : aligned ? 18 : 10));
@@ -184,16 +185,16 @@ final class Panel {
                         false);
                 if (toggle != null) {
                     int tx = x + w - 31, ty = y + (h - 10) / 2;
-                    g.fill(tx, ty, tx + 22, ty + 10, toggle ? 0xff389baa : 0xff48606d);
+                    g.fill(tx, ty, tx + 22, ty + 10, Panel.alpha(toggle ? 0xff389baa : 0xff48606d, alpha));
                     int k = tx + (toggle ? 13 : 2);
-                    g.fill(k, ty + 2, k + 7, ty + 8, toggle ? INK : MUTED);
+                    g.fill(k, ty + 2, k + 7, ty + 8, Panel.alpha(toggle ? INK : MUTED, alpha));
                 }
                 if (dropdown) {
                     for (int i = 0; i < 4; i++)
                         g.fill(x + w - 15 + i, y + h / 2 - 2 + i, x + w - 8 - i, y + h / 2 - 1 + i,
-                                over ? AQUA : MUTED);
+                                Panel.alpha(over ? AQUA : MUTED, alpha));
                 } else if (arrow)
-                    Icon.NEXT.draw(g, x + w - 11, y + h / 2, over ? AQUA : MUTED);
+                    Icon.NEXT.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
                 if (isHovered() && !suffix.equals(value))
                     g.setTooltipForNextFrame(font, Component.literal(value), mouseX, mouseY);
                 else if (isHovered() && !text.equals(getMessage().getString()))
