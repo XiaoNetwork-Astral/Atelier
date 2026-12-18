@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
@@ -31,7 +30,6 @@ public final class Anchors {
 
     private final List<Anchor> anchors = new ArrayList<>();
     private final List<Edit> edits = new ArrayList<>();
-    private final Map<Integer, CompletableFuture<?>> surveys = new HashMap<>();
     public enum Permission {
         READ("atelier.read_only"), WRITE("atelier.approved"), DENY("atelier.forbidden");
         public final String key;
@@ -40,27 +38,35 @@ public final class Anchors {
         }
     }
 
-    void survey(JsonObject args, CompletableFuture<?> work) {
-        if (!args.has("from"))
-            return;
-        var area = Values.box(args).aabb();
+    record Task(long session, long id) {
+    }
+    private final Map<Integer, Map<Task, String>> locks = new HashMap<>();
 
-        for (var anchor : anchors)
-            if (here(anchor) && area.intersects(anchor.bounds().aabb()))
-                surveys.merge(anchor.id(), work,
-                        (first, second) -> first.isDone() ? second : CompletableFuture.allOf(first, second));
+    public boolean locked(Anchor a) {
+        return locks.containsKey(a.id());
+    }
+
+    void lock(Task owner, int id, String phase) {
+        if (dragging == id)
+            finishDrag();
+        locks.computeIfAbsent(id, key -> new HashMap<>()).put(owner, phase);
+    }
+
+    void release(Task owner) {
+        locks.values().removeIf(owners -> {
+            owners.remove(owner);
+            return owners.isEmpty();
+        });
     }
 
     public String activity(Anchor anchor, long now) {
-        if (building.containsKey(anchor.id()))
-            return building.get(anchor.id());
-        var survey = surveys.get(anchor.id());
-        if (survey == null)
-            return results.getOrDefault(anchor.id(), "idle");
-        if (!survey.isDone())
-            return "inspect";
-        surveys.remove(anchor.id());
-        return results.getOrDefault(anchor.id(), "idle");
+        var owners = locks.get(anchor.id());
+        if (owners != null) {
+            if (owners.containsValue("building"))
+                return "building";
+            return owners.containsValue("planning") ? "planning" : "inspect";
+        }
+        return building.getOrDefault(anchor.id(), results.getOrDefault(anchor.id(), "idle"));
     }
 
     private String dimension = "minecraft:overworld";
@@ -78,7 +84,7 @@ public final class Anchors {
         return permissions.getOrDefault(a.id(), Permission.WRITE);
     }
     public void permission(Anchor a, Permission value) {
-        if (!anchors.contains(a) || permission(a) == value)
+        if (!anchors.contains(a) || locked(a) || permission(a) == value)
             return;
         if (value == Permission.WRITE)
             permissions.remove(a.id());
@@ -122,14 +128,16 @@ public final class Anchors {
         external = List.of();
         changed = listener;
         edits.clear();
-        surveys.clear();
+        locks.clear();
         building.clear();
         finishDrag();
     }
     void leave() {
         changed = () -> {
         };
+        locks.clear();
         clear();
+        nextId = 1;
     }
     public boolean here(Anchor a) {
         return dimension.equals(a.dimension());
@@ -235,7 +243,7 @@ public final class Anchors {
         if (index < 0)
             return null;
         var point = anchors.get(index);
-        return point.isPoint() ? point : null;
+        return point.isPoint() && !locked(point) ? point : null;
     }
 
     public boolean dragging(Anchor anchor) {
@@ -327,13 +335,12 @@ public final class Anchors {
     }
 
     public boolean undo() {
-        if (edits.isEmpty())
+        if (edits.isEmpty() || locked(anchors.get(edits.getLast().index())))
             return false;
         var edit = edits.removeLast();
         var current = anchors.get(edit.index());
         if (edit.previous() == null) {
             int id = anchors.remove(edit.index()).id();
-            surveys.remove(id);
             results.remove(id);
             building.remove(id);
             removed.accept(id);
@@ -398,8 +405,9 @@ public final class Anchors {
     }
 
     public void remove(int index) {
+        if (locked(anchors.get(index)))
+            return;
         var removed = anchors.remove(index);
-        surveys.remove(removed.id());
         building.remove(removed.id());
         results.remove(removed.id());
         this.removed.accept(removed.id());
@@ -410,6 +418,8 @@ public final class Anchors {
     }
 
     public void clear() {
+        if (!locks.isEmpty())
+            return;
         boolean notify = !permissions.isEmpty();
         permissions.clear();
         results.clear();
@@ -418,10 +428,13 @@ public final class Anchors {
         anchors.clear();
         if (notify)
             changed.run();
-        surveys.clear();
+        locks.clear();
         edits.clear();
         finishDrag();
-        nextId = 1;
+    }
+
+    public boolean hasLocks() {
+        return !locks.isEmpty();
     }
 
     public List<BlockBox> all() {

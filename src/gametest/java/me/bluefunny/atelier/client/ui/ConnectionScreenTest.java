@@ -440,6 +440,7 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(9);
         context.takeScreenshot("atelier-selections");
+        int savedId = context.computeOnClient(client -> session.anchors().lastId());
         context.runOnClient(client -> {
             press(client, "Garden");
             require(client.screen instanceof SelectionDetails, "No details on row click");
@@ -447,7 +448,7 @@ public final class ConnectionScreenTest {
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
             press(client, "atelier.remove");
             press(client, "atelier.remove_confirm");
-            require(session.anchors().size() == 1 && session.anchors().lastId() == 2,
+            require(session.anchors().size() == 1 && session.anchors().lastId() == savedId,
                     "Manage selection renumbered a saved reference");
             session.anchors().clear();
             client.setScreen(new SelectionScreen(null, session.anchors(), null));

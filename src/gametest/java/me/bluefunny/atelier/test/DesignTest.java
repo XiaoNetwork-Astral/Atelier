@@ -72,6 +72,16 @@ final class DesignTest {
         String side = """
                 {"parts":[{"from":[17,81,5],"to":[17,83,5],"block":"stone_bricks"}]}
                 """;
+        int id = context.computeOnClient(c -> a.entries().getFirst().id());
+        String claim = "{\"op\":\"claim\",\"regions\":[" + id + "]}";
+        require(mcp.raw("action", claim.replace("]}", ",999999]}")).has("isError"), "Invalid lock allowed");
+        context.runOnClient(c -> require(!a.hasLocks(), "Partial claim"));
+        mcp.call("action", claim);
+        context.waitTicks(48);
+        context.runOnClient(c -> {
+            var region = a.entries().getFirst();
+            require(!a.undo() && a.locked(region) && a.activity(region, 0).equals("inspect"), "Lost survey lock");
+        });
         var receipt = mcp.call("build", facade);
         require("preview".equals(Values.required(receipt, "phase")) && !design.ready(), "Premature review");
         context.runOnClient(c -> {
@@ -89,7 +99,9 @@ final class DesignTest {
         context.takeScreenshot("atelier-design-world");
         context.runOnClient(c -> {
             require(c.level.getBlockState(target).isAir(), "Design modified world");
-            require(a.activity(a.entries().getFirst(), System.nanoTime()).equals("planning"), "Missing preview state");
+            require(a.locked(a.entries().getFirst())
+                    && a.activity(a.entries().getFirst(), System.nanoTime()).equals("planning"),
+                    "Missing preview state");
             a.add(corner);
             a.permission(a.entries().getLast(), Anchors.Permission.READ);
             design.approve();
@@ -110,7 +122,8 @@ final class DesignTest {
         });
         context.waitFor(c -> c.level.getBlockState(target).is(Blocks.SPRUCE_PLANKS)
                 && c.level.getBlockState(corner).is(Blocks.STONE_BRICKS), 160);
-        context.waitFor(c -> a.activity(a.entries().getFirst(), System.nanoTime()).equals("complete"), 80);
+        context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), System.nanoTime()).equals("complete"),
+                80);
         world.getServer()
                 .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(15.5, 80, -28.5));
         context.waitTicks(9);
@@ -145,7 +158,19 @@ final class DesignTest {
             design.discard();
             design.toggle();
             require(design.direct(), "Direct switch failed");
-            a.clear();
         });
+        mcp.call("action", claim);
+        mcp.call("survey", "{\"from\":[15,81,5]}");
+        mcp.call("build", "{\"parts\":[{\"from\":[15,84,5],\"block\":\"stone\"}]}");
+        context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE), 80);
+        context.runOnClient(c -> require(session.send("Continue the same task"), "Direct steer failed"));
+        mcp.call("context", "{}");
+        context.waitTicks(55);
+        context.runOnClient(c -> require(
+                a.locked(a.entries().getFirst()) && a.activity(a.entries().getFirst(), 0).equals("building"),
+                "Steer or idle gap completed an active build"));
+        mcp.call("action", "{\"op\":\"finish\"}");
+        context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
+        context.runOnClient(c -> a.clear());
     }
 }

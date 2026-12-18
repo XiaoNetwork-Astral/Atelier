@@ -164,8 +164,17 @@ final class RegionTest {
             });
             mcp.call("action", start);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(14, 80, 4)).is(Blocks.BIRCH_PLANKS), 60);
-            context.runOnClient(
-                    c -> a.permission(a.managed().get(1), me.bluefunny.atelier.client.Anchors.Permission.READ));
+            context.runOnClient(c -> {
+                var roof = a.managed().get(1);
+                require(a.locked(roof), "Construction did not lock its selection");
+                a.permission(roof, me.bluefunny.atelier.client.Anchors.Permission.READ);
+                a.remove(1);
+                a.clear();
+                require(a.managed().contains(roof) && !a.readOnly(roof), "Player modified a locked selection");
+                // A new overlapping restriction must still stop work even while the target is locked.
+                a.add(roof.from());
+                a.permission(a.managed().getLast(), me.bluefunny.atelier.client.Anchors.Permission.READ);
+            });
             context.waitTicks(12);
             context.runOnClient(c -> require(a.activity(a.managed().get(1), System.nanoTime()).equals("failed"),
                     "Revocation did not remain interrupted"));
@@ -178,6 +187,8 @@ final class RegionTest {
                             "Partially applied blocked plan");
             });
             context.runOnClient(c -> {
+                require(!a.hasLocks(), "Interrupted job retained its selections");
+                a.remove(a.size() - 1);
                 a.add(new BlockPos(14, 80, 4));
                 a.extend(new BlockPos(16, 80, 4));
                 a.rename(a.managed().size() - 1, "Secret");
@@ -196,6 +207,8 @@ final class RegionTest {
             });
             mcp.call("build", plan);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(16, 80, 4)).is(Blocks.BIRCH_PLANKS), 120);
+            mcp.call("action", "{\"op\":\"finish\"}");
+            context.waitFor(c -> !a.hasLocks(), 80);
             deniedUndo(context, mcp);
             DesignTest.run(context, world, mcp);
             var active = mcp.call("build", """

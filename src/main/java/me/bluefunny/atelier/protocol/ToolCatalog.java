@@ -31,7 +31,8 @@ public final class ToolCatalog {
             messageId.addProperty("description", "仅增强 Codex 用于查询旧提交的选点快照。");
             context.getAsJsonObject("properties").add("message_id", messageId);
         }
-        add(tools, "context", "选点、维度与朝向。按 label 引用选区，id 仅供内部识别。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
+        add(tools, "context",
+                "选点、维度与朝向。按 label 引用选区，确定施工目标后立即用 action claim 声明选区 id。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
         add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，from/to 含两端。不改世界或现有选区，不授权施工。",
                 object("name from", "name", text, "from", point, "to", point));
         add(tools, "survey",
@@ -59,11 +60,11 @@ public final class ToolCatalog {
         add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
                 object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
         add(tools, "action",
-                "design 用 present 提交整份方案给玩家，禁止自行开工。direct 最后一批提交后用 finish 标记委托结束。查进度、撤销。仅换材优先原动作 replace_remaining，传 action、block。未派发部分保留形状次序。wait 等完工或留言，最多 20 秒。stop 不填编号全停。release 仅限玩家交还区域。",
+                "先用 claim 和 regions（选区 id 数组）锁定本次涉及的选区，勿锁无关区域，不改变权限。design 用 present 提交整份方案给玩家，禁止自行开工。direct 最后一批提交后用 finish 标记委托结束。查进度、撤销。仅换材优先原动作 replace_remaining，传 action、block。未派发部分保留形状次序。wait 等完工或留言，最多 20 秒。stop 不填编号全停。release 仅限玩家交还区域。",
                 object("op", "op",
                         choices("list", "status", "wait", "details", "parameters", "start", "stop", "replace_remaining",
-                                "undo", "redo", "release", "resume", "present", "finish"),
-                        "action", text, "area", range, "block", text, "options", options));
+                                "undo", "redo", "release", "resume", "claim", "present", "finish"),
+                        "action", text, "regions", array(integer), "area", range, "block", text, "options", options));
         add(tools, "project", "resume 续建。get/put/remove/ack 需 kind、name，put 可附 note。"
                 + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
                 object("op", "op", choices("resume", "projects", "select", "list", "get", "put", "remove", "ack"),
@@ -186,6 +187,7 @@ public final class ToolCatalog {
                         """;
             case "action" ->
                 """
+                        明确本次目标后，在读现场和提交动作前，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
                         design 模式提交互不重叠的部件后用 present 交付完整方案，不能调用 start。修改时重新提交全套。direct 模式用 finish 汇总本次施工。list 查最近动作。status 立即回报，wait 等完工、留言或 20 秒，按返回的 phase 判断进度。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。

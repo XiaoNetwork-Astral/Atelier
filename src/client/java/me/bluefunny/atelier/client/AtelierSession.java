@@ -53,7 +53,7 @@ public final class AtelierSession {
     private final Anchors anchors = new Anchors();
     private final ServerLink link = new ServerLink();
     private final Design design = new Design(this);
-    private final WorkResults results = new WorkResults(anchors);
+    private final WorkResults results = new WorkResults(anchors, () -> this.generation);
     public Design design() {
         return design;
     }
@@ -125,7 +125,8 @@ public final class AtelierSession {
     }
 
     public boolean stoppable() {
-        return busy() || results.building() || mailbox.executing() || design.locked();
+        return busy() || results.building() || anchors.hasLocks() && !design.hasDraft() || mailbox.executing()
+                || design.locked();
     }
 
     public ChatApi chatApi() {
@@ -423,8 +424,17 @@ public final class AtelierSession {
             if (codex != null) {
                 boolean active = codex.busy();
                 codex.event(event);
-                if (active && !codex.busy() && "turn/completed".equals(Values.text(event, "method", "")))
-                    design.finishTurn();
+                if (active && !codex.busy() && "turn/completed".equals(Values.text(event, "method", ""))) {
+                    var turn = event.getAsJsonObject("params").getAsJsonObject("turn");
+                    String status = Values.text(turn, "status", "");
+                    if ("failed".equals(status) || "interrupted".equals(status)) {
+                        if ("failed".equals(status))
+                            results.lostConnection();
+                        constructionPaused = true;
+                        stop(true);
+                    } else
+                        design.finishTurn();
+                }
             } else if (connecting && event.has("method")) {
                 String method = event.get("method").getAsString();
                 if (method.startsWith("turn/") || method.equals("item/started") || method.equals("item/completed")) {
@@ -958,7 +968,7 @@ public final class AtelierSession {
 
     private void stop(boolean showInChat) {
         design.reset();
-        results.seal();
+        results.stop();
         var currentWorld = world;
         if (currentWorld == null || currentWorld != Minecraft.getInstance().level) {
             return;
@@ -1175,10 +1185,16 @@ public final class AtelierSession {
         args.remove("review");
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
+            if (op.equals("claim")) {
+                if (constructionPaused || design.reviewing())
+                    return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
+                return CompletableFuture.completedFuture(content(results.claim(args, design.direct())));
+            }
             if (op.equals("present"))
                 return design.present().thenApply(AtelierSession::content);
             if (op.equals("finish")) {
-                results.seal();
+                if (!design.hasDraft())
+                    results.seal();
                 return CompletableFuture.completedFuture(content(new JsonObject()));
             }
             if (!design.direct() && changesWorld(tool, args))
@@ -1287,9 +1303,7 @@ public final class AtelierSession {
                 }
             }
             case "atelier_survey" -> {
-                var survey = link.call(tool, args);
-                anchors.survey(args, survey);
-                return survey.thenApply(AtelierSession::content);
+                return link.call(tool, args).thenApply(AtelierSession::content);
             }
             case "atelier_project" -> {
             }

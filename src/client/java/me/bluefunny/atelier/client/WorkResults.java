@@ -25,6 +25,8 @@ public final class WorkResults {
     private final Map<Integer, String> problems = new HashMap<>();
     private final ArrayDeque<Toast> notices = new ArrayDeque<>();
     private Job current;
+    private long nextTask;
+    private final java.util.function.LongSupplier session;
     private int tick;
     private record Toast(String state, String message, int start) {
     }
@@ -34,6 +36,13 @@ public final class WorkResults {
         int nearby;
     }
     private static final class Job {
+        final Anchors.Task owner;
+        String phase;
+        boolean claimed;
+        Job(Anchors.Task owner, String phase) {
+            this.owner = owner;
+            this.phase = phase;
+        }
         final Set<Integer> regions = new HashSet<>();
         final Set<String> pending = new HashSet<>();
         final List<AABB> areas = new ArrayList<>();
@@ -41,7 +50,8 @@ public final class WorkResults {
         int skipped, quiet;
         boolean stopped, sealed, disconnected;
     }
-    WorkResults(Anchors anchors) {
+    WorkResults(Anchors anchors, java.util.function.LongSupplier session) {
+        this.session = session;
         this.anchors = anchors;
         anchors.onRemove(id -> {
             visits.remove(id);
@@ -57,16 +67,91 @@ public final class WorkResults {
         problems.remove(a.id());
         anchors.result(a, null);
     }
+    private Job job(String phase) {
+        if (current == null) {
+            current = new Job(new Anchors.Task(session.getAsLong(), ++nextTask), phase);
+            jobs.add(current);
+        }
+        return current;
+    }
+
+    JsonObject claim(JsonObject args, boolean direct) {
+        if (!args.has("regions") || !args.get("regions").isJsonArray())
+            throw new IllegalArgumentException("Pass regions as an array of selection IDs from context");
+        var ids = args.getAsJsonArray("regions");
+        if (ids.isEmpty() || ids.size() > 128)
+            throw new IllegalArgumentException("Select 1 to 128 regions");
+        var selected = new HashSet<Integer>();
+        var available = anchors.entries();
+        for (var value : ids) {
+            var region = new JsonObject();
+            region.add("id", value);
+            int id = Values.integer(region, "id", 0, 1, Integer.MAX_VALUE);
+            var a = available.stream().filter(candidate -> candidate.id() == id).findFirst().orElse(null);
+            if (a == null || anchors.hidden(a.bounds()) || anchors.locked(a)
+                    && (current == null || !current.regions.contains(id)))
+                throw new IllegalArgumentException("Selection unavailable. Refresh context before retrying.");
+            selected.add(id);
+        }
+        var job = job(direct ? "building" : "inspect");
+        job.claimed = true;
+        selected.forEach(id -> lock(job, id));
+        var reply = new JsonObject();
+        reply.add("regions", ids.deepCopy());
+        reply.addProperty("phase", job.phase);
+        return reply;
+    }
+
+    private void lock(Job job, int id) {
+        job.regions.add(id);
+        anchors.lock(job.owner, id, job.phase);
+    }
+
+    void proposal(JsonObject receipt) {
+        if (!receipt.has("bounds"))
+            return;
+        var area = Values.box(receipt.getAsJsonObject("bounds")).aabb();
+        for (var a : anchors.entries())
+            if (area.intersects(a.bounds().aabb()) && !anchors.hidden(a.bounds()))
+                lock(job("inspect"), a.id());
+    }
+
+    void phase(String phase) {
+        if (current != null) {
+            current.phase = phase;
+            for (int id : current.regions)
+                anchors.lock(current.owner, id, phase);
+        }
+    }
+
+    void cancelDraft() {
+        if (current != null && current.areas.isEmpty()) {
+            anchors.release(current.owner);
+            jobs.remove(current);
+            current = null;
+        }
+    }
+
     void lostConnection() {
         for (var job : jobs)
-            if (!job.pending.isEmpty())
+            if (!job.sealed || !job.pending.isEmpty())
                 job.disconnected = true;
     }
     boolean building() {
         return !running.isEmpty();
     }
 
+    void stop() {
+        if (current != null) {
+            current.stopped = true;
+            if (current.disconnected)
+                current.reason = I18n.get("atelier.reason.connection");
+        }
+        seal();
+    }
+
     void seal() {
+        cancelDraft();
         if (current != null)
             current.sealed = true;
         current = null;
@@ -78,6 +163,7 @@ public final class WorkResults {
     }
     void reset() {
         current = null;
+        jobs.forEach(job -> anchors.release(job.owner));
         jobs.clear();
         running.clear();
         notices.clear();
@@ -95,11 +181,8 @@ public final class WorkResults {
         if (job == null) {
             if (end)
                 return;
-            if (current == null) {
-                current = new Job();
-                jobs.add(current);
-            }
-            job = current;
+            job = job("building");
+            phase("building");
             running.put(id, job);
             job.pending.add(id);
             job.name = Values.text(event, "label", "Atelier");
@@ -107,7 +190,7 @@ public final class WorkResults {
             job.areas.add(area);
             for (var a : anchors.entries())
                 if (a.bounds().aabb().intersects(area)) {
-                    job.regions.add(a.id());
+                    lock(job, a.id());
                     visits.remove(a.id());
                     acknowledge(a);
                 }
@@ -138,6 +221,9 @@ public final class WorkResults {
     }
 
     private void finish(Job job) {
+        anchors.release(job.owner);
+        if (job.areas.isEmpty())
+            return;
         String state = !job.reason.isEmpty()
                 ? "failed"
                 : job.skipped > 0 ? "conflict" : job.stopped ? "stopped" : "complete";
@@ -172,7 +258,8 @@ public final class WorkResults {
         tick++;
         for (var it = jobs.iterator(); it.hasNext();) {
             var job = it.next();
-            if (!job.pending.isEmpty() || !job.sealed && (busy || tick - job.quiet < 45))
+            if (!job.pending.isEmpty()
+                    || !job.sealed && (job.claimed || job.areas.isEmpty() || busy || tick - job.quiet < 45))
                 continue;
             finish(job);
             if (job == current)

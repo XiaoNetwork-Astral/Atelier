@@ -16,6 +16,7 @@ public final class SelectionScreen extends Window {
     private final Consumer<String> insert;
     private int x, y, w, h, page, rows, pages;
     private RegionCoordinates coordinates;
+    private java.util.List<Integer> locked = List.of();
     private int confirming;
     private boolean visiting;
     private String error = "";
@@ -40,6 +41,9 @@ public final class SelectionScreen extends Window {
         place(w, h);
         boolean stacked = w < 385;
         entries = anchors.managed();
+        locked = lockedIds();
+        if (locked.contains(confirming))
+            confirming = 0;
         boolean badges = entries.stream().anyMatch(Anchors.Anchor::ai);
         int stride = (stacked ? 54 : 31) + (badges ? 13 : 0);
         rows = Math.max(1, (h - 61) / stride);
@@ -71,8 +75,11 @@ public final class SelectionScreen extends Window {
                     () -> details(a, true)));
             boolean pending = confirming == a.id();
             addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
-                    Component.translatable(pending ? "atelier.remove_confirm" : "atelier.remove"), () -> remove(a)))
-                    .danger(pending);
+                    Component.translatable(anchors.locked(a)
+                            ? "atelier.locked"
+                            : pending ? "atelier.remove_confirm" : "atelier.remove"),
+                    () -> remove(a)))
+                    .danger(pending).active = !anchors.locked(a);
             if (canInsert)
                 addRenderableWidget(
                         Panel.button(buttons, actionY, step - 3, Component.translatable("atelier.insert"), () -> {
@@ -103,9 +110,12 @@ public final class SelectionScreen extends Window {
         move(-(int) Math.signum(dy));
         return true;
     }
+    private List<Integer> lockedIds() {
+        return entries.stream().filter(anchors::locked).map(Anchors.Anchor::id).toList();
+    }
     @Override
     protected void update() {
-        if (!entries.equals(anchors.managed()))
+        if (!entries.equals(anchors.managed()) || !locked.equals(lockedIds()))
             rebuildWidgets();
     }
     @Override

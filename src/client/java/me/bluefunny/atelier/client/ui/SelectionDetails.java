@@ -16,7 +16,7 @@ final class SelectionDetails extends Window {
     private boolean editing, confirming, visiting;
     private Panel.Field field;
     private String error = "";
-    private boolean problem;
+    private boolean problem, locked;
 
     SelectionDetails(Screen parent, Anchors anchors, int id) {
         super(Component.translatable("atelier.details"), parent);
@@ -44,7 +44,8 @@ final class SelectionDetails extends Window {
         var current = anchor();
         if (current == null)
             onClose();
-        else if (!editing && problem == AtelierClient.session().results().problem(current).isEmpty())
+        else if (!editing && (locked != anchors.locked(current)
+                || problem == AtelierClient.session().results().problem(current).isEmpty()))
             rebuildWidgets();
     }
     @Override
@@ -72,6 +73,9 @@ final class SelectionDetails extends Window {
             button("gui.done", 10, line - y + 25, half, this::save);
             button("gui.cancel", 16 + half, line - y + 25, half, this::cancel);
         } else {
+            locked = anchors.locked(a);
+            if (locked)
+                confirming = false;
             var results = AtelierClient.session().results();
             problem = !results.problem(a).isEmpty();
             if (problem)
@@ -82,20 +86,21 @@ final class SelectionDetails extends Window {
             addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, anchors.permission(a), value -> {
                 anchors.permission(a, value);
                 cancel();
-            }));
+            })).active = !locked;
             button("atelier.visit", 10, line - y + 24, w - 20, () -> visit(a)).active = !visiting;
             button("atelier.rename", 10, line - y + 48, half, this::rename);
-            button(confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half, line - y + 48, half, () -> {
-                if (!confirming && !Screen.hasShiftDown()) {
-                    confirming = true;
-                    rebuildWidgets();
-                    return;
-                }
-                int i = anchors.managed().indexOf(a);
-                if (i >= 0)
-                    anchors.remove(i);
-                onClose();
-            }).danger(confirming);
+            button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half,
+                    line - y + 48, half, () -> {
+                        if (!confirming && !Screen.hasShiftDown()) {
+                            confirming = true;
+                            rebuildWidgets();
+                            return;
+                        }
+                        int i = anchors.managed().indexOf(a);
+                        if (i >= 0)
+                            anchors.remove(i);
+                        onClose();
+                    }).danger(confirming).active = !locked;
         }
     }
     private Panel.Action button(String key, int dx, int dy, int width, Runnable run) {

@@ -79,6 +79,10 @@ public final class AtelierControls {
 
     private void select(Minecraft client) {
         if (Screen.hasControlDown()) {
+            if (anchors.hasLocks()) {
+                feedback(client, "atelier.locked");
+                return;
+            }
             anchors.clear();
             feedback(client, "message.atelier.cleared");
             return;

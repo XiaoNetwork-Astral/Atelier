@@ -46,6 +46,8 @@ final class PermissionSlider extends Button {
     }
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
+        if (!active)
+            return false;
         if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
             int next = selected + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
             if (next >= 0 && next < STOPS.length)
@@ -62,7 +64,7 @@ final class PermissionSlider extends Button {
         for (int i = 0; i < STOPS.length; i++) {
             int l = x + i * width / 3, r = x + (i + 1) * width / 3;
             boolean on = target == i;
-            boolean hover = isHovered() && index(mx) == i;
+            boolean hover = active && isHovered() && index(mx) == i;
             int color = i == 2 ? Panel.RED : Panel.AQUA;
             g.fill(l, y, r, y + 20, on ? (i == 2 ? 0xff552732 : 0xff225062) : hover ? 0xff294757 : 0xff1c3342);
             if (on)
@@ -70,7 +72,8 @@ final class PermissionSlider extends Button {
             if (i > 0 && !on && target != i - 1)
                 g.fill(l, y + 4, l + 1, y + 16, 0xff3f6576);
             var label = Component.translatable(STOPS[i].key);
-            g.drawString(font, label, (l + r - font.width(label)) / 2, y + 6, on ? color : Panel.INK, false);
+            g.drawString(font, label, (l + r - font.width(label)) / 2, y + 6,
+                    !active ? Panel.MUTED : on ? color : Panel.INK, false);
         }
         if (isFocused())
             g.renderOutline(x, y, width, 20, Panel.MUTED);

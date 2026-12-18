@@ -63,6 +63,7 @@ public final class Design {
         if (version == null || approving)
             return;
         var args = request();
+        session.results().cancelDraft();
         reset();
         session.link().call("design_discard", args);
     }
@@ -111,6 +112,7 @@ public final class Design {
                 return;
             }
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
+            session.results().proposal(receipt);
             receipt.remove("design");
             receipt.addProperty("next",
                     "Design only. Call action present after the complete proposal. No start or wait.");
@@ -151,12 +153,14 @@ public final class Design {
             loaded.values().forEach(show);
             loaded.clear();
             ready = true;
+            session.results().phase("planning");
             session.results().notify("planning", I18n.get("atelier.design.ready", size()));
             return answer;
         });
     }
     void finishTurn() {
-        session.results().seal();
+        if (version == null)
+            session.results().seal();
         if (version != null && !ready && !presenting && pending == 0 && !approving && !failed)
             present();
     }
@@ -165,6 +169,7 @@ public final class Design {
             return;
         String current = version;
         approving = true;
+        session.results().phase("building");
         session.link().call("design_approve", request()).whenComplete((answer, error) -> {
             if (!current.equals(version))
                 return;
@@ -173,6 +178,7 @@ public final class Design {
                 session.results().seal();
                 reset();
             } else {
+                session.results().phase("planning");
                 session.results().notify("blocked",
                         I18n.get(error == null && Values.text(answer, "error", "").contains("read-only")
                                 ? "atelier.design.read_only"
