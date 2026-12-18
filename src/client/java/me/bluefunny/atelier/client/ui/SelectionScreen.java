@@ -15,6 +15,7 @@ public final class SelectionScreen extends Window {
     private final Anchors anchors;
     private final Consumer<String> insert;
     private int x, y, w, h, page, rows, pages;
+    private final ManagementSearch search = new ManagementSearch();
     private RegionCoordinates coordinates;
     private java.util.List<Integer> locked = List.of();
     private int confirming;
@@ -40,7 +41,12 @@ public final class SelectionScreen extends Window {
         h = Math.min(height - 16, 252);
         place(w, h);
         boolean stacked = w < 385;
-        entries = anchors.managed();
+        addRenderableWidget(search.field(this, font, x + w / 2, y + 5, w / 2 - 34, () -> {
+            page = confirming = 0;
+            error = "";
+            rebuildWidgets();
+        }));
+        entries = filtered();
         locked = lockedIds();
         if (locked.contains(confirming))
             confirming = 0;
@@ -113,20 +119,25 @@ public final class SelectionScreen extends Window {
         move(-(int) Math.signum(dy));
         return true;
     }
+    private List<Anchors.Anchor> filtered() {
+        return search.filter(anchors.managed(),
+                a -> a.title() + " " + a.worldName() + " " + a.from().toShortString() + " " + a.to().toShortString());
+    }
     private List<Integer> lockedIds() {
         return entries.stream().filter(anchors::locked).map(Anchors.Anchor::id).toList();
     }
     @Override
     protected void update() {
-        if (!entries.equals(anchors.managed()) || !locked.equals(lockedIds()))
+        if (!entries.equals(filtered()) || !locked.equals(lockedIds()))
             rebuildWidgets();
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, 1);
+        Panel.frame(g, x, y, w, h, opacity);
         g.drawString(font, title, x + 12, y + 11, Panel.AQUA, false);
         if (entries.isEmpty()) {
-            String msg = Component.translatable("atelier.regions_empty").getString();
+            String msg = Component.translatable(search.empty() ? "atelier.regions_empty" : "atelier.search.empty")
+                    .getString();
             g.drawString(font, msg, x + (w - font.width(msg)) / 2, y + (h - 8) / 2, Panel.MUTED, false);
         } else {
             String count = (page + 1) + " / " + pages;

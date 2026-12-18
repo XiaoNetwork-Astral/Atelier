@@ -184,6 +184,12 @@ public final class ConversationTest {
         });
         snap(context, "tree");
         context.runOnClient(c -> {
+            var search = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                    .findFirst().orElseThrow();
+            search.setValue("无匹配");
+            require(button(c, "旧塔与礁岸") == null, "Unfiltered selections");
+            search.setValue("礁岸");
+            require(c.screen.getFocused() == search && button(c, "引桥落点") == null, "Lost search focus or leaked rows");
             ConnectionScreenTest.press(c, "旧塔与礁岸");
             require(button(c, "atelier.conversation.open") != null, "Missing backlink");
         });
