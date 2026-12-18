@@ -37,6 +37,10 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
         return new ApiOptions(Format.CHAT, model, vision, false, "", null, null, null, 180);
     }
 
+    public ApiOptions withModel(String name, String level) {
+        return new ApiOptions(format, name, vision, stream, level, temperature, topP, maxTokens, timeoutSeconds);
+    }
+
     public String label() {
         return model + (effort.isBlank() ? "" : " · " + effort);
     }

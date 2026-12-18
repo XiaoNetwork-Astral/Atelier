@@ -113,13 +113,25 @@ public final class AtelierSession {
         design.renderer(display);
     }
     CompletableFuture<Void> fork(AtelierSession next) throws IOException {
-        if (api != null)
+        if (api != null) {
             next.connectApi(api.fork());
-        else if (codex != null)
+            if (next.assignment == null && next.chatApi() != null) {
+                var old = next.chatApi().options();
+                var defaults = workspace.defaults(Mode.API, old.model(), old.effort());
+                next.chatApi().configure(old.withModel(defaults.model(), defaults.effort()));
+            } else if (next.assignment == null && next.planProvider() != null) {
+                var plan = next.planProvider();
+                var defaults = workspace.defaults(Mode.SUBSCRIPTION, plan.model(), plan.effort());
+                if (planModels().stream().anyMatch(m -> m.id().equals(defaults.model())
+                        && (defaults.effort().isEmpty() || m.efforts().contains(defaults.effort()))))
+                    plan.configure(defaults.model(), defaults.effort(), plan.vision());
+            }
+        } else if (codex != null)
             return next.connectCodex(endpoint, "", launcher).thenAccept(id -> {
                 if (codex == null || next.codex == null)
                     throw new IllegalStateException("Conversation closed");
-                next.codex.models().inherit(codex.models());
+                if (next.assignment != null)
+                    next.codex.models().inherit(codex.models());
             });
         else if (localMcp())
             next.connectMcp(claudeChannel);
@@ -604,6 +616,11 @@ public final class AtelierSession {
                         }
                     });
             codex.history(thread);
+            if (existing.isBlank() && assignment == null) {
+                var models = codex.models();
+                var defaults = workspace.defaults(Mode.CODEX, models.model(), models.effort());
+                models.prefer(defaults.model(), defaults.effort());
+            }
             refreshModels();
             early.forEach(codex::event);
             early.clear();

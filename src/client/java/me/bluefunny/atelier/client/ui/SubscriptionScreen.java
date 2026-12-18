@@ -18,6 +18,7 @@ import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.AtelierPaths;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.AtelierSession.Mode;
 import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.subscription.PlanInference;
 import me.bluefunny.atelier.subscription.SignIn;
@@ -344,6 +345,11 @@ public final class SubscriptionScreen extends ConnectionForm {
                         : session.planProvider() == null ? "" : session.planProvider().model();
                 if (models.isEmpty() && session.planProvider() != null)
                     effort = session.planProvider().effort();
+                if (models.isEmpty()) {
+                    var defaults = session.workspace().defaults(Mode.SUBSCRIPTION, previous, effort);
+                    previous = defaults.model();
+                    effort = defaults.effort();
+                }
                 models = List.copyOf(available);
                 modelIndex = 0;
                 for (int i = 0; i < models.size(); i++)
@@ -423,7 +429,11 @@ public final class SubscriptionScreen extends ConnectionForm {
                 rebuildWidgets();
                 return;
             }
-            session.connectSubscription(signIn, models.get(modelIndex).id(), vision, effort);
+            var active = session.planProvider();
+            String model = models.get(modelIndex).id();
+            session.connectSubscription(signIn, active == null ? model : active.model(), vision,
+                    active == null ? effort : active.effort());
+            session.workspace().remember(Mode.SUBSCRIPTION, model, effort);
             session.planModels(models);
             super.onClose();
         } catch (RuntimeException failure) {

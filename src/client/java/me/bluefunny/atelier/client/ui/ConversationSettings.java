@@ -9,16 +9,14 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
-import me.bluefunny.atelier.protocol.ApiOptions;
 import me.bluefunny.atelier.protocol.CodexThreads;
-import me.bluefunny.atelier.protocol.ModelChoice;
 
 final class ConversationSettings extends Window {
     private final AtelierSession session;
     private int x, y, w, h;
     private String name, model = "", effort = "", notice = "";
     private int catalog;
-    private ModelChoice selected;
+    private boolean refreshing;
 
     ConversationSettings(AtelierScreen parent, AtelierSession session) {
         super(Component.translatable("atelier.conversation.settings"), parent);
@@ -68,12 +66,14 @@ final class ConversationSettings extends Window {
                 var current = options.stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
                 var labels = options.stream().map(item -> (Component) Component.literal(item.name())).toList();
                 var pick = Panel.action(Component.translatable("atelier.model"),
-                        b -> choices(b, labels, options.indexOf(current), i -> {
-                            selected = options.get(i);
+                        b -> choices(b, labels, current == null ? -1 : options.indexOf(current), i -> {
+                            var selected = options.get(i);
                             model = selected.id();
                             effort = selected.defaultEffort();
                         })).aligned().dropdown()
-                        .value(model.isBlank() ? Component.translatable("atelier.model.auto").getString() : model);
+                        .value(current != null
+                                ? current.name()
+                                : model.isBlank() ? Component.translatable("atelier.model.auto").getString() : model);
                 addRenderableWidget(pick.bounds(x + 10, y + 54, w - 20, 20)).active = !labels.isEmpty();
                 levels = current == null ? List.of() : current.efforts();
             }
@@ -87,9 +87,42 @@ final class ConversationSettings extends Window {
             addRenderableWidget(
                     Panel.button(x + 10, y + 54, w - 20, Component.translatable("atelier.copy"), this::copy));
         }
+        boolean catalogAvailable = session.codexModels() != null || session.planProvider() != null;
+        int row = adjustable ? 106 : 80;
+        int size = catalogAvailable ? (w - 24) / 2 : w - 20;
+        if (catalogAvailable) {
+            addRenderableWidget(
+                    Panel.button(x + 10, y + row, size, Component.translatable("atelier.subscription.reload_models"),
+                            this::refresh)).active = !refreshing
+                                    && (session.codexModels() == null || !session.codexModels().loading());
+        }
         addRenderableWidget(Panel
-                .button(x + 10, y + (adjustable ? 106 : 80), w - 20, Component.translatable("gui.done"), this::save)
+                .button(x + w - 10 - size, y + row, size, Component.translatable("gui.done"), this::save)
                 .selected(true));
+    }
+    private void refresh() {
+        notice = "";
+        if (session.codexModels() != null) {
+            session.refreshModels();
+            rebuildWidgets();
+            return;
+        }
+        var login = session.subscriptionLogin();
+        if (login == null)
+            return;
+        refreshing = true;
+        rebuildWidgets();
+        me.bluefunny.atelier.subscription.PlanInference.models(login.tokenSupplier())
+                .whenCompleteAsync((models, error) -> {
+                    if (!present() || login != session.subscriptionLogin())
+                        return;
+                    refreshing = false;
+                    if (error == null && !models.isEmpty())
+                        session.planModels(models);
+                    else
+                        notice = "atelier.subscription.models_failed";
+                    rebuildWidgets();
+                }, minecraft);
     }
     private void copy() {
         var jar = ConnectionScreen.installedJar();
@@ -125,8 +158,7 @@ final class ConversationSettings extends Window {
                     notice = "atelier.model.busy";
                     return;
                 }
-                chat.configure(new ApiOptions(old.format(), model, old.vision(), old.stream(), effort,
-                        old.temperature(), old.topP(), old.maxTokens(), old.timeoutSeconds()));
+                chat.configure(old.withModel(model, effort));
             }
         } else if (plan != null && (!plan.model().equals(model) || !plan.effort().equals(effort))) {
             if (session.busy()) {
@@ -136,7 +168,7 @@ final class ConversationSettings extends Window {
             plan.configure(model, effort, plan.vision());
         } else if (session.codexModels() != null) {
             var settings = session.codexModels();
-            var choice = selected == null ? settings.current() : selected;
+            var choice = settings.catalog().stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
             if (choice != null && settings.catalog().contains(choice) && choice.id().equals(model)
                     && (effort.isEmpty() || choice.efforts().contains(effort))
                     && (!model.equals(settings.model()) || !effort.equals(settings.effort())))

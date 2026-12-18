@@ -261,7 +261,8 @@ public final class ConnectionScreen extends Window {
             return;
         catalogRevision = settings.revision();
         var items = settings.catalog();
-        var current = settings.current();
+        var defaults = session.workspace().defaults(Mode.CODEX, settings.model(), settings.effort());
+        var current = items.stream().filter(item -> item.id().equals(defaults.model())).findFirst().orElse(null);
         String auto = Component.translatable("atelier.model.auto").getString();
         var model = addRow(Panel.action(Component.translatable("atelier.model"),
                 source -> choices(source,
@@ -269,18 +270,19 @@ public final class ConnectionScreen extends Window {
                         current == null ? -1 : items.indexOf(current), i -> {
                             var target = items.get(i);
                             if (target != current)
-                                settings.select(target, target.defaultEffort());
+                                session.workspace().remember(Mode.CODEX, target.id(), target.defaultEffort());
                         }))
-                .aligned().dropdown().value(settings.model().isEmpty() ? auto : settings.model()));
+                .aligned().dropdown()
+                .value(current != null ? current.name() : defaults.model().isEmpty() ? auto : defaults.model()));
         model.active &= !items.isEmpty() && !settings.loading();
         var efforts = current == null ? java.util.List.<String>of() : current.efforts();
         var level = addRow(Panel
                 .action(Component.translatable("atelier.effort"),
                         source -> choices(source, efforts.stream().map(Panel::level).toList(),
-                                efforts.indexOf(settings.effort()),
-                                i -> settings.select(current, efforts.get(i))))
+                                efforts.indexOf(defaults.effort()),
+                                i -> session.workspace().remember(Mode.CODEX, current.id(), efforts.get(i))))
                 .aligned().dropdown()
-                .value(Panel.level(settings.effort()).getString()));
+                .value(Panel.level(defaults.effort()).getString()));
         level.active &= !efforts.isEmpty() && !settings.loading();
         var refresh = option("atelier.subscription.reload_models", session::refreshModels);
         refresh.active &= !settings.loading();

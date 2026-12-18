@@ -350,7 +350,7 @@ public final class AtelierScreen extends Window {
                         if (plan.direct() != (i == 1))
                             plan.toggle();
                     })).dropdown().bounds(end - w - 74, y, w, 21));
-            addRenderableWidget(Panel.icon(end - 72, y, "atelier.conversation.settings", Panel.Icon.GEAR,
+            addRenderableWidget(Panel.icon(end - 72, y, "atelier.conversation.settings", Panel.Icon.SLIDERS,
                     () -> open(new ConversationSettings(this, session)))).active = ready || session.localMcp();
         }
         addRenderableWidget(Panel.icon(end - 49, y, "atelier.conversations", Panel.Icon.LEFT, () -> {

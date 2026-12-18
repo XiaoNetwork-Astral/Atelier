@@ -52,6 +52,12 @@ public final class CodexModels {
         revision++;
     }
 
+    private String preferred, preferredEffort;
+    public void prefer(String model, String effort) {
+        preferred = model;
+        preferredEffort = effort;
+    }
+
     public void inherit(CodexModels source) {
         if (source.model.isBlank())
             return;
@@ -90,8 +96,18 @@ public final class CodexModels {
         loading = true;
         revision++;
         load(rpc, new ArrayList<>(), "").whenCompleteAsync((entries, failure) -> {
-            if (failure == null)
+            if (failure == null) {
                 catalog = entries;
+                if (preferred != null && !override) {
+                    entries.stream().filter(item -> item.id().equals(preferred)).findFirst().ifPresent(item -> {
+                        if (!model.equals(preferred) || !effort.equals(preferredEffort))
+                            select(item, preferredEffort.isEmpty() || item.efforts().contains(preferredEffort)
+                                    ? preferredEffort
+                                    : item.defaultEffort());
+                    });
+                }
+            }
+            preferred = preferredEffort = null;
             loading = false;
             revision++;
         }, main);

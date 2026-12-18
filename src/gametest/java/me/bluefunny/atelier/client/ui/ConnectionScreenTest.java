@@ -163,7 +163,27 @@ public final class ConnectionScreenTest {
                             && b.getMessage().getString().equals(target.name()))
                     .map(Button.class::cast).findFirst().orElseThrow().onPress();
             press(client, "atelier.effort");
-            press(client, "atelier.effort.high");
+            press(client, "high");
+            var defaults = session.workspace().defaults(me.bluefunny.atelier.client.AtelierSession.Mode.CODEX, "", "");
+            require(defaults.model().equals(target.id()) && defaults.effort().equals("high"), "Default not saved");
+            require(!settings.effort().equals("high"), "Default leaked to attached thread");
+            client.screen.onClose();
+            client.screen.onClose();
+            press(client, "atelier.conversation.settings");
+            press(client, "atelier.subscription.reload_models");
+        });
+        context.waitFor(c -> !session.codexModels().loading(), 600);
+        context.runOnClient(client -> {
+            var settings = session.codexModels();
+            var target = settings.catalog().stream().filter(item -> item.efforts().contains("high")).findFirst()
+                    .orElseThrow();
+            press(client, "atelier.model");
+            client.screen.children().stream().filter(child -> child instanceof Button b && b.active
+                    && b.getMessage().getString().equals(target.name())).map(Button.class::cast).findFirst()
+                    .orElseThrow().onPress();
+            press(client, "atelier.effort");
+            press(client, "high");
+            press(client, "gui.done");
             require(settings.model().equals(target.id()) && settings.effort().equals("high"), "Selection not applied");
         });
         context.waitTicks(7);
@@ -351,7 +371,7 @@ public final class ConnectionScreenTest {
             press(client, "atelier.model.settings");
             field(client, "atelier.api.model").setValue("synthetic-model");
             press(client, "atelier.effort");
-            press(client, "atelier.effort.high");
+            press(client, "high");
             client.screen.onClose();
             press(client, "atelier.api.io");
             press(client, "atelier.api.stream");
@@ -373,7 +393,8 @@ public final class ConnectionScreenTest {
             field(client, "atelier.api.model").setValue("next");
             client.screen.onClose();
             press(client, "atelier.apply");
-            require(session.chatApi() == api && api.options().model().equals("next"),
+            require(session.chatApi() == api && !api.options().model().equals("next") && session.workspace().defaults(
+                    me.bluefunny.atelier.client.AtelierSession.Mode.API, "", "").model().equals("next"),
                     "Model change replaced connection");
             press(client, "atelier.modes");
             press(client, "atelier.mcp.other");

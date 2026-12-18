@@ -18,12 +18,7 @@ final class Panel {
     static final int WARN = 0xffffa399;
 
     static Component level(String level) {
-        return switch (level) {
-            case "" -> Component.translatable("atelier.model.auto");
-            case "off", "adaptive", "none", "minimal", "low", "medium", "high", "xhigh", "max" ->
-                Component.translatable("atelier.effort." + level);
-            default -> Component.literal(level);
-        };
+        return level.isEmpty() ? Component.translatable("atelier.model.auto") : Component.literal(level);
     }
 
     private Panel() {
@@ -47,22 +42,30 @@ final class Panel {
     }
 
     enum Icon {
-        LOCK(0x70, 0x88, 0x88, 0x88, 0x1fc, 0x104, 0x124, 0x124, 0x104, 0x1fc, 0), LEFT(0, 0x7ff, 0x481, 0x481, 0x481,
-                0x481, 0x481, 0x481, 0x481, 0x7ff, 0), RIGHT(0, 0x7ff, 0x409, 0x409, 0x409, 0x409, 0x409, 0x409, 0x409,
-                        0x7ff, 0), ADD(0, 0x20, 0x20, 0x20, 0x20, 0x3fe, 0x20, 0x20, 0x20, 0x20, 0), CLOSE(0, 0x101,
-                                0x82, 0x44, 0x28, 0x10, 0x28, 0x44, 0x82, 0x101,
-                                0), GEAR(0x70, 0x272, 0x78f, 0x104, 0x272,
-                                        0x252, 0x272, 0x104, 0x78f, 0x272,
-                                        0x70), SEND(0, 0x002, 0x002, 0x082, 0x102, 0x3fe, 0x100, 0x80, 0, 0, 0), STOP(0,
-                                                0, 0x1fc,
-                                                0x1fc, 0x1fc, 0x1fc, 0x1fc, 0x1fc, 0x1fc, 0,
-                                                0), BOX(0x71c, 0x404, 0x404, 0x0, 0x0, 0x20, 0x0, 0x0, 0x404, 0x404,
-                                                        0x71c), LINK(0x3e,
-                                                                0x41, 0x81, 0x92, 0x24, 0x48, 0x120, 0x248, 0x408,
-                                                                0x410, 0x3e0), NEXT(0, 0x80,
-                                                                        0x40, 0x20, 0x10, 0x08, 0x10, 0x20, 0x40, 0x80,
-                                                                        0), BACK(0, 0x8, 0x10, 0x20, 0x40, 0x80, 0x40,
-                                                                                0x20, 0x10, 0x8, 0);
+        SLIDERS(0x180, 0x7ff, 0x180, 0, 0x0c, 0x7ff, 0x0c, 0, 0x60, 0x7ff, 0x60), LOCK(0x70, 0x88, 0x88, 0x88, 0x1fc,
+                0x104, 0x124, 0x124, 0x104, 0x1fc, 0), LEFT(0, 0x7ff, 0x481, 0x481, 0x481,
+                        0x481, 0x481, 0x481, 0x481, 0x7ff, 0), RIGHT(0, 0x7ff, 0x409, 0x409, 0x409, 0x409, 0x409, 0x409,
+                                0x409,
+                                0x7ff,
+                                0), ADD(0, 0x20, 0x20, 0x20, 0x20, 0x3fe, 0x20, 0x20, 0x20, 0x20, 0), CLOSE(0, 0x101,
+                                        0x82, 0x44, 0x28, 0x10, 0x28, 0x44, 0x82, 0x101,
+                                        0), GEAR(0x70, 0x272, 0x78f, 0x104, 0x272,
+                                                0x252, 0x272, 0x104, 0x78f, 0x272,
+                                                0x70), SEND(0, 0x002, 0x002, 0x082, 0x102, 0x3fe, 0x100, 0x80, 0, 0,
+                                                        0), STOP(0,
+                                                                0, 0x1fc,
+                                                                0x1fc, 0x1fc, 0x1fc, 0x1fc, 0x1fc, 0x1fc, 0,
+                                                                0), BOX(0x71c, 0x404, 0x404, 0x0, 0x0, 0x20, 0x0, 0x0,
+                                                                        0x404, 0x404,
+                                                                        0x71c), LINK(0x3e,
+                                                                                0x41, 0x81, 0x92, 0x24, 0x48, 0x120,
+                                                                                0x248, 0x408,
+                                                                                0x410, 0x3e0), NEXT(0, 0x80,
+                                                                                        0x40, 0x20, 0x10, 0x08, 0x10,
+                                                                                        0x20, 0x40, 0x80,
+                                                                                        0), BACK(0, 0x8, 0x10, 0x20,
+                                                                                                0x40, 0x80, 0x40,
+                                                                                                0x20, 0x10, 0x8, 0);
 
         private final int[] rows;
         Icon(int... rows) {

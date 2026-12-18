@@ -21,6 +21,7 @@ import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.AtelierSession.Mode;
 import me.bluefunny.atelier.protocol.ApiOptions;
 import me.bluefunny.atelier.protocol.ChatApi;
 
@@ -72,6 +73,9 @@ public final class ApiScreen extends ConnectionForm {
             timeout = Integer.toString(options.timeoutSeconds());
             updateAddress(connected.endpoint().toString());
         }
+        var defaults = session.workspace().defaults(Mode.API, model, effort);
+        model = defaults.model();
+        effort = format.efforts.contains(defaults.effort()) ? defaults.effort() : "";
     }
 
     boolean home() {
@@ -125,7 +129,8 @@ public final class ApiScreen extends ConnectionForm {
                 choice("atelier.api.format", formats.stream().map(f -> (Component) Component.literal(f.title)).toList(),
                         formats.indexOf(format), index -> {
                             format = formats.get(index);
-                            effort = "";
+                            String saved = session.workspace().defaults(Mode.API, model, "").effort();
+                            effort = format.efforts.contains(saved) ? saved : "";
                         });
                 field("atelier.api.endpoint", url, 2048, Component.literal("https://…/" + format.path),
                         this::updateAddress);
@@ -278,7 +283,9 @@ public final class ApiScreen extends ConnectionForm {
                 error("atelier.model.busy");
                 return;
             }
-            connected.configure(options);
+            var current = connected.options();
+            connected.configure(options.withModel(current.model(), current.effort()));
+            session.workspace().remember(Mode.API, options.model(), options.effort());
             host.apiChanged();
             return;
         }
@@ -366,6 +373,7 @@ public final class ApiScreen extends ConnectionForm {
         try {
             api = new ChatApi(selectedAddress, key, options);
             session.connectApi(api);
+            session.workspace().remember(Mode.API, options.model(), options.effort());
             host.apiChanged();
         } catch (RuntimeException failure) {
             if (api != null)

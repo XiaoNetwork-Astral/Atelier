@@ -14,6 +14,7 @@ import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.resources.ResourceLocation;
 
 import me.bluefunny.atelier.client.Anchors.Permission;
+import me.bluefunny.atelier.client.AtelierSession.Mode;
 
 /** Only preferences live across worlds. The passive HUD never owns the mouse. */
 public final class Workspace {
@@ -90,6 +91,17 @@ public final class Workspace {
         settings.setProperty(key, Boolean.toString(value));
         if (key.equals("closeOnEscape") && value)
             passive = null;
+        save();
+    }
+    public record Defaults(String model, String effort) {
+    }
+    public Defaults defaults(Mode mode, String model, String effort) {
+        return new Defaults(settings.getProperty(mode + ".model", model),
+                settings.getProperty(mode + ".effort", effort));
+    }
+    void remember(Mode mode, String model, String effort) {
+        settings.setProperty(mode + ".model", model);
+        settings.setProperty(mode + ".effort", effort);
         save();
     }
     public int limit(boolean depth) {
