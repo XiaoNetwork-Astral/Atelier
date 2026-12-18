@@ -37,6 +37,11 @@ final class ConversationManager extends Window {
         y = top;
     }
 
+    void switchPage(boolean next) {
+        if (pending != next)
+            replacePage(new ConversationManager(chat, book, next));
+    }
+
     private List<Row> filtered() {
         var sessions = search.filter(book.all(), AtelierSession::title);
         return sessions.stream().filter(s -> !pending || s.team().question() != null || s.design().ready())
@@ -57,17 +62,12 @@ final class ConversationManager extends Window {
         w = area.width();
         h = area.height();
         place(w, h, area.left(), area.top());
-        addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, () -> dismiss(false)));
-        addRenderableWidget(search.field(this, font, x + w / 2, y + 4, w / 2 - 36, () -> {
+        addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
+        addRenderableWidget(search.field(this, font, x + w / 2, y + 4, w - w / 2 - 9, () -> {
             page = 0;
             confirming = null;
             rebuildWidgets();
         }));
-        addRenderableWidget(Panel.icon(x + w - 27, y + 3, "atelier.manage", Panel.Icon.BOX, () -> {
-            dismiss(false);
-            chat.selections();
-        }));
-
         entries = filtered();
         if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable()))
             confirming = null;
@@ -95,17 +95,14 @@ final class ConversationManager extends Window {
             var button = Panel.button(x + 9, top, edge - x - 9, Component.literal(row.title()), () -> {
                 if (book.all().contains(session))
                     chat.select(session);
-                dismiss(false);
+                onClose();
             });
             addRenderableWidget(button.aligned().value(row.detail()).arrow().selected(session == book.active()));
         }
         if (!chat.hasSessionRail())
             addRenderableWidget(Panel.button(x + 9, y + h - 25, Math.min(w / 2 - 20, 110),
                     Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
-                    () -> {
-                        dismiss(false);
-                        chat.open(new ConversationManager(chat, book, !pending));
-                    }).aligned());
+                    () -> switchPage(!pending)).aligned());
         if (pages > 1) {
             addRenderableWidget(Panel.icon(end - 44, y + h - 26, "atelier.previous", Panel.Icon.BACK,
                     () -> move(-1))).active = page > 0;

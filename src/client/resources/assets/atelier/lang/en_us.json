@@ -305,5 +305,6 @@
   "atelier.conversation.empty": "No sessions yet",
   "atelier.conversation.no_pending": "Nothing pending",
   "atelier.conversation.delete": "Delete",
-  "atelier.conversation.confirm_delete": "Confirm delete"
+  "atelier.conversation.confirm_delete": "Confirm delete",
+  "atelier.agent.empty": "No subagents yet"
 }

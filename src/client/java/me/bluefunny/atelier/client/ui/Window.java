@@ -14,7 +14,18 @@ import me.bluefunny.atelier.client.AtelierClient;
 abstract class Window extends Screen {
     private List<Window> windows = new ArrayList<>();
     private Window dragParent;
-    private long opened, refreshed;
+    private long opened, refreshed, raised;
+    private float raisedFrom;
+    private Window previousPage;
+
+    final void replacePage(Window next) {
+        var chat = find(AtelierScreen.class);
+        previousPage = null;
+        dismiss(false);
+        next.previousPage = this;
+        chat.open(next);
+    }
+
     protected float opacity = 1;
     final int tint(int color) {
         return Panel.alpha(color, opacity);
@@ -135,6 +146,7 @@ abstract class Window extends Screen {
             existing.raise();
             return;
         }
+        AtelierClient.session().workspace().exit(null);
         next.windows = windows;
         next.fallback = null;
         next.raise();
@@ -192,6 +204,12 @@ abstract class Window extends Screen {
             windows.add(this);
         if (opened == 0)
             opened = System.nanoTime();
+        else if (blurred != 0 && !(this instanceof AtelierScreen)) {
+            raised = System.nanoTime();
+            float t = Math.clamp((raised - blurred) / 260_000_000f, 0f, 1f);
+            raisedFrom = .55f * t * (2 - t);
+            blurred = 0;
+        }
     }
 
     @Override
@@ -352,8 +370,12 @@ abstract class Window extends Screen {
                         dragParent = target;
                         return target.mouseClicked(x, y, button);
                     }
+                    if (button == 0 && this instanceof ConversationManager manager
+                            && target instanceof AtelierScreen chat
+                            && chat.clickManager(manager, x, y))
+                        return true;
                     if (embedded())
-                        dismiss(false);
+                        dismiss(true);
                     target.raise();
                     return target.mouseClicked(x, y, button);
                 }
@@ -451,7 +473,18 @@ abstract class Window extends Screen {
                 g.nextStratum();
             }
         }
+        if (previousPage != null) {
+            if (System.nanoTime() - opened < OPEN_NS && previousPage.frameX == frameX
+                    && previousPage.frameWidth == frameWidth) {
+                previousPage.paint(g, -1, -1, delta);
+                g.nextStratum();
+            } else
+                previousPage = null;
+        }
+        float fade = Math.clamp((System.nanoTime() - raised) / OPEN_NS, 0f, 1f);
+        opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
         reveal(g, mx, my, delta);
+        opacity = 1;
         AtelierClient.session().workspace().renderExit(g);
     }
 

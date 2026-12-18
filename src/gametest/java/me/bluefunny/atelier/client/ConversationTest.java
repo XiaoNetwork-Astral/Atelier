@@ -222,7 +222,9 @@ public final class ConversationTest {
                     .findFirst().orElseThrow();
             search.setValue("栈桥");
             require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Conversation filter");
-            ConnectionScreenTest.press(c, "atelier.manage");
+            require(button(c, "atelier.manage") == null, "Redundant region shortcut");
+            ConnectionScreenTest.press(c, "gui.back");
+            c.setScreen(new me.bluefunny.atelier.client.ui.SelectionScreen(c.screen, anchors, null));
         });
         snap(context, "tree");
         context.runOnClient(c -> {

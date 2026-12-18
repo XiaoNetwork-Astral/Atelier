@@ -105,6 +105,7 @@ final class SelectionDetails extends Window {
         if (a == null)
             return;
         int line = y + actionsTop(), half = (w - 26) / 2;
+        int actions = line - y + (embedded() ? 26 : 24);
         if (editing) {
             String value = field == null ? a.name() : field.getValue();
             field = addRenderableWidget(
@@ -113,8 +114,8 @@ final class SelectionDetails extends Window {
             field.setValue(value);
             field.setHighlightPos(0);
             setInitialFocus(field);
-            button("gui.done", 10, line - y + 24, half, this::save);
-            button("gui.cancel", 16 + half, line - y + 24, half, this::cancel);
+            button("gui.done", 10, actions, half, this::save);
+            button("gui.cancel", 16 + half, actions, half, this::cancel);
         } else {
             locked = anchors.locked(a);
             if (locked)
@@ -131,14 +132,14 @@ final class SelectionDetails extends Window {
                 cancel();
             })).active = !locked && source == null && anchors.parent(a) == 0;
             if (source != null) {
-                button("atelier.rename", 10, line - y + 24, half, this::rename);
-                button("atelier.visit", 16 + half, line - y + 24, half, () -> visit(a)).active = !visiting;
+                button("atelier.rename", 10, actions, half, this::rename);
+                button("atelier.visit", 16 + half, actions, half, () -> visit(a)).active = !visiting;
                 return;
             }
             button("atelier.visit", 10, line - y + 24, linked == null ? w - 20 : half,
                     () -> visit(a)).active = !visiting;
             if (linked != null)
-                button("atelier.conversation.open", 16 + half, line - y + 24, half, this::openLinked);
+                button("atelier.conversation.open", 16 + half, actions, half, this::openLinked);
             button("atelier.rename", 10, line - y + 48, half, this::rename);
             button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half,
                     line - y + 48, half, () -> {
@@ -208,6 +209,8 @@ final class SelectionDetails extends Window {
             error = "atelier.name_error";
     }
     private void cancel() {
+        if (editing || confirming)
+            refreshContent();
         editing = confirming = false;
         field = null;
         error = "";
