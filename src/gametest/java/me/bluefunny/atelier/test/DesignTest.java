@@ -74,6 +74,12 @@ final class DesignTest {
                 """;
         var receipt = mcp.call("build", facade);
         require("preview".equals(Values.required(receipt, "phase")) && !design.ready(), "Premature review");
+        context.runOnClient(c -> {
+            int before = design.size();
+            require(session.send("Keep the facade and add a side wall"), "Steer rejected");
+            require(before > 0 && design.size() == before, "Steer discarded an unfinished proposal");
+        });
+        mcp.call("context", "{}");
         var start = "{\"op\":\"start\",\"action\":\"" + receipt.get("action").getAsString() + "\"}";
         require(mcp.raw("action", start).has("isError"), "Model approved its own design");
         mcp.call("build", side);

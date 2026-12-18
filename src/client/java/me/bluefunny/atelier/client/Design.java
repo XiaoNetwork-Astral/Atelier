@@ -38,6 +38,12 @@ public final class Design {
     public boolean ready() {
         return ready;
     }
+    boolean reviewing() {
+        return ready || presenting;
+    }
+    boolean failed() {
+        return failed && pending == 0;
+    }
     public boolean locked() {
         return approving || presenting || pending > 0 || session.busy();
     }

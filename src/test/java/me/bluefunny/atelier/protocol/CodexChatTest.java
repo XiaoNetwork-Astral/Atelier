@@ -112,6 +112,24 @@ final class CodexChatTest {
     }
 
     @Test
+    void steeringDoesNotEndTheActiveTurnOrStartANewOne() {
+        var harness = new Harness();
+        harness.chat.event(event("turn/started", THREAD, turn("active")));
+        for (int i = 0; i < 2; i++) {
+            harness.mailbox.submit("Keep working " + i, null);
+            harness.chat.deliver();
+            var request = harness.requestAt(i, "turn/steer");
+            assertEquals("active", request.params().get("expectedTurnId").getAsString());
+            request.reply().complete(new JsonObject());
+            harness.chat.event(event("turn/completed", THREAD, turn("older")));
+            assertTrue(harness.chat.busy());
+        }
+        harness.chat.event(event("turn/completed", THREAD, turn("active")));
+        assertFalse(harness.chat.busy());
+        assertEquals(2, harness.requests.size());
+    }
+
+    @Test
     void displaysOnlySelectedThreadUserAndAssistantMessages() {
         Harness harness = new Harness();
         harness.chat.event(itemEvent("thread-other", userItem("other-u", "not here", "client-x")));

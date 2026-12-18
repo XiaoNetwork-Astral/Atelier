@@ -884,8 +884,9 @@ public final class AtelierSession {
     public boolean send(String text) {
         if (text.isBlank() || !ready() || !access.isDone() || access.isCompletedExceptionally())
             return false;
-        design.discard();
-        results.seal();
+        // Steering belongs to the active job. Only a submitted proposal is a revision boundary.
+        if (design.reviewing() || design.failed())
+            design.discard();
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         design.describe(snapshot);
         var message = mailbox.submit(text, snapshot, destination);
