@@ -241,9 +241,9 @@
   "atelier.design.direct": "Build",
   "atelier.design.mode": "Design mode",
   "atelier.design.discard": "Discard",
-  "atelier.design.build": "Build (%s)",
+  "atelier.design.build": "Start building",
   "atelier.design.revise": "Request changes…",
-  "atelier.design.ready": "Ready to review  %s blocks",
+  "atelier.design.ready": "Design ready",
   "atelier.design.read_only": "Grant write access to all affected regions",
   "atelier.design.stale": "Site changed or unloaded. Review the design.",
   "atelier.design.incomplete": "Incomplete or overlapping design",
@@ -306,5 +306,6 @@
   "atelier.conversation.no_pending": "Nothing pending",
   "atelier.conversation.delete": "Delete",
   "atelier.conversation.confirm_delete": "Confirm delete",
-  "atelier.agent.empty": "No subagents yet"
+  "atelier.agent.empty": "No subagents yet",
+  "atelier.design.confirm_discard": "Confirm discard"
 }

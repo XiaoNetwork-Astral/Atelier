@@ -181,7 +181,7 @@ public final class Team {
                 answer.addProperty("allowed", index == 0);
             }
             String event = I18n.get("atelier.team.answer", text);
-            owner.event(event, region, 0);
+            owner.event(event, region, 0, "answered");
             if (worker != null)
                 worker.event(event, region);
             if (region != 0 && index == 0)
@@ -202,7 +202,7 @@ public final class Team {
                 Question q = new Question(worker, args, op.equals("permission"));
                 questions.add(q);
                 revision++;
-                owner.event(q.text(), q.region(), 0);
+                owner.event(q.text(), q.region(), 0, q.region() != 0 ? "permission" : "question");
                 if (worker != null)
                     worker.event(q.text(), q.region());
                 return q.reply;

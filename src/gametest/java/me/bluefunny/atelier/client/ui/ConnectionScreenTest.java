@@ -928,7 +928,7 @@ public final class ConnectionScreenTest {
     public static void build(Minecraft c) {
         var button = c.screen.children().stream()
                 .filter(child -> child instanceof Button b && b.getMessage().equals(
-                        Component.translatable("atelier.design.build", AtelierClient.session().design().size())))
+                        Component.translatable("atelier.design.build")))
                 .map(Button.class::cast).findFirst().orElseThrow();
         require(button.active, "Approval button inactive");
         button.onPress();

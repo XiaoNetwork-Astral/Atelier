@@ -152,9 +152,9 @@ public final class Design {
             loaded.values().forEach(show);
             loaded.clear();
             ready = true;
-            session.event(I18n.get("atelier.design.ready", size()), 0, 0);
+            session.event(I18n.get("atelier.design.ready"), 0, 0);
             session.results().phase("planning");
-            session.results().notify("planning", I18n.get("atelier.design.ready", size()));
+            session.results().notify("planning", I18n.get("atelier.design.ready"));
             return answer;
         });
     }

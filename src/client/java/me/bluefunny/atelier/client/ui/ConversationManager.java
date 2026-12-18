@@ -50,7 +50,7 @@ final class ConversationManager extends Window {
                     String detail = question != null
                             ? question.text()
                             : s.design().ready()
-                                    ? Component.translatable("atelier.design.ready", s.design().size()).getString()
+                                    ? Component.translatable("atelier.design.ready").getString()
                                     : Anchors.state(s.phase());
                     return new Row(s, s.title(), detail, book.removable(s));
                 }).toList();

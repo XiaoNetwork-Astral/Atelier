@@ -158,7 +158,10 @@ public final class AtelierSession {
         results.reset();
     }
     void event(String message, int region, int worker) {
-        append(new Line("", message, "", false, region, worker, true));
+        event(message, region, worker, "");
+    }
+    void event(String message, int region, int worker, String kind) {
+        append(new Line("", message, kind, false, region, worker, true));
     }
     private final ServerLink link = new ServerLink();
     private final Design design = new Design(this);

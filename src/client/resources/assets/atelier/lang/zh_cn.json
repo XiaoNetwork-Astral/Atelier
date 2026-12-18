@@ -241,9 +241,9 @@
   "atelier.design.direct": "建造模式",
   "atelier.design.mode": "设计模式",
   "atelier.design.discard": "放弃方案",
-  "atelier.design.build": "开始建造（%s 格）",
+  "atelier.design.build": "开始建造",
   "atelier.design.revise": "输入修改意见…",
-  "atelier.design.ready": "方案已就绪  %s 格",
+  "atelier.design.ready": "方案已就绪",
   "atelier.design.read_only": "请先将涉及的选区设为可读写",
   "atelier.design.stale": "现场已变化或未加载，请核对方案",
   "atelier.design.incomplete": "方案不完整或有重叠，请重新设计",
@@ -306,5 +306,6 @@
   "atelier.conversation.no_pending": "暂无待处理事项",
   "atelier.conversation.delete": "删除",
   "atelier.conversation.confirm_delete": "确认删除",
-  "atelier.agent.empty": "暂无子代理"
+  "atelier.agent.empty": "暂无子代理",
+  "atelier.design.confirm_discard": "确认放弃方案"
 }
