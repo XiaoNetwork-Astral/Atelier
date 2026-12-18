@@ -182,7 +182,6 @@ final class RegionOverlay {
         reserve(placed, session.conversations().active().results().noticeBounds(w));
         reserve(placed, SelectionTool.hintBounds());
         placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
-        placed.add(new RegionCallout.Rect(w / 2 - 20, h / 2 - 18, 40, 36));
         if (tipWidth > 0)
             placed.add(new RegionCallout.Rect((w - tipWidth) / 2, 8, tipWidth, tipHeight));
         int occupied = placed.size();

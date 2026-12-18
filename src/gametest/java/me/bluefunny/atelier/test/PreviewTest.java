@@ -480,6 +480,8 @@ final class PreviewTest {
             var card = field.get(renderer);
             var title = card.getClass().getDeclaredField("title");
             var lines = card.getClass().getDeclaredField("lines");
+            var edge = card.getClass().getDeclaredField("previousEdge");
+            edge.setAccessible(true);
             title.setAccessible(true);
             lines.setAccessible(true);
             for (int i = 0; i < LAMP_COLUMNS.size(); i++) {
@@ -487,7 +489,8 @@ final class PreviewTest {
                 look(context, new Vec3(LAMP_COLUMNS.get(i) + 0.5, 155.5, 14.5));
                 context.waitFor(client -> {
                     var pos = new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14);
-                    return Blocks.IRON_BLOCK.getName().getString().equals(read(title, card))
+                    return (int) read(edge, card) >= 0
+                            && Blocks.IRON_BLOCK.getName().getString().equals(read(title, card))
                             && List.of(me.bluefunny.atelier.client.ui.RegionCoordinates.point(pos))
                                     .equals(read(lines, card));
                 }, 30);

@@ -151,6 +151,8 @@ final class RegionCallout {
         String label = I18n.get("atelier.state");
         int HEIGHT = conversation.isBlank() ? 52 : 63;
         int w = g.guiWidth(), h = g.guiHeight();
+        // Reserve the crosshair for aiming, but let the leader reach small targets inside it.
+        var crosshair = new Rect(w / 2 - 20, h / 2 - 18, 40, 36);
         int width = Math.min(Math.min(226, w - 12),
                 Math.max(Math.max(font.width(title), font.width(conversation)),
                         Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
@@ -189,7 +191,7 @@ final class RegionCallout {
                 int px = Math.clamp(left + (direction < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
                 int py = Math.clamp(top + (direction < 2 ? n * (HEIGHT + GAP) : 0), 6, h - HEIGHT - 6);
                 var rect = new Rect(px, py, width, HEIGHT);
-                if (collides(rect, placed))
+                if (rect.overlaps(crosshair) || collides(rect, placed))
                     continue;
                 boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + HEIGHT <= minY - 5;
                 double distance = Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5);
@@ -226,7 +228,7 @@ final class RegionCallout {
         float opacity = alpha * (1 - Math.clamp((now - lastSeen) / 160_000_000f, 0f, 1f));
         int left = Math.clamp(Math.round(x), 6, w - width - 6), top = Math.clamp(Math.round(y), 6, h - HEIGHT - 6);
         var rect = new Rect(left, top, width, HEIGHT);
-        if (collides(rect, placed))
+        if (rect.overlaps(crosshair) || collides(rect, placed))
             opacity *= .45f;
         int ink = fade(color, opacity);
         if (now == lastSeen) {
@@ -314,12 +316,12 @@ final class RegionCallout {
         return target;
     }
     private void drawLeader(GuiGraphics g, Rect rect, Target target, int ink, List<Rect> placed) {
-        previousEdge = target.edge;
         int x = side == 1 ? rect.x + rect.w - 1 : rect.x + 1;
         int y = target.v < rect.y ? rect.y : rect.y + rect.h - 1;
         for (var other : placed)
             if (other.crosses(x, y, target.u, target.v))
                 return;
+        previousEdge = target.edge;
         float dx = target.u - x, dy = target.v - y;
         g.pose().pushMatrix();
         g.pose().translate(x, y).rotate((float) Math.atan2(dy, dx));
