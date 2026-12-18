@@ -114,6 +114,7 @@ public final class Team {
         private final int region;
         private final long revisionAtRequest;
         private final BlockBox bounds, proposed;
+        private final Anchors.Anchor stash;
         private final List<String> choices = new ArrayList<>();
         private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private String draft = "";
@@ -128,6 +129,15 @@ public final class Team {
                     || !args.getAsJsonObject("area").has("to")))
                 throw new IllegalArgumentException("Pass the complete new area with from and to.");
             proposed = resize ? Values.box(args.getAsJsonObject("area")) : null;
+            stash = op.equals("stash") ? target : null;
+            if (op.equals("stash")) {
+                if (worker != null || !anchors.canStash(target))
+                    throw new IllegalArgumentException("Only the main agent can request a visible parent selection");
+                text = I18n.get("atelier.stash.question", target.title());
+                choices.add(I18n.get("atelier.stash.accept"));
+                choices.add(I18n.get("gui.cancel"));
+                return;
+            }
             if (resize) {
                 if (target == null || !valid())
                     throw new IllegalArgumentException(
@@ -181,6 +191,8 @@ public final class Team {
             if (region == 0)
                 return bounds == null;
             var a = anchors.find(region);
+            if (stash != null)
+                return stash.equals(a) && anchors.canStash(a) && anchors.revision(a) == revisionAtRequest;
             if (proposed != null)
                 return worker == null && a != null && bounds.equals(a.bounds())
                         && anchors.revision(a) == revisionAtRequest && owner.results().controls(region)
@@ -209,6 +221,21 @@ public final class Team {
             revision++;
             var answer = new JsonObject();
             answer.addProperty("answer", text);
+            if (stash != null) {
+                if (index != 0) {
+                    answer.addProperty("saved", false);
+                    owner.event(I18n.get("atelier.team.answer", text), region, 0, "answered");
+                    reply.complete(answer);
+                    return;
+                }
+                owner.link().call("selection_stash", anchors.stash(stash)).whenComplete((result, error) -> {
+                    boolean saved = error == null && Values.flag(result, "saved", false);
+                    owner.event(I18n.get(saved ? "atelier.stash.saved" : "atelier.stash.failed", stash.title()),
+                            region, 0, "answered");
+                    reply.complete(saved ? result : Values.error("Selection save was not confirmed."));
+                });
+                return;
+            }
             if (region != 0) {
                 if (index == 0 && proposed != null) {
                     owner.results().resize(region, proposed, this::valid).thenCompose(selection -> {
@@ -280,7 +307,7 @@ public final class Team {
                     return anchors.describe(child);
                 });
             }
-            case "permission", "resize", "ask" -> {
+            case "permission", "resize", "ask", "stash" -> {
                 if (questions.size() >= 16)
                     throw new IllegalArgumentException("Resolve pending questions first");
                 Question q = new Question(worker, args, op);

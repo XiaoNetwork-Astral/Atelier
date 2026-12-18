@@ -76,6 +76,55 @@ public final class ProjectBook extends SavedData {
         return new WorldData<>(type(owner)).get(level.getDataStorage());
     }
 
+    // Scoped by the existing per-player, per-dimension saved data, independent of project changes.
+    JsonObject stashedSelections() {
+        return records.containsKey("selectionStash") ? read("selectionStash") : new JsonObject();
+    }
+
+    JsonObject stash(ServerLevel level, JsonObject args) {
+        var id = Values.id(args, "key").toString();
+        var selection = new JsonObject();
+        for (var corner : List.of("from", "to")) {
+            var pos = Values.point(args, corner);
+            if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos))
+                throw new IllegalArgumentException("Selection outside this world");
+            selection.add(corner, Values.point(pos));
+        }
+        var name = Values.text(args, "name", "");
+        if (name.length() > 36 || name.codePoints().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Invalid selection name");
+        selection.addProperty("name", name);
+        selection.addProperty("number", Values.integer(args, "number", 0, 0, 1_000_000));
+        for (String flag : List.of("box", "ai", "readOnly"))
+            selection.addProperty(flag, Values.flag(args, flag, false));
+        var saved = stashedSelections();
+        var entries = saved.has("entries") ? saved.getAsJsonObject("entries") : new JsonObject();
+        for (var entry : entries.entrySet())
+            if (!name.isEmpty() && !id.equals(entry.getKey())
+                    && name.equalsIgnoreCase(Values.text(entry.getValue().getAsJsonObject(), "name", "")))
+                throw new IllegalArgumentException("Another saved selection already uses this name");
+        entries.add(id, selection);
+        saved.add("entries", entries);
+        saved.addProperty("version", UUID.randomUUID().toString());
+        if (saved.toString().length() > 16000)
+            throw new IllegalStateException("Selection stash is full");
+        records.put("selectionStash", saved.toString());
+        setDirty();
+        var result = new JsonObject();
+        result.addProperty("saved", true);
+        result.addProperty("scope", "Selection only, restored once on rejoin. No draft, projection, work or lock.");
+        return result;
+    }
+
+    JsonObject acknowledgeSelections(JsonObject args) {
+        var current = stashedSelections();
+        if (Values.id(args, "version").toString().equals(Values.text(current, "version", ""))) {
+            records.remove("selectionStash");
+            setDirty();
+        }
+        return new JsonObject();
+    }
+
     String selected() {
         return selected;
     }

@@ -93,17 +93,15 @@ public final class RiverTest implements FabricClientGameTest {
             } else {
                 if (Boolean.getBoolean("atelier.test.conversations")) {
                     me.bluefunny.atelier.client.ConversationTest.run(context, world.getServer());
-                    LOGGER.info("Atelier concurrent session tests passed");
-                    return;
-                }
-                if (Boolean.getBoolean("atelier.test.regions")) {
+                } else if (Boolean.getBoolean("atelier.test.regions")) {
                     context.runOnClient(AnchorsTest::run);
                     ConnectionScreenTest.run(context);
                     RegionTest.run(context, world);
                     LOGGER.info("Atelier region and window tests passed");
                     return;
+                } else {
+                    integrated(context, world);
                 }
-                integrated(context, world);
             }
             context.waitFor(client -> AtelierClient.session().link().idle(), 60);
         }
@@ -113,6 +111,9 @@ public final class RiverTest implements FabricClientGameTest {
                 CreativeTest.resume(context, reopened.getServer());
             } else if (Boolean.getBoolean("atelier.test.liveResume")) {
                 LiveResumeTest.run(context, reopened.getServer());
+            } else if (Boolean.getBoolean("atelier.test.conversations")) {
+                me.bluefunny.atelier.client.ConversationTest.restored(context);
+                LOGGER.info("Atelier concurrent session and selection restore tests passed");
             } else {
                 ResumeTest.resume(context, reopened.getServer());
             }

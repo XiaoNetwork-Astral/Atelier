@@ -2,6 +2,7 @@ package me.bluefunny.atelier.client;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -182,6 +183,60 @@ public final class Anchors {
         building.clear();
         finishDrag();
     }
+    private final Map<Integer, java.util.UUID> stashKeys = new HashMap<>();
+
+    JsonObject stash(Anchor a) {
+        if (!canStash(a))
+            throw new IllegalArgumentException("Choose a visible, stable parent selection in this dimension");
+        var saved = new JsonObject();
+        saved.addProperty("key", stashKeys.computeIfAbsent(a.id(), ignored -> java.util.UUID.randomUUID()).toString());
+        saved.addProperty("name", a.name());
+        saved.addProperty("number", a.number());
+        saved.addProperty("ai", a.ai());
+        saved.addProperty("box", a.box());
+        saved.addProperty("readOnly", readOnly(a));
+        saved.add("from", Values.point(a.from()));
+        saved.add("to", Values.point(a.to()));
+        return saved;
+    }
+
+    boolean canStash(Anchor a) {
+        return a != null && here(a) && parent(a) == 0 && !dragging(a) && !blocked(a) && !hidden(a.bounds());
+    }
+
+    void restore(JsonObject entries, net.minecraft.client.multiplayer.ClientLevel level) {
+        var restored = new ArrayList<Anchor>();
+        var readOnly = new HashSet<Integer>();
+        var numbers = new HashSet<Integer>();
+        var names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (var a : anchors)
+            numbers.add(a.number());
+        for (var item : entries.asMap().values()) {
+            var saved = item.getAsJsonObject();
+            var from = Values.point(saved, "from");
+            var to = Values.point(saved, "to");
+            var name = Values.text(saved, "name", "");
+            int number = Values.integer(saved, "number", 0, 0, 1_000_000);
+            boolean box = Values.flag(saved, "box", false);
+            if (!level.isInWorldBounds(from) || !level.isInWorldBounds(to) || !box && !from.equals(to)
+                    || (!name.isEmpty()
+                            && (!validName(name, null) || !names.add(name))))
+                throw new IllegalArgumentException("Invalid or duplicate saved selection");
+            if (name.isEmpty() && (number == 0 || !numbers.add(number))) {
+                number = 1;
+                while (!numbers.add(number))
+                    number++;
+            }
+            int id = nextId + restored.size();
+            restored.add(new Anchor(id, from, to, box, name, number, Values.flag(saved, "ai", false), dimension));
+            if (Values.flag(saved, "readOnly", true))
+                readOnly.add(id);
+        }
+        nextId += restored.size();
+        anchors.addAll(restored);
+        readOnly.forEach(id -> permissions.put(id, Permission.READ));
+    }
+
     void leave() {
         changed = () -> {
         };
@@ -529,6 +584,7 @@ public final class Anchors {
         int index = anchors.indexOf(target);
         var removed = anchors.remove(index);
         boolean child = parents.remove(removed.id()) != null;
+        stashKeys.remove(removed.id());
         revisions.remove(removed.id());
         building.remove(removed.id());
         results.remove(removed.id());
@@ -549,6 +605,7 @@ public final class Anchors {
             return;
         boolean notify = !permissions.isEmpty();
         permissions.clear();
+        stashKeys.clear();
         parents.clear();
         revisions.clear();
         results.clear();

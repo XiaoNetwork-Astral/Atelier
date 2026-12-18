@@ -369,6 +369,7 @@ public final class AtelierSession {
     private boolean hasSyncedAccess;
     private JsonArray lastPrivate = new JsonArray();
 
+    private final Set<String> visitedDimensions = new HashSet<>();
     private final Set<String> syncedDimensions = new HashSet<>();
     void masks(JsonObject event) {
         if (world == null || !world.dimension().location().toString().equals(Values.required(event, "dimension")))
@@ -436,6 +437,7 @@ public final class AtelierSession {
         anchors.leave();
         results.leave();
         hasSyncedAccess = false;
+        visitedDimensions.clear();
         syncedDimensions.clear();
         lastPrivate = new JsonArray();
         reset();
@@ -867,6 +869,29 @@ public final class AtelierSession {
         return pendingSignOut.copy();
     }
 
+    private CompletableFuture<Void> loadSelections() {
+        var level = world;
+        var request = new JsonObject();
+        request.addProperty("restore", visitedDimensions.add(level.dimension().location().toString()));
+        return link.call("selection_masks", request).thenCompose(answer -> {
+            if (answer.has("error") || level != world)
+                throw new IllegalStateException("Could not synchronize region permissions");
+            if (!answer.has("entries"))
+                return CompletableFuture.completedFuture(null);
+            try {
+                anchors.restore(answer.getAsJsonObject("entries"), level);
+            } catch (RuntimeException invalid) {
+                results.notify("failed", I18n.get("atelier.stash.invalid"));
+                return CompletableFuture.completedFuture(null);
+            }
+            syncAccess();
+            var ack = new JsonObject();
+            ack.add("version", answer.get("version"));
+            results.notify("complete", I18n.get("atelier.stash.restored", answer.getAsJsonObject("entries").size()));
+            return access.thenCompose(ignored -> link.call("selection_restored", ack)).thenApply(ignored -> null);
+        });
+    }
+
     private boolean apiWorking;
     void tick() {
         link.tick();
@@ -877,11 +902,7 @@ public final class AtelierSession {
             access = CompletableFuture.completedFuture(null);
             if (hasSyncedAccess)
                 syncAccess();
-            access = CompletableFuture.allOf(access,
-                    link.call("selection_masks", new JsonObject()).thenAccept(answer -> {
-                        if (answer.has("error"))
-                            throw new IllegalStateException("Could not synchronize region permissions");
-                    }));
+            access = CompletableFuture.allOf(access, loadSelections());
             access.whenComplete((ignored, error) -> {
                 if (error == null)
                     waiting.complete(null);
@@ -1537,7 +1558,8 @@ public final class AtelierSession {
         if (worker != null)
             worker.check(tool, args);
         if (tool.equals("atelier_team")) {
-            if ((constructionPaused || design.reviewing()) && !"resize".equals(Values.text(args, "op", "")))
+            if ((constructionPaused || design.reviewing())
+                    && !Set.of("resize", "stash").contains(Values.text(args, "op", "")))
                 throw new IllegalStateException("Wait for the player.");
             return team.call(worker, args).thenApply(AtelierSession::content);
         }

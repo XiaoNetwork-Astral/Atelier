@@ -84,9 +84,10 @@ public final class ToolCatalog {
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
-                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。仅 direct 调试时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 通知其中方块，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                "仅玩家点名要求暂存时，主代理逐个用 stash 传父选区 region，等待玩家确认。只说暂停、退出或稍后继续不保存。仅恢复选区一次，不含投影、外部草稿或施工进度。ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。仅 direct 调试时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 通知其中方块，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
                 object("op", "op",
-                        choices("ask", "permission", "resize", "outline", "update", "delegate", "status", "report"),
+                        choices("ask", "permission", "resize", "stash", "outline", "update", "delegate", "status",
+                                "report"),
                         "name", text,
                         "task",
                         text, "region", integer, "area", range, "selection", text, "readOnly", flag, "question", text,

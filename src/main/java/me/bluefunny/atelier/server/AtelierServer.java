@@ -100,8 +100,15 @@ public final class AtelierServer {
                 CompletableFuture.completedFuture(site(player).selection(player, tool, args));
             case "selection_masks" -> {
                 SelectionAccess.sendMasks(player);
-                yield CompletableFuture.completedFuture(new JsonObject());
+                var saved = Values.flag(args, "restore", false)
+                        ? ProjectBook.get(player.level(), player.getUUID()).stashedSelections()
+                        : new JsonObject();
+                yield CompletableFuture.completedFuture(saved);
             }
+            case "selection_stash" -> CompletableFuture.completedFuture(
+                    ProjectBook.get(player.level(), player.getUUID()).stash(player.level(), args));
+            case "selection_restored" -> CompletableFuture.completedFuture(
+                    ProjectBook.get(player.level(), player.getUUID()).acknowledgeSelections(args));
             case "selection_access" -> {
                 var level = player.level();
                 if (args.has("dimension")) {

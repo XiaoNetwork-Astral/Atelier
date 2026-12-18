@@ -590,5 +590,44 @@ public final class ConversationTest {
             root.disconnect();
         });
         context.waitFor(c -> root.link().idle(), 80);
+        var receipt = context.computeOnClient(c -> {
+            anchors.clear();
+            anchors.add(new BlockPos(10, 102, 6));
+            anchors.extend(new BlockPos(9, 100, 3));
+            anchors.rename(0, "跨次选区");
+            var firstBox = anchors.managed().getFirst();
+            anchors.permission(firstBox, Anchors.Permission.READ);
+            anchors.add(new BlockPos(20, 101, 1));
+            var team = root.team();
+            var obsolete = team.call(null, data("{'op':'stash','region':" + anchors.lastId() + "}"));
+            anchors.rename(1, "已修改");
+            team.question().answer(0);
+            require(obsolete.join().has("error"), "An outdated stash request was accepted");
+            var declined = team.call(null, data("{'op':'stash','region':" + anchors.lastId() + "}"));
+            team.question().answer(1);
+            require(!declined.join().get("saved").getAsBoolean(), "Declined stash was saved");
+            var accepted = team.call(null, data("{'op':'stash','region':" + firstBox.id() + "}"));
+            require(!accepted.isDone() && team.question().text().contains("跨次选区"), "Missing stash confirmation");
+            team.question().answer(0);
+            return accepted;
+        });
+        context.waitFor(c -> receipt.isDone(), 80);
+        require(receipt.join().get("saved").getAsBoolean(), "Missing stash receipt");
+    }
+
+    public static void restored(ClientGameTestContext context) {
+        var root = AtelierClient.session();
+        context.waitFor(c -> root.accessReady().isDone() && root.link().idle(), 100);
+        var check = context.computeOnClient(c -> {
+            var anchors = root.anchors();
+            require(anchors.managed().size() == 1, "Restored the wrong selections");
+            var a = anchors.managed().getFirst();
+            require(a.name().equals("跨次选区") && a.box() && a.from().equals(new BlockPos(10, 102, 6))
+                    && a.to().equals(new BlockPos(9, 100, 3)) && anchors.readOnly(a) && !anchors.locked(a)
+                    && !root.results().owns(a.id()), "Selection data or lock changed on reopen");
+            return root.link().call("selection_masks", data("{'restore':true}"));
+        });
+        context.waitFor(c -> check.isDone(), 80);
+        require(check.join().size() == 0, "Stashed selections were not consumed");
     }
 }

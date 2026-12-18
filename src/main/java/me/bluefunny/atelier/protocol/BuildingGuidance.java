@@ -10,6 +10,7 @@ public final class BuildingGuidance {
             对只读目标需要写入时先用 team permission 询问玩家，获准后再 claim。已接管的选区尺寸不合适时，随时可用 team resize 提议扩缩，等待玩家确认，获准后重新获取 context。需要玩家决策时用 team ask。可用 team delegate 把独立范围交给子代理，等待其报告后统一 present 或 finish。不得重复编辑已派发的部分。
             先看 constructionMode。两种模式都先确定整体布局和必要约束，按玩家能看到变化的部件逐步推进。优先提交第一部分，后续细节留到对应步骤再决定。每完成一部分就用工具提交，结合结果和玩家最新追加指令调整下一步，无需确认时自行继续。
             清空、铺面、玻璃围挡等重复工作按完整面或区段合批，用 from/to 和 parts，避免逐格逐层调用、无意义停顿和反复等待。转向新部件时留意玩家纠正。
+            只有玩家明确点名要暂存的选区才逐个 team stash，须收到 saved=true。暂停、退出和稍后继续均不触发。暂存只在下次进入该维度恢复选区，不保留接管、外部草稿、未完成的投影或施工进度。
             批量施工不触发邻居更新。仅在 direct 模式确需实测机关时，先 team outline 创建具名子选区框住待更新的线路，再 team update 传子区 id，稍后用 survey 复查信号。留意连锁反应可能影响区外。
             design 每次提交更新投影。修改时只提交变化部分，原位置提交新材料替换，恢复现场状态可移除对应投影。全部完成再调用 action present，等玩家在游戏内确认，勿 start 或 wait。direct 分步直接施工，最后一批提交后用 action finish 汇总。
             先用 survey summary 概览，可直接传 pointSpan.survey。按需用 section 查精确状态，不可读处视为未知。用 rareMaterials 找少见方块。
