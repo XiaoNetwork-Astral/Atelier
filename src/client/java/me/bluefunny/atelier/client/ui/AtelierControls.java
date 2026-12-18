@@ -31,7 +31,7 @@ public final class AtelierControls {
     }
 
     private int idleTicks;
-    public void register() {
+    public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
         if (registered) {
             return;
         }
@@ -45,6 +45,9 @@ public final class AtelierControls {
                 .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
         KeyMapping focus = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.atelier.focus",
                 GLFW.GLFW_KEY_U, "key.categories.atelier"));
+        KeyMapping cards = key("cards", GLFW.GLFW_KEY_H), show = key("projection", GLFW.GLFW_KEY_O),
+                up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
+                all = key("layer_all", GLFW.GLFW_KEY_HOME);
         session.workspace().register();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client.level == null || client.player == null || client.screen != null || client.getOverlay() != null
@@ -66,6 +69,16 @@ public final class AtelierControls {
                     anchors.drag(aim(client, Screen.hasAltDown()));
                 }
             }
+            while (cards.consumeClick())
+                previews.toggleCards();
+            while (show.consumeClick())
+                previews.toggleProjection();
+            while (up.consumeClick())
+                previews.layer(1);
+            while (down.consumeClick())
+                previews.layer(-1);
+            while (all.consumeClick())
+                previews.layer(0);
             while (focus.consumeClick()) {
                 if (client.screen == null && client.level != null && client.player != null
                         && session.workspace().hasPassive())
@@ -120,6 +133,10 @@ public final class AtelierControls {
         target(client, anchors, Screen.hasShiftDown(), false, client.hitResult);
     }
 
+    private static KeyMapping key(String name, int key) {
+        return KeyBindingHelper
+                .registerKeyBinding(new KeyMapping("key.atelier." + name, key, "key.categories.atelier"));
+    }
     static void selectTarget(Minecraft client, Anchors anchors) {
         if (client.player != null && client.level != null && !anchors.hasSelection())
             target(client, anchors, false, false, client.hitResult);

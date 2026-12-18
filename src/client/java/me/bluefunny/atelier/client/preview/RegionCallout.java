@@ -172,7 +172,7 @@ final class RegionCallout {
                 boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + HEIGHT <= minY - 5;
                 double distance = Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5);
                 int margin = Math.min(py, h - py - HEIGHT);
-                double rank = (outside ? 0 : 65) + (direction == side ? 0 : 18) + Math.abs(n) * 6
+                double rank = (outside ? 0 : 65) + (direction == side ? 0 : 35) + Math.abs(n) * 6
                         + distance * .36 + Math.max(0, 28 - margin) * 3 + (dir < 2 ? 0 : 10);
                 if (passive != null && rect.overlaps(passive))
                     rank += 88;
@@ -186,16 +186,16 @@ final class RegionCallout {
         if (best == null)
             return;
         float dt = updated == 0 ? .016f : Math.clamp((now - updated) * 1e-9f, 0f, .12f);
-        if (side < 0 || updated == 0 || now - updated > 180_000_000L || side != chosen) {
+        if (side < 0 || updated == 0 || now - updated > 180_000_000L) {
             x = best.x;
             y = best.y;
             alpha = 0;
             previousEdge = -1;
         } else {
             float step = 1 - (float) Math.exp(-16 * dt);
-            if (Math.abs(x - best.x) > 5)
+            if (Math.abs(x - best.x) > .25)
                 x += (best.x - x) * step;
-            if (Math.abs(y - best.y) > 5)
+            if (Math.abs(y - best.y) > .25)
                 y += (best.y - y) * step;
         }
         updated = now;
@@ -204,29 +204,12 @@ final class RegionCallout {
         float opacity = alpha * (1 - Math.clamp((now - lastSeen) / 160_000_000f, 0f, 1f));
         int left = Math.clamp(Math.round(x), 6, w - width - 6), top = Math.clamp(Math.round(y), 6, h - HEIGHT - 6);
         var rect = new Rect(left, top, width, HEIGHT);
-        if (collides(rect, placed)) {
-            rect = best;
-            left = best.x;
-            top = best.y;
-            x = left;
-            y = top;
-        }
+        if (collides(rect, placed))
+            opacity *= .45f;
         int ink = fade(color, opacity);
         if (now == lastSeen) {
             var target = leader(rect, w, h);
             if (target != null) {
-                int attach = side == 1 ? left + width : left;
-                if (Math.abs(target.u - attach) < 12) {
-                    for (int delta = -18; delta <= 18; delta += 36) {
-                        var shifted = new Rect(left + delta, top, width, HEIGHT);
-                        if (shifted.x >= 6 && shifted.x + width <= w - 6 && !collides(shifted, placed)
-                                && (passive == null || !shifted.overlaps(passive))) {
-                            rect = shifted;
-                            left = rect.x;
-                            break;
-                        }
-                    }
-                }
                 drawLeader(g, rect, target, ink, placed);
             }
         }

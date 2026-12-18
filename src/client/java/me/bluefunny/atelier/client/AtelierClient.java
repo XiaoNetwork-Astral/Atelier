@@ -29,7 +29,7 @@ public final class AtelierClient implements ClientModInitializer {
         var previews = new PreviewRenderer(SESSION.anchors());
         previews.register();
         SESSION.renderer(previews::receive);
-        new AtelierControls(SESSION, SESSION.anchors()).register();
+        new AtelierControls(SESSION, SESSION.anchors()).register(previews);
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
                 (reply, context) -> SESSION.conversations().clients().forEach(s -> s.link().receive(reply)));
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
