@@ -74,6 +74,31 @@ final class CodexChatTest {
     }
 
     @Test
+    void firstMessageWaitsForSavedDefaultsAndSurvivesCatalogFailure() {
+        for (boolean failed : List.of(false, true)) {
+            var harness = new Harness();
+            harness.chat.models().prefer("next", "high");
+            harness.chat.refreshModels();
+            harness.mailbox.submit("Early", null);
+            harness.chat.deliver();
+            var catalog = harness.onlyRequest("model/list");
+            if (failed)
+                catalog.reply().completeExceptionally(new IllegalStateException("offline"));
+            else
+                catalog.reply().complete(object("""
+                        {"data":[{"model":"next","displayName":"Next","defaultReasoningEffort":"high",
+                        "supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}
+                        """));
+            var start = harness.requestAt(1, "turn/start").params();
+            assertEquals(!failed, start.has("model"));
+            if (!failed) {
+                assertEquals("next", start.get("model").getAsString());
+                assertEquals("high", start.get("effort").getAsString());
+            }
+        }
+    }
+
+    @Test
     void tracksChangesFromAnotherClientInTheSameThread() {
         var harness = new Harness();
         var event = event("thread/settings/updated", THREAD, new JsonObject());

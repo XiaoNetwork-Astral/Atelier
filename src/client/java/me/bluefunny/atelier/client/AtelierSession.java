@@ -515,7 +515,7 @@ public final class AtelierSession {
 
     public void refreshModels() {
         if (codex != null && socket != null)
-            codex.models().refresh(socket::request, Minecraft.getInstance());
+            codex.refreshModels();
     }
 
     public String connectedThread() {

@@ -187,8 +187,14 @@ public final class CodexChat {
         return entry.user();
     }
 
+    public void refreshModels() {
+        var done = models.refresh(request, main);
+        if (models.resolvingDefault())
+            done.thenRun(this::deliver);
+    }
+
     public void deliver() {
-        if (closed || sending != null || interruptingTurn != null) {
+        if (closed || sending != null || interruptingTurn != null || models.resolvingDefault()) {
             return;
         }
         sending = mailbox.pollReady();

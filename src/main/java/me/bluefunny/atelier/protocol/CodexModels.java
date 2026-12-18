@@ -54,6 +54,8 @@ public final class CodexModels {
 
     private String preferred, preferredEffort;
     public void prefer(String model, String effort) {
+        if (model.isBlank() || this.model.equals(model) && this.effort.equals(effort))
+            return;
         preferred = model;
         preferredEffort = effort;
     }
@@ -89,13 +91,17 @@ public final class CodexModels {
         }
     }
 
-    public void refresh(BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
+    boolean resolvingDefault() {
+        return loading && preferred != null && !override;
+    }
+
+    public CompletableFuture<Void> refresh(BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
             java.util.concurrent.Executor main) {
         if (loading)
-            return;
+            return CompletableFuture.completedFuture(null);
         loading = true;
         revision++;
-        load(rpc, new ArrayList<>(), "").whenCompleteAsync((entries, failure) -> {
+        return load(rpc, new ArrayList<>(), "").handleAsync((entries, failure) -> {
             if (failure == null) {
                 catalog = entries;
                 if (preferred != null && !override) {
@@ -110,6 +116,7 @@ public final class CodexModels {
             preferred = preferredEffort = null;
             loading = false;
             revision++;
+            return null;
         }, main);
     }
 
