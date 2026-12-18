@@ -6,7 +6,7 @@
   "atelier.conversation.name": "会话名称",
   "atelier.conversation.new": "新建会话",
   "atelier.conversation.pending": "待处理",
-  "atelier.conversation.manage": "选区管理",
+  "atelier.conversation.manage": "会话管理",
   "atelier.conversations": "会话",
   "atelier.agents": "代理",
   "atelier.agent.main": "主代理",
@@ -301,5 +301,9 @@
   "atelier.search": "搜索",
   "atelier.search.empty": "没有匹配结果",
   "atelier.create_selection": "选中准星所指的方块",
-  "atelier.need_selection": "请先创建一个选区"
+  "atelier.need_selection": "请先创建一个选区",
+  "atelier.conversation.empty": "暂无会话",
+  "atelier.conversation.no_pending": "暂无待处理事项",
+  "atelier.conversation.delete": "删除",
+  "atelier.conversation.confirm_delete": "确认删除"
 }

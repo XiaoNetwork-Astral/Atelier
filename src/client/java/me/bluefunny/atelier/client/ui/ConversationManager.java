@@ -1,0 +1,161 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.util.List;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.Conversations;
+
+final class ConversationManager extends Window {
+    private record Row(AtelierSession session, String title, String detail, boolean removable) {
+    }
+    private final AtelierScreen chat;
+    private final Conversations book;
+    private final ManagementSearch search = new ManagementSearch();
+    private final boolean pending;
+    private int x, y, w, h, page, pages, rows;
+    private List<Row> entries = List.of();
+    private AtelierSession confirming;
+
+    ConversationManager(AtelierScreen chat, Conversations book, boolean pending) {
+        super(Component.translatable(pending ? "atelier.conversation.pending" : "atelier.conversation.manage"), chat);
+        this.chat = chat;
+        this.book = book;
+        this.pending = pending;
+    }
+
+    @Override
+    protected boolean embedded() {
+        return true;
+    }
+    @Override
+    protected void positioned(int left, int top) {
+        x = left;
+        y = top;
+    }
+
+    private List<Row> filtered() {
+        var sessions = search.filter(book.all(), AtelierSession::title);
+        return sessions.stream().filter(s -> !pending || s.team().question() != null || s.design().ready())
+                .map(s -> {
+                    var question = s.team().question();
+                    String detail = question != null
+                            ? question.text()
+                            : s.design().ready()
+                                    ? Component.translatable("atelier.design.ready", s.design().size()).getString()
+                                    : Anchors.state(s.phase());
+                    return new Row(s, s.title(), detail, book.removable(s));
+                }).toList();
+    }
+
+    @Override
+    protected void init() {
+        var area = chat.managementBounds(width, height);
+        w = area.width();
+        h = area.height();
+        place(w, h, area.left(), area.top());
+        addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, () -> dismiss(false)));
+        addRenderableWidget(search.field(this, font, x + w / 2, y + 4, w / 2 - 36, () -> {
+            page = 0;
+            confirming = null;
+            rebuildWidgets();
+        }));
+        addRenderableWidget(Panel.icon(x + w - 27, y + 3, "atelier.manage", Panel.Icon.BOX, () -> {
+            dismiss(false);
+            chat.selections();
+        }));
+
+        entries = filtered();
+        if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable()))
+            confirming = null;
+        rows = Math.max(1, (h - 59) / 26);
+        pages = (entries.size() + rows - 1) / rows;
+        page = Math.clamp(page, 0, Math.max(0, pages - 1));
+        int first = page * rows;
+        int end = x + w - 9;
+        for (int i = first; i < Math.min(first + rows, entries.size()); i++) {
+            var row = entries.get(i);
+            var session = row.session();
+            int top = y + 30 + (i - first) * 26;
+            int edge = end;
+            if (!pending) {
+                boolean confirm = confirming == session;
+                var label = Component.translatable(!row.removable()
+                        ? "atelier.locked"
+                        : confirm ? "atelier.conversation.confirm_delete" : "atelier.conversation.delete");
+                int size = Math.min(w / 3, Math.max(54, font.width(label) + 18));
+                addRenderableWidget(
+                        Panel.button(end - size, top, size, label, () -> remove(session)).danger(confirm)).active = row
+                                .removable();
+                edge -= size + 4;
+            }
+            var button = Panel.button(x + 9, top, edge - x - 9, Component.literal(row.title()), () -> {
+                if (book.all().contains(session))
+                    chat.select(session);
+                dismiss(false);
+            });
+            addRenderableWidget(button.aligned().value(row.detail()).arrow().selected(session == book.active()));
+        }
+        if (!chat.hasSessionRail())
+            addRenderableWidget(Panel.button(x + 9, y + h - 25, Math.min(w / 2 - 20, 110),
+                    Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
+                    () -> {
+                        dismiss(false);
+                        chat.open(new ConversationManager(chat, book, !pending));
+                    }).aligned());
+        if (pages > 1) {
+            addRenderableWidget(Panel.icon(end - 44, y + h - 26, "atelier.previous", Panel.Icon.BACK,
+                    () -> move(-1))).active = page > 0;
+            addRenderableWidget(Panel.icon(end - 21, y + h - 26, "atelier.next", Panel.Icon.NEXT,
+                    () -> move(1))).active = page + 1 < pages;
+        }
+    }
+    private void remove(AtelierSession target) {
+        if (confirming == target) {
+            book.remove(target);
+            confirming = null;
+        } else if (book.removable(target))
+            confirming = target;
+        rebuildWidgets();
+    }
+    private void move(int delta) {
+        if (page + delta < 0 || page + delta >= pages)
+            return;
+        page += delta;
+        confirming = null;
+        refreshContent();
+        rebuildWidgets();
+    }
+    @Override
+    protected boolean scroll(double mx, double my, double dx, double dy) {
+        move(-(int) Math.signum(dy));
+        return true;
+    }
+    @Override
+    protected void update() {
+        if (!entries.equals(filtered()))
+            rebuildWidgets();
+    }
+    @Override
+    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+        g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
+        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - 35), x + 30, y + 10,
+                Panel.alpha(Panel.AQUA, opacity), false);
+        if (entries.isEmpty()) {
+            String message = Component.translatable(!search.empty()
+                    ? "atelier.search.empty"
+                    : pending ? "atelier.conversation.no_pending" : "atelier.conversation.empty").getString();
+            g.drawString(font, message, x + (w - font.width(message)) / 2, y + (h - 8) / 2,
+                    Panel.alpha(Panel.MUTED, opacity), false);
+        } else if (pages > 1) {
+            String count = (page + 1) + " / " + pages;
+            g.drawString(font, count, x + w - 62 - font.width(count), y + h - 19, Panel.alpha(Panel.MUTED, opacity),
+                    false);
+        }
+        widgets(g, mx, my, delta);
+        paintRefresh(g, x + 8, y + 29, w - 16, h - 56);
+    }
+}

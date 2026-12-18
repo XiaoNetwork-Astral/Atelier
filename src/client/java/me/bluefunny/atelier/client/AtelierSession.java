@@ -64,6 +64,7 @@ public final class AtelierSession {
     private URI endpoint;
     private Path launcher;
     private String title;
+    int number = 1;
     private java.util.function.Consumer<JsonObject> renderer;
 
     public AtelierSession() {
@@ -100,7 +101,7 @@ public final class AtelierSession {
         return team;
     }
     public String title() {
-        return title == null ? I18n.get("atelier.conversation", conversations.number(this)) : title;
+        return title == null ? I18n.get("atelier.conversation", number) : title;
     }
     public void title(String value) {
         title = value.strip().isEmpty() ? null : value.strip();
@@ -380,7 +381,6 @@ public final class AtelierSession {
     }
 
     private void reset() {
-        title = null;
         if (masksPending)
             access.completeExceptionally(new IllegalStateException("Changed worlds"));
         masksPending = false;
@@ -390,8 +390,17 @@ public final class AtelierSession {
         world = null;
         disconnect();
         link.disconnect();
-        pictures.clear();
         access = CompletableFuture.completedFuture(null);
+        clearConversation();
+    }
+
+    void clearConversation() {
+        stopSequence++;
+        title = null;
+        pictures.clear();
+        team.reset();
+        design.reset();
+        results.reset();
         mailbox.clear();
         pendingLines.clear();
         undelivered.clear();
@@ -940,6 +949,8 @@ public final class AtelierSession {
     }
 
     private void append(Line line) {
+        if (conversations.removed(this))
+            return;
         lines.add(line);
         visible = null;
     }
@@ -1037,7 +1048,8 @@ public final class AtelierSession {
     }
 
     public boolean send(String text) {
-        if (text.isBlank() || !ready() || !root.access.isDone() || root.access.isCompletedExceptionally())
+        if (conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
+                || root.access.isCompletedExceptionally())
             return false;
         // Steering belongs to the active job. Only a submitted proposal is a revision boundary.
         if (design.reviewing() || design.failed())
@@ -1248,7 +1260,7 @@ public final class AtelierSession {
         var client = Minecraft.getInstance();
         var result = new CompletableFuture<JsonObject>();
         client.execute(() -> {
-            if (generation != session || world == null || world != client.level) {
+            if (conversations.removed(this) || generation != session || world == null || world != client.level) {
                 result.complete(error("This connection is no longer authorized for the current world"));
                 return;
             }

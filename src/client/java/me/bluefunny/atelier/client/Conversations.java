@@ -16,20 +16,41 @@ public final class Conversations {
     private final List<AtelierSession> sessions = new ArrayList<>();
     private AtelierSession active;
     private int revision;
-    private boolean opening;
+    private boolean opening, rootRemoved;
+    private int sequence = 1;
 
     Conversations(AtelierSession root) {
         this.root = active = root;
     }
     public void syncInitial() {
-        if (sessions.isEmpty() && root.ready()
+        if (!rootRemoved && sessions.isEmpty() && root.ready()
                 && (root.anchors().hasSelection() || !root.lines().isEmpty() || root.stoppable())) {
             sessions.add(root);
             revision++;
         }
     }
-    public int number(AtelierSession session) {
-        return sessions.indexOf(session) + 1;
+    boolean removed(AtelierSession session) {
+        return session == root && rootRemoved;
+    }
+    public boolean removable(AtelierSession session) {
+        return !opening && sessions.contains(session) && !session.stoppable() && !session.results().claimed()
+                && !session.design().hasDraft() && !session.design().ready() && session.team().question() == null;
+    }
+    public boolean remove(AtelierSession session) {
+        if (!removable(session))
+            return false;
+        int index = sessions.indexOf(session);
+        sessions.remove(index);
+        if (session == active)
+            active = sessions.isEmpty() ? root : sessions.get(Math.min(index, sessions.size() - 1));
+        revision++;
+        if (session == root) {
+            // The first session owns the shared connection. Keep it available for future forks.
+            rootRemoved = true;
+            root.clearConversation();
+        } else
+            session.retire();
+        return true;
     }
     public AtelierSession active() {
         return active;
@@ -65,7 +86,7 @@ public final class Conversations {
         for (var session : sessions)
             if (agent.endsWith("@" + session.scope))
                 return session;
-        return agent.contains("@") ? null : root;
+        return agent.contains("@") || rootRemoved ? null : root;
     }
     public void select(AtelierSession session) {
         if (sessions.contains(session)) {
@@ -79,6 +100,7 @@ public final class Conversations {
         syncInitial();
         var source = active;
         var next = new AtelierSession(source, null);
+        next.number = ++sequence;
         sessions.add(next);
         opening = true;
         revision++;
@@ -107,6 +129,9 @@ public final class Conversations {
     void closeOthers() {
         var prior = all();
         sessions.clear();
+        rootRemoved = false;
+        sequence = 1;
+        root.number = 1;
         active = root;
         opening = false;
         revision++;

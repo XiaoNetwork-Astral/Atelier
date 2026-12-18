@@ -6,7 +6,7 @@
   "atelier.conversation.name": "Session name",
   "atelier.conversation.new": "New session",
   "atelier.conversation.pending": "Pending",
-  "atelier.conversation.manage": "Selections",
+  "atelier.conversation.manage": "Manage sessions",
   "atelier.conversations": "Sessions",
   "atelier.agents": "Agents",
   "atelier.agent.main": "Main agent",
@@ -301,5 +301,9 @@
   "atelier.search": "Search",
   "atelier.search.empty": "No matches",
   "atelier.create_selection": "Select targeted block",
-  "atelier.need_selection": "Create a selection first"
+  "atelier.need_selection": "Create a selection first",
+  "atelier.conversation.empty": "No sessions yet",
+  "atelier.conversation.no_pending": "Nothing pending",
+  "atelier.conversation.delete": "Delete",
+  "atelier.conversation.confirm_delete": "Confirm delete"
 }

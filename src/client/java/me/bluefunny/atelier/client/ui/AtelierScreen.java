@@ -43,7 +43,7 @@ public final class AtelierScreen extends Window {
     private int fromRail, fromTree;
     private long slide;
     private int rail, tree, leftStart, treeStart, bookRevision, teamRevision, footer;
-    private final Map<Object, Integer> offsets = new HashMap<>();
+    private final Map<Object, Integer> offsets = new java.util.WeakHashMap<>();
     private final Map<Integer, Line> hits = new HashMap<>();
     private int bodyLeft() {
         return left + rail;
@@ -157,7 +157,7 @@ public final class AtelierScreen extends Window {
     }
 
     private void layout(int width, int height) {
-        boolean dock = session.ready() || root.conversations().all().size() > 1;
+        boolean dock = session.ready() || !root.conversations().all().isEmpty();
         rail = showLeft && dock ? Math.min(114, Math.max(85, width - 218)) : 0;
         tree = showRight && dock ? Math.min(122, Math.max(88, width - 218)) : 0;
         if (width - 16 - rail - tree < 190 && tree != 0)
@@ -213,7 +213,7 @@ public final class AtelierScreen extends Window {
         prompt = session.team().question();
         review = session.design().ready();
         footer = 40;
-        if (ready || root.conversations().all().size() > 1)
+        if (ready || !root.conversations().all().isEmpty())
             navigation();
         if (!ready) {
             addRenderableWidget(Panel.button((bodyLeft() + bodyRight() - 142) / 2, top + panelHeight / 2 + 12, 142,
@@ -223,8 +223,12 @@ public final class AtelierScreen extends Window {
         }
         if (root.conversations().all().isEmpty()) {
             addRenderableWidget(Panel.button((bodyLeft() + bodyRight() - 154) / 2, top + panelHeight / 2 + 12, 154,
-                    Component.translatable("atelier.create_selection"), () -> {
-                        AtelierControls.selectTarget(minecraft, anchors);
+                    Component.translatable(hasSelection ? "atelier.conversation.new" : "atelier.create_selection"),
+                    () -> {
+                        if (anchors.hasSelection())
+                            root.conversations().create();
+                        else
+                            AtelierControls.selectTarget(minecraft, anchors);
                         rebuildWidgets();
                     }).selected(true));
             return;
@@ -360,6 +364,20 @@ public final class AtelierScreen extends Window {
                     .selected(true));
         }
     }
+    ScreenRectangle managementBounds(int width, int height) {
+        var body = detailBounds(width, height);
+        return new ScreenRectangle(body.left(), body.top(), body.width() + tree, body.height());
+    }
+    void selections() {
+        open(new SelectionScreen(this, anchors,
+                worker == null && ready && input != null && (prompt == null || collapsed) ? this::insert : null));
+    }
+    boolean hasSessionRail() {
+        return rail >= 55;
+    }
+    private void manager(boolean pending) {
+        open(new ConversationManager(this, root.conversations(), pending));
+    }
     private int sideRows() {
         return Math.max(1, (panelHeight - 110) / 36);
     }
@@ -397,6 +415,9 @@ public final class AtelierScreen extends Window {
                 .selected(rail != 0));
         addRenderableWidget(Panel.icon(end - 26, y, "atelier.agents", Panel.Icon.RIGHT, () -> toggleSidebar(false))
                 .selected(tree != 0));
+        if (rail == 0 && worker == null)
+            addRenderableWidget(
+                    Panel.icon(x, y, "atelier.conversation.manage", Panel.Icon.NEXT, () -> manager(pendingCount > 0)));
         if (rail >= 55) {
             var book = root.conversations();
             var entries = book.all();
@@ -412,19 +433,12 @@ public final class AtelierScreen extends Window {
                 addRenderableWidget(new SessionRow(s, left + 7, yy, rail - 13));
             }
             int b = top + panelHeight;
-            var pending = entries.stream().filter(s -> s.team().question() != null || s.design().ready()).toList();
             addRenderableWidget(Panel
-                    .button(left + 7, b - 50, rail - 13, Component.translatable("atelier.conversation.pending"), () -> {
-                        var todo = book.all().stream().filter(s -> s.team().question() != null || s.design().ready())
-                                .toList();
-                        if (!todo.isEmpty())
-                            select(todo.get((todo.indexOf(session) + 1) % todo.size()));
-                    }).aligned().value(pending.isEmpty() ? "" : String.valueOf(pending.size())));
-            addRenderableWidget(Panel
-                    .button(left + 7, b - 26, rail - 13, Component.translatable("atelier.conversation.manage"),
-                            () -> open(new SelectionScreen(this, anchors,
-                                    worker == null && ready && (prompt == null || collapsed) ? this::insert : null)))
-                    .aligned());
+                    .button(left + 7, b - 50, rail - 13, Component.translatable("atelier.conversation.pending"),
+                            () -> manager(true))
+                    .aligned().value(pendingCount == 0 ? "" : String.valueOf(pendingCount)));
+            addRenderableWidget(Panel.button(left + 7, b - 26, rail - 13,
+                    Component.translatable("atelier.conversation.manage"), () -> manager(false)).aligned());
         }
         if (tree >= 55 && !root.conversations().all().isEmpty()) {
             var agents = session.team().agents();
@@ -645,7 +659,7 @@ public final class AtelierScreen extends Window {
                     g.fill(tx - 6, ty, tx, ty + 1, muted);
                 }
             }
-            int tx = body + (worker == null ? 10 : 32);
+            int tx = body + (worker == null && rail != 0 ? 10 : 32);
             int room = right - tx - (worker == null ? 75 + Math.min(90, (right - body - 9) / 3 + 4) : 53);
             String label = root.conversations().all().isEmpty() ? "" : worker == null ? session.title() : worker.name();
             g.drawString(font, Panel.fit(font, label, room), tx, top + 38, ink, false);
@@ -657,7 +671,9 @@ public final class AtelierScreen extends Window {
             int cx = (body + right) / 2, cy = top + panelHeight / 2;
             (empty ? Panel.Icon.BOX : Panel.Icon.LINK).draw(g, cx, cy - 26, Panel.alpha(Panel.AQUA, opacity));
             String hint = Component.translatable(
-                    empty ? "atelier.need_selection" : session.connected() ? "atelier.wait_peer" : "atelier.setup_hint")
+                    empty
+                            ? hasSelection ? "atelier.conversation.empty" : "atelier.need_selection"
+                            : session.connected() ? "atelier.wait_peer" : "atelier.setup_hint")
                     .getString();
             hint = Panel.fit(font, hint, right - body - 16);
             g.drawString(font, hint, cx - font.width(hint) / 2, cy - 8, ink, false);

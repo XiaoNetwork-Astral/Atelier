@@ -87,6 +87,12 @@ public final class ConversationTest {
             anchors.extend(new BlockPos(12, 100, 10));
             anchors.rename(0, "旧塔与礁岸");
             c.screen.tick();
+            ConnectionScreenTest.press(c, "atelier.conversation.pending");
+            require(button(c, "北岬灯塔") == null && button(c, "gui.back") != null, "Missing pending empty page");
+        });
+        snap(context, "pending-empty");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "gui.back");
             ConnectionScreenTest.press(c, "atelier.conversation.new");
         });
         context.waitTicks(3);
@@ -106,6 +112,13 @@ public final class ConversationTest {
             return anchors.entries().getFirst().id();
         });
         int other = context.computeOnClient(c -> anchors.entries().getLast().id());
+        context.runOnClient(c -> {
+            require(!book.remove(second), "Deleted pending conversation");
+            ConnectionScreenTest.press(c, "atelier.conversation.pending");
+            require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Pending filter");
+        });
+        snap(context, "pending");
+        context.runOnClient(c -> ConnectionScreenTest.press(c, "东港栈桥"));
         snap(context, "permission");
         context.runOnClient(c -> {
             require(book.linked(other) == second, "Pending session not linked");
@@ -186,9 +199,9 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "gui.back");
             ConnectionScreenTest.press(c, "石砖平顶");
             require(root.team().question() == null, "Question not resolved");
-            boolean leftShown = button(c, "atelier.conversation.manage") != null;
+            boolean leftShown = button(c, "atelier.conversation.new") != null;
             c.setScreen(new AtelierScreen(root, anchors));
-            require((button(c, "atelier.conversation.manage") != null) == leftShown && button(c, "塔顶设计") != null,
+            require((button(c, "atelier.conversation.new") != null) == leftShown && button(c, "塔顶设计") != null,
                     "Sidebar preference lost");
             if (!leftShown)
                 ConnectionScreenTest.press(c, "atelier.conversations");
@@ -196,6 +209,14 @@ public final class ConversationTest {
         context.waitTicks(8);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
+        });
+        snap(context, "conversations");
+        context.runOnClient(c -> {
+            var search = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                    .findFirst().orElseThrow();
+            search.setValue("栈桥");
+            require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Conversation filter");
+            ConnectionScreenTest.press(c, "atelier.manage");
         });
         snap(context, "tree");
         context.runOnClient(c -> {
@@ -314,6 +335,44 @@ public final class ConversationTest {
             book.select(root);
         });
         snap(context, "approved");
+        context.waitFor(c -> book.removable(root) && book.removable(otherPlan), 100);
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.conversation.manage");
+            ConnectionScreenTest.press(c, "atelier.conversation.delete");
+            require(book.all().size() == 2, "Deleted before confirmation");
+            ConnectionScreenTest.press(c, "atelier.conversation.confirm_delete");
+            require(book.active() == otherPlan && otherPlan.ready() && root.ready() && root.lines().isEmpty()
+                    && !root.send("removed"), "Primary removal interrupted another session or accepted a message");
+            ConnectionScreenTest.press(c, "atelier.conversation.delete");
+            ConnectionScreenTest.press(c, "atelier.conversation.confirm_delete");
+            ConnectionScreenTest.press(c, "gui.back");
+            require(book.all().isEmpty(), "Empty book recreated the deleted primary");
+            ConnectionScreenTest.press(c, "atelier.conversation.new");
+            require(book.all().size() == 1 && book.active() != root && book.active().ready(),
+                    "Could not create after deleting all sessions");
+            for (int i = 0; i < 10; i++)
+                book.create();
+            c.screen.tick();
+            ConnectionScreenTest.press(c, "atelier.conversation.manage");
+            var next = button(c, "atelier.next");
+            require(next != null && next.active, "No paging for long session list");
+            next.onPress();
+            require(button(c, "atelier.previous").active, "Manager did not advance");
+            ConnectionScreenTest.press(c, "gui.back");
+            if (button(c, "atelier.agent.main") != null)
+                ConnectionScreenTest.press(c, "atelier.agents");
+        });
+        context.waitTicks(7);
+        context.runOnClient(c -> {
+            if (button(c, "atelier.conversation.new") != null)
+                ConnectionScreenTest.press(c, "atelier.conversations");
+        });
+        context.waitTicks(7);
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.conversation.manage");
+            ConnectionScreenTest.press(c, "atelier.conversation.pending");
+        });
+        snap(context, "pending-compact");
         context.runOnClient(c -> {
             c.setScreen(null);
             root.disconnect();
