@@ -135,6 +135,7 @@ tasks.named('runClientGameTest') {
         }
     }
     systemProperty 'atelier.test.regions', providers.gradleProperty('atelierRegions').getOrElse('false')
+    systemProperty 'atelier.test.conversations', providers.gradleProperty('atelierConversations').getOrElse('false')
     systemProperty 'atelier.test.probe', providers.gradleProperty('atelierMcpProbe').getOrElse('false')
     systemProperty 'atelier.test.liveResume', providers.gradleProperty('atelierLiveResume').getOrElse('false')
     if (providers.gradleProperty('atelierCodexExecutable').isPresent()) {

@@ -91,6 +91,11 @@ public final class RiverTest implements FabricClientGameTest {
             } else if (Boolean.getBoolean("atelier.test.liveResume")) {
                 LiveResumeTest.prepare(context, world.getServer());
             } else {
+                if (Boolean.getBoolean("atelier.test.conversations")) {
+                    me.bluefunny.atelier.client.ConversationTest.run(context);
+                    LOGGER.info("Atelier concurrent session tests passed");
+                    return;
+                }
                 if (Boolean.getBoolean("atelier.test.regions")) {
                     context.runOnClient(AnchorsTest::run);
                     ConnectionScreenTest.run(context);
