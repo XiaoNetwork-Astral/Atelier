@@ -96,6 +96,19 @@ public final class Workspace {
         return !flag("hideRegions");
     }
 
+    public boolean showCards() {
+        return !flag("hideCards");
+    }
+
+    public boolean showProjection() {
+        return !flag("hideProjection");
+    }
+
+    public void revealProjection() {
+        if (!showProjection())
+            set("hideProjection", false);
+    }
+
     public boolean throughBlocks() {
         return flag("throughBlocks");
     }

@@ -369,5 +369,7 @@
   "atelier.rules.north": "北侧连接",
   "atelier.rules.east": "东侧连接",
   "atelier.rules.west": "西侧连接",
-  "atelier.rules.south": "南侧连接"
+  "atelier.rules.south": "南侧连接",
+  "atelier.display.cards": "显示选区信息卡",
+  "atelier.display.projection": "显示方案投影"
 }

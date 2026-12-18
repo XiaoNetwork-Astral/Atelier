@@ -96,10 +96,16 @@ final class DesignTest {
         String present = "{\"op\":\"present\"}";
         mcp.call("action", present);
         context.waitFor(c -> design.ready() && design.size() == 2304, 100);
+        boolean cards = true, projection = true;
         for (String key : java.util.List.of("layer_down", "layer_up", "layer_down", "layer_all", "projection",
                 "projection", "cards", "cards")) {
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier." + key));
             context.waitTicks(2);
+            cards ^= key.equals("cards");
+            projection ^= key.equals("projection");
+            boolean expectedCards = cards, expectedProjection = projection;
+            context.runOnClient(c -> require(session.workspace().showCards() == expectedCards
+                    && session.workspace().showProjection() == expectedProjection, "Binding did not update " + key));
             context.runOnClient(c -> require(design.ready() && design.size() == 2304,
                     "Display shortcut changed the design"));
         }

@@ -369,5 +369,7 @@
   "atelier.rules.north": "North",
   "atelier.rules.east": "East",
   "atelier.rules.west": "West",
-  "atelier.rules.south": "South"
+  "atelier.rules.south": "South",
+  "atelier.display.cards": "Show selection cards",
+  "atelier.display.projection": "Show design projection"
 }

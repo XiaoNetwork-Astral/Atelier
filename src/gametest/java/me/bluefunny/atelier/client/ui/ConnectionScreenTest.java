@@ -601,6 +601,14 @@ public final class ConnectionScreenTest {
             require(anchors.readOnly(anchors.entries().getLast()), "New defaults affected existing region");
             anchors.clear();
             press(client, "atelier.through");
+            var display = session.workspace();
+            press(client, "atelier.display.cards");
+            require(!display.showCards() && display.showProjection(), "Card setting changed projection");
+            press(client, "atelier.display.projection");
+            require(!display.showCards() && !display.showProjection(), "Projection setting not applied");
+            press(client, "atelier.display.cards");
+            press(client, "atelier.display.projection");
+            require(display.showCards() && display.showProjection(), "Display settings were not restored");
             require(session.workspace().throughBlocks(), "Through blocks toggle");
             press(client, "atelier.through");
         });

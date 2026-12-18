@@ -26,7 +26,7 @@ public final class AtelierClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        var previews = new PreviewRenderer(SESSION.anchors());
+        var previews = new PreviewRenderer(SESSION.anchors(), SESSION.workspace());
         previews.register();
         SESSION.renderer(previews::receive);
         new AtelierControls(SESSION, SESSION.anchors()).register(previews);

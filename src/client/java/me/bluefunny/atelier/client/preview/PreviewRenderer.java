@@ -36,6 +36,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.ui.Workspace;
 
 public final class PreviewRenderer {
     private static final ResourceLocation HOVER_HUD = ResourceLocation.fromNamespaceAndPath(
@@ -85,22 +86,16 @@ public final class PreviewRenderer {
     private boolean hoverRetained;
     private boolean registered;
 
-    public PreviewRenderer(Anchors anchors) {
+    private final Workspace workspace;
+
+    public PreviewRenderer(Anchors anchors, Workspace workspace) {
+        this.workspace = workspace;
         this.anchors = anchors;
         this.overlay = new RegionOverlay(anchors);
     }
 
-    private boolean hideProjection, hideCards;
     private int topLayer = Integer.MAX_VALUE;
 
-    public void toggleCards() {
-        hideCards = !hideCards;
-    }
-    public void toggleProjection() {
-        hideProjection = !hideProjection;
-        if (hideProjection && hoverSource != null && hoverSource.projection)
-            hoverTitle = null;
-    }
     public void layer(int direction) {
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         for (var p : previews.values())
@@ -115,7 +110,7 @@ public final class PreviewRenderer {
                 : Math.clamp((long) Math.min(topLayer, max) + direction, min, max);
         if (topLayer == max)
             topLayer = Integer.MAX_VALUE;
-        hideProjection = false;
+        workspace.revealProjection();
         hoverTitle = null;
     }
     public void register() {
@@ -139,8 +134,9 @@ public final class PreviewRenderer {
             if (Minecraft.getInstance().screen != null)
                 return;
             float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
-            if (hoverTitle == null || opacity <= 0.02f) {
-                if (!hideCards)
+            if (hoverTitle == null || opacity <= 0.02f
+                    || hoverSource != null && hoverSource.projection && !workspace.showProjection()) {
+                if (workspace.showCards())
                     overlay.hud(graphics, 0, 0);
                 return;
             }
@@ -152,12 +148,12 @@ public final class PreviewRenderer {
             int width = Math.min(Math.min(248, graphics.guiWidth() - 12), textWidth + 20);
             int height = hoverPart == null ? 31 : 43;
             int cx = graphics.guiWidth() / 2, cy = graphics.guiHeight() / 2;
-            var chat = me.bluefunny.atelier.client.AtelierClient.session().workspace().chatBounds(graphics.guiWidth(),
+            var chat = workspace.chatBounds(graphics.guiWidth(),
                     graphics.guiHeight());
             boolean left = chat != null && chat.left() < cx + width + 44 && chat.left() + chat.width() > cx;
             int x = Math.clamp(left ? cx - width - 44 : cx + 44, 4, graphics.guiWidth() - width - 4);
             int y = Math.max(4, cy - height - 22);
-            if (!hideCards && (hoverSource == null || !hoverSource.projection)
+            if (workspace.showCards() && (hoverSource == null || !hoverSource.projection)
                     && overlay.hud(graphics, width, height)) {
                 x = (graphics.guiWidth() - width) / 2;
                 y = 8;
@@ -280,7 +276,7 @@ public final class PreviewRenderer {
         }
         int allowance = FRAME_CELLS / Math.max(1, visible);
         for (Preview preview : previews.values()) {
-            if (!preview.showsSelection() || preview.projection && hideProjection) {
+            if (!preview.showsSelection() || preview.projection && !workspace.showProjection()) {
                 continue;
             }
             double reveal = preview.reveal(now);

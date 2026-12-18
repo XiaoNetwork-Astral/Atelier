@@ -70,9 +70,9 @@ public final class AtelierControls {
                 }
             }
             while (cards.consumeClick())
-                previews.toggleCards();
+                session.workspace().set("hideCards", session.workspace().showCards());
             while (show.consumeClick())
-                previews.toggleProjection();
+                session.workspace().set("hideProjection", session.workspace().showProjection());
             while (up.consumeClick())
                 previews.layer(1);
             while (down.consumeClick())
