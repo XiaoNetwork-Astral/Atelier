@@ -44,8 +44,9 @@ public final class ToolCatalog {
                                 "connectivity", "cavities", "walk"),
                         "step", integer, "load", flag, "options", options));
         var part = type("object");
-        part.addProperty("description", "{block,from,to?} 填框，加 width 沿线铺总宽。block 按状态写入，朝向和连接需显式属性。"
-                + "only 限制覆盖材料。");
+        part.addProperty("description",
+                "{block,from,to?} 填框，加 width 沿线铺总宽。block 按状态写入，连接按邻居自动计算，可显式指定属性覆盖，铜可传 waxed:false。"
+                        + "only 限制覆盖材料。");
         var keep = type("array");
         keep.addProperty("description", "要保留的方块名或 {from,to} 区域，例如 [\"oak_log\"]");
         keep.add("items", new JsonObject());

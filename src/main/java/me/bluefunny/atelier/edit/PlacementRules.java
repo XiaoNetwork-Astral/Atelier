@@ -97,13 +97,17 @@ public final class PlacementRules {
                 || rule.keySet().stream().noneMatch(k -> k.startsWith("$text")))
             return BlockImage.of(state);
         var entity = factory.newBlockEntity(BlockPos.ZERO, state);
-        if (entity instanceof SignBlockEntity sign) {
+        if (entity instanceof SignBlockEntity) {
+            var data = entity.saveWithoutMetadata(level.registryAccess());
             for (int side = 0; side < 2; side++) {
                 var text = new SignText();
                 for (int i = 0; i < 4; i++)
                     text = text.setMessage(i, Component.literal(text(rule, side * 4 + i)));
-                sign.setText(text, side == 0);
+                data.put(side == 0 ? "front_text" : "back_text", SignText.DIRECT_CODEC.encodeStart(
+                        level.registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE), text)
+                        .getOrThrow());
             }
+            return new BlockImage(state, data);
         } else if (entity instanceof BaseContainerBlockEntity) {
             var item = new net.minecraft.world.item.ItemStack(state.getBlock());
             if (item.isEmpty())

@@ -936,6 +936,40 @@ public final class ConnectionScreenTest {
         require(visibleButton(c, "atelier.stop") && !visibleButton(c, "screen.atelier.send"),
                 "Approval did not replace send with stop");
     }
+    public static void placement(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        context.runOnClient(c -> {
+            c.setScreen(new ConnectionScreen(null, session));
+            session.presets().save(net.minecraft.world.level.block.Blocks.OAK_SIGN, new com.google.gson.JsonObject());
+            press(c, "atelier.rules.tab");
+            press(c, "atelier.rules.manage");
+            require(c.screen instanceof PlacementScreen, "Missing rule manager");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-placement-rules");
+        context.runOnClient(c -> {
+            press(c, "atelier.rules.add");
+            var search = (Panel.Field) c.screen.children().stream().filter(Panel.Field.class::isInstance).findFirst()
+                    .orElseThrow();
+            search.setValue("minecraft:oak_sign");
+            press(c, "block.minecraft.oak_sign");
+            require(c.screen.children().stream().filter(Panel.Field.class::isInstance).count() == 1,
+                    "Advanced data expanded by default");
+            press(c, "atelier.rules.advanced");
+            var text = (Panel.Field) c.screen.children().stream().filter(Panel.Field.class::isInstance).skip(1)
+                    .findFirst().orElseThrow();
+            text.setValue("Atelier");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-placement-detail");
+        context.runOnClient(c -> {
+            press(c, "atelier.rules.save");
+            require(session.presets().get(net.minecraft.world.level.block.Blocks.OAK_SIGN).has("$text0"),
+                    "Missing sign rule");
+            c.screen.onClose();
+            c.setScreen(null);
+        });
+    }
     public static void press(Minecraft client, String label) {
         Button button = reveal(client, label);
         require(button.active, "Button was not active: " + label);

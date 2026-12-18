@@ -63,7 +63,8 @@ public final class ConnectionScreen extends Window {
     }
     private int x, y, w, h, rail, page, scroll, limit;
     private Mode active, pending;
-    private final String[] sections = {"atelier.tab.ai", "atelier.selections", "atelier.tab.chat"};
+    private boolean resetRules;
+    private final String[] sections = {"atelier.tab.ai", "atelier.selections", "atelier.tab.chat", "atelier.rules.tab"};
 
     public ConnectionScreen(Screen parent, AtelierSession session) {
         this(parent, session, null, null);
@@ -123,6 +124,7 @@ public final class ConnectionScreen extends Window {
                     Panel.button(x + 7, y + 35 + i * 26, rail - 13, Component.translatable(sections[i]), () -> {
                         if (page != tab)
                             transition(true);
+                        resetRules = false;
                         page = tab;
                         show(View.HOME);
                     }).selected(i == page));
@@ -143,6 +145,23 @@ public final class ConnectionScreen extends Window {
             toggle("throughBlocks", "atelier.through", false);
             defaultAccess(false);
             defaultAccess(true);
+        } else if (page == 3) {
+            option("atelier.rules.manage", () -> {
+                resetRules = false;
+                open(new PlacementScreen(this, session.presets()));
+            }).arrow();
+            option(resetRules ? "atelier.rules.confirm" : "atelier.rules.reset", () -> {
+                if (resetRules) {
+                    boolean saved = session.presets().save(null, null);
+                    notice = Component.translatable(saved ? "atelier.rules.done" : "atelier.rules.failed");
+                    messageColor = saved ? Panel.GREEN : Panel.RED;
+                } else {
+                    notice = Component.translatable("atelier.rules.warning");
+                    messageColor = Panel.RED;
+                }
+                resetRules = !resetRules;
+                rebuildWidgets();
+            }).danger(resetRules);
         } else {
             toggle("closeOnEscape", "atelier.close_on_escape", false);
             option("atelier.guide.setup", () -> open(GuideScreen.setup(this, session))).arrow();

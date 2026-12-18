@@ -191,6 +191,7 @@ final class DesignTest {
                 "Steer or idle gap completed an active build"));
         mcp.call("action", "{\"op\":\"finish\"}");
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
+        ConnectionScreenTest.placement(context);
         var sample = new BlockPos(13, 92, 8);
         context.runOnClient(c -> {
             var rule = new com.google.gson.JsonObject();
@@ -203,11 +204,15 @@ final class DesignTest {
                 {"from":[13,93,8],"block":"copper_block"},
                 {"from":[14,93,8],"block":"copper_block","waxed":false},
                 {"from":[15,93,8],"block":"oak_leaves[distance=1]"},
+                {"from":[13,94,8],"block":"oak_sign"},
                 {"from":[16,93,8],"block":"oak_leaves[persistent=true]"}]}
                 """);
         context.waitFor(c -> c.level.getBlockState(sample.east(3).above()).is(Blocks.OAK_LEAVES), 80);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
+            require(level.getBlockEntity(
+                    sample.above(2)) instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
+                    && sign.getFrontText().getMessage(0, false).getString().equals("Atelier"), "Missing sign text");
             require(level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
                     && level.getBlockState(sample.east()).getValue(net.minecraft.world.level.block.FenceBlock.WEST)
                     && !level.getBlockState(sample.east(2)).getValue(net.minecraft.world.level.block.FenceBlock.WEST),
@@ -223,6 +228,7 @@ final class DesignTest {
         context.runOnClient(c -> session.presets().save(Blocks.OAK_LEAVES,
                 me.bluefunny.atelier.edit.PlacementRules.defaults(Blocks.OAK_LEAVES)));
         mcp.call("action", "{\"op\":\"finish\"}");
+        context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new com.google.gson.JsonObject()));
         var rewindTarget = new BlockPos(13, 90, 8);
         for (boolean conflict : new boolean[]{false, true}) {
             var message = context.computeOnClient(c -> {
