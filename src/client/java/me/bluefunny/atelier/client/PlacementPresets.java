@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 
@@ -82,7 +83,7 @@ public final class PlacementPresets {
         String spec = part.get("block").getAsString();
         int bracket = spec.indexOf('[');
         var id = ResourceLocation.tryParse((bracket < 0 ? spec : spec.substring(0, bracket)).strip());
-        if (id != null && overrides.has(id.toString()))
+        if (id != null && overrides.has(id.toString()) && BuiltInRegistries.BLOCK.containsKey(id))
             active.add(id.toString(), overrides.get(id.toString()).deepCopy());
     }
 }
