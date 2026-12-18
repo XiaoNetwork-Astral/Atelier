@@ -9,6 +9,7 @@ import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
@@ -220,6 +221,11 @@ public final class AtelierScreen extends Window {
         boolean close = state.flag("closeOnEscape");
         state.passive(close ? null : this);
         dismiss(close);
+    }
+
+    ScreenRectangle bounds(int width, int height) {
+        layout(width, height);
+        return new ScreenRectangle(left, top, panelWidth, panelHeight);
     }
 
     void hud(GuiGraphics g) {

@@ -110,12 +110,9 @@ public final class PreviewRenderer {
         HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, HOVER_HUD, (graphics, tick) -> {
             if (Minecraft.getInstance().screen != null)
                 return;
-            boolean cards = overlay.hud(graphics);
-            if (hoverTitle == null) {
-                return;
-            }
             float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
-            if (opacity <= 0.02f) {
+            if (hoverTitle == null || opacity <= 0.02f) {
+                overlay.hud(graphics, 0, 0);
                 return;
             }
             Minecraft client = Minecraft.getInstance();
@@ -127,7 +124,7 @@ public final class PreviewRenderer {
             int height = hoverPart == null ? 31 : 43;
             int x = Math.max(4, Math.min(graphics.guiWidth() - width - 4, graphics.guiWidth() / 2 + 14));
             int y = Math.max(4, graphics.guiHeight() / 2 - height - 14);
-            if (cards) {
+            if (overlay.hud(graphics, width, height)) {
                 x = (graphics.guiWidth() - width) / 2;
                 y = 8;
             }

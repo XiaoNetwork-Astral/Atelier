@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.resources.ResourceLocation;
 
 import me.bluefunny.atelier.client.Anchors.Permission;
@@ -51,6 +52,10 @@ public final class Workspace {
             set("playerReadOnly", value == Permission.READ);
         }
     }
+    public ScreenRectangle chatBounds(int width, int height) {
+        return passive == null ? null : passive.bounds(width, height);
+    }
+
     boolean hasPassive() {
         return passive != null;
     }

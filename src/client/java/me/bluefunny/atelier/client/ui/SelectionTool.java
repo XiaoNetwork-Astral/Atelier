@@ -13,6 +13,7 @@ import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
@@ -23,6 +24,13 @@ import me.bluefunny.atelier.client.AtelierClient;
 /** Axiom owns input dispatch. Atelier's references survive switching tools. */
 public final class SelectionTool implements BuilderTool {
     private static int airDistance = 5;
+    private static ScreenRectangle hints;
+
+    public static ScreenRectangle hintBounds() {
+        return BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
+                && !ContextMenuManager.getInstance().isActive() ? hints : null;
+    }
+
     static int distance() {
         return airDistance;
     }
@@ -124,6 +132,9 @@ public final class SelectionTool implements BuilderTool {
         }
         if (air)
             BuilderTool.renderScrollHelp(graphics, width, hintHeight, I18n.get("atelier.hint.air", airDistance), row);
+        int heightPerRow = mc.font.lineHeight + 4;
+        hints = new ScreenRectangle(width / 2 - 128, hintHeight / 2 + heightPerRow - 4, 256,
+                (row + (air ? 1 : 0)) * heightPerRow + 4);
     }
 
     private static void inline(GuiGraphics g, int width, int height, int row, String text,

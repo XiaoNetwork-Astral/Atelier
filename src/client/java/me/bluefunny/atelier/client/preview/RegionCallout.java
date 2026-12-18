@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** A card is kept on its side while the projected silhouette moves underneath it. */
 final class RegionCallout {
-    private static final int HEIGHT = 60, GAP = 6;
+    private static final int HEIGHT = 52, GAP = 6;
     private final Vector4f[] corners = new Vector4f[8];
     private AABB box;
     private Vec3 camera;
@@ -26,6 +26,9 @@ final class RegionCallout {
     private boolean through;
 
     record Rect(int x, int y, int w, int h) {
+        boolean crosses(float x1, float y1, float x2, float y2) {
+            return new java.awt.geom.Rectangle2D.Float(x, y, w, h).intersectsLine(x1, y1, x2, y2);
+        }
         boolean overlaps(Rect other) {
             return x < other.x + other.w + GAP && other.x < x + w + GAP && y < other.y + other.h + GAP
                     && other.y < y + h + GAP;
@@ -126,7 +129,7 @@ final class RegionCallout {
     }
 
     void draw(GuiGraphics g, List<Rect> placed, float[] bounds, long now) {
-        if (expired(now))
+        if (expired(now) || edges.isEmpty())
             return;
         var font = Minecraft.getInstance().font;
         String label = I18n.get("atelier.state");
@@ -134,33 +137,41 @@ final class RegionCallout {
         int width = Math.min(Math.min(226, w - 12),
                 Math.max(font.width(title),
                         Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
-                        + 18);
+                        + 14);
         if (width < 35 || h < HEIGHT + 12)
             return;
         float minX = bounds[0] * w, maxX = bounds[1] * w, minY = bounds[2] * h, maxY = bounds[3] * h;
         int l = Math.round(minX) - width - 25, r = Math.round(maxX) + 25;
         int cy = Math.max(6, h / 2 - HEIGHT - 14);
-        int cx = w / 2 + 18;
+        int cx = w / 2 + 28;
         Rect best = null;
         double cost = Double.MAX_VALUE;
         int chosen = 0;
-        for (int dir = 0; dir < 4; dir++) {
-            int left = dir == 0 ? r : dir == 1 ? l : cx;
-            int top = dir < 2 ? cy : dir == 2 ? Math.round(minY) - HEIGHT - 22 : Math.round(maxY) + 22;
+        for (int dir = 0; dir < 6; dir++) {
+            // Screen margins are fallback positions when the chat covers the nearby candidates.
+            int direction = dir % 4;
+            int left = switch (dir) {
+                case 0 -> r;
+                case 1 -> l;
+                case 4 -> w - width - 6;
+                case 5 -> 6;
+                default -> cx;
+            };
+            int top = direction < 2 ? cy : dir == 2 ? Math.round(minY) - HEIGHT - 22 : Math.round(maxY) + 22;
             for (int i = 0; i <= 2 * placed.size() + 2; i++) {
                 int n = ((i + 1) / 2) * (i % 2 == 0 ? -1 : 1);
-                int px = Math.clamp(left + (dir < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
-                int py = Math.clamp(top + (dir < 2 ? n * (HEIGHT + GAP) : 0), 6, h - HEIGHT - 6);
+                int px = Math.clamp(left + (direction < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
+                int py = Math.clamp(top + (direction < 2 ? n * (HEIGHT + GAP) : 0), 6, h - HEIGHT - 6);
                 var rect = new Rect(px, py, width, HEIGHT);
-                if (collides(rect, placed) || rect.overlaps(new Rect(w / 2 - 10, h / 2 - 10, 20, 20)))
+                if (collides(rect, placed))
                     continue;
                 boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + HEIGHT <= minY - 5;
-                double rank = (outside ? 0 : 10000) + (dir == side ? 0 : 28) + dir * 5 + Math.abs(n) * 46 +
+                double rank = (outside ? 0 : 10000) + (direction == side ? 0 : 28) + dir * 5 + Math.abs(n) * 46 +
                         Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5) * .08;
                 if (rank < cost) {
                     best = rect;
                     cost = rank;
-                    chosen = dir;
+                    chosen = direction;
                 }
             }
         }
@@ -197,30 +208,33 @@ final class RegionCallout {
             var target = leader(rect, w, h);
             if (target != null) {
                 int attach = side == 1 ? left + width : left;
-                if (Math.abs(target.u - attach) < 12 && left > 24) {
-                    var shifted = new Rect(left - 18, top, width, HEIGHT);
-                    if (!collides(shifted, placed) && !shifted.overlaps(new Rect(w / 2 - 9, h / 2 - 9, 18, 18))) {
-                        rect = shifted;
-                        left = rect.x;
+                if (Math.abs(target.u - attach) < 12) {
+                    for (int delta = -18; delta <= 18; delta += 36) {
+                        var shifted = new Rect(left + delta, top, width, HEIGHT);
+                        if (shifted.x >= 6 && shifted.x + width <= w - 6 && !collides(shifted, placed)) {
+                            rect = shifted;
+                            left = rect.x;
+                            break;
+                        }
                     }
                 }
-                drawLeader(g, rect, target, ink);
+                drawLeader(g, rect, target, ink, placed);
             }
         }
         placed.add(rect);
         g.fill(left, top, left + width, top + HEIGHT, fade(0xe2101e2a, opacity));
         int strip = side == 1 ? left + width - 2 : left;
         g.fill(strip, top, strip + 2, top + HEIGHT, ink);
-        int start = left + 8;
-        g.drawString(font, font.plainSubstrByWidth(title, width - 15), start, top + 6, fade(0xfff1f8ff, opacity),
+        int start = left + 6;
+        g.drawString(font, font.plainSubstrByWidth(title, width - 12), start, top + 5, fade(0xfff1f8ff, opacity),
                 false);
-        g.drawString(font, font.plainSubstrByWidth(owner, width - 15), start, top + 22, fade(0xffacc9d6, opacity),
+        g.drawString(font, font.plainSubstrByWidth(owner, width - 12), start, top + 18, fade(0xffacc9d6, opacity),
                 false);
-        g.drawString(font, font.plainSubstrByWidth(permission, width - 15), start, top + 34, fade(0xffacc9d6, opacity),
+        g.drawString(font, font.plainSubstrByWidth(permission, width - 12), start, top + 29, fade(0xffacc9d6, opacity),
                 false);
-        g.drawString(font, label, start, top + 46, fade(0xffacc9d6, opacity), false);
-        g.drawString(font, font.plainSubstrByWidth(status, Math.max(1, width - 15 - font.width(label))),
-                start + font.width(label), top + 46, ink, false);
+        g.drawString(font, label, start, top + 40, fade(0xffacc9d6, opacity), false);
+        g.drawString(font, font.plainSubstrByWidth(status, Math.max(1, width - 12 - font.width(label))),
+                start + font.width(label), top + 40, ink, false);
     }
 
     private static boolean collides(Rect rect, List<Rect> placed) {
@@ -275,10 +289,13 @@ final class RegionCallout {
         }
         return target;
     }
-    private void drawLeader(GuiGraphics g, Rect rect, Target target, int ink) {
+    private void drawLeader(GuiGraphics g, Rect rect, Target target, int ink, List<Rect> placed) {
         previousEdge = target.edge;
         int x = side == 1 ? rect.x + rect.w - 1 : rect.x + 1;
         int y = target.v < rect.y ? rect.y : rect.y + rect.h - 1;
+        for (var other : placed)
+            if (other.crosses(x, y, target.u, target.v))
+                return;
         float dx = target.u - x, dy = target.v - y;
         g.pose().pushMatrix();
         g.pose().translate(x, y).rotate((float) Math.atan2(dy, dx));

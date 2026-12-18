@@ -73,10 +73,28 @@ final class RegionTest {
         });
         context.waitTicks(8);
         context.takeScreenshot("atelier-overlap");
+        context.runOnClient(c -> {
+            c.setScreen(new AtelierScreen(session, a));
+            c.screen.onClose();
+            require(session.workspace().chatBounds(c.getWindow().getGuiScaledWidth(),
+                    c.getWindow().getGuiScaledHeight()) != null,
+                    "Passive chat did not reserve space");
+        });
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-overlap-chat");
+        context.runOnClient(c -> session.workspace().leave());
         world.getServer().runOnServer(s -> s.overworld().setDayTime(18000));
         context.waitFor(c -> c.level.getDayTime() % 24000 >= 18000, 60);
         context.waitTicks(10);
         context.takeScreenshot("atelier-water-night");
+        context.runOnClient(c -> {
+            a.clear();
+            var center = BlockPos.containing(c.player.getEyePosition());
+            a.add(center.offset(-5, -3, -5));
+            a.extend(center.offset(5, 4, 5));
+        });
+        context.waitTicks(9);
+        context.takeScreenshot("atelier-inside");
         world.getServer().runOnServer(s -> {
             s.overworld().setDayTime(1000);
             for (int x = 11; x <= 20; x++)

@@ -12,6 +12,7 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.world.phys.AABB;
 
@@ -295,6 +296,10 @@ public final class WorkResults {
             notices.removeFirst();
         notices.addLast(new Toast(state, message, visibleTicks));
     }
+    public ScreenRectangle noticeBounds(int width) {
+        return notices.isEmpty() ? null : new ScreenRectangle(width - 228, 7, 222, notices.size() * 36);
+    }
+
     public void draw(GuiGraphics g) {
         int line = 0;
         for (var toast : notices.reversed())

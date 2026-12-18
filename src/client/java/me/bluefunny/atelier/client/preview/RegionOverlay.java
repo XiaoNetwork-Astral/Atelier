@@ -110,10 +110,15 @@ final class RegionOverlay {
                 continue;
             live.add(a.id());
             var box = follow(a.id(), target);
-            boolean hover = pointed.contains(a);
+            // From inside there is no exterior silhouette to point at. Keep the outline and manual details.
+            boolean inside = target.contains(camera) || box.contains(camera);
+            if (inside)
+                cards.remove(a.id());
+            boolean hover = !inside && pointed.contains(a);
             String activity = anchors.activity(a, now);
             int color = anchors.color(a, activity);
-            visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color, hover || anchors.dragging(a)));
+            visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color,
+                    hover || (!inside && anchors.dragging(a))));
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get("atelier.owner", client.player.getName().getString());
                 String permission = I18n.get("atelier.permission", I18n.get(anchors.permission(a).key));
@@ -143,20 +148,36 @@ final class RegionOverlay {
         }
     }
 
-    boolean hud(GuiGraphics g) {
+    private static void reserve(List<RegionCallout.Rect> placed,
+            net.minecraft.client.gui.navigation.ScreenRectangle area) {
+        if (area != null)
+            placed.add(new RegionCallout.Rect(area.left(), area.top(), area.width(), area.height()));
+    }
+
+    boolean hud(GuiGraphics g, int tipWidth, int tipHeight) {
         if (cards.isEmpty())
             return false;
         var placed = new ArrayList<RegionCallout.Rect>();
+        var session = AtelierClient.session();
+        int w = g.guiWidth(), h = g.guiHeight();
+        reserve(placed, session.workspace().chatBounds(w, h));
+        reserve(placed, session.results().noticeBounds(w));
+        reserve(placed, SelectionTool.hintBounds());
+        placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
+        placed.add(new RegionCallout.Rect(w / 2 - 20, h / 2 - 18, 40, 36));
+        if (tipWidth > 0)
+            placed.add(new RegionCallout.Rect((w - tipWidth) / 2, 8, tipWidth, tipHeight));
+        int occupied = placed.size();
         float[] bounds = {.5f, .5f, .5f, .5f};
         for (var card : order)
             if (card.fresh(frame))
                 card.include(bounds);
         for (var card : order) {
             card.draw(g, placed, bounds, frame);
-            if (placed.size() >= Math.max(2, g.guiHeight() / 66 * 2))
+            if (placed.size() - occupied >= Math.max(2, h / 58 * 2))
                 break;
         }
-        return !placed.isEmpty();
+        return placed.size() > occupied;
     }
 
     void render(WorldRenderContext context, RenderType depthTestedFill) {
