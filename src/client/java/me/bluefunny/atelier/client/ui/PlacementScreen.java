@@ -7,42 +7,30 @@ import java.util.List;
 import java.util.Map;
 
 import com.google.gson.JsonObject;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.EntityBlock;
-import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
-import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.state.properties.Property;
 
 import me.bluefunny.atelier.client.PlacementPresets;
-import me.bluefunny.atelier.edit.PlacementNbt;
 import me.bluefunny.atelier.edit.PlacementRules;
-import me.bluefunny.atelier.network.AtelierPackets;
 
 final class PlacementScreen extends Window {
     private final PlacementPresets presets;
     private final List<Block> registry;
     private ManagementSearch search = new ManagementSearch();
     private int x, y, w, h, page, pages, previousPage;
-    private boolean adding, advanced, empty;
+    private boolean adding, empty;
     private String error = "";
     private Block selected, confirming;
     private JsonObject draft;
     private ManagementSearch previousSearch;
     private final Map<String, List<String>> properties = new LinkedHashMap<>();
-    private int textFields;
-    private String nbt;
-    private MultiLineEditBox editor;
-    private Component nbtError;
 
     PlacementScreen(Screen parent, PlacementPresets presets) {
         super(Component.translatable("atelier.rules.manage"), parent);
@@ -60,10 +48,6 @@ final class PlacementScreen extends Window {
         w = Math.min(width - 16, 450);
         h = Math.min(height - 16, 272);
         place(w, h);
-        if (nbt != null) {
-            initEditor();
-            return;
-        }
         boolean detail = selected != null;
         if (detail || adding)
             addRenderableWidget(Panel.icon(x + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
@@ -107,21 +91,11 @@ final class PlacementScreen extends Window {
     }
     @Override
     protected boolean scroll(double mx, double my, double dx, double dy) {
-        if (nbt != null)
-            return editor.mouseScrolled(mx, my, dx, dy);
         move(-(int) Math.signum(dy));
         return true;
     }
     @Override
     public void onClose() {
-        if (nbt != null) {
-            nbt = null;
-            editor = null;
-            nbtError = null;
-            refreshContent();
-            rebuildWidgets();
-            return;
-        }
         if (closeMenu())
             return;
         if (selected != null) {
@@ -194,24 +168,11 @@ final class PlacementScreen extends Window {
         previousSearch = search;
         selected = b;
         draft = presets.get(b);
-        advanced = false;
         properties.clear();
         if (PlacementRules.waxable(b))
             properties.put("$wax", List.of("true", "false"));
         for (var p : b.getStateDefinition().getProperties())
             properties.put(p.getName(), values(p));
-        textFields = 0;
-        if (b instanceof EntityBlock factory) {
-            try {
-                var entity = factory.newBlockEntity(BlockPos.ZERO, b.defaultBlockState());
-                if (entity instanceof SignBlockEntity)
-                    textFields = 8;
-                else if (entity instanceof BaseContainerBlockEntity && !new ItemStack(b).isEmpty())
-                    textFields = 1;
-            } catch (RuntimeException ignored) {
-                // Some modded entities cannot be constructed without a live level.
-            }
-        }
         reset();
     }
     private void remove(Block b, int left, int top, int size) {
@@ -246,84 +207,26 @@ final class PlacementScreen extends Window {
         refreshContent();
         rebuildWidgets();
     }
-    private String label(String key) {
-        if (key.equals(PlacementNbt.KEY))
-            return Component.translatable("atelier.rules.nbt").getString();
-        if (key.startsWith("$text")) {
-            int n = Integer.parseInt(key.substring(5));
-            return Component.translatable(
-                    textFields == 1 ? "atelier.rules.name" : n < 4 ? "atelier.rules.front" : "atelier.rules.back",
-                    n % 4 + 1).getString();
-        }
-        String name = "atelier.rules." + (key.equals("$wax") ? "wax" : key);
-        return net.minecraft.client.resources.language.I18n.exists(name)
-                ? Component.translatable(name).getString()
-                : key;
-    }
-    private Component option(String s) {
-        return switch (s) {
-            case "" -> Component.translatable("atelier.rules.auto");
-            case "true" -> Component.translatable("options.on");
-            case "false" -> Component.translatable("options.off");
-            default -> Component.literal(s);
-        };
+    private Component option(String value) {
+        return value.isEmpty() ? Component.translatable("atelier.rules.auto") : Component.literal(value);
     }
     private void details() {
         int top = y + Math.min(73, h - 106);
         var keys = new ArrayList<>(properties.keySet());
-        if (selected instanceof EntityBlock) {
-            addRenderableWidget(Panel.button(x + 10, top, w - 20,
-                    Component.translatable(advanced ? "atelier.rules.collapse" : "atelier.rules.advanced"), () -> {
-                        advanced = !advanced;
-                        page = 0;
-                        refreshContent();
-                        rebuildWidgets();
-                    }).aligned().dropdown());
-            top += 24;
-            if (advanced) {
-                for (int i = textFields - 1; i >= 0; i--)
-                    keys.addFirst("$text" + i);
-                keys.addFirst(PlacementNbt.KEY);
-            }
-        }
-        for (var key : slice(search.filter(keys, k -> k + " " + label(k)), (y + h - 58 - top) / 24)) {
+        for (var key : slice(search.filter(keys, k -> k), (y + h - 58 - top) / 24)) {
             String current = draft.has(key) ? draft.get(key).getAsString() : "";
-            if (key.equals(PlacementNbt.KEY)) {
-                addRenderableWidget(Panel.button(x + 10, top, w - 20, Component.literal(label(key)), () -> {
-                    confirming = null;
-                    nbt = current;
-                    refreshContent();
-                    rebuildWidgets();
-                }).aligned().arrow());
-            } else if (key.startsWith("$text")) {
-                var field = new Panel.Field(font, x + 10 + w / 3, top, w - 20 - w / 3, 20,
-                        Component.literal(label(key)));
-                field.setMaxLength(96);
-                field.setValue(current);
-                field.setResponder(v -> {
-                    if (v.isBlank())
-                        draft.remove(key);
-                    else
-                        draft.addProperty(key, v);
-                });
-                addRenderableWidget(
-                        Panel.button(x + 10, top, w / 3 - 4, Component.literal(label(key)), () -> setFocused(field))
-                                .aligned());
-                addRenderableWidget(field);
-            } else {
-                var options = new ArrayList<>(properties.get(key));
-                options.addFirst("");
-                addRenderableWidget(Panel.action(Component.literal(label(key)),
-                        b -> choices(b, options.stream().map(this::option).toList(),
-                                Math.max(0, options.indexOf(current)), i -> {
-                                    if (i == 0)
-                                        draft.remove(key);
-                                    else
-                                        draft.addProperty(key, options.get(i));
-                                    confirming = null;
-                                }))
-                        .value(option(current).getString()).aligned().dropdown().bounds(x + 10, top, w - 20, 20));
-            }
+            var options = new ArrayList<>(properties.get(key));
+            options.addFirst("");
+            addRenderableWidget(Panel.action(Component.literal(key.equals("$wax") ? "waxed" : key),
+                    b -> choices(b, options.stream().map(this::option).toList(),
+                            Math.max(0, options.indexOf(current)), i -> {
+                                if (i == 0)
+                                    draft.remove(key);
+                                else
+                                    draft.addProperty(key, options.get(i));
+                                confirming = null;
+                            }))
+                    .value(option(current).getString()).aligned().dropdown().bounds(x + 10, top, w - 20, 20));
             top += 24;
         }
         int step = (w - 16) / 3;
@@ -338,90 +241,9 @@ final class PlacementScreen extends Window {
                 }));
         remove(selected, x + 10 + step * 2, bottom, w - 20 - step * 2);
     }
-    private void initEditor() {
-        addRenderableWidget(Panel.icon(x + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
-        editor = MultiLineEditBox.builder().setX(x + 10).setY(y + 34).setShowBackground(false)
-                .setShowDecorations(false).setTextShadow(false).setPlaceholder(Component.literal("{}"))
-                .build(font, w - 20, h - 94, Component.translatable("atelier.rules.nbt"));
-        editor.setValue(nbt);
-        editor.setValueListener(value -> {
-            nbt = value;
-            nbtError = null;
-        });
-        addRenderableWidget(editor);
-        setInitialFocus(editor);
-        int step = (w - 16) / 3;
-        int bottom = y + h - 30;
-        addRenderableWidget(Panel.button(x + 10, bottom, step - 4, Component.translatable("gui.done"),
-                this::applyNbt));
-        addRenderableWidget(Panel.button(x + 10 + step, bottom, step - 4,
-                Component.translatable("atelier.rules.nbt.example"), () -> {
-                    if (!nbt.isBlank()) {
-                        nbtError = Component.translatable("atelier.rules.nbt.clear");
-                        return;
-                    }
-                    try {
-                        var entity = ((EntityBlock) selected).newBlockEntity(BlockPos.ZERO,
-                                selected.defaultBlockState());
-                        if (entity == null)
-                            throw new IllegalArgumentException();
-                        editor.setValue(entity.saveWithoutMetadata(minecraft.level.registryAccess()).toString());
-                        setFocused(editor);
-                    } catch (RuntimeException ex) {
-                        nbtError = Component.translatable("atelier.rules.nbt.unavailable");
-                    }
-                }));
-        addRenderableWidget(Panel.button(x + 10 + step * 2, bottom, w - 20 - step * 2,
-                Component.translatable("gui.cancel"), this::onClose));
-    }
-
-    private void applyNbt() {
-        try {
-            var updated = draft.deepCopy();
-            if (nbt.isBlank())
-                updated.remove(PlacementNbt.KEY);
-            else
-                updated.addProperty(PlacementNbt.KEY, nbt);
-            if (updated.toString().length() + PlacementRules.id(selected).length()
-                    + 5 > AtelierPackets.MAX_PLACEMENT_RULES_LENGTH) {
-                nbtError = Component.translatable("atelier.rules.nbt.large");
-                return;
-            }
-            var data = PlacementNbt.parse(nbt);
-            if (data.isEmpty())
-                updated.remove(PlacementNbt.KEY);
-            else
-                PlacementNbt.apply(minecraft.level.registryAccess(), selected.defaultBlockState(), null, data);
-            draft = updated;
-        } catch (CommandSyntaxException ex) {
-            nbtError = Component.translatable("atelier.rules.nbt.syntax", Math.max(1, ex.getCursor() + 1));
-            return;
-        } catch (RuntimeException | StackOverflowError ex) {
-            nbtError = Component.translatable("atelier.rules.nbt.invalid");
-            return;
-        }
-        onClose();
-    }
-
-    private void paintEditor(GuiGraphics g) {
-        var title = Component.translatable("atelier.rules.nbt").getString() + "  " + selected.getName().getString();
-        g.drawString(font, Panel.fit(font, title, w - 42), x + 32, y + 11, tint(Panel.AQUA), false);
-        g.fill(x + 10, y + 34, x + w - 10, y + h - 60, tint(0xff081720));
-        g.fill(x + 10, y + h - 61, x + w - 10, y + h - 60, tint(editor.isFocused() ? Panel.AQUA : Panel.MUTED));
-        var hint = nbtError == null ? Component.translatable("atelier.rules.nbt.hint") : nbtError;
-        g.drawString(font, Panel.fit(font, hint.getString(), w - 20), x + 10, y + h - 49,
-                tint(nbtError == null ? Panel.MUTED : Panel.RED), false);
-    }
-
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.frame(g, x, y, w, h, opacity);
-        if (nbt != null) {
-            paintEditor(g);
-            widgets(g, mx, my, delta);
-            paintRefresh(g, x + 5, y + 31, w - 10, h - 36);
-            return;
-        }
         var heading = Component.translatable(
                 selected != null ? "atelier.rules.detail" : adding ? "atelier.rules.add" : "atelier.rules.manage");
         g.drawString(font, Panel.fit(font, heading.getString(), w / 2 - 44), x + (selected != null || adding ? 32 : 10),

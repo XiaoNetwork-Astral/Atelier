@@ -266,16 +266,12 @@ final class DesignTest {
         context.waitFor(c -> c.level.getBlockState(sample.east(3).above()).is(Blocks.OAK_LEAVES), 80);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
-            require(level.getBlockEntity(
-                    sample.above(2)) instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
-                    && sign.getFrontText().getMessage(0, false).getString().equals("Atelier")
-                    && sign.getFrontText().hasGlowingText()
-                    && sign.getFrontText().getColor() == net.minecraft.world.item.DyeColor.RED,
-                    "Missing sign text or SNBT");
+            require(level.getBlockState(sample.above(2))
+                    .getValue(net.minecraft.world.level.block.StandingSignBlock.ROTATION) == 2,
+                    "Saved rotation was not applied");
             require(level.getBlockEntity(
                     sample.east().above(2)) instanceof net.minecraft.world.level.block.entity.BarrelBlockEntity barrel
-                    && barrel.getItem(3).is(net.minecraft.world.item.Items.APPLE)
-                    && barrel.getItem(3).getCount() == 5, "Missing nested barrel data");
+                    && barrel.isEmpty(), "Unexpected barrel contents");
             require(level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
                     && level.getBlockState(sample.east()).getValue(net.minecraft.world.level.block.FenceBlock.WEST)
                     && !level.getBlockState(sample.east(2)).getValue(net.minecraft.world.level.block.FenceBlock.WEST),

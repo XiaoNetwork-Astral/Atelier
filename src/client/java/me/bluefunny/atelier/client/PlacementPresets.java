@@ -30,12 +30,17 @@ public final class PlacementPresets {
     public boolean unreadable() {
         return unreadable;
     }
+    private static JsonObject states(JsonObject rule) {
+        var copy = rule.deepCopy();
+        copy.keySet().removeIf(k -> k.equals("$nbt") || k.startsWith("$text"));
+        return copy;
+    }
     public JsonObject get(Block block) {
         String key = PlacementRules.id(block);
         var value = overrides.get(key);
         return value == null
                 ? PlacementRules.defaults(block)
-                : value.isJsonObject() ? value.getAsJsonObject().deepCopy() : new JsonObject();
+                : value.isJsonObject() ? states(value.getAsJsonObject()) : new JsonObject();
     }
     public boolean save(Block block, JsonObject rule) {
         if (unreadable && block != null)
@@ -43,6 +48,7 @@ public final class PlacementPresets {
         JsonObject updated = block == null ? new JsonObject() : overrides.deepCopy();
         if (block != null) {
             String key = PlacementRules.id(block);
+            rule = states(rule);
             if (rule.equals(PlacementRules.defaults(block)))
                 updated.remove(key);
             else
@@ -84,6 +90,6 @@ public final class PlacementPresets {
         int bracket = spec.indexOf('[');
         var id = ResourceLocation.tryParse((bracket < 0 ? spec : spec.substring(0, bracket)).strip());
         if (id != null && overrides.has(id.toString()) && BuiltInRegistries.BLOCK.containsKey(id))
-            active.add(id.toString(), overrides.get(id.toString()).deepCopy());
+            active.add(id.toString(), get(BuiltInRegistries.BLOCK.getValue(id)));
     }
 }
