@@ -29,6 +29,7 @@ import net.minecraft.client.renderer.block.model.BlockStateModel;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.state.BlockState;
@@ -36,6 +37,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.client.ui.Workspace;
 
 public final class PreviewRenderer {
@@ -77,6 +79,9 @@ public final class PreviewRenderer {
 
     private final Map<String, Preview> previews = new LinkedHashMap<>();
     private final Map<BlockState, ModelParts> models = new HashMap<>();
+    private final RegionCallout projectionCard = new RegionCallout();
+    private boolean projectedCell;
+    private long renderedAt;
     private String hoverTitle;
     private Preview hoverSource;
     private String hoverDetail;
@@ -133,8 +138,13 @@ public final class PreviewRenderer {
         HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, HOVER_HUD, (graphics, tick) -> {
             if (Minecraft.getInstance().screen != null)
                 return;
+            if (projectedCell && hoverSource != null && hoverTitle != null && workspace.showProjection()
+                    && !projectionCard.expired(renderedAt)) {
+                overlay.projection(graphics, projectionCard, renderedAt);
+                return;
+            }
             float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
-            if (hoverTitle == null || opacity <= 0.02f
+            if (projectedCell || hoverTitle == null || opacity <= 0.02f
                     || hoverSource != null && hoverSource.projection && !workspace.showProjection()) {
                 if (workspace.showCards())
                     overlay.hud(graphics, 0, 0);
@@ -165,13 +175,6 @@ public final class PreviewRenderer {
             graphics.fill(x, y, x + width, y + height, background);
             int strip = left ? x + width - 2 : x;
             graphics.fill(strip, y, strip + 2, y + height, accent);
-            if (hoverSource != null && hoverSource.projection) {
-                int n = Math.max(1, Math.abs(strip - cx));
-                for (int i = 8; i < n; i++) {
-                    int u = cx + (strip - cx) * i / n, v = cy + (y + height - cy) * i / n;
-                    graphics.fill(u, v, u + 1, v + 1, accent);
-                }
-            }
             graphics.enableScissor(x + 6, y, x + width - 3, y + height);
             graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverTitle, width - 14), x + 8, y + 5,
                     ((int) (255 * opacity) << 24) | 0xf0f8fc, false);
@@ -291,7 +294,8 @@ public final class PreviewRenderer {
             ShapeRenderer.renderLineBox(poses, lines, precise.cell.box.inflate(.012), 1f, .83f, .16f, 1f);
             ShapeRenderer.renderLineBox(poses, lines, precise.cell.box.inflate(.006), 1f, 1f, .85f, 1f);
         }
-        showHover(client, precise.preview == null ? estimate : precise, now);
+        renderedAt = now;
+        showHover(context, client, precise.preview == null ? estimate : precise, now);
 
         TintConsumer tint = new TintConsumer(context.consumers().getBuffer(MODEL_TYPE));
         for (Preview preview : previews.values()) {
@@ -452,7 +456,7 @@ public final class PreviewRenderer {
         overlay.render(context, COLOR_TYPE);
     }
 
-    private void showHover(Minecraft client, Hover hit, long now) {
+    private void showHover(WorldRenderContext context, Minecraft client, Hover hit, long now) {
         if (hit.preview == null) {
             return;
         }
@@ -477,26 +481,24 @@ public final class PreviewRenderer {
                 hoverPart = preview.parts > 1 ? I18n.get("atelier.preview.part", hit.cell.part, name) : name;
             }
         }
-        if (preview.projection && hit.cell != null && hit.cell.before != null) {
-            var from = hit.cell.before;
-            var to = hit.cell.state;
-            String kind = to.isAir()
-                    ? "remove"
-                    : from.isAir() ? "add" : from.getBlock() == to.getBlock() ? "adjust" : "replace";
-            hoverTitle = I18n.get("atelier.diff." + kind) + "  " + hit.cell.pos.toShortString();
-            hoverDetail = I18n.get("atelier.diff.before", stateText(from));
-            hoverPart = I18n.get("atelier.diff.after", stateText(to));
-        }
+        projectedCell = preview.projection && hit.cell != null && hit.cell.before != null;
+        if (projectedCell)
+            projectionCard.projection(context, hit.cell, now);
         hoverTime = now;
     }
 
-    private static String stateText(BlockState state) {
+    static List<Component> projectionLines(Preview.Cell cell) {
+        var lines = new java.util.ArrayList<Component>();
+        lines.add(RegionCoordinates.point(cell.pos));
+        var state = cell.state;
         if (state.isAir())
-            return I18n.get("atelier.diff.empty");
-        var label = new StringBuilder(state.getBlock().getName().getString());
-        var names = new java.util.ArrayList<String>();
+            return lines;
+        var baseline = cell.before.is(state.getBlock()) ? cell.before : state.getBlock().defaultBlockState();
         for (var entry : state.getValues().entrySet()) {
-            String key = entry.getKey().getName();
+            var property = entry.getKey();
+            if (entry.getValue().equals(baseline.getValue(property)))
+                continue;
+            String key = property.getName();
             String value = entry.getValue().toString();
             String tag = "atelier.diff." + switch (key) {
                 case "persistent" -> value.equals("true") ? "persistent" : "decay";
@@ -505,12 +507,12 @@ public final class PreviewRenderer {
                 case "axis", "half", "facing" -> value;
                 default -> "";
             };
-            if (I18n.exists(tag))
-                names.add(I18n.get(tag));
+            String label = "atelier.diff.property." + key;
+            var line = Component.literal((I18n.exists(label) ? I18n.get(label) : key) + "  ");
+            line.append(Component.literal(I18n.exists(tag) ? I18n.get(tag) : value).withColor(0x86edae));
+            lines.add(line);
         }
-        if (!names.isEmpty())
-            label.append("  ").append(String.join(" ", names));
-        return label.toString();
+        return List.copyOf(lines);
     }
 
     private void drawModel(Minecraft client, PoseStack poses, TintConsumer tint, Preview.Cell cell) {

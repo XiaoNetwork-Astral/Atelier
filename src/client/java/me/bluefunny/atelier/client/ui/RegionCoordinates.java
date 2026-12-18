@@ -5,12 +5,20 @@ import java.util.List;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors;
 
-final class RegionCoordinates {
+public final class RegionCoordinates {
     private static final String[] LABELS = {"X:", "Y:", "Z:"};
     private static final int[] COLORS = {0xffff9292, 0xff86edae, 0xff82c5ff};
+    public static Component point(BlockPos pos) {
+        return Component.empty().append(Component.literal(LABELS[0] + pos.getX()).withColor(COLORS[0] & 0xffffff))
+                .append(Component.literal("  " + LABELS[1] + pos.getY()).withColor(COLORS[1] & 0xffffff))
+                .append(Component.literal("  " + LABELS[2] + pos.getZ()).withColor(COLORS[2] & 0xffffff));
+    }
+
     private final int[] columns = new int[6];
 
     RegionCoordinates(Font font, List<Anchors.Anchor> entries) {

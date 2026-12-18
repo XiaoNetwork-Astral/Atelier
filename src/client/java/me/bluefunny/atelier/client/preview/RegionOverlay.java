@@ -162,7 +162,15 @@ final class RegionOverlay {
     }
 
     boolean hud(GuiGraphics g, int tipWidth, int tipHeight) {
-        if (cards.isEmpty())
+        return hud(g, tipWidth, tipHeight, order, frame);
+    }
+
+    void projection(GuiGraphics g, RegionCallout card, long now) {
+        hud(g, 0, 0, List.of(card), now);
+    }
+
+    private boolean hud(GuiGraphics g, int tipWidth, int tipHeight, List<RegionCallout> visibleCards, long now) {
+        if (visibleCards.isEmpty())
             return false;
         var placed = new ArrayList<RegionCallout.Rect>();
         var session = AtelierClient.session();
@@ -179,11 +187,11 @@ final class RegionOverlay {
             placed.add(new RegionCallout.Rect((w - tipWidth) / 2, 8, tipWidth, tipHeight));
         int occupied = placed.size();
         float[] bounds = {.5f, .5f, .5f, .5f};
-        for (var card : order)
-            if (card.fresh(frame))
+        for (var card : visibleCards)
+            if (card.fresh(now))
                 card.include(bounds);
-        for (var card : order) {
-            card.draw(g, placed, passive, bounds, frame);
+        for (var card : visibleCards) {
+            card.draw(g, placed, passive, bounds, now);
             if (placed.size() - occupied >= Math.max(2, h / 58 * 2))
                 break;
         }

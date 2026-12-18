@@ -15,7 +15,6 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
-import net.minecraft.client.resources.language.I18n;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -476,22 +475,21 @@ final class PreviewTest {
     private static void checkLampHovers(ClientGameTestContext context) {
         try {
             var renderer = context.computeOnClient(client -> liveRenderer());
-            var title = PreviewRenderer.class.getDeclaredField("hoverTitle");
-            var detail = PreviewRenderer.class.getDeclaredField("hoverDetail");
-            detail.setAccessible(true);
-            var part = PreviewRenderer.class.getDeclaredField("hoverPart");
+            var field = PreviewRenderer.class.getDeclaredField("projectionCard");
+            field.setAccessible(true);
+            var card = field.get(renderer);
+            var title = card.getClass().getDeclaredField("title");
+            var lines = card.getClass().getDeclaredField("lines");
             title.setAccessible(true);
-            part.setAccessible(true);
+            lines.setAccessible(true);
             for (int i = 0; i < LAMP_COLUMNS.size(); i++) {
                 int number = i + 1;
                 look(context, new Vec3(LAMP_COLUMNS.get(i) + 0.5, 155.5, 14.5));
                 context.waitFor(client -> {
-                    String destination = I18n.get("atelier.diff.after", Blocks.IRON_BLOCK.getName().getString());
-                    String expected = I18n.get("atelier.diff.add") + "  "
-                            + new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14).toShortString();
-                    return I18n.get("atelier.diff.before", I18n.get("atelier.diff.empty"))
-                            .equals(read(detail, renderer))
-                            && destination.equals(read(part, renderer)) && expected.equals(read(title, renderer));
+                    var pos = new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14);
+                    return Blocks.IRON_BLOCK.getName().getString().equals(read(title, card))
+                            && List.of(me.bluefunny.atelier.client.ui.RegionCoordinates.point(pos))
+                                    .equals(read(lines, card));
                 }, 30);
                 context.takeScreenshot("atelier-lights-hover-" + number);
             }
@@ -516,7 +514,7 @@ final class PreviewTest {
         throw new AssertionError("No live preview renderer is registered");
     }
 
-    private static Object read(Field field, PreviewRenderer renderer) {
+    private static Object read(Field field, Object renderer) {
         try {
             return field.get(renderer);
         } catch (IllegalAccessException failure) {

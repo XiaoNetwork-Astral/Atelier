@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -17,6 +18,20 @@ import net.minecraft.world.phys.Vec3;
 final class RegionCallout {
     private static final int GAP = 6;
     String conversation = "";
+    private List<Component> lines;
+    private Preview.Cell selected;
+
+    void projection(WorldRenderContext context, Preview.Cell cell, long now) {
+        if (selected != cell) {
+            selected = cell;
+            lines = PreviewRenderer.projectionLines(cell);
+        }
+        var material = cell.removal() ? cell.before : cell.state;
+        String name = material.getBlock().getName().getString();
+        update(context, cell.box, cell.removal() ? I18n.get("atelier.preview.remove", name) : name,
+                "", "", "", cell.removal() ? 0xffff6569 : 0xffffd449, true, now);
+    }
+
     private final Vector4f[] corners = new Vector4f[8];
     private AABB box;
     private Vec3 camera;
@@ -140,6 +155,13 @@ final class RegionCallout {
                 Math.max(Math.max(font.width(title), font.width(conversation)),
                         Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
                         + 14);
+        if (lines != null) {
+            HEIGHT = 20 + lines.size() * 11;
+            width = font.width(title);
+            for (var line : lines)
+                width = Math.max(width, font.width(line));
+            width = Math.min(w - 12, width + 14);
+        }
         if (width < 35 || h < HEIGHT + 12)
             return;
         float minX = bounds[0] * w, maxX = bounds[1] * w, minY = bounds[2] * h, maxY = bounds[3] * h;
@@ -220,6 +242,13 @@ final class RegionCallout {
         int start = left + 6;
         g.drawString(font, font.plainSubstrByWidth(title, width - 12), start, top + 5, fade(0xfff1f8ff, opacity),
                 false);
+        if (lines != null) {
+            g.enableScissor(start, top, left + width - 4, top + HEIGHT);
+            for (int i = 0; i < lines.size(); i++)
+                g.drawString(font, lines.get(i), start, top + 18 + i * 11, fade(0xffacc9d6, opacity), false);
+            g.disableScissor();
+            return;
+        }
         g.drawString(font, font.plainSubstrByWidth(owner, width - 12), start, top + 18, fade(0xffacc9d6, opacity),
                 false);
         g.drawString(font, font.plainSubstrByWidth(permission, width - 12), start, top + 29, fade(0xffacc9d6, opacity),
