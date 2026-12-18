@@ -62,6 +62,19 @@ public final class AgentLoop {
         resumeQueued();
     }
 
+    private final java.util.Map<Long, JsonObject> boundaries = new java.util.HashMap<>();
+    public boolean canRewind(long id) {
+        return !busy() && boundaries.containsKey(id);
+    }
+    public void rewind(long id) {
+        if (!canRewind(id))
+            throw new IllegalStateException("Message is unavailable");
+        var first = boundaries.get(id);
+        while (history.size() > 1 && history.remove(history.size() - 1) != first) {
+        }
+        boundaries.keySet().removeIf(key -> key >= id);
+    }
+
     public void resumeQueued() {
         if (!busy() && !waiting.isEmpty()) {
             next();
@@ -88,7 +101,9 @@ public final class AgentLoop {
                 var input = new JsonObject();
                 input.addProperty("text", entry.text());
                 input.add("selection", entry.context());
-                history.add(message("user", input.toString()));
+                var message = message("user", input.toString());
+                history.add(message);
+                boundaries.put(entry.id(), message);
             }
             waiting.clear();
             playerInput.run();

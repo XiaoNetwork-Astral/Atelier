@@ -242,7 +242,8 @@ public final class AtelierSession {
     }
 
     public boolean stoppable() {
-        return busy() || results.building() || results.claimed() && !design.hasDraft() || mailbox.executing()
+        return restoring || busy() || results.building() || results.claimed() && !design.hasDraft()
+                || mailbox.executing()
                 || team.working()
                 || design.locked();
     }
@@ -420,6 +421,7 @@ public final class AtelierSession {
         lastThread = "";
         displayDestination = null;
         codexViews.clear();
+        points.clear();
         lines.clear();
         visible = null;
         draft = "";
@@ -992,6 +994,7 @@ public final class AtelierSession {
         if (previous != null) {
             rememberCodex(previous, queued);
         }
+        points.clear();
         lines.clear();
         stopLine = -1;
         showStopInChat = false;
@@ -1062,8 +1065,84 @@ public final class AtelierSession {
         draft = text;
     }
 
+    private record Point(long id, UUID marker) {
+    }
+    private final Map<Line, Point> points = new java.util.IdentityHashMap<>();
+    private boolean restoring;
+    public boolean canRewind(Line line) {
+        var p = points.get(line);
+        return p != null && !restoring && !busy() && !design.locked() && !results.building() && !team.working()
+                && mailbox.pendingIds().isEmpty() && !mailbox.executing()
+                && (codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
+    }
+    private JsonObject rewindArgs(Point p) {
+        var args = new JsonObject();
+        args.addProperty("marker", p.marker().toString());
+        args.addProperty("conversation", scope);
+        return args;
+    }
+    private CompletableFuture<JsonObject> waitForRestore(JsonObject report) {
+        if (report.has("error"))
+            return CompletableFuture
+                    .failedFuture(new IllegalStateException(Values.text(report, "error", "Rewind unavailable")));
+        return switch (Values.text(report, "phase", "complete")) {
+            case "complete" -> CompletableFuture.completedFuture(report);
+            case "queued", "running", "stopping" ->
+                link.waitForAction(Values.required(report, "action")).thenCompose(this::waitForRestore);
+            default -> CompletableFuture
+                    .failedFuture(new IllegalStateException("Rewind stopped. Check the worksite before retrying."));
+        };
+    }
+    public CompletableFuture<Integer> rewind(Line line, boolean conversation, boolean work) {
+        if (!canRewind(line) || !conversation && !work)
+            return CompletableFuture.failedFuture(new IllegalStateException("Wait until idle"));
+        var p = points.get(line);
+        int index = 0;
+        while (index < lines.size() && lines.get(index) != line)
+            index++;
+        if (index == lines.size())
+            return CompletableFuture.failedFuture(new IllegalStateException("Message not found"));
+        int position = index;
+        long current = generation;
+        var args = rewindArgs(p);
+        team.guard(null, args);
+        restoring = true;
+        return (work
+                ? link.call("rewind_apply", args).thenCompose(this::waitForRestore)
+                : CompletableFuture.completedFuture(new JsonObject()))
+                .thenCompose(report -> {
+                    if (report.has("conflict"))
+                        return CompletableFuture.completedFuture(report.get("conflict").getAsInt());
+                    if (current != generation)
+                        throw new IllegalStateException("Connection changed");
+                    if (work && design.hasDraft())
+                        design.discard();
+                    if (!conversation)
+                        return CompletableFuture.completedFuture(0);
+                    return (codex == null ? CompletableFuture.<Void>completedFuture(null) : codex.rewind(p.id()))
+                            .thenApply(done -> {
+                                if (current != generation)
+                                    throw new IllegalStateException("Connection changed");
+                                if (loop != null)
+                                    loop.rewind(p.id());
+                                setNotice(loop == null && codex == null ? I18n.get("atelier.rewind.local") : "");
+                                lines.subList(position, lines.size()).clear();
+                                points.values().removeIf(point -> point.id() >= p.id());
+                                stopLine = -1;
+                                pendingLines.entrySet().removeIf(e -> e.getValue() >= position);
+                                visible = null;
+                                draft(line.text());
+                                return 0;
+                            });
+                }).whenComplete((result, error) -> {
+                    restoring = false;
+                    if (error != null)
+                        setNotice(I18n.get("atelier.failed", describe(error)));
+                });
+    }
+
     public boolean send(String text) {
-        if (conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
+        if (restoring || conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
         if ((design.reviewing() || design.failed()) && !design.revise())
@@ -1078,7 +1157,11 @@ public final class AtelierSession {
             resumeMessages.add(message.id());
         }
         pendingLines.put(message.id(), lines.size());
-        append(new Line(I18n.get("atelier.you"), text, I18n.get("atelier.pending"), true));
+        var playerLine = new Line(I18n.get("atelier.you"), text, I18n.get("atelier.pending"), true);
+        append(playerLine);
+        var marker = new Point(message.id(), UUID.randomUUID());
+        points.put(playerLine, marker);
+        link.call("rewind_mark", rewindArgs(marker));
         link.wake();
         deliver();
         return true;
@@ -1603,6 +1686,9 @@ public final class AtelierSession {
             var line = lines.get(index);
             lines.set(index,
                     new Line(line.author(), line.text(), status.isEmpty() ? "" : I18n.get(status), line.player()));
+            var boundary = points.remove(line);
+            if (boundary != null)
+                points.put(lines.get(index), boundary);
             visible = null;
         }
     }

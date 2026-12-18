@@ -309,5 +309,14 @@
   "atelier.agent.empty": "暂无子代理",
   "atelier.design.confirm_discard": "确认放弃方案",
   "atelier.service_tier": "服务等级",
-  "atelier.reload_effort": "刷新思考等级"
+  "atelier.reload_effort": "刷新思考等级",
+  "atelier.rewind.title": "回到这条消息发出前？",
+  "atelier.rewind.pending": "正在恢复…",
+  "atelier.rewind.chat": "仅撤回对话",
+  "atelier.rewind.work": "仅撤回工作进度",
+  "atelier.rewind.both": "同时撤回对话和工作进度",
+  "atelier.rewind.cancel": "放弃恢复",
+  "atelier.rewind.chat_only": "仅恢复会话，不回档",
+  "atelier.rewind.conflict": "有 %s 格发生冲突，世界未改动",
+  "atelier.rewind.local": "外部客户端仍保留原对话"
 }

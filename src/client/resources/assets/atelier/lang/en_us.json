@@ -309,5 +309,14 @@
   "atelier.agent.empty": "No subagents yet",
   "atelier.design.confirm_discard": "Confirm discard",
   "atelier.service_tier": "Service tier",
-  "atelier.reload_effort": "Refresh reasoning levels"
+  "atelier.reload_effort": "Refresh reasoning levels",
+  "atelier.rewind.title": "Rewind to before this message?",
+  "atelier.rewind.pending": "Restoring…",
+  "atelier.rewind.chat": "Rewind conversation only",
+  "atelier.rewind.work": "Rewind work only",
+  "atelier.rewind.both": "Rewind conversation and work",
+  "atelier.rewind.cancel": "Cancel restore",
+  "atelier.rewind.chat_only": "Restore conversation only, keep world",
+  "atelier.rewind.conflict": "%s conflicting blocks. World unchanged.",
+  "atelier.rewind.local": "External chat history stays with your client."
 }

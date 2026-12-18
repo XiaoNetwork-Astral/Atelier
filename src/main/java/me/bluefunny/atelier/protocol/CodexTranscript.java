@@ -27,6 +27,12 @@ public final class CodexTranscript {
     private String currentSelection;
     private long userVersion;
 
+    void rewind(long id) {
+        selections.values().removeIf(selection -> selection.id >= id);
+        if (!selections.containsKey(currentSelection))
+            currentSelection = null;
+    }
+
     void submit(String clientId, Mailbox.Message message) {
         var selection = message.context();
         selection.addProperty("clientUserMessageId", clientId);

@@ -44,6 +44,46 @@ public final class AtelierScreen extends Window {
     private long slide;
     private int rail, tree, leftStart, treeStart, bookRevision, teamRevision, footer;
     private final Map<Object, Integer> offsets = new java.util.WeakHashMap<>();
+    private Line rewindLine;
+    private int conflicts;
+    private boolean restoring;
+    private final Map<Integer, Line> playerRows = new HashMap<>(), rewindHits = new HashMap<>();
+    private void rewindPrompt(int x, int bottom, int w) {
+        boolean conflict = conflicts > 0;
+        var options = conflict ? List.of("cancel", "chat_only") : List.of("chat", "work", "both", "cancel");
+        int row = Math.clamp((panelHeight - 100) / (options.size() + 1), 14, 22);
+        footer = options.size() * row + 35;
+        int y = bottom - footer;
+        String label = conflict ? "conflict" : restoring ? "pending" : "title";
+        addRenderableWidget(Panel.action(Component.translatable("atelier.rewind." + label, conflicts), b -> {
+        }).aligned().bounds(x, y, w, 20)).active = false;
+        for (String option : options) {
+            y += row;
+            var target = session;
+            addRenderableWidget(Panel.action(Component.translatable("atelier.rewind." + option), b -> {
+                if (option.equals("cancel")) {
+                    rewindLine = null;
+                    rebuildWidgets();
+                    return;
+                }
+                restoring = true;
+                var chosen = rewindLine;
+                rebuildWidgets();
+                target.rewind(chosen, !option.equals("work"), option.equals("work") || option.equals("both"))
+                        .whenComplete((count, error) -> {
+                            if (target != session || chosen != rewindLine)
+                                return;
+                            restoring = false;
+                            conflicts = error == null ? count : 0;
+                            if (conflicts == 0)
+                                rewindLine = null;
+                            footerChange = System.nanoTime();
+                            if (minecraft.screen == this)
+                                rebuildWidgets();
+                        });
+            }).aligned().bounds(x, y, w, row - 2)).active = !restoring;
+        }
+    }
     private final Map<Integer, Line> hits = new HashMap<>();
     private int bodyLeft() {
         return left + rail;
@@ -66,6 +106,8 @@ public final class AtelierScreen extends Window {
         refreshContent();
         offsets.put(view(), scroll);
         root.conversations().select(target);
+        rewindLine = null;
+        restoring = false;
         session = target;
         worker = null;
         collapsed = false;
@@ -96,6 +138,14 @@ public final class AtelierScreen extends Window {
     protected boolean contentClick(double x, double y) {
         if (x < bodyLeft() + 9 || x >= bodyRight() - 9 || y < top + 57 || y >= top + panelHeight - footer)
             return false;
+        var point = rewindHits.get(((int) y - top - 57) / 12);
+        if (point != null && x >= bodyRight() - 29 && rewindLine == null && session.canRewind(point)) {
+            conflicts = 0;
+            rewindLine = point;
+            footerChange = System.nanoTime();
+            rebuildWidgets();
+            return true;
+        }
         var line = hits.get(((int) y - top - 57) / 12);
         if (line == null)
             return false;
@@ -216,6 +266,7 @@ public final class AtelierScreen extends Window {
         pendingCount = pendingCount();
         cachedLines = null;
         hits.clear();
+        rewindHits.clear();
         layout(width, height);
         place(panelWidth, panelHeight, left, top);
         ready = session.ready();
@@ -262,6 +313,11 @@ public final class AtelierScreen extends Window {
         var plan = session.design();
         int x = bodyLeft() + 9, w = bodyRight() - x - 9;
         right = bodyRight();
+        if (rewindLine != null && (restoring || session.canRewind(rewindLine))) {
+            rewindPrompt(x, bottom, w);
+            return;
+        }
+        rewindLine = null;
         if ((prompt != null || review) && !collapsed) {
             decision(x, bottom, w);
             return;
@@ -736,6 +792,7 @@ public final class AtelierScreen extends Window {
             var speaker = worker == null ? session.speaker() : worker.speaker();
             int wrapWidth = right - body - 42;
             hits.clear();
+            rewindHits.clear();
             if ((worker == null ? current != cachedLines : !current.equals(cachedLines)) || wrapWidth != cachedWrapWidth
                     || !cachedLive.equals(partial)
                     || !cachedActivity.equals(activity) || !cachedSpeaker.equals(speaker))
@@ -767,6 +824,14 @@ public final class AtelierScreen extends Window {
                             Panel.alpha(row.player() ? 0xd8254254 : hover ? 0xff294757 : 0xe41c3342, opacity));
                     if (row.player())
                         g.fill(body + 10, y - 2, body + 12, y + 10, Panel.alpha(Panel.AQUA, opacity));
+                    var point = playerRows.get(i);
+                    if (!passive && point != null && worker == null && rewindLine == null && session.canRewind(point)) {
+                        rewindHits.put(i - first, point);
+                        boolean over = mx >= right - 29 && mx < right - 9 && my >= y - 2 && my < y + 10;
+                        Panel.Icon.REWIND.draw(g, right - 20, y + 4, over ? Panel.AQUA : muted);
+                        if (over)
+                            g.setTooltipForNextFrame(font, Component.translatable("atelier.rewind.title"), mx, my);
+                    }
                     if (link && (i + 1 == wrappedRows.size() || wrappedRows.get(i + 1).event() != row.event()))
                         Panel.Icon.NEXT.draw(g, right - 20, y + 4, muted);
                 }
@@ -819,6 +884,7 @@ public final class AtelierScreen extends Window {
         List<Row> rows = new ArrayList<>();
         Map<Line, List<Row>> previous = sameWidth ? wrappedByLine : Map.of();
         Map<Line, List<Row>> current = new HashMap<>();
+        playerRows.clear();
         for (Line line : lines) {
             if (line == lines.getLast() && shownInFooter(line))
                 continue;
@@ -828,6 +894,8 @@ public final class AtelierScreen extends Window {
             current.put(line, lineRows);
             if (!rows.isEmpty())
                 rows.add(new Row(FormattedCharSequence.EMPTY, Panel.INK, false));
+            if (line.player())
+                playerRows.put(rows.size(), line);
             rows.addAll(lineRows);
         }
         if (!partial.isBlank() || !activity.isBlank()) {

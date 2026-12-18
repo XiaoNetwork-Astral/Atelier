@@ -193,6 +193,22 @@ public final class CodexChat {
             done.thenRun(this::deliver);
     }
 
+    private final Map<Long, String> boundaries = new HashMap<>();
+    public boolean canRewind(long id) {
+        return !busy() && !closed && boundaries.containsKey(id);
+    }
+    public CompletableFuture<Void> rewind(long id) {
+        if (!canRewind(id))
+            return CompletableFuture.failedFuture(new IllegalStateException("No complete turn"));
+        var params = threadParams();
+        params.addProperty("beforeTurnId", boundaries.get(id));
+        return request.apply("thread/revert", params).thenAcceptAsync(result -> {
+            boundaries.keySet().removeIf(key -> key >= id);
+            transcript.rewind(id);
+            completion = null;
+        }, main);
+    }
+
     public void deliver() {
         if (closed || sending != null || interruptingTurn != null || models.resolvingDefault()) {
             return;
@@ -236,6 +252,11 @@ public final class CodexChat {
                     complete(failure instanceof CodexSocket.RpcException ? Delivery.REJECTED : Delivery.UNKNOWN);
                 }
                 return;
+            }
+            if (expected == null && result.has("turn")) {
+                var started = text(result.getAsJsonObject("turn"), "id");
+                if (started != null && !started.isBlank())
+                    boundaries.put(sending.id(), started);
             }
             // A fast response may have completed its entire turn before the start acknowledgement.
             if (expected == null && version == turnEvents) {

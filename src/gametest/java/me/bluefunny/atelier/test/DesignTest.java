@@ -191,6 +191,38 @@ final class DesignTest {
                 "Steer or idle gap completed an active build"));
         mcp.call("action", "{\"op\":\"finish\"}");
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
+        var rewindTarget = new BlockPos(13, 90, 8);
+        for (boolean conflict : new boolean[]{false, true}) {
+            var message = context.computeOnClient(c -> {
+                require(session.send("Rewind test"), "Rewind request");
+                return session.lines().size() - 1;
+            });
+            mcp.call("context", "{}");
+            mcp.call("build", "{\"parts\":[{\"from\":[13,90,8],\"to\":[14,90,8],\"block\":\"stone\"}]}");
+            context.waitFor(c -> c.level.getBlockState(rewindTarget.east()).is(Blocks.STONE), 80);
+            mcp.call("action", "{\"op\":\"finish\"}");
+            context.waitFor(c -> session.canRewind(session.lines().get(message)), 80);
+            if (conflict)
+                world.getServer().runOnServer(
+                        s -> s.overworld().setBlock(rewindTarget, Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+            var result = context.computeOnClient(c -> session.rewind(session.lines().get(message), true, true));
+            context.waitFor(c -> result.isDone(), 100);
+            require(result.join() == (conflict ? 1 : 0), "Unexpected conflict count");
+            if (conflict) {
+                world.getServer()
+                        .runOnServer(s -> require(s.overworld().getBlockState(rewindTarget).is(Blocks.GOLD_BLOCK)
+                                && s.overworld().getBlockState(rewindTarget.east()).is(Blocks.STONE),
+                                "Conflict partially rewound work"));
+                context.runOnClient(c -> session.rewind(session.lines().get(message), true, false).join());
+            } else
+                context.waitFor(c -> c.level.getBlockState(rewindTarget).isAir()
+                        && c.level.getBlockState(rewindTarget.east()).isAir(), 80);
+            context.runOnClient(c -> {
+                require(session.lines().size() == message && session.draft().equals("Rewind test"),
+                        "Did not restore the draft");
+                session.draft("");
+            });
+        }
         context.runOnClient(c -> a.clear());
     }
 }

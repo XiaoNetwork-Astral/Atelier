@@ -35,6 +35,76 @@ final class Worksite {
     private final UUID owner;
     private final Map<String, BuildHistory> projects = new HashMap<>();
     private final Map<UUID, Set<ServerPlayer>> viewers = new HashMap<>();
+    private record Boundary(String conversation, BuildHistory project, int size, Map<UUID, Integer> offsets) {
+    }
+    private final Map<UUID, Boundary> boundaries = new java.util.LinkedHashMap<>();
+
+    JsonObject rewind(ServerPlayer player, String operation, JsonObject args) {
+        requireBuild(player);
+        var marker = Values.id(args, "marker");
+        var conversation = Values.id(args, "conversation").toString();
+        var result = new JsonObject();
+        if (operation.equals("rewind_mark")) {
+            var offsets = new HashMap<UUID, Integer>();
+            for (var a : history.pending())
+                offsets.put(a.id(), a.changes().size());
+            if (boundaries.size() >= 4096)
+                boundaries.remove(boundaries.keySet().iterator().next());
+            boundaries.putIfAbsent(marker, new Boundary(conversation, history, history.actions().size(), offsets));
+            return result;
+        }
+        var boundary = boundaries.get(marker);
+        if (boundary == null || boundary.project() != history || !boundary.conversation().equals(conversation))
+            throw new IllegalStateException("This rewind point is outside the current project");
+        if (!planning.isEmpty())
+            throw new IllegalStateException("Wait for planning to finish");
+        var edits = new java.util.LinkedHashMap<BlockPos, NativeBatch.Edit>();
+        var conflicts = new HashSet<BlockPos>();
+        int index = 0;
+        for (var action : history.actions()) {
+            boolean old = index++ < boundary.size();
+            if (!action.agent().endsWith("@" + conversation) || old && !boundary.offsets().containsKey(action.id()))
+                continue;
+            if (!action.finished() && !action.staged())
+                throw new IllegalStateException("Wait for construction to finish");
+            var changes = action.changes();
+            for (int i = boundary.offsets().getOrDefault(action.id(), 0); i < changes.size(); i++) {
+                var change = changes.get(i);
+                var pos = change.pos();
+                var previous = edits.get(pos);
+                if (previous != null && !previous.before().equals(change.before()))
+                    conflicts.add(pos);
+                edits.put(pos, new NativeBatch.Edit(pos, change.after(),
+                        previous == null ? change.before().image() : previous.target()));
+            }
+        }
+        for (var e : edits.values()) {
+            var pos = e.pos();
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null || !NativeBatch.mayEdit(player, pos)
+                    || book.protections().values().stream().anyMatch(b -> b.contains(pos))
+                    || !e.before().equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos)))
+                conflicts.add(pos);
+        }
+        if (!conflicts.isEmpty()) {
+            result.addProperty("conflict", conflicts.size());
+            return result;
+        }
+        edits.values().removeIf(e -> e.target().equals(e.before().image()));
+        if (edits.isEmpty())
+            return result;
+        var batch = List.copyOf(edits.values());
+        checkAssignment(args, batch);
+        access().checkWrite(batch);
+        var action = new BuildAction(UUID.randomUUID(), owner, "Player@" + conversation, "Rewind", 256, batch,
+                Map.of());
+        history.add(action);
+        action.start(level.getGameTime() + 1);
+        book.accept(action, args.deepCopy());
+        publish(action, true);
+        return receipt(action);
+    }
+
     private BuildHistory history;
     private SiteMarks.Scope scope;
     private final SiteMarks marks;

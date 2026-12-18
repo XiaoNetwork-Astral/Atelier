@@ -83,6 +83,8 @@ public final class AtelierServer {
 
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
         return switch (tool) {
+            case "rewind_mark", "rewind_apply" ->
+                CompletableFuture.completedFuture(site(player).rewind(player, tool, args));
             case "design_revise", "design_present", "design_approve", "design_discard" ->
                 CompletableFuture.completedFuture(site(player).design(player, tool, args));
             case "selection_masks" -> {
