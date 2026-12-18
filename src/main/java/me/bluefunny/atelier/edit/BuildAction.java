@@ -35,7 +35,7 @@ public final class BuildAction {
     private final int pace;
     private final int interval;
     private final List<Edit> edits;
-    private final BlockBox bounds;
+    private BlockBox bounds;
     private final List<Change> changes = new ArrayList<>();
     private final SupportCheck support = new SupportCheck();
     private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
@@ -56,6 +56,20 @@ public final class BuildAction {
     public boolean staged() {
         return design != null && !committed;
     }
+    public boolean supersede(java.util.Set<BlockPos> positions) {
+        if (!staged() || phase != Phase.PREVIEW || !edits.removeIf(e -> positions.contains(e.pos())))
+            return false;
+        bounds = null;
+        undispatchedPlacements = 0;
+        for (var edit : edits) {
+            bounds = bounds == null ? BlockBox.of(edit.pos()) : bounds.include(edit.pos());
+            if (!edit.target().state().isAir())
+                undispatchedPlacements++;
+        }
+        displayOutline = null;
+        return true;
+    }
+
     public void approve(long tick) {
         committed = true;
         start(tick);

@@ -49,6 +49,11 @@ final class Worksite {
         var actions = history.pending().stream().filter(a -> id.equals(a.design()) && a.staged() && !a.finished())
                 .toList();
         var report = new JsonObject();
+        if (operation.equals("design_revise")) {
+            reviews.remove(id);
+            report.addProperty("revising", true);
+            return report;
+        }
         if (operation.equals("design_discard")) {
             reviews.remove(id);
             for (var a : actions)
@@ -84,12 +89,7 @@ final class Worksite {
         if (operation.equals("design_present")) {
             reviews.put(id, actions);
             for (var a : actions)
-                for (int i = 0; i < a.edits().size();) {
-                    var page = ActionReport.projection(a, displayName, i);
-                    page.addProperty("agent", a.agent());
-                    ServerPlayNetworking.send(player, new AtelierPackets.Display(page.toString()));
-                    i += page.getAsJsonArray("projection").size();
-                }
+                project(player, a);
             report.addProperty("presented", true);
             return report;
         }
@@ -108,6 +108,18 @@ final class Worksite {
         }
         report.addProperty("started", true);
         return report;
+    }
+
+    private void project(ServerPlayer player, BuildAction action) {
+        access().checkRead(action.bounds());
+        for (int i = 0; i < action.edits().size() || i == 0;) {
+            var page = ActionReport.projection(action, displayName, i);
+            page.addProperty("agent", action.agent());
+            ServerPlayNetworking.send(player, new AtelierPackets.Display(page.toString()));
+            if (action.edits().isEmpty())
+                break;
+            i += page.getAsJsonArray("projection").size();
+        }
     }
 
     private record PendingPlan(JsonObject arguments, String agent, String label,
@@ -208,6 +220,23 @@ final class Worksite {
                     checkAssignment(args, draft.edits());
                     if (!preview)
                         access().checkWrite(draft.edits());
+                    if (design != null) {
+                        if (reviews.containsKey(design))
+                            throw new IllegalStateException("Design already under review");
+                        var replaced = plan.proposedPositions(draft);
+                        if (args.has("assignment") || args.has("reserved")) {
+                            replaced.clear();
+                            for (var edit : draft.edits())
+                                replaced.add(edit.pos());
+                        }
+                        for (var old : history.pending()) {
+                            if (!design.equals(old.design()) || !old.staged())
+                                continue;
+                            access().checkRead(old.bounds());
+                            if (old.supersede(replaced))
+                                project(player, old);
+                        }
+                    }
                     var action = history.add(new BuildAction(request, owner, agent, label, pace, interval,
                             draft.edits(), draft.dependencies()));
                     if (design != null)
@@ -220,6 +249,8 @@ final class Worksite {
                         action.start(level.getGameTime() + 6);
                     }
                     book.accept(action, args);
+                    if (design != null)
+                        project(player, action);
                     publish(action, true);
                     return receipt(action);
                 });

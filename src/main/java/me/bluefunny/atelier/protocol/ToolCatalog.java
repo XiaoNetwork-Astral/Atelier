@@ -50,7 +50,7 @@ public final class ToolCatalog {
         keep.addProperty("description", "要保留的方块名或 {from,to} 区域，例如 [\"oak_log\"]");
         keep.add("items", new JsonObject());
         add(tools, "build",
-                "先查 context.constructionMode。design 只生成方案，整份完成后必须 action present，等玩家开工。direct 默认开工，preview=true 仅试算。air 删除，inside 限界，protect 仅本次保留。慢铺可一次提交完整范围。"
+                "先查 context.constructionMode。design 只生成方案，整份完成后必须 action present，等玩家开工。direct 默认开工，preview=true 仅试算。air 删除，inside 限界，protect 仅本次保留。按可见部件分步提交，每步留意玩家新指令。"
                         + "options.pace 为每批格数，options.interval 为间隔游戏刻。造型与蒙版见 help=build。",
                 object("parts", "parts", array(part), "label", text, "preview", flag,
                         "inside", range, "protect", keep, "options", options));
@@ -199,7 +199,7 @@ public final class ToolCatalog {
             case "action" ->
                 """
                         明确本次目标后，在读现场和提交动作前，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
-                        design 模式提交互不重叠的部件后用 present 交付完整方案，不能调用 start。修改时重新提交全套。direct 模式用 finish 汇总本次施工。list 查最近动作。status 立即回报，wait 等完工、留言或 20 秒，按返回的 phase 判断进度。
+                        design 模式每步提交更新投影，最后用 present 交付完整方案，不能调用 start。修改仅提交变化部分，重叠位置采用新提交，恢复现场材料可移除对应投影。direct 模式用 finish 汇总本次施工。list 查最近动作。status 立即回报，wait 等完工、留言或 20 秒，按返回的 phase 判断进度。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
                         parameters 取原始输入及 amendments 换材记录。start 开始执行已有预览。replace_remaining 指定 block，

@@ -1066,9 +1066,8 @@ public final class AtelierSession {
         if (conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
-        // Steering belongs to the active job. Only a submitted proposal is a revision boundary.
-        if (design.reviewing() || design.failed())
-            design.discard();
+        if ((design.reviewing() || design.failed()) && !design.revise())
+            return false;
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         if (assignment == null)
             design.describe(snapshot);

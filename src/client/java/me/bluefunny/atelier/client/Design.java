@@ -58,6 +58,20 @@ public final class Design {
         if (!hasDraft() && !session.results().building())
             session.results().phase(direct ? "building" : "inspect");
     }
+    boolean revise() {
+        if (approving || presenting)
+            return false;
+        if (ready) {
+            ready = false;
+            session.link().call("design_revise", request());
+            session.results().phase("inspect");
+        }
+        failed = false;
+        return true;
+    }
+    public boolean projected() {
+        return loaded.values().stream().anyMatch(event -> !event.getAsJsonArray("cells").isEmpty());
+    }
     public void discard() {
         if (version == null || approving)
             return;
@@ -79,7 +93,9 @@ public final class Design {
         context.addProperty("constructionMode", direct && !hasDraft() ? "direct" : "design");
         if (!direct || hasDraft())
             context.addProperty("review",
-                    ready ? "awaiting_player" : "submit all parts, then action present; never start");
+                    ready
+                            ? "awaiting_player"
+                            : "incremental projection; submit only changes, then action present; never start");
     }
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
         args.remove("review");
@@ -149,8 +165,7 @@ public final class Design {
                 session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
                 return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
             }
-            loaded.values().forEach(show);
-            loaded.clear();
+            loaded.values().forEach(this::display);
             ready = true;
             session.event(I18n.get("atelier.design.ready"), 0, 0);
             session.results().phase("planning");
@@ -199,18 +214,36 @@ public final class Design {
             }
             return true;
         }
-        if (!presenting || !Values.required(event, "design").equals(version) || !actions.containsKey(id))
+        if ((!presenting && pending == 0) || !Values.required(event, "design").equals(version)
+                || (presenting && !actions.containsKey(id)))
             return false;
+        int planned = event.get("planned").getAsInt();
+        if (event.get("offset").getAsInt() == 0)
+            pages.remove(id);
         var cells = pages.computeIfAbsent(id, k -> new JsonArray());
         if (cells.size() != event.get("offset").getAsInt())
             return false;
         cells.addAll(event.remove("projection").getAsJsonArray());
-        if (cells.size() != actions.get(id))
+        if (cells.size() != planned || presenting && planned != actions.get(id))
             return false;
         pages.remove(id);
         loaded.put(id, event);
         event.add("cells", cells);
         event.addProperty("offset", 0);
+        if (!presenting) {
+            actions.put(id, planned);
+            display(event);
+        }
         return false;
+    }
+    private void display(JsonObject event) {
+        if (show == null)
+            return;
+        if (event.getAsJsonArray("cells").isEmpty()) {
+            var removal = new JsonObject();
+            removal.add("dismiss", event.get("action"));
+            show.accept(removal);
+        } else
+            show.accept(event);
     }
 }

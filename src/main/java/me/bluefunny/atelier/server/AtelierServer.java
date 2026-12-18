@@ -83,7 +83,7 @@ public final class AtelierServer {
 
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
         return switch (tool) {
-            case "design_present", "design_approve", "design_discard" ->
+            case "design_revise", "design_present", "design_approve", "design_discard" ->
                 CompletableFuture.completedFuture(site(player).design(player, tool, args));
             case "selection_masks" -> {
                 SelectionAccess.sendMasks(player);

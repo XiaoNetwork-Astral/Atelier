@@ -332,6 +332,12 @@ public final class BuildPlan {
         }
     }
 
+    public java.util.Set<BlockPos> proposedPositions(Draft draft) {
+        var positions = new java.util.HashSet<>(targets.keySet());
+        positions.removeAll(draft.excluded().keySet());
+        return positions;
+    }
+
     public BlockBox bounds() {
         return bounds;
     }
@@ -389,7 +395,7 @@ public final class BuildPlan {
                 continue;
             }
             var target = part.material.apply(pos, before.state());
-            if (target.matches(before)) {
+            if (target.matches(before) && part.mask.test(pos, before.state())) {
                 continue;
             }
             if (!part.mask.test(pos, before.state())) {

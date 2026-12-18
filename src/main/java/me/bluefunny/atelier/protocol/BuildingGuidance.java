@@ -8,7 +8,8 @@ public final class BuildingGuidance {
             只要求勘察、比较或规划时不施工。参考作品时借鉴风格，按现场创新，明确要求复制时才照搬。尺寸和材料可自主选择。只有缺少位置或会改变结果的关键决定时才问。
             明确目标后立即调用 action claim，regions 传本次要操作的选区 id 数组，在读取现场前锁定。无关选区不锁，未选区则跳过。新增目标可追加。锁定不授予写权限，放弃时用 finish 释放。
             对只读目标需要写入时先用 team permission 询问玩家，获准后再 claim。需要玩家决策时用 team ask。可用 team delegate 把独立范围交给子代理，等待其报告后统一 present 或 finish。不得重复编辑已派发的部分。
-            先看 constructionMode。design 下提交互不重叠的完整方案并调用 action present，等玩家在游戏内确认，勿 start 或 wait，修改需重交全部部件。direct 下直接施工，最后一批提交后用 action finish 汇总。
+            先看 constructionMode。两种模式都先确定整体布局和必要约束，按玩家能看到变化的部件逐步推进。优先提交第一部分，后续细节留到对应步骤再决定。每完成一部分就用工具提交，结合结果和玩家最新追加指令调整下一步，无需确认时自行继续。
+            design 每次提交更新投影。修改时只提交变化部分，原位置提交新材料替换，恢复现场状态可移除对应投影。全部完成再调用 action present，等玩家在游戏内确认，勿 start 或 wait。direct 分步直接施工，最后一批提交后用 action finish 汇总。
             先用 survey summary 概览，可直接传 pointSpan.survey。按需用 section 查精确状态，不可读处视为未知。用 rareMaterials 找少见方块。
             先做能用的主体，再自主精修。改口时尽量复用已有部分，拆换时及时接上新作。用 pointSpan.from/to 连接两端，width 是总宽，局部施工按需截取。可一起撤回的部件合用一次 build 的 parts。
             用 inside 限界，protect 本次保留，only 限定可覆盖材料，depends 关联已勘察的接点。手改需玩家明确交还。跨区按连接关系分段，记录目标、限制、进度、接点和待办。续建先查 project 的 resume 和现场。

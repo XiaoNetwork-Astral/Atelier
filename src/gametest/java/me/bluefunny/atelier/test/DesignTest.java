@@ -57,14 +57,24 @@ final class DesignTest {
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
         mcp.call("build", large);
+        context.runOnClient(c -> require(design.projected() && !design.ready(), "First step was not projected"));
         String present = "{\"op\":\"present\"}";
         mcp.call("action", present);
         context.waitFor(c -> design.ready() && design.size() == 2304, 100);
         context.runOnClient(c -> {
             require(session.send("调整设计方案"), "Revision request failed");
-            require(!design.ready(), "Previous version still available");
+            require(!design.ready() && design.projected() && design.size() == 2304,
+                    "Revision discarded the projection");
         });
         mcp.call("context", "{}");
+        mcp.call("build", large.replace("stone", "gold_block").replace("15,108,15", "0,100,0"));
+        context.runOnClient(
+                c -> require(design.size() == 2304 && design.projected(), "Revision duplicated existing cells"));
+        mcp.call("build", large.replace("stone", "air"));
+        context.runOnClient(c -> {
+            require(design.size() == 0, "Restoring the site left pending edits");
+            design.discard();
+        });
         String facade = """
                 {"preview":false,"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
                  {"from":[14,83,5],"to":[16,83,5],"block":"oak_stairs[facing=west]"}]}
