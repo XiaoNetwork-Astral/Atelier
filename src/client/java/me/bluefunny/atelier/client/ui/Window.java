@@ -96,7 +96,7 @@ abstract class Window extends Screen {
     }
 
     // Keep outgoing content visual only. Never keep credential forms for the exit transition.
-    record Exit(int x, int y, int w, int h, long start, Window outgoing) {
+    record Exit(int x, int y, int w, int h, long start, java.util.function.Consumer<GuiGraphics> outgoing) {
         boolean render(GuiGraphics g) {
             float t = (System.nanoTime() - start) / 155_000_000f;
             if (t >= 1)
@@ -107,7 +107,7 @@ abstract class Window extends Screen {
                 Panel.frame(g, x, y, width, h, 1 - t);
             else {
                 g.enableScissor(x, y, x + width, y + h + 3);
-                outgoing.paint(g, -1, -1, 0f);
+                outgoing.accept(g);
                 g.fill(x, y, x + width, y + h, Panel.alpha(0xff101f2b, t));
                 g.disableScissor();
             }
@@ -189,7 +189,9 @@ abstract class Window extends Screen {
             float t = Math.clamp((now - opened) / OPEN_NS, 0f, 1f);
             AtelierClient.session().workspace().exit(new Exit(frameX, frameY,
                     Math.round(frameWidth * (1 - (1 - t) * (1 - t) * (1 - t))), frameHeight, now,
-                    this instanceof ConnectionScreen settings && settings.form != null ? null : this));
+                    this instanceof ConnectionScreen settings && settings.form != null
+                            ? null
+                            : g -> paint(g, -1, -1, 0f)));
         }
         dispose();
         if (minecraft.screen == this)
@@ -285,6 +287,20 @@ abstract class Window extends Screen {
         suspend();
     }
 
+    private long menuChanged;
+    private List<Panel.Action> closingMenu = List.of();
+    private float closingAlpha;
+    private float menuOpacity() {
+        return Math.clamp((System.nanoTime() - menuChanged) / 125_000_000f, 0, 1);
+    }
+    private void retireMenu() {
+        if (menu == null)
+            return;
+        closingMenu = menu.stream().filter(item -> item.visible).toList();
+        closingAlpha = menuOpacity();
+        menuChanged = System.nanoTime();
+        menu = null;
+    }
     private List<Panel.Action> menu;
     private int menuStart, menuRows, menuY;
 
@@ -295,7 +311,7 @@ abstract class Window extends Screen {
     final boolean closeMenu() {
         if (menu == null)
             return false;
-        menu = null;
+        retireMenu();
         rebuildWidgets();
         return true;
     }
@@ -315,11 +331,13 @@ abstract class Window extends Screen {
         for (var child : children())
             if (child instanceof AbstractWidget widget)
                 widget.active = false;
+        closingMenu = List.of();
+        menuChanged = System.nanoTime();
         menu = new ArrayList<>();
         for (int i = 0; i < labels.size(); i++) {
             int index = i;
             menu.add(addRenderableWidget(Panel.button(left, menuY, width, labels.get(i), () -> {
-                menu = null;
+                retireMenu();
                 select.accept(index);
                 rebuildWidgets();
             }).popup().selected(i == selected).value(i == selected ? "✓" : "")));
@@ -517,12 +535,23 @@ abstract class Window extends Screen {
             for (var child : children())
                 if (child instanceof AbstractWidget widget)
                     widget.setAlpha(opacity);
+        float t = menuOpacity();
+        if (menu != null)
+            for (var entry : menu)
+                entry.setAlpha(opacity * t);
+        if (!closingMenu.isEmpty() && t >= 1)
+            closingMenu = List.of();
         super.render(g, mx, my, delta);
+        for (var entry : closingMenu) {
+            entry.setAlpha(opacity * closingAlpha * (1 - t));
+            entry.render(g, -1, -1, delta);
+        }
         if (menu != null && menu.size() > menuRows) {
             var item = menu.get(menuStart);
             int x = item.getX() + item.getWidth() - 2;
             int top = menuY + menuStart * menuRows * 20 / menu.size();
-            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * 20 / menu.size()), Panel.AQUA);
+            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * 20 / menu.size()),
+                    Panel.alpha(Panel.AQUA, t * opacity));
         }
     }
 

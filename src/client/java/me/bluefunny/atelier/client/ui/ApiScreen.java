@@ -339,7 +339,11 @@ public final class ApiScreen extends ConnectionForm {
                     @Override
                     public void removed() {
                         session.workspace().exit(new Window.Exit(layout.getX() - 10, layout.getY() - 10,
-                                layout.getWidth() + 20, layout.getHeight() + 20, System.nanoTime(), null));
+                                layout.getWidth() + 20, layout.getHeight() + 20, System.nanoTime(), g -> {
+                                    Panel.frame(g, layout.getX() - 10, layout.getY() - 10, layout.getWidth() + 20,
+                                            layout.getHeight() + 20, 1f);
+                                    super.render(g, -1, -1, 0f);
+                                }));
                         super.removed();
                     }
                 });
