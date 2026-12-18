@@ -30,6 +30,7 @@ public final class AtelierControls {
         this.anchors = anchors;
     }
 
+    private int idleTicks;
     public void register() {
         if (registered) {
             return;
@@ -46,6 +47,16 @@ public final class AtelierControls {
                 GLFW.GLFW_KEY_U, "key.categories.atelier"));
         session.workspace().register();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client.level == null || client.player == null || client.screen != null || client.getOverlay() != null
+                    || !client.player.isCreative() || session.workspace().hasPassive()
+                    || session.workspace().flag("intro")
+                    || !net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
+                            .canSend(me.bluefunny.atelier.network.AtelierPackets.REQUEST_TYPE))
+                idleTicks = 0;
+            else if (++idleTicks >= 30) {
+                idleTicks = 0;
+                client.setScreen(GuideScreen.setup(null, session));
+            }
             if (anchors.dragging()) {
                 if (client.player == null || client.level == null || client.screen != null
                         || !client.options.keyAttack.isDown() || !BuilderToolManager.isToolSlotActive()

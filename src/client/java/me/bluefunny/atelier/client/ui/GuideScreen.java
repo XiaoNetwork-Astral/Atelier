@@ -18,36 +18,25 @@ public final class GuideScreen extends Window {
     private static final List<Page> CHAT = List.of(Page.REFERENCE, Page.SEND, Page.FOCUS);
     private final Screen parent;
     private final AtelierSession session;
-    private final Runnable backToAxiom;
     private List<Page> pages;
     private int index, left, top, w, h;
     private long entered;
     private int direction = 1;
     private boolean ready;
-    private int navigationY = -1;
-    private float previousProgress;
 
-    private GuideScreen(Screen parent, AtelierSession session, Runnable backToAxiom, List<Page> pages) {
+    private GuideScreen(Screen parent, AtelierSession session, List<Page> pages) {
         super(Component.translatable(pages == CHAT ? "atelier.guide.chat" : "atelier.guide.setup"), parent);
         this.parent = parent;
         this.session = session;
-        this.backToAxiom = backToAxiom;
         this.pages = pages;
     }
 
-    public static GuideScreen afterAxiom(AtelierSession session, int row, Runnable back) {
-        var guide = new GuideScreen(null, session, back, SETUP);
-        guide.navigationY = row;
-        guide.previousProgress = .4f;
-        return guide;
-    }
-
     static GuideScreen setup(Screen parent, AtelierSession session) {
-        return new GuideScreen(parent, session, null, SETUP);
+        return new GuideScreen(parent, session, SETUP);
     }
 
     static GuideScreen chat(Screen parent, AtelierSession session) {
-        return new GuideScreen(parent, session, null, CHAT);
+        return new GuideScreen(parent, session, CHAT);
     }
 
     @Override
@@ -62,27 +51,26 @@ public final class GuideScreen extends Window {
     @Override
     protected void init() {
         w = Math.min(348, width - 16);
-        h = Math.min(backToAxiom == null ? 186 : 168, height - 12);
-        place(w, h, (width - w) / 2,
-                navigationY < 0 ? (height - h) / 2 : Math.clamp(navigationY + 32 - h, 6, height - h - 6));
+        h = Math.min(186, height - 12);
+        place(w, h, (width - w) / 2, (height - h) / 2);
         if (entered == 0)
             entered = System.nanoTime();
         int x = left + w / 2, y = top + h - 32;
         ready = session.ready();
         if (page() == Page.CONNECT) {
             pages = ready ? List.of(Page.values()) : SETUP;
-            addRenderableWidget(Panel.button(x - 74, y - 29, 148, Component.translatable(
+            addRenderableWidget(Panel.button(x - 79, y - 29, 158, Component.translatable(
                     session.connected() ? "atelier.tab.ai" : "atelier.setup"),
                     () -> open(new ConnectionScreen(this, session))));
         }
-        var back = index == 0 && backToAxiom == null ? CommonComponents.GUI_CANCEL : CommonComponents.GUI_BACK;
+        var back = index == 0 ? CommonComponents.GUI_CANCEL : CommonComponents.GUI_BACK;
         var next = index == pages.size() - 1
                 ? CommonComponents.GUI_DONE
                 : page() == Page.CONNECT && !ready
                         ? Component.translatable("atelier.guide.later")
                         : CommonComponents.GUI_CONTINUE;
-        addRenderableWidget(Panel.button(x - 75, y, 74, back, () -> turn(-1)));
-        addRenderableWidget(Panel.button(x + 1, y, 74, next, () -> turn(1)).selected(true));
+        addRenderableWidget(Panel.button(x - 79, y, 74, back, () -> turn(-1)));
+        addRenderableWidget(Panel.button(x + 5, y, 74, next, () -> turn(1)).selected(true));
     }
 
     @Override
@@ -92,11 +80,9 @@ public final class GuideScreen extends Window {
     }
 
     private void turn(int step) {
-        if (index == 0 && step < 0 && backToAxiom != null) {
-            backToAxiom.run();
-            return;
-        }
         if (index + step < 0 || index + step == pages.size()) {
+            if (pages != CHAT)
+                session.workspace().set("intro", true);
             if (step > 0 && parent == null && session.ready()) {
                 markChatSeen();
                 minecraft.setScreen(new AtelierScreen(session, session.anchors()));
@@ -105,20 +91,10 @@ public final class GuideScreen extends Window {
             }
             return;
         }
-        previousProgress = progress();
         direction = step;
         index += step;
         entered = System.nanoTime();
         rebuildWidgets();
-    }
-
-    private float progress() {
-        if (page() == Page.FINISH)
-            return 1;
-        // Keep the completed Axiom pages when the optional chat steps become available.
-        if (backToAxiom != null)
-            return (5 + index) / 10f;
-        return (index + 1f) / (pages == CHAT ? CHAT.size() : Page.values().length);
     }
 
     private void markChatSeen() {
@@ -128,6 +104,8 @@ public final class GuideScreen extends Window {
 
     @Override
     public void onClose() {
+        if (pages != CHAT)
+            session.workspace().set("intro", true);
         markChatSeen();
         super.onClose();
     }
@@ -146,9 +124,7 @@ public final class GuideScreen extends Window {
             case REFERENCE -> Component.translatable("atelier.guide.reference.body", key("key.axiom_atelier.select"));
             case SEND -> Component.translatable("atelier.guide.send.body");
             case FOCUS -> Component.translatable("atelier.guide.focus.body", open);
-            case FINISH -> Component.translatable(backToAxiom != null
-                    ? "atelier.guide.finish.body"
-                    : "atelier.guide.replay", open);
+            case FINISH -> Component.translatable("atelier.guide.finish.body", open);
         };
     }
 
@@ -160,8 +136,6 @@ public final class GuideScreen extends Window {
         Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
         g.fill(left + 14, top + 31, left + w - 14, top + 32, tint(0x55568396));
-        int progress = Math.round(track * (previousProgress + (progress() - previousProgress) * eased));
-        g.fill(left + 14, top + 31, left + 14 + progress, top + 32, tint(Panel.AQUA));
         int offset = Math.round(direction * 13 * (1 - eased));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
         int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);

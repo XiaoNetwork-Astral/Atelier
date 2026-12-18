@@ -30,6 +30,7 @@ public final class ConnectionScreenTest {
         if (!AtelierClient.session().design().direct())
             AtelierClient.session().design().toggle();
         var state = AtelierClient.session().workspace();
+        state.set("intro", true);
         state.set("tour", true);
         state.set("closeOnEscape", false);
     }
@@ -46,14 +47,12 @@ public final class ConnectionScreenTest {
         context.waitTicks(3);
         context.takeScreenshot("atelier-axiom-keys");
         context.runOnClient(client -> {
-            var previous = client.screen;
+            AtelierClient.session().workspace().set("intro", false);
             navigate(client, CommonComponents.GUI_CONTINUE);
-            require(client.screen instanceof GuideScreen, "Missing direct transition from Axiom");
-            navigate(client, CommonComponents.GUI_BACK);
-            require(client.screen == previous, "Back lost the original Axiom screen");
-            navigate(client, CommonComponents.GUI_CONTINUE);
-            require(client.screen instanceof GuideScreen, "Back reset Axiom to the first page");
+            require(client.screen instanceof AxiomIntroductionScreen, "Atelier intercepted Axiom");
+            client.screen.onClose();
         });
+        context.waitForScreen(GuideScreen.class);
         for (int i = 0; i < 7; i++) {
             context.waitTick();
             context.takeScreenshot("atelier-turn-" + i);
@@ -204,10 +203,7 @@ public final class ConnectionScreenTest {
         context.runOnClient(client -> {
             var session = AtelierClient.session();
             session.workspace().set("tour", false);
-            client.setScreen(new AxiomIntroductionScreen());
-            for (int i = 0; i < 4; i++)
-                navigate(client, CommonComponents.GUI_CONTINUE);
-            require(client.screen instanceof GuideScreen, "Axiom replay did not include the guide");
+            client.setScreen(GuideScreen.setup(null, session));
             navigate(client, CommonComponents.GUI_CONTINUE);
             press(client, "atelier.tab.ai");
             client.screen.onClose();
