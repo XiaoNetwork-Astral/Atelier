@@ -330,15 +330,15 @@ public final class AtelierScreen extends Window {
                             : prompt.text()),
                     () -> fold(false)).aligned().arrow());
         }
-        input = field(x, bottom - 35, w - 27, session.draft(), session::draft,
+        input = field(x, bottom - 35, w - 31, session.draft(), session::draft,
                 review ? "atelier.design.revise" : "screen.atelier.input_hint");
         var button = addRenderableWidget(
-                Panel.icon(right - 31, bottom - 33, "screen.atelier.send", Panel.Icon.SEND, () -> {
+                Panel.icon(right - 34, bottom - 35, "screen.atelier.send", Panel.Icon.SEND, () -> {
                     if (session.stoppable() && input.getValue().isEmpty())
                         session.interrupt();
                     else
                         send();
-                }));
+                }).bounds(right - 34, bottom - 35, 25, 25));
         java.util.function.Consumer<String> updateButton = text -> {
             boolean stopping = session.stoppable() && text.isEmpty();
             button.icon(stopping ? "atelier.stop" : "screen.atelier.send",
@@ -816,7 +816,7 @@ public final class AtelierScreen extends Window {
                 g.drawString(font, prompt, body + (right - body - font.width(prompt)) / 2, (startY + limit) / 2 - 4,
                         muted, false);
             }
-            g.enableScissor(body + 9, startY - 2, right - 9, limit);
+            g.enableScissor(body + 9, startY - 5, right - 9, limit + 2);
             for (int i = first; i < Math.min(wrappedRows.size(), first + visibleRows); i++) {
                 var row = wrappedRows.get(i);
                 int y = startY + (i - first) * 12;
@@ -826,10 +826,13 @@ public final class AtelierScreen extends Window {
                     if (link && !passive)
                         hits.put(i - first, row.event());
                     boolean hover = link && mx >= body + 10 && mx < right - 10 && my >= y - 2 && my < y + 10;
-                    g.fill(body + 10, y - 2, right - 11, y + 10,
+                    int boxTop = y - (row.player() && (i == 0 || !wrappedRows.get(i - 1).player()) ? 5 : 2);
+                    int boxBottom = y + (row.player() && (i + 1 == wrappedRows.size()
+                            || !wrappedRows.get(i + 1).player()) ? 13 : 10);
+                    g.fill(body + 10, boxTop, right - 11, boxBottom,
                             Panel.alpha(row.player() ? 0xd8254254 : hover ? 0xff294757 : 0xe41c3342, opacity));
                     if (row.player())
-                        g.fill(body + 10, y - 2, body + 12, y + 10, Panel.alpha(Panel.AQUA, opacity));
+                        g.fill(body + 10, boxTop, body + 12, boxBottom, Panel.alpha(Panel.AQUA, opacity));
                     var point = playerRows.get(i);
                     if (!passive && point != null && worker == null && rewindLine == null && session.canRewind(point)) {
                         rewindHits.put(i - first, point);
