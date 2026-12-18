@@ -1,0 +1,449 @@
+package me.bluefunny.atelier.client;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.BlockBox;
+
+import me.bluefunny.atelier.client.ui.AtelierScreen.Line;
+import me.bluefunny.atelier.protocol.Values;
+
+/** Player decisions and temporary assignments live only as long as the owning conversation. */
+public final class Team {
+    private final AtelierSession owner;
+    private final Anchors anchors;
+    private final List<Agent> agents = new ArrayList<>();
+    private final List<Question> questions = new ArrayList<>();
+    private final Set<Integer> announced = new HashSet<>();
+    private int revision;
+    Team(AtelierSession owner) {
+        this.owner = owner;
+        anchors = owner.anchors();
+    }
+    public int revision() {
+        return revision;
+    }
+    private List<Agent> tree = List.of();
+    public List<Agent> agents() {
+        if (tree.size() != agents.size()) {
+            var ordered = new ArrayList<Agent>();
+            append(ordered, null);
+            tree = List.copyOf(ordered);
+        }
+        return tree;
+    }
+    private void append(List<Agent> result, Agent parent) {
+        for (var a : agents)
+            if (a.parent == parent) {
+                result.add(a);
+                append(result, a);
+            }
+    }
+    void reset() {
+        cancel();
+        agents.clear();
+        tree = List.of();
+        revision++;
+    }
+    public Agent agent(int id) {
+        return id > 0 && id <= agents.size() ? agents.get(id - 1) : null;
+    }
+    public Question question() {
+        return questions.isEmpty() ? null : questions.getFirst();
+    }
+    boolean working() {
+        return !questions.isEmpty() || agents.stream().anyMatch(a -> a.active);
+    }
+    boolean references(int id) {
+        return questions.stream().anyMatch(q -> q.region() == id);
+    }
+    void clients(List<AtelierSession> list) {
+        for (var a : agents)
+            if (a.client != null)
+                list.add(a.client);
+    }
+    void tick() {
+        for (var q : List.copyOf(questions))
+            if (!q.valid())
+                q.cancel();
+        for (var a : List.copyOf(agents)) {
+            if (a.client != null)
+                a.client.tick();
+            if (a.active && (!owner.results().controls(a.region) || anchors.find(a.region) == null
+                    || a.started && a.client != null && !a.client.ready()))
+                a.complete(false);
+        }
+        announced.removeIf(id -> !owner.results().owns(id));
+    }
+    void cancel() {
+        for (var q : List.copyOf(questions))
+            q.cancel();
+        for (var a : List.copyOf(agents))
+            a.complete(false);
+        announced.clear();
+    }
+    void claimed(int id) {
+        if (announced.add(id))
+            owner.event(I18n.get("atelier.team.claim", anchors.find(id).title()), id, 0);
+    }
+    private static String shortText(String text, int limit) {
+        if (text.isBlank() || text.length() > limit || text.codePoints()
+                .anyMatch(c -> Character.isISOControl(c) || c == 167 || Character.getType(c) == Character.FORMAT))
+            throw new IllegalArgumentException("Use short plain text, up to " + limit + " characters");
+        return text.strip();
+    }
+    public final class Question {
+        private final Agent worker;
+        private final String text;
+        private final int region;
+        private final long revisionAtRequest;
+        private final BlockBox bounds;
+        private final List<String> choices = new ArrayList<>();
+        private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
+        private String draft = "";
+        Question(Agent worker, JsonObject args, boolean permission) {
+            this.worker = worker;
+            text = shortText(Values.required(args, "question"), 120);
+            region = permission ? Values.integer(args, "region", 0, 1, Integer.MAX_VALUE) : 0;
+            var target = anchors.find(region);
+            revisionAtRequest = target == null ? 0 : anchors.revision(target);
+            bounds = target == null ? null : target.bounds();
+            if (permission) {
+                if (region == 0 || worker != null || !valid() || owner.conversations().linked(region) != null)
+                    throw new IllegalArgumentException("Request access before claiming a read-only parent selection.");
+                choices.add(I18n.get("atelier.team.allow"));
+                choices.add(I18n.get("atelier.team.deny"));
+            } else if (args.has("choices")) {
+                var values = args.getAsJsonArray("choices");
+                if (values.size() > 2)
+                    throw new IllegalArgumentException("Provide up to two choices.");
+                for (var choice : values)
+                    choices.add(shortText(choice.getAsString(), 40));
+            }
+        }
+        public int region() {
+            return region;
+        }
+        public String text() {
+            return text;
+        }
+        public String draft() {
+            return draft;
+        }
+        public void draft(String value) {
+            draft = value;
+        }
+        public List<String> choices() {
+            return List.copyOf(choices);
+        }
+        private boolean valid() {
+            if (worker != null && !worker.active)
+                return false;
+            if (region == 0)
+                return bounds == null;
+            var a = anchors.find(region);
+            return a != null && anchors.here(a) && anchors.parent(a) == 0 && bounds.equals(a.bounds())
+                    && anchors.revision(a) == revisionAtRequest
+                    && !anchors.locked(a) && anchors.readOnly(a) && !anchors.hidden(bounds);
+        }
+        void cancel() {
+            if (!questions.remove(this))
+                return;
+            revision++;
+            reply.complete(Values.error("The question has expired. Refresh context."));
+        }
+        public void answer(int index) {
+            if (this != question())
+                return;
+            if (!valid()) {
+                cancel();
+                return;
+            }
+            if (index >= choices.size() || index < 0 && (region != 0 || draft.isBlank()))
+                return;
+            var text = index < 0 ? draft.strip() : choices.get(index);
+            questions.remove(this);
+            revision++;
+            var answer = new JsonObject();
+            answer.addProperty("answer", text);
+            if (region != 0) {
+                if (index == 0)
+                    anchors.permission(anchors.find(region), Anchors.Permission.WRITE);
+                answer.addProperty("allowed", index == 0);
+            }
+            String event = I18n.get("atelier.team.answer", text);
+            owner.event(event, region, 0);
+            if (worker != null)
+                worker.event(event, region);
+            if (region != 0 && index == 0)
+                owner.accessReady().whenComplete((ignored, failure) -> reply
+                        .complete(failure == null ? answer : Values.error("Server did not confirm access.")));
+            else
+                reply.complete(answer);
+        }
+    }
+    CompletableFuture<JsonObject> call(Agent worker, JsonObject args) {
+        if (worker != null && !worker.active)
+            throw new IllegalStateException("Assignment expired");
+        String op = Values.required(args, "op");
+        switch (op) {
+            case "permission", "ask" -> {
+                if (questions.size() >= 16)
+                    throw new IllegalArgumentException("Resolve pending questions first");
+                Question q = new Question(worker, args, op.equals("permission"));
+                questions.add(q);
+                revision++;
+                owner.event(q.text(), q.region(), 0);
+                if (worker != null)
+                    worker.event(q.text(), q.region());
+                return q.reply;
+            }
+            case "delegate" -> {
+                return delegate(worker, args);
+            }
+            case "report" -> {
+                if (worker == null || worker.client != null)
+                    throw new IllegalArgumentException("Only external workers can report");
+                worker.history.add(new Line(worker.name, Values.required(args, "text"), ""));
+                worker.complete(true);
+            }
+            case "status" -> {
+            }
+            default -> throw new IllegalArgumentException("Unknown team operation");
+        }
+        var status = new JsonObject();
+        var group = new JsonArray();
+        for (var a : agents)
+            group.add(a.info());
+        status.add("agents", group);
+        return CompletableFuture.completedFuture(status);
+    }
+    Agent external(JsonObject args) {
+        if (!args.has("worker"))
+            return null;
+        int id = Values.integer(args, "worker", 0, 1, Integer.MAX_VALUE);
+        args.remove("worker");
+        var a = agent(id);
+        if (a == null || !a.active || a.client != null)
+            throw new IllegalArgumentException("Unknown external worker");
+        return a;
+    }
+    private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args) {
+        var state = owner.workspace();
+        int depth = worker == null ? 1 : worker.depth + 1;
+        if (depth > state.limit(true) || agents.stream().filter(a -> a.active).count() >= state.limit(false))
+            throw new IllegalStateException("Agent count or nesting limit reached");
+        var name = shortText(Values.required(args, "name"), 24);
+        var task = Values.required(args, "task");
+        if (task.length() > 4096)
+            throw new IllegalArgumentException("Shorten the assignment");
+        var parent = anchors.find(Values.integer(args, "region", 0, 1, Integer.MAX_VALUE));
+        if (parent == null || !owner.results().controls(parent.id()) || anchors.hidden(parent.bounds()) ||
+                (worker == null ? anchors.parent(parent) != 0 : parent.id() != worker.region))
+            throw new IllegalArgumentException("Claim the parent selection first");
+        var bounds = args.has("area") ? Values.box(args.getAsJsonObject("area")) : parent.bounds();
+        if (anchors.hidden(bounds))
+            throw new IllegalArgumentException("Selection unavailable");
+        boolean read = Values.flag(args, "readOnly", false) || anchors.readOnly(parent);
+        for (var other : agents)
+            if (other.active && (worker == null || !worker.includes(other)) && !other.read && !read
+                    && other.bounds.aabb().intersects(bounds.aabb()))
+                throw new IllegalStateException("Another worker controls part of this selection");
+        String label = shortText(Values.text(args, "selection", name), 30);
+        if (!anchors.availableName(label))
+            throw new IllegalArgumentException("Use a unique child selection name");
+        if (!parent.bounds().contains(bounds.min()) || !parent.bounds().contains(bounds.max())) {
+            if (worker != null)
+                throw new IllegalArgumentException("A worker cannot expand its assignment");
+            for (var existing : anchors.entries())
+                if (anchors.foreign(existing, owner.identity) && existing.bounds().aabb().intersects(bounds.aabb()))
+                    throw new IllegalStateException("Area belongs to another session");
+            var mark = Values.box(bounds);
+            mark.addProperty("name", label + " " + I18n.get("atelier.team.parent"));
+            parent = anchors.find(anchors.mark(Minecraft.getInstance(), mark).get("id").getAsInt());
+            if (anchors.parent(parent) != 0 || anchors.locked(parent) && !owner.results().controls(parent.id()))
+                throw new IllegalStateException("Selection in use");
+            owner.results().attach(parent.id(), owner.design().direct());
+            claimed(parent.id());
+        }
+        var child = anchors.child(parent, bounds, label, read);
+        owner.results().attach(child.id(), owner.design().direct());
+        var agent = new Agent(worker, name, task, child, depth);
+        agents.add(agent);
+        revision++;
+        owner.event(I18n.get("atelier.team.delegate", name), 0, agent.id);
+        if (worker != null)
+            worker.clientEvent(I18n.get("atelier.team.delegate", name), 0, agent.id);
+        if (!owner.managedModel())
+            return CompletableFuture.completedFuture(agent.info());
+        agent.client = new AtelierSession(owner, agent);
+        try {
+            owner.fork(agent.client).thenCompose(ignored -> owner.accessReady()).whenComplete((ignored, error) -> {
+                if (!agent.active)
+                    return;
+                if (error != null || !owner.results().controls(agent.region) || !agent.client.send(task))
+                    agent.complete(false);
+                else
+                    agent.started = true;
+            });
+        } catch (IOException | RuntimeException e) {
+            agent.complete(false);
+        }
+        return agent.reply;
+    }
+    void guard(Agent worker, JsonObject args) {
+        var unavailable = new JsonArray();
+        for (var a : anchors.entries()) {
+            if (anchors.foreign(a, owner.identity))
+                unavailable.add(Values.box(a.bounds()));
+        }
+        for (var a : agents)
+            if (a.active && !a.read && (worker == null || !worker.includes(a)))
+                unavailable.add(Values.box(a.bounds));
+        if (!unavailable.isEmpty())
+            args.add("reserved", unavailable);
+        if (worker != null)
+            args.add("assignment", Values.box(worker.bounds));
+    }
+
+    public final class Agent {
+        private final int id, region, depth;
+        private final String name;
+        private final BlockBox bounds;
+        private final Agent parent;
+        private final boolean read;
+        private final List<Line> history = new ArrayList<>();
+        private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
+        private AtelierSession client;
+        private boolean started, active = true, success;
+        Agent(Agent parent, String name, String task, Anchors.Anchor a, int depth) {
+            this.parent = parent;
+            this.depth = depth;
+            id = agents.size() + 1;
+            this.name = name;
+            region = a.id();
+            bounds = a.bounds();
+            read = anchors.readOnly(a);
+            history.add(new Line(parent == null ? I18n.get("atelier.agent.main") : parent.name, task, "", true));
+            event(I18n.get("atelier.team.control", a.title()), region);
+        }
+        public int id() {
+            return id;
+        }
+        public String name() {
+            return name;
+        }
+        public int depth() {
+            return depth;
+        }
+        public int parent() {
+            return parent == null ? 0 : parent.id;
+        }
+        public boolean active() {
+            return active;
+        }
+        public boolean started() {
+            return started;
+        }
+        boolean includes(Agent ancestor) {
+            for (var a = this; a != null; a = a.parent)
+                if (a == ancestor)
+                    return true;
+            return false;
+        }
+        public List<Line> lines() {
+            var result = new ArrayList<>(history);
+            if (client != null)
+                for (var line : client.lines())
+                    if (!line.player())
+                        result.add(line);
+            return result;
+        }
+        public String live() {
+            return client == null ? "" : client.liveText();
+        }
+        public String speaker() {
+            return client == null ? name : client.speaker();
+        }
+        void event(String text, int target) {
+            clientEvent(text, target, 0);
+        }
+        void clientEvent(String text, int target, int child) {
+            if (client != null)
+                client.event(text, target, child);
+            else
+                history.add(new Line("", text, "", false, target, child, true));
+        }
+        JsonObject info() {
+            var value = new JsonObject();
+            value.addProperty("worker", id);
+            value.addProperty("region", region);
+            value.addProperty("name", name);
+            value.addProperty("readOnly", read);
+            value.addProperty("status", active ? "active" : success ? "completed" : "failed");
+            if (!active)
+                for (var line : history.reversed())
+                    if (!line.player() && !line.event()) {
+                        value.addProperty("report", line.text());
+                        break;
+                    }
+            return value;
+        }
+        void complete(boolean ok) {
+            if (!active)
+                return;
+            active = false;
+            success = ok;
+            for (var q : List.copyOf(questions))
+                if (q.worker == this)
+                    q.cancel();
+            for (var a : List.copyOf(agents))
+                if (a.parent == this)
+                    a.complete(false);
+            if (client != null) {
+                var prior = client;
+                for (var line : prior.lines())
+                    if (!line.player())
+                        history.add(line);
+                client = null;
+                prior.retire();
+            }
+            revision++;
+            owner.event(I18n.get(ok ? "atelier.team.done" : "atelier.team.failed", name), 0, id);
+            reply.complete(info());
+        }
+        void describe(JsonObject context) {
+            owner.design().describe(context);
+            context.addProperty("assignedRegion", region);
+            context.addProperty("assignmentRule",
+                    "Already claimed. Work only in this region. Return a report; the main agent handles present and finish.");
+            context.add("assignment", Values.box(bounds));
+            context.addProperty("readOnly", read);
+        }
+        CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
+            if (!active || !owner.ready())
+                throw new IllegalStateException("Assignment expired");
+            return owner.invoke(tool, args, this);
+        }
+        void check(String tool, JsonObject args) {
+            var a = anchors.find(region);
+            if (!active || a == null || !owner.results().controls(region) || anchors.hidden(bounds))
+                throw new IllegalStateException("Assignment expired");
+            if (read && AtelierSession.changesWorld(tool, args))
+                throw new IllegalStateException("Read-only assignment");
+            if (tool.equals("atelier_action")
+                    && !Set.of("status", "wait", "details", "list").contains(Values.text(args, "op", ""))
+                    || Set.of("atelier_project", "atelier_structure", "atelier_mark", "atelier_message").contains(tool))
+                throw new IllegalArgumentException("Only the main agent can perform this operation");
+        }
+    }
+}

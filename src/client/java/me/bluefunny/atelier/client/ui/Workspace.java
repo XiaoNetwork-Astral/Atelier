@@ -90,6 +90,22 @@ public final class Workspace {
         settings.setProperty(key, Boolean.toString(value));
         if (key.equals("closeOnEscape") && value)
             passive = null;
+        save();
+    }
+    public int limit(boolean depth) {
+        try {
+            return Math.clamp(
+                    Integer.parseInt(settings.getProperty(depth ? "agentDepth" : "agentCount", depth ? "2" : "4")), 0,
+                    depth ? 8 : 16);
+        } catch (NumberFormatException e) {
+            return depth ? 2 : 4;
+        }
+    }
+    void limit(boolean depth, int value) {
+        settings.setProperty(depth ? "agentDepth" : "agentCount", Integer.toString(value));
+        save();
+    }
+    private void save() {
         try {
             Files.createDirectories(file.getParent());
             try (var output = Files.newBufferedWriter(file)) {
@@ -118,7 +134,8 @@ public final class Workspace {
                             && !mc.options.hideGui)
                         passive.hud(graphics);
                     if (mc.level != null && !mc.options.hideGui)
-                        me.bluefunny.atelier.client.AtelierClient.session().results().draw(graphics);
+                        me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
+                                .draw(graphics);
                 });
     }
 

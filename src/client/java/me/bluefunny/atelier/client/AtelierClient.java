@@ -28,21 +28,26 @@ public final class AtelierClient implements ClientModInitializer {
     public void onInitializeClient() {
         var previews = new PreviewRenderer(SESSION.anchors());
         previews.register();
-        SESSION.design().renderer(previews::receive);
+        SESSION.renderer(previews::receive);
         new AtelierControls(SESSION, SESSION.anchors()).register();
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
-                (reply, context) -> SESSION.link().receive(reply));
+                (reply, context) -> SESSION.conversations().clients().forEach(s -> s.link().receive(reply)));
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
             if (change.has("hidden")) {
                 SESSION.masks(change);
                 return;
             }
-            if (!SESSION.design().receive(change))
+            var session = SESSION.conversations().recipient(change);
+            if (session == null) {
+                previews.receive(change);
                 return;
-            SESSION.results().receive(change);
-            SESSION.link().progress(change);
-            SESSION.historyProgress(change);
+            }
+            if (!session.design().receive(change))
+                return;
+            session.results().receive(change);
+            session.link().progress(change);
+            session.historyProgress(change);
             previews.receive(change);
         });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
@@ -53,7 +58,7 @@ public final class AtelierClient implements ClientModInitializer {
             previews.clear();
             SESSION.leave();
         });
-        ClientTickEvents.END_CLIENT_TICK.register(client -> SESSION.tick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> SESSION.conversations().tick());
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());
         LOGGER.info("Atelier client initialized");
     }

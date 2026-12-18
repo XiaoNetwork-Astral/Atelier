@@ -110,6 +110,12 @@ public final class ApiScreen extends ConnectionForm {
                         Component.translatable(stream ? "atelier.api.stream" : "atelier.api.buffer").getString()
                                 + (vision ? " · " + Component.translatable("atelier.api.images").getString() : ""));
                 group(Page.ADVANCED, "");
+                for (boolean depth : new boolean[]{false, true}) {
+                    var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
+                            .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
+                    choice(depth ? "atelier.agent.depth" : "atelier.agent.count", levels,
+                            session.workspace().limit(depth), i -> session.workspace().limit(depth, i));
+                }
                 if (connected == null)
                     action("atelier.api.connect", this::connect).selected(true);
                 else {

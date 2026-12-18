@@ -54,12 +54,29 @@ public final class WorkResults {
     WorkResults(Anchors anchors, java.util.function.LongSupplier session) {
         this.session = session;
         this.anchors = anchors;
-        anchors.onRemove(id -> {
-            visits.remove(id);
-            problems.remove(id);
-            for (var job : jobs)
-                job.regions.remove(id);
-        });
+    }
+    void removed(int id) {
+        visits.remove(id);
+        problems.remove(id);
+        for (var job : jobs)
+            job.regions.remove(id);
+    }
+    boolean owns(int id) {
+        return anchors.heldBy(id, session.getAsLong());
+    }
+    boolean claimed() {
+        return current != null && !current.regions.isEmpty();
+    }
+    boolean controls(int id) {
+        return current != null && current.regions.contains(id);
+    }
+    void attach(int id, boolean direct) {
+        var j = job(direct ? "building" : "inspect");
+        j.claimed = true;
+        lock(j, id);
+    }
+    String phase() {
+        return building() ? "building" : current == null ? "idle" : current.phase;
     }
     public String problem(Anchors.Anchor a) {
         return problems.getOrDefault(a.id(), "");
@@ -89,7 +106,7 @@ public final class WorkResults {
             region.add("id", value);
             int id = Values.integer(region, "id", 0, 1, Integer.MAX_VALUE);
             var a = available.stream().filter(candidate -> candidate.id() == id).findFirst().orElse(null);
-            if (a == null || anchors.hidden(a.bounds()) || anchors.locked(a)
+            if (a == null || anchors.parent(a) != 0 || anchors.hidden(a.bounds()) || anchors.locked(a)
                     && (current == null || !current.regions.contains(id)))
                 throw new IllegalArgumentException("Selection unavailable. Refresh context before retrying.");
             selected.add(id);
@@ -104,6 +121,8 @@ public final class WorkResults {
     }
 
     private void lock(Job job, int id) {
+        if (anchors.foreign(anchors.find(id), job.owner.session()))
+            return;
         job.regions.add(id);
         anchors.lock(job.owner, id, job.phase);
     }
@@ -249,7 +268,7 @@ public final class WorkResults {
                 problems.put(a.id(), detail);
         }
         if (!state.equals("stopped"))
-            notify(state, (label == null ? job.name : label) + (detail.isEmpty() ? "" : " · " + detail));
+            notify(state, (label == null ? job.name : label) + (detail.isEmpty() ? "" : "  " + detail));
     }
 
     void tick(boolean busy) {

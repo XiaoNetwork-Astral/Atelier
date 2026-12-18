@@ -33,7 +33,8 @@ public final class ServerLink {
     private final Map<Long, Pending> pending = new HashMap<>();
     private final Map<String, ReceiptCheck> unconfirmed = new LinkedHashMap<>();
     private final List<ActionWait> waits = new ArrayList<>();
-    private long nextId = 1L;
+    // Replies share one Fabric channel. All calls originate on the game thread.
+    private static long nextId = 1L;
     private ClientLevel world;
     private ClientPacketListener session;
     private ResourceLocation dimension;

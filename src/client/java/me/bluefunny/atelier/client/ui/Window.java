@@ -178,7 +178,7 @@ abstract class Window extends Screen {
         menu = null;
         frameWidth = w;
         frameHeight = h;
-        if (frameX < 0) {
+        if (frameX < 0 || embedded()) {
             frameX = x;
             frameY = y;
         }
@@ -200,6 +200,9 @@ abstract class Window extends Screen {
 
     protected int grip() {
         return 28;
+    }
+    protected boolean embedded() {
+        return false;
     }
 
     private boolean contains(double x, double y) {
@@ -289,6 +292,8 @@ abstract class Window extends Screen {
             for (int i = windows.size() - 2; i >= 0; i--) {
                 var target = windows.get(i);
                 if (target.contains(x, y)) {
+                    if (embedded())
+                        dismiss(false);
                     target.raise();
                     return target.mouseClicked(x, y, button);
                 }
@@ -297,13 +302,16 @@ abstract class Window extends Screen {
                 outside();
             return true;
         }
-        if (button == 0 && y < frameY + grip() && getChildAt(x, y).isEmpty()) {
+        if (button == 0 && !embedded() && y < frameY + grip() && getChildAt(x, y).isEmpty()) {
             dragging = true;
             grabX = x - frameX;
             grabY = y - frameY;
             return true;
         }
-        return super.mouseClicked(x, y, button);
+        return button == 0 && contentClick(x, y) || super.mouseClicked(x, y, button);
+    }
+    protected boolean contentClick(double x, double y) {
+        return false;
     }
 
     @Override

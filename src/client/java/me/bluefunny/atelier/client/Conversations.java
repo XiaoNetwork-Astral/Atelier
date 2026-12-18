@@ -1,0 +1,114 @@
+package me.bluefunny.atelier.client;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+import com.google.gson.JsonObject;
+
+import net.minecraft.client.resources.language.I18n;
+
+import me.bluefunny.atelier.protocol.Values;
+
+/** One world and connection scheme. Threads own independent jobs, tool callbacks and drafts. */
+public final class Conversations {
+    private final AtelierSession root;
+    private final List<AtelierSession> sessions = new ArrayList<>();
+    private AtelierSession active;
+    private int revision;
+    private boolean opening;
+
+    Conversations(AtelierSession root) {
+        this.root = active = root;
+        sessions.add(root);
+    }
+    public int number(AtelierSession session) {
+        return sessions.indexOf(session) + 1;
+    }
+    public AtelierSession active() {
+        return active;
+    }
+    public List<AtelierSession> all() {
+        return List.copyOf(sessions);
+    }
+    public int revision() {
+        return revision;
+    }
+    public boolean opening() {
+        return opening;
+    }
+    List<AtelierSession> clients() {
+        var result = new ArrayList<>(sessions);
+        for (var session : sessions)
+            session.team().clients(result);
+        return result;
+    }
+    public AtelierSession linked(int region) {
+        for (var session : sessions)
+            if (session.results().owns(region))
+                return session;
+        for (var session : sessions)
+            if (session.team().references(region))
+                return session;
+        return null;
+    }
+    AtelierSession recipient(JsonObject event) {
+        String agent = Values.text(event, "agent", "");
+        for (var session : sessions)
+            if (agent.endsWith("@" + session.scope))
+                return session;
+        return agent.contains("@") ? null : root;
+    }
+    public void select(AtelierSession session) {
+        if (sessions.contains(session)) {
+            active = session;
+            revision++;
+        }
+    }
+    public void create() {
+        if (opening || !active.ready())
+            return;
+        var source = active;
+        var next = new AtelierSession(source, null);
+        sessions.add(next);
+        opening = true;
+        revision++;
+        try {
+            source.fork(next).whenComplete((ignored, error) -> {
+                if (!sessions.contains(next))
+                    return;
+                if (error != null)
+                    failed(source, next);
+                else {
+                    opening = false;
+                    select(next);
+                }
+            });
+        } catch (IOException | RuntimeException failure) {
+            failed(source, next);
+        }
+    }
+    private void failed(AtelierSession source, AtelierSession next) {
+        sessions.remove(next);
+        next.retire();
+        opening = false;
+        revision++;
+        source.results().notify("failed", I18n.get("atelier.connect_failed"));
+    }
+    void closeOthers() {
+        var prior = all();
+        sessions.clear();
+        sessions.add(root);
+        active = root;
+        opening = false;
+        revision++;
+        for (var s : prior)
+            if (s != root)
+                s.retire();
+    }
+    void tick() {
+        for (var s : all())
+            s.tick();
+        root.anchors().retireChildren();
+    }
+}

@@ -135,9 +135,13 @@ public final class ConnectionScreen extends Window {
             return;
         }
         row = 40 - scroll;
-        if (page == 0)
+        if (page == 0) {
             ai();
-        else if (page == 1) {
+            if (view == View.HOME) {
+                agentLimit(false);
+                agentLimit(true);
+            }
+        } else if (page == 1) {
             option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
             toggle("hideRegions", "atelier.display", true);
             toggle("throughBlocks", "atelier.through", false);
@@ -163,6 +167,15 @@ public final class ConnectionScreen extends Window {
         }
     }
 
+    private void agentLimit(boolean depth) {
+        var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
+                .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
+        int current = session.workspace().limit(depth);
+        addRow(Panel
+                .action(Component.translatable(depth ? "atelier.agent.depth" : "atelier.agent.count"),
+                        source -> choices(source, levels, current, value -> session.workspace().limit(depth, value)))
+                .value(Integer.toString(current)).aligned().dropdown());
+    }
     private void defaultAccess(boolean ai) {
         var current = session.workspace().defaultPermission(ai);
         var values = ai ? java.util.List.of(Permission.READ, Permission.WRITE) : java.util.List.of(Permission.values());
@@ -405,12 +418,16 @@ public final class ConnectionScreen extends Window {
         if (packagedJar != null && Files.isRegularFile(packagedJar)) {
             return packagedJar;
         }
-        var paths = FabricLoader.getInstance().getModContainer("atelier").orElseThrow().getOrigin().getPaths();
-        var jar = paths.stream().filter(Files::isRegularFile).findFirst();
-        if (jar.isEmpty()) {
+        var jar = installedJar();
+        if (jar == null) {
             notice = Component.translatable("atelier.no_jar");
             rebuildWidgets();
         }
+        return jar;
+    }
+    static Path installedJar() {
+        var paths = FabricLoader.getInstance().getModContainer("atelier").orElseThrow().getOrigin().getPaths();
+        var jar = paths.stream().filter(Files::isRegularFile).findFirst();
         return jar.orElse(null);
     }
 

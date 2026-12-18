@@ -424,6 +424,7 @@ public final class SubscriptionScreen extends ConnectionForm {
                 return;
             }
             session.connectSubscription(signIn, models.get(modelIndex).id(), vision, effort);
+            session.planModels(models);
             super.onClose();
         } catch (RuntimeException failure) {
             notice = Component.translatable("atelier.subscription.connect_failed");

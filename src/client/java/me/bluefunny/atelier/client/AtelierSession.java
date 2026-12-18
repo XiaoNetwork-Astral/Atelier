@@ -40,6 +40,7 @@ import me.bluefunny.atelier.protocol.CodexTranscript;
 import me.bluefunny.atelier.protocol.HttpMcp;
 import me.bluefunny.atelier.protocol.Mailbox;
 import me.bluefunny.atelier.protocol.McpServer;
+import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ModelConnection;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.Values;
@@ -50,10 +51,96 @@ import me.bluefunny.atelier.subscription.SignIn;
 public final class AtelierSession {
     private static final int RECENT_THREADS = 4;
 
-    private final Anchors anchors = new Anchors();
+    private static long nextSession;
+    final long identity = ++nextSession;
+    final String scope = UUID.randomUUID().toString();
+    final AtelierSession root;
+    private final Anchors anchors;
+    private final Workspace workspace;
+    private final WorkResults results;
+    private final Conversations conversations;
+    private final Team team;
+    private final Team.Agent assignment;
+    private URI endpoint;
+    private Path launcher;
+    private String title;
+    private java.util.function.Consumer<JsonObject> renderer;
+
+    public AtelierSession() {
+        root = this;
+        assignment = null;
+        anchors = new Anchors();
+        workspace = new Workspace(directory.resolve("workspace.properties"));
+        conversations = new Conversations(this);
+        results = new WorkResults(anchors, () -> identity);
+        team = new Team(this);
+        anchors.onRemove(id -> conversations.all().forEach(s -> s.results.removed(id)));
+    }
+
+    AtelierSession(AtelierSession parent, Team.Agent assignment) {
+        root = parent.root;
+        anchors = root.anchors;
+        workspace = root.workspace;
+        conversations = root.conversations;
+        world = root.world;
+        results = new WorkResults(anchors, () -> identity);
+        team = new Team(this);
+        this.assignment = assignment;
+        design.renderer(root.renderer);
+        if (parent.design.direct())
+            design.toggle();
+    }
+    public Conversations conversations() {
+        return conversations;
+    }
+    public AtelierSession rootSession() {
+        return root;
+    }
+    public Team team() {
+        return team;
+    }
+    public String title() {
+        return title == null ? I18n.get("atelier.conversation", conversations.number(this)) : title;
+    }
+    public void title(String value) {
+        title = value.strip().isEmpty() ? null : value.strip();
+    }
+    public String phase() {
+        return design.ready() ? "planning" : results.phase();
+    }
+    void renderer(java.util.function.Consumer<JsonObject> display) {
+        renderer = display;
+        design.renderer(display);
+    }
+    CompletableFuture<Void> fork(AtelierSession next) throws IOException {
+        if (api != null)
+            next.connectApi(api.fork());
+        else if (codex != null)
+            return next.connectCodex(endpoint, "", launcher).thenAccept(id -> {
+                if (codex == null || next.codex == null)
+                    throw new IllegalStateException("Conversation closed");
+                next.codex.models().inherit(codex.models());
+            });
+        else if (localMcp())
+            next.connectMcp(claudeChannel);
+        else
+            throw new IllegalStateException("Connection unavailable");
+        return CompletableFuture.completedFuture(null);
+    }
+    boolean managedModel() {
+        return api != null || codex != null;
+    }
+    void retire() {
+        disconnect();
+        world = null;
+        link.disconnect();
+        results.reset();
+    }
+    void event(String message, int region, int worker) {
+        append(new Line("", message, "", false, region, worker, true));
+    }
     private final ServerLink link = new ServerLink();
     private final Design design = new Design(this);
-    private final WorkResults results = new WorkResults(anchors, () -> this.generation);
     public Design design() {
         return design;
     }
@@ -67,7 +154,6 @@ public final class AtelierSession {
     private final Map<Long, Integer> pendingLines = new HashMap<>();
     private final List<Line> undelivered = new ArrayList<>();
     private final Path directory = AtelierPaths.directory(FabricLoader.getInstance().getConfigDir());
-    private final Workspace workspace = new Workspace(directory.resolve("workspace.properties"));
     private ClientLevel world;
     private LocalBridge bridge;
     private McpServer.Peer activePeer;
@@ -83,6 +169,13 @@ public final class AtelierSession {
     private final Map<String, CodexView> codexViews = new LinkedHashMap<>(RECENT_THREADS, 0.75f, true);
     private ModelConnection api;
     private Subscription subscription;
+    private java.util.List<ModelChoice> planModels = java.util.List.of();
+    public java.util.List<ModelChoice> planModels() {
+        return root.planModels;
+    }
+    public void planModels(java.util.List<ModelChoice> models) {
+        root.planModels = java.util.List.copyOf(models);
+    }
     private CompletableFuture<Boolean> pendingSignOut;
     private AgentLoop loop;
     private long apiTurnStartedNanos;
@@ -118,14 +211,15 @@ public final class AtelierSession {
             case CODEX -> "Codex";
             case SUBSCRIPTION -> "ChatGPT";
             case CLAUDE -> "Claude Code";
-            case MCP -> activePeer == http && http != null ? "MCP · HTTP" : "MCP · stdio";
+            case MCP -> activePeer == http && http != null ? "MCP / HTTP" : "MCP / stdio";
             case API -> "API";
         };
         return I18n.get("atelier.online") + " / " + source;
     }
 
     public boolean stoppable() {
-        return busy() || results.building() || anchors.hasLocks() && !design.hasDraft() || mailbox.executing()
+        return busy() || results.building() || results.claimed() && !design.hasDraft() || mailbox.executing()
+                || team.working()
                 || design.locked();
     }
 
@@ -182,7 +276,7 @@ public final class AtelierSession {
     }
 
     public Path descriptor() {
-        return directory.resolve("bridge.json");
+        return directory.resolve(this == root ? "bridge.json" : "bridge-" + scope + ".json");
     }
 
     public void join(ClientLevel level) {
@@ -211,9 +305,17 @@ public final class AtelierSession {
                     new net.minecraft.core.BlockPos(30000000, 2047, 30000000)));
         if (anchors.external(masks)) {
             privacyVersion++;
-            pictures.clear();
-            mailbox.redact(anchors::redact);
+            redactAll();
         }
+    }
+    private void redactAll() {
+        for (var item : conversations.clients()) {
+            item.pictures.clear();
+            item.mailbox.redact(anchors::redact);
+        }
+    }
+    CompletableFuture<Void> accessReady() {
+        return root.access;
     }
     private void syncAccess() {
         if (masksPending) {
@@ -226,9 +328,7 @@ public final class AtelierSession {
         if (!lastPrivate.equals(hidden)) {
             privacyVersion++;
             lastPrivate = hidden;
-            pictures.clear();
-            if (anchors.hasHidden())
-                mailbox.redact(anchors::redact);
+            redactAll();
         }
         var dimensions = new HashSet<>(syncedDimensions);
         dimensions.add(Values.required(rules, "dimension"));
@@ -268,6 +368,7 @@ public final class AtelierSession {
     }
 
     private void reset() {
+        title = null;
         if (masksPending)
             access.completeExceptionally(new IllegalStateException("Changed worlds"));
         masksPending = false;
@@ -409,6 +510,8 @@ public final class AtelierSession {
     }
 
     public CompletableFuture<String> connectCodex(URI endpoint, String existing, Path jar) throws IOException {
+        this.endpoint = endpoint;
+        this.launcher = jar;
         boolean shared = canAttach() && !existing.isBlank();
         var previousView = codexViews.get(codexDestination(endpoint, existing));
         var file = shared
@@ -592,6 +695,8 @@ public final class AtelierSession {
     }
 
     public SignIn subscriptionLogin() {
+        if (this != root)
+            return root.subscriptionLogin();
         return subscription == null ? null : subscription.signIn();
     }
 
@@ -680,6 +785,14 @@ public final class AtelierSession {
             });
         }
         String completion = codex == null ? null : codex.pollCompletion();
+        if (assignment != null) {
+            if (!assignment.active())
+                return;
+            if (completion != null || loop != null && !loop.busy() && assignment.started())
+                assignment.complete(completion == null || "completed".equals(completion));
+            return;
+        }
+        team.tick();
         if (completion != null) {
             if ("failed".equals(completion) || "interrupted".equals(completion)) {
                 if ("failed".equals(completion))
@@ -699,10 +812,13 @@ public final class AtelierSession {
     }
 
     public void disconnect() {
+        if (this == root)
+            conversations.closeOthers();
+        team.reset();
         generation++;
         authorization++;
         link.cancelWaits();
-        boolean stop = connected() && world != null;
+        boolean stop = connected() && world != null && assignment == null;
         connecting = false;
         probe = null;
         probedPeers.clear();
@@ -904,13 +1020,16 @@ public final class AtelierSession {
     }
 
     public boolean send(String text) {
-        if (text.isBlank() || !ready() || !access.isDone() || access.isCompletedExceptionally())
+        if (text.isBlank() || !ready() || !root.access.isDone() || root.access.isCompletedExceptionally())
             return false;
         // Steering belongs to the active job. Only a submitted proposal is a revision boundary.
         if (design.reviewing() || design.failed())
             design.discard();
         var snapshot = anchors.snapshot(Minecraft.getInstance());
-        design.describe(snapshot);
+        if (assignment == null)
+            design.describe(snapshot);
+        else
+            assignment.describe(snapshot);
         var message = mailbox.submit(text, snapshot, destination);
         if (constructionPaused) {
             resumeMessages.add(message.id());
@@ -979,6 +1098,12 @@ public final class AtelierSession {
     }
 
     private void stop(boolean showInChat) {
+        if (assignment != null) {
+            assignment.complete(false);
+            return;
+        }
+        authorization++;
+        team.cancel();
         design.reset();
         results.stop();
         var currentWorld = world;
@@ -987,6 +1112,7 @@ public final class AtelierSession {
         }
         var args = new JsonObject();
         args.addProperty("op", "stop");
+        args.addProperty("conversation", scope);
         long sequence = ++stopSequence;
         if (showInChat) {
             showStopInChat = true;
@@ -1068,6 +1194,9 @@ public final class AtelierSession {
         }
         var args = new JsonObject();
         args.addProperty("op", redo ? "redo" : "undo");
+        args.addProperty("conversation", scope);
+        args.addProperty("agent", "Player@" + scope);
+        team.guard(null, args);
         String action = UUID.randomUUID().toString();
         args.addProperty("request", action);
         setNotice(I18n.get("atelier.history_pending"));
@@ -1140,15 +1269,15 @@ public final class AtelierSession {
             }
             long lease = authorization;
             long id = mailbox.beginTool();
-            int originalPrivacy = privacyVersion;
+            int originalPrivacy = root.privacyVersion;
             CompletableFuture<JsonObject> work;
             try {
-                if (access.isDone()) {
-                    access.join();
+                if (root.access.isDone()) {
+                    root.access.join();
                     work = invoke(tool, args);
                 } else {
-                    work = access.thenCompose(ignored -> {
-                        if (session != generation || world != client.level || originalPrivacy != privacyVersion
+                    work = root.access.thenCompose(ignored -> {
+                        if (session != generation || world != client.level || originalPrivacy != root.privacyVersion
                                 || lease != authorization)
                             throw new IllegalStateException("Selection access changed. Retry.");
                         return invoke(tool, args);
@@ -1167,7 +1296,7 @@ public final class AtelierSession {
                             : error("The world or connection changed. Check the action before retrying."));
                     return;
                 }
-                if (originalPrivacy != privacyVersion) {
+                if (originalPrivacy != root.privacyVersion) {
                     deliver();
                     result.complete(error("Selection access changed. Retry."));
                     return;
@@ -1192,16 +1321,37 @@ public final class AtelierSession {
         return result;
     }
 
-    private CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
+    CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
         ToolCatalog.expandOptions(args);
+        if (assignment != null)
+            return assignment.invoke(tool, args);
+        return invoke(tool, args, team.external(args));
+    }
+    CompletableFuture<JsonObject> invoke(String tool, JsonObject args, Team.Agent worker) {
         args.remove("review");
+        args.remove("conversation");
+        args.remove("assignment");
+        args.remove("reserved");
+        args.remove("agent");
+        if (worker != null)
+            worker.check(tool, args);
+        if (tool.equals("atelier_team")) {
+            if (constructionPaused || design.reviewing())
+                throw new IllegalStateException("Wait for the player.");
+            return team.call(worker, args).thenApply(AtelierSession::content);
+        }
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
             if (op.equals("claim")) {
                 if (constructionPaused || design.reviewing())
                     return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
-                return CompletableFuture.completedFuture(content(results.claim(args, design.direct())));
+                var receipt = results.claim(args, design.direct());
+                for (var id : receipt.getAsJsonArray("regions"))
+                    team.claimed(id.getAsInt());
+                return CompletableFuture.completedFuture(content(receipt));
             }
+            if ((op.equals("present") || op.equals("finish")) && team.working())
+                return CompletableFuture.completedFuture(error("Finish delegated work and questions first."));
             if (op.equals("present"))
                 return design.present().thenApply(AtelierSession::content);
             if (op.equals("finish")) {
@@ -1209,7 +1359,7 @@ public final class AtelierSession {
                     results.seal();
                 return CompletableFuture.completedFuture(content(new JsonObject()));
             }
-            if (!design.direct() && changesWorld(tool, args))
+            if ((!design.direct() || design.hasDraft()) && changesWorld(tool, args))
                 return CompletableFuture.completedFuture(
                         error("Design mode requires player approval. Submit the entire proposal with action present."));
         }
@@ -1245,11 +1395,14 @@ public final class AtelierSession {
                                     + "submittedMessages in atelier_context."));
                 }
                 // Add the pause state when the reply's player-message delivery is known.
-                return CompletableFuture.completedFuture(contextSnapshot());
+                var snapshot = contextSnapshot();
+                if (worker != null)
+                    worker.describe(snapshot);
+                return CompletableFuture.completedFuture(snapshot);
             }
             case "atelier_mark" -> {
                 var mark = anchors.mark(Minecraft.getInstance(), args);
-                return access.thenApply(ignored -> content(mark));
+                return root.access.thenApply(ignored -> content(mark));
             }
             case "atelier_message" -> {
                 if (codex != null) {
@@ -1298,7 +1451,10 @@ public final class AtelierSession {
                     args.addProperty("request", UUID.randomUUID().toString());
                 }
                 String mode = codex != null ? "Codex" : api != null ? apiMode() : claudeChannel ? "Claude" : "MCP";
-                args.addProperty("agent", mode + "-" + authorization);
+                args.addProperty("agent", mode + "-" + authorization + "@" + scope);
+                args.addProperty("conversation", scope);
+                if (changesWorld(tool, args))
+                    team.guard(worker, args);
                 if (!tool.equals("atelier_action") && changesWorld(tool, args)) {
                     String operation = tool;
                     return design
@@ -1344,7 +1500,7 @@ public final class AtelierSession {
         return snapshot;
     }
 
-    private static boolean changesWorld(String tool, JsonObject args) {
+    static boolean changesWorld(String tool, JsonObject args) {
         String op = Values.text(args, "op", "");
         return switch (tool) {
             case "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;

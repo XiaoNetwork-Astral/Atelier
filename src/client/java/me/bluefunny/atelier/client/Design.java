@@ -36,7 +36,7 @@ public final class Design {
         return direct;
     }
     public boolean ready() {
-        return ready;
+        return ready && !approving;
     }
     boolean reviewing() {
         return ready || presenting;
@@ -54,10 +54,9 @@ public final class Design {
         return version != null;
     }
     public void toggle() {
-        if (locked() || hasDraft())
-            return;
-        session.results().seal();
         direct = !direct;
+        if (!hasDraft() && !session.results().building())
+            session.results().phase(direct ? "building" : "inspect");
     }
     public void discard() {
         if (version == null || approving)
@@ -77,14 +76,14 @@ public final class Design {
         loaded.clear();
     }
     void describe(JsonObject context) {
-        context.addProperty("constructionMode", direct ? "direct" : "design");
-        if (!direct)
+        context.addProperty("constructionMode", direct && !hasDraft() ? "direct" : "design");
+        if (!direct || hasDraft())
             context.addProperty("review",
                     ready ? "awaiting_player" : "submit all parts, then action present; never start");
     }
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
         args.remove("review");
-        if (direct)
+        if (direct && !hasDraft())
             return submit.get();
         if (ready || presenting || approving)
             throw new IllegalStateException("Wait for the player's review. Do not start or change this design.");
@@ -134,7 +133,7 @@ public final class Design {
             answer.addProperty("presented", true);
             return CompletableFuture.completedFuture(answer);
         }
-        if (direct || version == null || size() == 0 || pending > 0 || presenting || approving)
+        if (version == null || size() == 0 || pending > 0 || presenting || approving || session.team().working())
             return CompletableFuture.completedFuture(
                     Values.error("No complete design to present. Check edits and retry, or discard and replan."));
         var current = version;
@@ -153,12 +152,15 @@ public final class Design {
             loaded.values().forEach(show);
             loaded.clear();
             ready = true;
+            session.event(I18n.get("atelier.design.ready", size()), 0, 0);
             session.results().phase("planning");
             session.results().notify("planning", I18n.get("atelier.design.ready", size()));
             return answer;
         });
     }
     void finishTurn() {
+        if (session.team().working())
+            return;
         if (version == null)
             session.results().seal();
         if (version != null && !ready && !presenting && pending == 0 && !approving && !failed)
@@ -175,6 +177,7 @@ public final class Design {
                 return;
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
+                session.event(I18n.get("atelier.design.started"), 0, 0);
                 session.results().seal();
                 reset();
             } else {

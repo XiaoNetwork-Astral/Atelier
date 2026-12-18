@@ -41,6 +41,45 @@ public final class Anchors {
     record Task(long session, long id) {
     }
     private final Map<Integer, Map<Task, String>> locks = new HashMap<>();
+    private final Map<Integer, Integer> parents = new HashMap<>();
+    private final Map<Integer, Long> revisions = new HashMap<>();
+
+    public int parent(Anchor a) {
+        return parents.getOrDefault(a.id(), 0);
+    }
+    long revision(Anchor a) {
+        return revisions.getOrDefault(a.id(), 0L);
+    }
+    public Anchor find(int id) {
+        for (var a : anchors)
+            if (id == a.id())
+                return a;
+        return null;
+    }
+    boolean heldBy(int id, long session) {
+        var tasks = locks.get(id);
+        return tasks != null && tasks.keySet().stream().anyMatch(t -> t.session() == session);
+    }
+    boolean foreign(Anchor a, long session) {
+        var tasks = locks.get(a.id());
+        return tasks != null && tasks.keySet().stream().anyMatch(t -> t.session() != session);
+    }
+    Anchor child(Anchor parent, BlockBox bounds, String name, boolean read) {
+        if (!locked(parent) || blocked(parent) || hidden(bounds) || !parent.bounds().contains(bounds.min())
+                || !parent.bounds().contains(bounds.max()) || name.isBlank() || !validName(name, null))
+            throw new IllegalArgumentException("Invalid child selection name or bounds");
+        var child = new Anchor(nextId++, bounds.min(), bounds.max(), true, name, 0, true, dimension);
+        anchors.add(child);
+        parents.put(child.id(), parent.id());
+        if (read || readOnly(parent))
+            permissions.put(child.id(), Permission.READ);
+        return child;
+    }
+    void retireChildren() {
+        for (var a : List.copyOf(anchors).reversed())
+            if (parent(a) != 0 && !locked(a) && anchors.contains(a))
+                removeAnchor(a);
+    }
 
     public boolean locked(Anchor a) {
         return locks.containsKey(a.id());
@@ -84,8 +123,9 @@ public final class Anchors {
         return permissions.getOrDefault(a.id(), Permission.WRITE);
     }
     public void permission(Anchor a, Permission value) {
-        if (!anchors.contains(a) || locked(a) || permission(a) == value)
+        if (!anchors.contains(a) || locked(a) || parent(a) != 0 || permission(a) == value)
             return;
+        revisions.merge(a.id(), 1L, Long::sum);
         if (value == Permission.WRITE)
             permissions.remove(a.id());
         else
@@ -171,7 +211,7 @@ public final class Anchors {
         var deny = new JsonArray();
         var read = new JsonArray();
         for (var a : anchors)
-            if (key.equals(a.dimension())) {
+            if (key.equals(a.dimension()) && parent(a) == 0) {
                 if (blocked(a))
                     deny.add(Values.box(a.bounds()));
                 else if (readOnly(a))
@@ -184,7 +224,18 @@ public final class Anchors {
         return args;
     }
     public List<Anchor> managed() {
-        return List.copyOf(anchors);
+        if (parents.isEmpty())
+            return List.copyOf(anchors);
+        var ordered = new ArrayList<Anchor>();
+        appendChildren(ordered, 0);
+        return List.copyOf(ordered);
+    }
+    private void appendChildren(List<Anchor> ordered, int id) {
+        for (var a : anchors)
+            if (parent(a) == id) {
+                ordered.add(a);
+                appendChildren(ordered, a.id());
+            }
     }
     public Anchor pointed(Vec3 eye, Vec3 end) {
         var hits = pointedRegions(eye, end);
@@ -359,6 +410,9 @@ public final class Anchors {
         return anchors.stream().filter(this::here).toList();
     }
 
+    boolean availableName(String name) {
+        return !name.isBlank() && validName(name, null);
+    }
     private boolean validName(String name, Anchor except) {
         return name.length() <= 36
                 && name.codePoints().noneMatch(
@@ -383,7 +437,7 @@ public final class Anchors {
         if (!validName(name, null) || edits.stream()
                 .anyMatch(edit -> edit.previous() != null && edit.previous().name().equalsIgnoreCase(name)))
             throw new IllegalArgumentException("Use a unique short selection name, excluding numbered defaults");
-        if (anchors.stream().filter(Anchor::ai).count() >= 32)
+        if (anchors.stream().filter(a -> a.ai() && parent(a) == 0).count() >= 32)
             throw new IllegalArgumentException("AI selection limit reached");
         var marker = new Anchor(nextId++, box.min(), box.max(), true, name, 0, true, dimension);
         anchors.add(marker);
@@ -392,7 +446,8 @@ public final class Anchors {
     }
 
     public boolean rename(int index, String value) {
-        var old = anchors.get(index);
+        var old = managed().get(index);
+        index = anchors.indexOf(old);
         String name = value.strip();
         if (old.name().equals(name) || old.title().equals(name))
             return true;
@@ -405,16 +460,33 @@ public final class Anchors {
     }
 
     public void remove(int index) {
-        if (locked(anchors.get(index)))
+        var target = managed().get(index);
+        removeAnchor(target);
+    }
+    private void removeAnchor(Anchor target) {
+        if (locked(target) || !anchors.contains(target))
             return;
+        for (var a : List.copyOf(anchors))
+            if (parent(a) == target.id())
+                removeAnchor(a);
+        if (parents.containsValue(target.id()))
+            return;
+        int index = anchors.indexOf(target);
         var removed = anchors.remove(index);
+        boolean child = parents.remove(removed.id()) != null;
+        revisions.remove(removed.id());
         building.remove(removed.id());
         results.remove(removed.id());
         this.removed.accept(removed.id());
-        if (permissions.remove(removed.id()) != null)
+        if (permissions.remove(removed.id()) != null && !child)
             changed.run();
-        edits.clear();
-        finishDrag();
+        if (child) {
+            edits.removeIf(edit -> edit.index() == index);
+            edits.replaceAll(edit -> edit.index() > index ? new Edit(edit.index() - 1, edit.previous()) : edit);
+        } else {
+            edits.clear();
+            finishDrag();
+        }
     }
 
     public void clear() {
@@ -422,6 +494,8 @@ public final class Anchors {
             return;
         boolean notify = !permissions.isEmpty();
         permissions.clear();
+        parents.clear();
+        revisions.clear();
         results.clear();
         building.clear();
         anchors.forEach(a -> removed.accept(a.id()));
@@ -478,6 +552,8 @@ public final class Anchors {
     private JsonObject describe(Anchor anchor) {
         JsonObject point = new JsonObject();
         point.addProperty("id", anchor.id());
+        if (parent(anchor) != 0)
+            point.addProperty("parent", parent(anchor));
         point.addProperty("label", anchor.title());
         if (anchor.ai())
             point.addProperty("creator", "AI");

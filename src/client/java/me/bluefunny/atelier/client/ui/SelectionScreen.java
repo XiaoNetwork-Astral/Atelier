@@ -67,7 +67,10 @@ public final class SelectionScreen extends Window {
             int removeWidth = Math.max(step, font.width(Component.translatable("atelier.remove_confirm")) + 14);
             int buttons = right - removeWidth - step * (count - 1);
             int actionY = top + (stacked ? 28 : 4);
-            addRenderableWidget(new Row(a, x + 10, top, stacked ? w - 20 : buttons - x - 14));
+            int inset = 0;
+            for (var p = anchors.find(anchors.parent(a)); p != null; p = anchors.find(anchors.parent(p)))
+                inset = Math.min(45, inset + 15);
+            addRenderableWidget(new Row(a, x + 10 + inset, top, (stacked ? w - 20 : buttons - x - 14) - inset));
             int start = references ? buttons + step : buttons;
             addRenderableWidget(Panel.button(start, actionY, step - 3, Component.translatable("atelier.jump"),
                     () -> visit(a))).active = !visiting;
@@ -181,7 +184,7 @@ public final class SelectionScreen extends Window {
         confirming = 0;
         var previous = find(SelectionDetails.class);
         if (previous != null)
-            previous.select(a.id());
+            previous.select(a.id(), null);
         open(new SelectionDetails(this, anchors, a.id()));
         if (rename)
             find(SelectionDetails.class).rename();
@@ -197,8 +200,12 @@ public final class SelectionScreen extends Window {
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int left = getX(), top = getY(), right = left + getWidth();
+            if (anchors.parent(a) != 0) {
+                g.fill(left - 11, top - 15, left - 10, top + 14, Panel.MUTED);
+                g.fill(left - 11, top + 14, left - 3, top + 15, Panel.MUTED);
+            }
             if (a.ai()) {
-                g.renderOutline(left - 3, top - 2, w - 14, w < 385 ? 53 : 32, Anchors.AI_COLOR);
+                g.renderOutline(left - 3, top - 2, w - 14 - (left - x - 10), w < 385 ? 53 : 32, Anchors.AI_COLOR);
                 g.fill(left - 3, top - 12, left + 17, top - 1, Anchors.AI_COLOR);
                 g.drawString(font, "AI", left + 2, top - 10, 0xff171229, false);
             }
@@ -215,6 +222,9 @@ public final class SelectionScreen extends Window {
             end -= font.width(tag);
             g.drawString(font, tag, end, top + 10, accent, false);
             String name = a.title();
+            var linked = AtelierClient.session().conversations().linked(a.id());
+            if (linked != null)
+                name += "  /  " + linked.title();
             if (!anchors.here(a))
                 name += "  [" + a.worldName() + "]";
             g.drawString(font, Panel.fit(font, name, end - left - 15), left + 7, top + 4, Panel.INK, false);

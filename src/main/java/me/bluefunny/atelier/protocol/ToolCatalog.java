@@ -82,7 +82,18 @@ public final class ToolCatalog {
         add(tools, "structure", "原版结构文件。from/to 导出，at 导入。默认省略容器内容，始终省略实体。详见 help=structure。",
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
+        add(tools, "team",
+                "ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                object("op", "op", choices("ask", "permission", "delegate", "status", "report"), "name", text, "task",
+                        text, "region", integer, "area", range, "selection", text, "readOnly", flag, "question", text,
+                        "choices",
+                        array(text), "worker", integer, "text", text));
         add(tools, "message", "向游戏内玩家发送简短回复。", object("text", "text", text));
+        for (var item : tools) {
+            var property = type("integer");
+            property.addProperty("description", "仅外部子代理传递派发所得 worker");
+            item.getAsJsonObject().getAsJsonObject("inputSchema").getAsJsonObject("properties").add("worker", property);
+        }
         return tools;
     }
 
