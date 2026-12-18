@@ -166,7 +166,6 @@ public final class ConnectionScreen extends Window {
             }).danger(resetRules);
         } else {
             toggle("closeOnEscape", "atelier.close_on_escape", false);
-            option("atelier.guide.setup", () -> open(GuideScreen.setup(this, session))).arrow();
             option("atelier.reset_panel", () -> {
                 session.workspace().left = 8;
                 session.workspace().top = -1;

@@ -70,7 +70,7 @@ public final class GuideScreen extends Window {
                         ? Component.translatable("atelier.guide.later")
                         : CommonComponents.GUI_CONTINUE;
         addRenderableWidget(Panel.button(x - 79, y, 74, back, () -> turn(-1)));
-        addRenderableWidget(Panel.button(x + 5, y, 74, next, () -> turn(1)).selected(true));
+        addRenderableWidget(Panel.button(x + 5, y, 74, next, () -> turn(1)));
     }
 
     @Override

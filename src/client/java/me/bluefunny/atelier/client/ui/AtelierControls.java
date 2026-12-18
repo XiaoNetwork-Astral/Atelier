@@ -4,6 +4,8 @@ import com.moulberry.axiom.buildertools.BuilderToolManager;
 
 import org.lwjgl.glfw.GLFW;
 
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.KeyMapping;
@@ -31,6 +33,7 @@ public final class AtelierControls {
     }
 
     private int idleTicks;
+    private boolean replayIntro;
     public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
         if (registered) {
             return;
@@ -49,7 +52,17 @@ public final class AtelierControls {
                 up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
                 all = key("layer_all", GLFW.GLFW_KEY_HOME);
         session.workspace().register();
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> dispatcher
+                .register(ClientCommandManager.literal("atelierintro").executes(context -> {
+                    replayIntro = true;
+                    return 1;
+                })));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (replayIntro) {
+                replayIntro = false;
+                if (client.level != null && client.screen == null)
+                    client.setScreen(GuideScreen.setup(null, session));
+            }
             if (client.level == null || client.player == null || client.screen != null || client.getOverlay() != null
                     || !client.player.isCreative() || session.workspace().hasPassive()
                     || session.workspace().flag("intro")
