@@ -84,6 +84,12 @@ public final class ConversationTest {
         });
         snap(context, "no-selection");
         context.runOnClient(c -> {
+            anchors.add(new BlockPos(10, 100, 2));
+            c.screen.tick();
+            anchors.clear();
+            c.screen.tick();
+            require(button(c, "atelier.create_selection") != null && !button(c, "atelier.conversation.new").active
+                    && root.draft().equals("灯室"), "Clearing selections lost the prompt or draft");
             anchors.add(new BlockPos(12, 100, 2));
             anchors.extend(new BlockPos(12, 100, 10));
             anchors.rename(0, "旧塔与礁岸");

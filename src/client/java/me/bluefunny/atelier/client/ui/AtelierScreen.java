@@ -104,7 +104,11 @@ public final class AtelierScreen extends Window {
     private EditBox input;
     private int left, top, panelWidth, panelHeight;
     private int scroll, maxScroll;
-    private boolean ready, hasSelection;
+    private boolean ready, hasSelection, showGuide;
+    private boolean needsGuide() {
+        return root.conversations().all().isEmpty() || (!hasSelection && worker == null && session.lines().isEmpty()
+                && !session.stoppable() && !session.design().hasDraft() && session.team().question() == null);
+    }
     private int designControls;
     private int controls() {
         var plan = session.design();
@@ -201,6 +205,7 @@ public final class AtelierScreen extends Window {
         layout(width, height);
         place(panelWidth, panelHeight, left, top);
         ready = session.ready();
+        showGuide = needsGuide();
         designControls = controls();
         int right = left + panelWidth, bottom = top + panelHeight;
         addRenderableWidget(Panel.icon(right - 26, top + 4, "screen.atelier.close", Panel.Icon.CLOSE, super::onClose));
@@ -221,7 +226,7 @@ public final class AtelierScreen extends Window {
                     .selected(true));
             return;
         }
-        if (root.conversations().all().isEmpty()) {
+        if (showGuide) {
             addRenderableWidget(Panel.button((bodyLeft() + bodyRight() - 154) / 2, top + panelHeight / 2 + 12, 154,
                     Component.translatable(hasSelection ? "atelier.conversation.new" : "atelier.create_selection"),
                     () -> {
@@ -479,7 +484,8 @@ public final class AtelierScreen extends Window {
     }
     @Override
     protected void update() {
-        if (hasSelection != anchors.hasSelection() || bookRevision != root.conversations().revision()
+        if (hasSelection != anchors.hasSelection() || showGuide != needsGuide()
+                || bookRevision != root.conversations().revision()
                 || teamRevision != session.team().revision()
                 || pendingCount != pendingCount())
             rebuildWidgets();
@@ -666,7 +672,7 @@ public final class AtelierScreen extends Window {
             if (mx >= tx && mx < tx + room && my >= top + 30 && my < top + 54 && font.width(label) > room)
                 g.setTooltipForNextFrame(font, Component.literal(label), mx, my);
         }
-        boolean empty = session.ready() && root.conversations().all().isEmpty();
+        boolean empty = session.ready() && showGuide;
         if (!session.ready() || empty) {
             int cx = (body + right) / 2, cy = top + panelHeight / 2;
             (empty ? Panel.Icon.BOX : Panel.Icon.LINK).draw(g, cx, cy - 26, Panel.alpha(Panel.AQUA, opacity));
