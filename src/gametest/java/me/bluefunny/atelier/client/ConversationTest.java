@@ -157,20 +157,19 @@ public final class ConversationTest {
             c.screen.onClose();
         });
         context.waitTicks(6);
+        boolean direct = context.computeOnClient(c -> root.design().direct());
+        var previous = context.computeOnClient(c -> anchors.find(first));
         var resizeReply = context.computeOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.allow");
             require(!anchors.readOnly(anchors.find(other)), "Approval not applied");
-            boolean direct = root.design().direct();
             if (direct)
                 root.design().toggle();
             claim(root, first);
             claim(second, other);
             require(book.linked(first) == root && book.linked(other) == second, "Crossed ownership");
-            var previous = anchors.find(first);
             require(root.results().phase().equals("inspect"),
                     "Expected inspection for resize, got " + root.results().phase());
             var expand = data("{'op':'resize','region':" + first + ",'area':{'from':[11,99,1],'to':[13,101,11]}}");
-            var shrink = data("{'op':'resize','region':" + first + ",'area':{'from':[12,100,2],'to':[12,100,10]}}");
             var team = root.team();
             var denied = team.call(null, expand);
             require(!denied.isDone() && previous.equals(anchors.find(first)), "Resized before approval");
@@ -188,17 +187,20 @@ public final class ConversationTest {
             team.question().answer(0);
             require(stale.isDone() && previous.equals(anchors.find(first)), "Accepted resize during construction");
             root.results().phase("inspect");
-            var accepted = team.call(null, expand);
-            team.question().answer(0);
+            book.select(root);
+            return team.call(null, expand);
+        });
+        snap(context, "resize");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.team.resize.accept");
             require(anchors.find(first).from().equals(new BlockPos(11, 99, 1))
                     && anchors.locked(anchors.find(first)) && book.linked(first) == root, "Lost ownership on resize");
-            team.call(null, shrink);
-            team.question().answer(0);
+            root.team().call(null, data("{'op':'resize','region':" + first
+                    + ",'area':{'from':[12,100,2],'to':[12,100,10]}}"));
+            root.team().question().answer(0);
             require(previous.equals(anchors.find(first)) && book.linked(first) == root, "Resize did not round trip");
             if (direct)
                 root.design().toggle();
-            book.select(root);
-            return accepted;
         });
         context.waitFor(c -> resizeReply.isDone() && root.link().idle(), 100);
         require(resizeReply.join().has("selection"), "Missing resized selection receipt");

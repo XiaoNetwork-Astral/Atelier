@@ -150,6 +150,12 @@ public final class Team {
         public int region() {
             return region;
         }
+        public BlockBox originalBounds() {
+            return bounds;
+        }
+        public BlockBox proposedBounds() {
+            return proposed;
+        }
         public String text() {
             return text;
         }

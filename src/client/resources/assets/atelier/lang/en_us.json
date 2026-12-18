@@ -372,5 +372,8 @@
   "atelier.diff.property.west": "West",
   "atelier.diff.property.south": "South",
   "atelier.reason.reference": "Reference block at %s changed. Ask AI to survey it again before continuing.",
-  "atelier.reason.unloaded": "Reference block at %s is unloaded. Move closer and ask AI to survey it again."
+  "atelier.reason.unloaded": "Reference block at %s is unloaded. Move closer and ask AI to survey it again.",
+  "atelier.team.resize.title": "Resize selection?",
+  "atelier.team.resize.before": "Current   %s → %s",
+  "atelier.team.resize.after": "Proposed  %s → %s"
 }

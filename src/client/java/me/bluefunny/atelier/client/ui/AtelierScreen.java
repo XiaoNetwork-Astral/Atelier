@@ -392,9 +392,12 @@ public final class AtelierScreen extends Window {
                                 Component.translatable("atelier.design.discard"))
                 : q.choices().stream().map(s -> (Component) Component.literal(s)).toList();
         int row = panelHeight < 202 ? 18 : 23;
-        footer = (auth ? 0 : 28) + options.size() * row + 33;
+        boolean resize = auth && q.proposedBounds() != null;
+        footer = (auth && !resize ? 0 : 28) + options.size() * row + 33;
         int y = bottom - footer + 2;
-        String title = q == null ? Component.translatable("atelier.design.ready").getString() : q.text();
+        String title = q == null
+                ? Component.translatable("atelier.design.ready").getString()
+                : resize ? Component.translatable("atelier.team.resize.title").getString() : q.text();
         if (auth) {
             var a = anchors.find(q.region());
             int name = Math.min(w / 2, Math.max(54, font.width(a == null ? "" : a.title()) + 31));
@@ -408,6 +411,25 @@ public final class AtelierScreen extends Window {
         x = bodyLeft() + 9;
         w = bodyRight() - x - 9;
         y += 23;
+        if (resize) {
+            var before = q.originalBounds();
+            var after = q.proposedBounds();
+            var first = Component.translatable("atelier.team.resize.before",
+                    RegionCoordinates.point(before.min()), RegionCoordinates.point(before.max()));
+            var second = Component.translatable("atelier.team.resize.after",
+                    RegionCoordinates.point(after.min()), RegionCoordinates.point(after.max()));
+            int span = Math.max(font.width(first), font.width(second));
+            addRenderableOnly((g, mx, my, delta) -> {
+                float scale = Math.min(1f, (bodyRight() - bodyLeft() - 24f) / span);
+                int color = Panel.alpha(Panel.MUTED, opacity);
+                g.pose().pushMatrix();
+                g.pose().translate(bodyLeft() + 12, top + panelHeight - footer + 27).scale(scale);
+                g.drawString(font, first, 0, 0, color, false);
+                g.drawString(font, second, 0, 13, color, false);
+                g.pose().popMatrix();
+            });
+            y += 28;
+        }
         for (int i = 0; i < options.size(); i++) {
             int index = i;
             var button = addRenderableWidget(Panel.action(options.get(i), b -> {
