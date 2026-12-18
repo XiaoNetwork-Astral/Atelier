@@ -144,6 +144,28 @@ final class CodexChatTest {
     }
 
     @Test
+    void onlyRevertsCompleteCodexTurnsAndWaitsForServerAcceptance() {
+        var h = new Harness();
+        var message = h.mailbox.submit("Test", null);
+        h.chat.deliver();
+        h.onlyRequest("turn/start").reply().complete(object("{\"turn\":{\"id\":\"first\"}}"));
+        assertFalse(h.chat.canRewind(message.id()));
+        var steer = h.mailbox.submit("Change", null);
+        h.chat.deliver();
+        h.requestAt(1, "turn/steer").reply().complete(new JsonObject());
+        h.chat.event(event("turn/completed", THREAD, turn("first")));
+        assertTrue(h.chat.canRewind(message.id()));
+        assertFalse(h.chat.canRewind(steer.id()));
+        var result = h.chat.rewind(message.id());
+        var revert = h.requestAt(2, "thread/revert");
+        assertEquals("first", revert.params().get("beforeTurnId").getAsString());
+        assertFalse(result.isDone());
+        revert.reply().complete(new JsonObject());
+        result.join();
+        assertFalse(h.chat.canRewind(message.id()));
+    }
+
+    @Test
     void steersTheCurrentThinkingTurn() {
         Harness harness = new Harness();
         harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
