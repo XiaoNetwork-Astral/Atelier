@@ -350,16 +350,17 @@ final class RegionTest {
         });
         int atelier = context.computeOnClient(c -> BuilderToolManager.getToolCount() - 1);
         try {
-            for (int slot : new int[]{mirror, atelier, atelier, mirror}) {
+            for (int slot : new int[]{-1, mirror, atelier, atelier, mirror, -1}) {
                 context.runOnClient(c -> {
-                    BuilderToolManager.setToolSlotSelected(slot);
-                    BuilderToolManager.setToolSlotActive(true, false);
+                    if (slot >= 0)
+                        BuilderToolManager.setToolSlotSelected(slot);
+                    BuilderToolManager.setToolSlotActive(slot >= 0, false);
                     c.player.lookAt(EntityAnchorArgument.Anchor.EYES, c.player.getEyePosition().add(0, 0, 5));
                 });
                 context.waitTicks(4);
                 int key = org.lwjgl.glfw.GLFW.GLFW_KEY_S;
                 context.getInput().holdKey(key);
-                GameMeasurements.begin(slot == mirror ? "move-mirror" : "move-atelier");
+                GameMeasurements.begin(slot < 0 ? "move-no-tool" : slot == mirror ? "move-mirror" : "move-atelier");
                 try {
                     context.waitTicks(22);
                     require(context.computeOnClient(c -> c.player.position().distanceToSqr(origin) > .2),

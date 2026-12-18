@@ -29,7 +29,6 @@ public final class AtelierClient implements ClientModInitializer {
         var previews = new PreviewRenderer(SESSION.anchors());
         previews.register();
         SESSION.renderer(previews::receive);
-        me.bluefunny.atelier.client.ui.GameplayInput.register();
         new AtelierControls(SESSION, SESSION.anchors()).register();
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
                 (reply, context) -> SESSION.conversations().clients().forEach(s -> s.link().receive(reply)));
