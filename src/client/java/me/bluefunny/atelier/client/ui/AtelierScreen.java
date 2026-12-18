@@ -453,7 +453,10 @@ public final class AtelierScreen extends Window {
         boolean pending = pendingButton.isMouseOver(x, y);
         if (!pending && !manageButton.isMouseOver(x, y))
             return false;
-        current.switchPage(pending);
+        if (current.pending() != pending) {
+            (pending ? pendingButton : manageButton).playDownSound(minecraft.getSoundManager());
+            current.switchPage(pending);
+        }
         return true;
     }
     boolean hasSessionRail() {
@@ -705,6 +708,11 @@ public final class AtelierScreen extends Window {
             }
         }
         float t = resumed == 0 ? 1f : Math.clamp((System.nanoTime() - resumed) / 180_000_000f, 0f, 1f);
+        if (hasSessionRail() && pendingButton != null && manageButton != null) {
+            var manager = find(ConversationManager.class);
+            pendingButton.selected(manager != null && manager.pending());
+            manageButton.selected(manager != null && !manager.pending());
+        }
         drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false);
         for (var widget : children())
             if (widget instanceof net.minecraft.client.gui.components.AbstractWidget control) {

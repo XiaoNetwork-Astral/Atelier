@@ -93,7 +93,16 @@ public final class ConversationTest {
             anchors.extend(new BlockPos(12, 100, 10));
             anchors.rename(0, "旧塔与礁岸");
             c.screen.tick();
-            ConnectionScreenTest.press(c, "atelier.conversation.pending");
+            Button pending = button(c, "atelier.conversation.pending"), manage = button(c, "atelier.conversation.manage");
+            pending.onPress();
+            for (var target : java.util.List.of(manage, pending)) {
+                require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0)
+                        && c.screen.getTitle().getString().equals(target.getMessage().getString()),
+                        "Sidebar did not switch to " + target.getMessage().getString());
+                var before = c.screen;
+                require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0) && c.screen == before,
+                        "Sidebar reopened the active page");
+            }
             require(button(c, "北岬灯塔") == null && button(c, "gui.back") != null, "Missing pending empty page");
         });
         snap(context, "pending-empty");

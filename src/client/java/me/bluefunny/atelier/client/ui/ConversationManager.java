@@ -37,6 +37,10 @@ final class ConversationManager extends Window {
         y = top;
     }
 
+    boolean pending() {
+        return pending;
+    }
+
     void switchPage(boolean next) {
         if (pending != next)
             replacePage(new ConversationManager(chat, book, next));
