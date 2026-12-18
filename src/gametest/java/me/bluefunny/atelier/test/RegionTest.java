@@ -42,6 +42,27 @@ final class RegionTest {
             context.runOnClient(
                     c -> require(session.workspace().showRegions() == expected, "Region shortcut did not sync"));
         }
+        context.runOnClient(c -> {
+            var origin = c.player.position();
+            int floor = c.level.getMinY();
+            var target = new BlockPos(15, floor, 2);
+            var before = c.level.getBlockState(target);
+            try {
+                c.level.setBlock(target, Blocks.BEDROCK.defaultBlockState(), 2);
+                c.player.setPos(15.5, floor - 42, 2.5);
+                c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target));
+                new SelectionTool().leftClick(null);
+                require(a.size() == 1 && a.entries().getFirst().from().equals(target), "Missed bottom bedrock");
+                a.clear();
+                new SelectionTool().leftClick(new net.minecraft.world.phys.BlockHitResult(
+                        Vec3.atCenterOf(target.above()), net.minecraft.core.Direction.DOWN, target.above(), false));
+                require(a.entries().getFirst().from().equals(target), "Skipped the first layer");
+            } finally {
+                a.clear();
+                c.level.setBlock(target, before, 2);
+                c.player.setPos(origin);
+            }
+        });
         extendedReach(context, world, 45);
         extendedReach(context, world, 145);
         drag(context);
@@ -72,6 +93,21 @@ final class RegionTest {
         });
         context.waitTicks(18);
         context.takeScreenshot("atelier-water");
+        var eyeCell = context.computeOnClient(c -> BlockPos.containing(c.player.getEyePosition()));
+        var original = context.computeOnClient(c -> c.level.getBlockState(eyeCell));
+        boolean through = context.computeOnClient(c -> session.workspace().throughBlocks());
+        ConnectionScreenTest.through(context, true);
+        for (var fluid : java.util.List.of(Blocks.WATER, Blocks.LAVA)) {
+            context.runOnClient(c -> {
+                c.level.setBlock(eyeCell, fluid.defaultBlockState(), 2);
+            });
+            context.waitTicks(6);
+            context.takeScreenshot(fluid == Blocks.LAVA ? "atelier-inside-lava" : "atelier-inside-water");
+        }
+        context.runOnClient(c -> {
+            c.level.setBlock(eyeCell, original, 2);
+        });
+        ConnectionScreenTest.through(context, through);
         ConnectionScreenTest.inspectNearby(context);
         context.runOnClient(c -> {
             a.add(new BlockPos(13, 75, 5));

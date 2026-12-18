@@ -31,7 +31,9 @@ final class RegionOverlay {
     private static final RenderType EDGE = outline("region", 2.0, false);
     private static final RenderType GRID = outline("grid", 1.4, false);
     private static final RenderType FOCUS = outline("focus", 3.5, false);
-    private static final RenderType HIDDEN = outline("occluded", 2, true);
+    private static final RenderType THROUGH_EDGE = outline("through_edge", 2, true);
+    private static final RenderType THROUGH_FOCUS = outline("through_focus", 3.5, true);
+    private static final RenderType THROUGH_GRID = outline("through_grid", 1.4, true);
     private static final RenderType THROUGH_FILL = RenderType.create("atelier_region_through", 1536, false, true,
             RenderPipelines.register(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
                     .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", "region_through"))
@@ -40,11 +42,12 @@ final class RegionOverlay {
                     .withCull(false).withDepthWrite(false).build()),
             RenderType.CompositeState.builder().createCompositeState(false));
 
-    private static RenderType outline(String name, double thickness, boolean hidden) {
+    private static RenderType outline(String name, double thickness, boolean through) {
         var pipeline = RenderPipelines.register(RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
                 .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", name))
-                .withDepthTestFunction(
-                        hidden ? DepthTestFunction.GREATER_DEPTH_TEST : DepthTestFunction.LEQUAL_DEPTH_TEST)
+                // Environmental fog can erase lines even after a successful depth test.
+                .withFragmentShader(ResourceLocation.withDefaultNamespace("core/position_color"))
+                .withDepthTestFunction(through ? DepthTestFunction.NO_DEPTH_TEST : DepthTestFunction.LEQUAL_DEPTH_TEST)
                 .withDepthWrite(false).build());
         return RenderType.create("atelier_" + name, 1536, false, false, pipeline,
                 RenderType.CompositeState.builder()
@@ -205,11 +208,9 @@ final class RegionOverlay {
                     (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, .16f);
         }
         buffers.endBatch(fill);
-        if (through)
-            lines(poses, HIDDEN, .42f);
-        lines(poses, GRID, .55f);
-        lines(poses, EDGE, 1f);
-        lines(poses, FOCUS, 1f);
+        lines(poses, through ? THROUGH_GRID : GRID, .55f);
+        lines(poses, through ? THROUGH_EDGE : EDGE, 1f);
+        lines(poses, through ? THROUGH_FOCUS : FOCUS, 1f);
     }
 
     private void lines(PoseStack poses, RenderType type, float alpha) {
@@ -217,11 +218,13 @@ final class RegionOverlay {
         var out = buffers.getBuffer(type);
         for (var item : visible) {
             int tint = item.color;
-            if ((type == GRID || type == HIDDEN) && item.grid != null)
-                PreviewGeometry.grid(poses, out, item.grid, .35f + .65f * ((tint >> 16) & 255) / 255f,
-                        .35f + .65f * ((tint >> 8) & 255) / 255f, .35f + .65f * (tint & 255) / 255f,
-                        type == GRID ? alpha : .2f);
-            if (type == GRID || type != HIDDEN && item.active != (type == FOCUS))
+            if (type == GRID || type == THROUGH_GRID) {
+                if (item.grid != null)
+                    PreviewGeometry.grid(poses, out, item.grid, .35f + .65f * ((tint >> 16) & 255) / 255f,
+                            .35f + .65f * ((tint >> 8) & 255) / 255f, .35f + .65f * (tint & 255) / 255f, alpha);
+                continue;
+            }
+            if (item.active != (type == FOCUS || type == THROUGH_FOCUS))
                 continue;
             ShapeRenderer.renderLineBox(poses, out, item.box, (tint >> 16 & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, alpha);

@@ -188,15 +188,20 @@ public final class AtelierControls {
     }
 
     private static BlockPos aim(Minecraft client, boolean air, HitResult target) {
-        // Axiom has already resolved extended reach. Only use our water-aware fallback on a miss.
-        if (!air && target instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK)
-            return block.getBlockPos();
         Vec3 eye = client.player.getEyePosition();
         Vec3 ray = client.player.getViewVector(1f);
         if (!air) {
-            var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(32)), ClipContext.Block.OUTLINE,
-                    ClipContext.Fluid.WATER, client.player));
-            return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
+            // Axiom starts its search one cell past the world entry point when flying below the floor.
+            boolean outside = eye.y < client.level.getMinY() || eye.y >= client.level.getMaxY() + 1;
+            BlockPos selected = target instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
+                    ? block.getBlockPos()
+                    : null;
+            if (selected != null && !outside)
+                return selected;
+            double reach = Math.max(128, client.options.getEffectiveRenderDistance() * 16);
+            var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(reach)), ClipContext.Block.OUTLINE,
+                    client.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER, client.player));
+            return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : selected;
         }
         BlockPos pos = BlockPos.containing(eye.add(ray.scale(SelectionTool.distance())));
         return client.level.isInWorldBounds(pos) && client.level.getWorldBorder().isWithinBounds(pos) ? pos : null;
