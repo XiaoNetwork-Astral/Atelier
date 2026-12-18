@@ -165,7 +165,7 @@ public final class ConnectionScreenTest {
             press(client, "atelier.model");
             client.screen.children().stream()
                     .filter(child -> child instanceof Button b && b.active
-                            && b.getMessage().getString().equals(target.name()))
+                            && b.getMessage().getString().equals(target.display()))
                     .map(Button.class::cast).findFirst().orElseThrow().onPress();
             press(client, "atelier.effort");
             press(client, "high");
@@ -184,7 +184,7 @@ public final class ConnectionScreenTest {
                     .orElseThrow();
             press(client, "atelier.model");
             client.screen.children().stream().filter(child -> child instanceof Button b && b.active
-                    && b.getMessage().getString().equals(target.name())).map(Button.class::cast).findFirst()
+                    && b.getMessage().getString().equals(target.display())).map(Button.class::cast).findFirst()
                     .orElseThrow().onPress();
             press(client, "atelier.effort");
             press(client, "high");

@@ -134,6 +134,20 @@ final class CodexGameTest {
                 context.waitTicks(3);
                 context.takeScreenshot("atelier-chat-return");
                 context.runOnClient(client -> client.setScreen(null));
+                context.runOnClient(client -> require(session.send("Revert only this test turn"), "Send failed"));
+                context.waitFor(client -> session.lines().stream()
+                        .anyMatch(line -> line.text().equals("Revert only this test turn") && session.canRewind(line)),
+                        600);
+                var rewind = context.computeOnClient(client -> session.rewind(session.lines().stream()
+                        .filter(line -> line.text().equals("Revert only this test turn")).findFirst().orElseThrow(),
+                        true, true));
+                require(await(context, rewind) == 0, "Unexpected restore conflict");
+                context.runOnClient(client -> require(session.ready() && id.equals(session.connectedThread())
+                        && session.lines().stream().noneMatch(line -> line.text().equals("Revert only this test turn")),
+                        "Reverting a turn lost the attached thread or retained the message"));
+                require(await(context, external.request("mcpServer/tool/call", tool)).toString().contains("Codex"),
+                        "Reverted thread has no verified MCP bridge");
+                LOGGER.info("Atelier verified MCP after thread/revert");
                 edit(context, external, tool);
                 LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
                 context.runOnClient(client -> session.disconnect());

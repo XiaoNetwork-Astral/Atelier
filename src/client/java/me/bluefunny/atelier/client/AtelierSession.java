@@ -195,6 +195,7 @@ public final class AtelierSession {
     private boolean connecting;
     private String lastThread = "";
     private String probe;
+    private boolean revertingThread;
     private final Map<String, McpServer.Peer> probedPeers = new HashMap<>();
     private final Map<String, CodexView> codexViews = new LinkedHashMap<>(RECENT_THREADS, 0.75f, true);
     private ModelConnection api;
@@ -507,6 +508,12 @@ public final class AtelierSession {
 
     private void peerDisconnected(long session, McpServer.Peer peer) {
         if (generation != session || activePeer != peer) {
+            return;
+        }
+        // thread/revert replaces the MCP process. Keep the listener and its descriptor
+        // alive until the new peer has proved it belongs to the same Codex thread.
+        if (revertingThread) {
+            activePeer = null;
             return;
         }
         results.lostConnection();
@@ -869,6 +876,7 @@ public final class AtelierSession {
         link.cancelWaits();
         boolean stop = connected() && world != null && assignment == null;
         connecting = false;
+        revertingThread = false;
         probe = null;
         probedPeers.clear();
         discard(pendingDestination);
@@ -1099,6 +1107,40 @@ public final class AtelierSession {
                     .failedFuture(new IllegalStateException("Rewind stopped. Check the worksite before retrying."));
         };
     }
+    private CompletableFuture<Void> revertThread(long point) {
+        var client = Minecraft.getInstance();
+        long session = generation;
+        var connection = socket;
+        var chat = codex;
+        String expected = UUID.randomUUID().toString();
+        probe = expected;
+        revertingThread = true;
+        var thread = new JsonObject();
+        thread.addProperty("id", chat.thread());
+        return chat.rewind(point).thenComposeAsync(ignored -> {
+            if (generation != session)
+                return CompletableFuture.failedFuture(new IllegalStateException("Connection changed"));
+            return CodexThreads.verify(connection, thread, expected);
+        }, client).thenAcceptAsync(verified -> {
+            if (generation != session)
+                throw new IllegalStateException("Connection changed");
+            var peer = probedPeers.get(verified.get("atelierBridgePeer").getAsString());
+            if (peer == null || !peer.isOpen())
+                throw new IllegalStateException("The verified Atelier connection closed");
+            activePeer = peer;
+        }, client).whenCompleteAsync((ignored, failure) -> {
+            if (generation != session)
+                return;
+            revertingThread = false;
+            probe = null;
+            probedPeers.clear();
+            if (failure != null && (activePeer == null || !activePeer.isOpen())) {
+                results.lostConnection();
+                disconnect();
+            }
+        }, client);
+    }
+
     public CompletableFuture<Integer> rewind(Line line, boolean conversation, boolean work) {
         if (!canRewind(line) || !conversation && !work)
             return CompletableFuture.failedFuture(new IllegalStateException("Wait until idle"));
@@ -1129,7 +1171,7 @@ public final class AtelierSession {
                         design.discard();
                     if (!conversation)
                         return CompletableFuture.completedFuture(0);
-                    return (codex == null ? CompletableFuture.<Void>completedFuture(null) : codex.rewind(p.id()))
+                    return (codex == null ? CompletableFuture.<Void>completedFuture(null) : revertThread(p.id()))
                             .thenApply(done -> {
                                 if (current != generation)
                                     throw new IllegalStateException("Connection changed");
@@ -1372,7 +1414,7 @@ public final class AtelierSession {
                 result.complete(error("This connection is no longer authorized for the current world"));
                 return;
             }
-            if (connecting) {
+            if (connecting || revertingThread) {
                 if (peer != null && peer.isOpen() && "atelier_context".equals(tool)
                         && "connection".equals(Values.text(args, "help", ""))) {
                     String key = UUID.randomUUID().toString();
