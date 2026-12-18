@@ -936,6 +936,45 @@ public final class ConnectionScreenTest {
         require(visibleButton(c, "atelier.stop") && !visibleButton(c, "screen.atelier.send"),
                 "Approval did not replace send with stop");
     }
+    private static void chooseRewind(Minecraft client, String key) {
+        var button = client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.active && b.visible
+                        && b.getMessage().equals(Component.translatable("atelier.rewind." + key)))
+                .findFirst().orElseThrow();
+        button.onPress();
+    }
+
+    public static void rewindConflict(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        context.runOnClient(c -> c.setScreen(new AtelierScreen(session, session.anchors())));
+        for (String choice : java.util.List.of("cancel", "chat_only")) {
+            context.waitTicks(7);
+            context.runOnClient(c -> {
+                var chat = (AtelierScreen) c.screen;
+                var area = chat.detailBounds(chat.width, chat.height);
+                for (int y = area.bottom() - 45; y >= area.top() + 29; y--)
+                    if (chat.contentClick(area.right() - 20, y))
+                        break;
+                require(visibleButton(c, "atelier.rewind.both"), "Rewind prompt unavailable");
+                chooseRewind(c, "both");
+            });
+            context.waitFor(c -> visibleButton(c, "atelier.rewind.chat_only"), 100);
+            context.waitTicks(6);
+            if (choice.equals("cancel"))
+                context.takeScreenshot("atelier-rewind-conflict");
+            context.runOnClient(c -> {
+                require(visibleButton(c, "atelier.rewind.cancel") && !visibleButton(c, "atelier.rewind.chat")
+                        && !visibleButton(c, "atelier.rewind.work") && !visibleButton(c, "atelier.rewind.both"),
+                        "Conflict allowed a world rollback");
+                int before = session.lines().size();
+                chooseRewind(c, choice);
+                if (choice.equals("cancel"))
+                    require(before == session.lines().size(), "Cancellation trimmed the chat");
+            });
+        }
+        context.runOnClient(c -> c.setScreen(null));
+    }
+
     public static void placement(ClientGameTestContext context) {
         var session = AtelierClient.session();
         context.runOnClient(c -> {

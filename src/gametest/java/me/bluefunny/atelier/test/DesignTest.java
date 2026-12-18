@@ -1,5 +1,10 @@
 package me.bluefunny.atelier.test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+
+import com.google.gson.JsonParser;
+
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
@@ -9,6 +14,7 @@ import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.PlacementPresets;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.Values;
@@ -20,7 +26,36 @@ final class DesignTest {
         if (!success)
             throw new AssertionError(message);
     }
+    private static void missingMod() {
+        try {
+            var path = Files.createTempFile("atelier-rules", ".json");
+            try {
+                Files.writeString(path, """
+                        {"absent_mod:leaves":{"persistent":"false"}}
+                        """);
+                var presets = new PlacementPresets(path);
+                require(presets.save(Blocks.OAK_LEAVES, JsonParser.parseString("""
+                        {"persistent":"false"}
+                        """).getAsJsonObject()), "Save active preset");
+                var saved = JsonParser.parseString(Files.readString(path)).getAsJsonObject();
+                require(saved.getAsJsonObject("absent_mod:leaves").get("persistent").getAsString().equals("false"),
+                        "Saving a rule dropped a missing mod's preset");
+                var args = JsonParser.parseString("""
+                        {"parts":[{"block":"absent_mod:leaves"},{"block":"oak_leaves[distance=1]"}]}
+                        """).getAsJsonObject();
+                new PlacementPresets(path).attach(args);
+                var sent = args.getAsJsonObject("placementRules");
+                require(sent.size() == 1 && sent.has("minecraft:oak_leaves"), "Sent an unavailable preset");
+            } finally {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
     static void run(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
+        context.runOnClient(c -> missingMod());
         var session = AtelierClient.session();
         var design = session.design();
         var a = session.anchors();
@@ -61,6 +96,13 @@ final class DesignTest {
         String present = "{\"op\":\"present\"}";
         mcp.call("action", present);
         context.waitFor(c -> design.ready() && design.size() == 2304, 100);
+        for (String key : java.util.List.of("layer_down", "layer_up", "layer_down", "layer_all", "projection",
+                "projection", "cards", "cards")) {
+            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier." + key));
+            context.waitTicks(2);
+            context.runOnClient(c -> require(design.ready() && design.size() == 2304,
+                    "Display shortcut changed the design"));
+        }
         context.runOnClient(c -> {
             require(session.send("调整设计方案"), "Revision request failed");
             require(!design.ready() && design.projected() && design.size() == 2304,
@@ -265,7 +307,11 @@ final class DesignTest {
                         .runOnServer(s -> require(s.overworld().getBlockState(rewindTarget).is(Blocks.GOLD_BLOCK)
                                 && s.overworld().getBlockState(rewindTarget.east()).is(Blocks.STONE),
                                 "Conflict partially rewound work"));
-                context.runOnClient(c -> session.rewind(session.lines().get(message), true, false).join());
+                ConnectionScreenTest.rewindConflict(context);
+                world.getServer().runOnServer(s -> require(
+                        s.overworld().getBlockState(rewindTarget).is(Blocks.GOLD_BLOCK)
+                                && s.overworld().getBlockState(rewindTarget.east()).is(Blocks.STONE),
+                        "Conversation-only rewind altered the site"));
             } else
                 context.waitFor(c -> c.level.getBlockState(rewindTarget).isAir()
                         && c.level.getBlockState(rewindTarget.east()).isAir(), 80);
