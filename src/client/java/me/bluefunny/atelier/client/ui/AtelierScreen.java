@@ -101,6 +101,7 @@ public final class AtelierScreen extends Window {
         return worker == null ? session : worker;
     }
     void select(AtelierSession target) {
+        target.viewed();
         if (target == session && worker == null)
             return;
         refreshContent();
@@ -108,6 +109,7 @@ public final class AtelierScreen extends Window {
         root.conversations().select(target);
         rewindLine = null;
         restoring = false;
+        queueStart = 0;
         session = target;
         worker = null;
         collapsed = false;
@@ -136,7 +138,8 @@ public final class AtelierScreen extends Window {
     }
     @Override
     protected boolean contentClick(double x, double y) {
-        if (x < bodyLeft() + 9 || x >= bodyRight() - 9 || y < top + 62 || y >= top + panelHeight - footer)
+        if (x < bodyLeft() + 9 || x >= bodyRight() - 9 || y < top + 62
+                || y >= top + panelHeight - footer - queueHeight())
             return false;
         var point = rewindHits.get(((int) y - top - 62) / 12);
         if (point != null && x >= bodyRight() - 29 && rewindLine == null && session.canRewind(point)) {
@@ -163,7 +166,8 @@ public final class AtelierScreen extends Window {
     private boolean ready, hasSelection, showGuide;
     private boolean needsGuide() {
         return root.conversations().all().isEmpty() || (!hasSelection && worker == null && session.lines().isEmpty()
-                && !session.stoppable() && !session.design().hasDraft() && session.team().question() == null);
+                && session.queued().isEmpty() && !session.stoppable() && !session.design().hasDraft()
+                && session.team().question() == null);
     }
     private int designControls;
     private boolean confirmingDiscard;
@@ -488,6 +492,43 @@ public final class AtelierScreen extends Window {
     private int treeRows() {
         return Math.max(1, (panelHeight - 64) / 24);
     }
+    private int queueStart;
+    private int queueRows() {
+        if (worker != null || showGuide || !ready || input == null)
+            return 0;
+        return Math.min(session.queued().size(), Math.max(1, (panelHeight - footer - 110) / 13));
+    }
+
+    private int queueHeight() {
+        int rows = queueRows();
+        return rows == 0 ? 0 : rows * 13 + 20;
+    }
+
+    private void drawQueue(GuiGraphics g, int y, int mx, int my, float opacity) {
+        int rows = queueRows();
+        var queue = session.queued();
+        if (rows == 0) {
+            queueStart = 0;
+            return;
+        }
+        queueStart = Math.clamp(queueStart, 0, queue.size() - rows);
+        int x = bodyLeft() + 9, right = bodyRight() - 9;
+        g.fill(x, y, right, y + queueHeight() - 3, Panel.alpha(0xff183544, opacity));
+        String label = Component.translatable("atelier.waiting_send", queue.size()).getString();
+        g.drawString(font, Panel.fit(font, label, right - x - 14), x + 6, y + 4, Panel.alpha(Panel.AQUA, opacity),
+                false);
+        for (int i = 0; i < rows; i++) {
+            var text = queue.get(queueStart + i).text();
+            int top = y + 17 + 13 * i;
+            String number = (queueStart + i + 1) + "  ";
+            int width = right - x - 14 - font.width(number);
+            String fitted = Panel.fit(font, text, width);
+            g.drawString(font, number + fitted, x + 6, top, Panel.alpha(Panel.INK, opacity), false);
+            if (!fitted.equals(text) && mx >= x && mx < right && my >= top && my < top + 13)
+                g.setTooltipForNextFrame(font, Component.literal(text), mx, my);
+        }
+    }
+
     private int pendingCount;
     private int pendingCount() {
         int count = 0;
@@ -555,7 +596,8 @@ public final class AtelierScreen extends Window {
                 int yy = top + 60 + (i - treeStart) * 24;
                 var label = a == null ? Component.translatable("atelier.agent.main") : Component.literal(a.name());
                 addRenderableWidget(Panel.button(end + 6 + inset, yy, tree - 12 - inset, label, () -> agent(a))
-                        .selected(worker == a).aligned().arrow());
+                        .selected(worker == a).aligned().status(a == null ? session::runState : a::runState,
+                                a == null ? session::waitingForPlayer : a::waitingForPlayer));
             }
         }
     }
@@ -572,14 +614,15 @@ public final class AtelierScreen extends Window {
                 g.fill(x, y, r, y + 33, Panel.alpha(0xff214656, alpha));
                 g.fill(x, y, x + 2, y + 33, Panel.alpha(Panel.AQUA, alpha));
             }
-            boolean waiting = target.team().question() != null || target.design().ready();
+            boolean waiting = target.waitingForPlayer();
             if (waiting)
                 g.drawString(font, "?", r - 12, y + 6, Panel.alpha(Panel.AQUA, alpha), false);
             g.drawString(font, Panel.fit(font, target.title(), getWidth() - (waiting ? 24 : 14)), x + 7, y + 6,
                     Panel.alpha(Panel.INK, alpha), false);
-            int tint = target.phase().equals("idle") ? Panel.MUTED : Anchors.tint(target.phase(), false);
+            var state = target.runState();
+            int tint = state.color;
             g.fill(x + 7, y + 21, x + 11, y + 25, Panel.alpha(tint, alpha));
-            g.drawString(font, Panel.fit(font, Anchors.state(target.phase()), getWidth() - 20), x + 15, y + 19,
+            g.drawString(font, Panel.fit(font, state.label(), getWidth() - 20), x + 15, y + 19,
                     Panel.alpha(tint, alpha), false);
         }
     }
@@ -687,6 +730,10 @@ public final class AtelierScreen extends Window {
             rebuildWidgets();
             return true;
         }
+        if (queueRows() > 0 && y >= top + panelHeight - footer - queueHeight() && y < top + panelHeight - footer) {
+            queueStart = Math.clamp(queueStart - (int) Math.signum(dy), 0, session.queued().size() - queueRows());
+            return true;
+        }
         if (x >= left && x < left + panelWidth && y > top + 28 && y < top + panelHeight - 40) {
             scroll = Math.clamp(scroll + (int) Math.signum(dy) * 3, 0, maxScroll);
             return true;
@@ -753,7 +800,7 @@ public final class AtelierScreen extends Window {
             g.fill(bodyLeft() + 6, bottom - Math.min(panelHeight - 52, Math.max(110, footer)), bodyRight() - 6, bottom,
                     Panel.alpha(0xff101f2b, opacity * (1 - progress) * (1 - progress)));
         }
-        int historyHeight = panelHeight - footer - 59;
+        int historyHeight = panelHeight - footer - queueHeight() - 59;
         if (historyHeight > 0)
             paintRefresh(g, bodyLeft() + 9, top + 59, bodyRight() - bodyLeft() - 18, historyHeight);
     }
@@ -828,14 +875,16 @@ public final class AtelierScreen extends Window {
                     || !cachedActivity.equals(activity) || !cachedSpeaker.equals(speaker))
                 rebuildRows(current, wrapWidth, partial, activity, speaker);
             int startY = top + (passive ? 40 : 64);
-            int limit = bottom - (passive ? 9 : footer);
+            int limit = bottom - (passive ? 9 : footer + queueHeight());
+            if (!passive)
+                drawQueue(g, limit, mx, my, opacity);
             if (limit - startY < 12)
                 return;
             int visibleRows = Math.max(1, (limit - startY) / 12);
             maxScroll = Math.max(0, wrappedRows.size() - visibleRows);
             scroll = Math.clamp(scroll, 0, maxScroll);
             int first = maxScroll - scroll;
-            if (current.isEmpty() && wrappedRows.isEmpty()) {
+            if (current.isEmpty() && wrappedRows.isEmpty() && session.queued().isEmpty()) {
                 String prompt = Panel.fit(font, Component.translatable("atelier.empty_chat").getString(), wrapWidth);
                 g.drawString(font, prompt, body + (right - body - font.width(prompt)) / 2, (startY + limit) / 2 - 4,
                         muted, false);

@@ -52,6 +52,7 @@ public final class CodexChat {
     private long turnEvents;
     private Mailbox.Message sending;
     private String sendingId;
+    private boolean observedReceipt;
     private boolean interruptOnStart;
     private boolean closed;
 
@@ -176,6 +177,11 @@ public final class CodexChat {
         if (entry.user()) {
             var submission = transcript.associate(entry, current);
             if (submission != null) {
+                // A user item may arrive before the RPC response, even before the next assistant item.
+                if (sending != null && sendingId.equals(entry.clientId()) && !observedReceipt) {
+                    observedReceipt = true;
+                    receipt.accept(sending.id(), Delivery.ACCEPTED);
+                }
                 Long restored = submission.confirm();
                 if (restored != null) {
                     receipt.accept(restored, Delivery.ACCEPTED);
@@ -310,7 +316,9 @@ public final class CodexChat {
         } else if (status == Delivery.UNKNOWN) {
             transcript.uncertain(sendingId);
         }
-        receipt.accept(sending.id(), status);
+        if (!observedReceipt)
+            receipt.accept(sending.id(), status);
+        observedReceipt = false;
         sending = null;
         sendingId = null;
         if (interruptOnStart) {

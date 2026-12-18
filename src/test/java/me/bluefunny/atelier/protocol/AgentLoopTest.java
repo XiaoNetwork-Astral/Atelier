@@ -390,7 +390,7 @@ final class AgentLoopTest {
             transitions.add("tool");
             return CompletableFuture.completedFuture(toolResult("done"));
         }, ignored -> {
-        }, ignored -> transitions.add("stop"), () -> transitions.add("player input"));
+        }, ignored -> transitions.add("stop"), messages -> transitions.add("player input"));
         loop.submit(List.of(message(1, "Build the bridge")));
         loop.submit(List.of(message(2, "Keep the existing entrance")));
         assertEquals(List.of("player input"), transitions);
@@ -413,7 +413,7 @@ final class AgentLoopTest {
         }, (name, args) -> CompletableFuture.completedFuture(toolResult("unexpected")),
                 ignored -> {
                 }, ignored -> {
-                }, started::incrementAndGet);
+                }, messages -> started.incrementAndGet());
         loop.submit(List.of(message(1, "Build the first part")));
         loop.submit(List.of(message(2, "Use the north entrance")));
 

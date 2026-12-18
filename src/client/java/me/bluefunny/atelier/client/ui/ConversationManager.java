@@ -5,7 +5,6 @@ import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 
-import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.Conversations;
 
@@ -56,7 +55,7 @@ final class ConversationManager extends Window {
                             ? question.text()
                             : s.design().ready()
                                     ? Component.translatable("atelier.design.ready").getString()
-                                    : Anchors.state(s.phase());
+                                    : s.runState().label();
                     return new Row(s, s.title(), detail, book.removable(s));
                 }).toList();
     }

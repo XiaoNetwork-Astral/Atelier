@@ -120,8 +120,42 @@ public final class AtelierSession {
     boolean usesDefaultTitle() {
         return title == null;
     }
-    public String phase() {
-        return design.ready() ? "planning" : results.phase();
+    public enum RunState {
+        IDLE("idle", 0xff91a9b6), WORKING("working", 0xff66ccff), COMPLETE("complete",
+                0xff57efa5), INTERRUPTED("interrupted", 0xffff6574);
+
+        private final String key;
+        public final int color;
+
+        RunState(String key, int color) {
+            this.key = "atelier.run." + key;
+            this.color = color;
+        }
+
+        public String label() {
+            return I18n.get(key);
+        }
+    }
+
+    private RunState outcome = RunState.IDLE;
+
+    public boolean waitingForPlayer() {
+        return team.question() != null || design.ready();
+    }
+
+    public RunState runState() {
+        if (waitingForPlayer() || team.working() || !outbox.isEmpty() || busy() || mailbox.executing())
+            return RunState.WORKING;
+        return outcome;
+    }
+
+    public void viewed() {
+        if (runState() == RunState.COMPLETE)
+            outcome = RunState.IDLE;
+    }
+
+    private void finishRun(boolean ok) {
+        outcome = ok ? RunState.COMPLETE : RunState.INTERRUPTED;
     }
     void renderer(java.util.function.Consumer<JsonObject> display) {
         renderer = display;
@@ -181,7 +215,13 @@ public final class AtelierSession {
     private final Mailbox mailbox = new Mailbox();
     private final List<Line> lines = new ArrayList<>();
     private List<Line> visible;
+    private final Map<Long, Line> outbox = new LinkedHashMap<>();
+    // Only uncertain deliveries need a transcript index for a later confirmation.
     private final Map<Long, Integer> pendingLines = new HashMap<>();
+
+    public List<Line> queued() {
+        return List.copyOf(outbox.values());
+    }
     private final List<Line> undelivered = new ArrayList<>();
     private final Path directory = AtelierPaths.directory(FabricLoader.getInstance().getConfigDir());
     private ClientLevel world;
@@ -423,6 +463,8 @@ public final class AtelierSession {
         design.reset();
         results.reset();
         mailbox.clear();
+        outbox.clear();
+        outcome = RunState.IDLE;
         pendingLines.clear();
         undelivered.clear();
         lastThread = "";
@@ -516,6 +558,7 @@ public final class AtelierSession {
             activePeer = null;
             return;
         }
+        finishRun(false);
         results.lostConnection();
         if (codex != null) {
             disconnect();
@@ -693,6 +736,8 @@ public final class AtelierSession {
                 && delivery == CodexChat.Delivery.ACCEPTED && !connecting) {
             constructionPaused = false;
         }
+        if (delivery != CodexChat.Delivery.ACCEPTED)
+            finishRun(false);
         mark(message, switch (delivery) {
             case ACCEPTED -> "";
             case REJECTED -> "atelier.codex.rejected";
@@ -711,8 +756,11 @@ public final class AtelierSession {
         api = provider;
         loop = new AgentLoop(Minecraft.getInstance(), api::complete, (name, args) -> call(session, null, name, args),
                 body -> append(new Line(speaker(), body, "")),
-                reason -> modelFailed(session, reason), () -> {
+                reason -> modelFailed(session, reason), messages -> {
+                    messages.forEach(message -> mark(message.id(), ""));
                     if (generation == session && world != null && world == Minecraft.getInstance().level) {
+                        outcome = RunState.WORKING;
+                        apiWorking = true;
                         apiTurnStartedNanos = System.nanoTime();
                         constructionPaused = false;
                         setNotice("");
@@ -725,6 +773,7 @@ public final class AtelierSession {
         if (generation != session || world == null || world != Minecraft.getInstance().level) {
             return;
         }
+        finishRun(false);
         constructionPaused = true;
         results.lostConnection();
         stop(true);
@@ -850,6 +899,7 @@ public final class AtelierSession {
         }
         team.tick();
         if (completion != null) {
+            finishRun("completed".equals(completion));
             if ("failed".equals(completion) || "interrupted".equals(completion)) {
                 if ("failed".equals(completion))
                     results.lostConnection();
@@ -858,8 +908,10 @@ public final class AtelierSession {
             } else
                 design.finishTurn();
         }
-        if (loop != null && apiWorking && !loop.busy())
+        if (loop != null && apiWorking && !loop.busy() && outcome == RunState.WORKING) {
+            finishRun(true);
             design.finishTurn();
+        }
         apiWorking = loop != null && loop.busy();
         results.tick(busy());
     }
@@ -868,6 +920,9 @@ public final class AtelierSession {
     }
 
     public void disconnect() {
+        if (runState() == RunState.WORKING)
+            finishRun(false);
+        apiWorking = false;
         if (this == root)
             conversations.closeOthers();
         team.reset();
@@ -884,9 +939,8 @@ public final class AtelierSession {
         if (codex != null) {
             codex.close();
             codex = null;
-        } else {
-            discard(destination);
         }
+        discard(destination);
         destination = null;
         activePeer = null;
         codexCatalog = false;
@@ -897,6 +951,7 @@ public final class AtelierSession {
         }
         if (api != null) {
             loop.interrupt();
+            List.copyOf(outbox.keySet()).forEach(this::discard);
             api.close();
             api = null;
             loop = null;
@@ -1000,13 +1055,11 @@ public final class AtelierSession {
         }
         constructionPaused = false;
         resumeMessages.clear();
-        var queued = mailbox.pendingIds();
-        var pending = pendingLines.entrySet().stream().filter(entry -> queued.contains(entry.getKey()))
-                .sorted(Map.Entry.comparingByKey())
-                .map(entry -> Map.entry(entry.getKey(), lines.get(entry.getValue()))).toList();
         var previous = codexViews.get(displayDestination);
         if (previous != null) {
-            rememberCodex(previous, queued);
+            previous.lines = List.copyOf(lines);
+            previous.receipts = Map.copyOf(pendingLines);
+            previous.undeliveredCount = undelivered.size();
         }
         points.clear();
         lines.clear();
@@ -1022,38 +1075,8 @@ public final class AtelierSession {
             lines.addAll(undelivered.subList(next.undeliveredCount, undelivered.size()));
             pendingLines.putAll(next.receipts);
         }
-        for (var entry : pending) {
-            pendingLines.put(entry.getKey(), lines.size());
-            append(entry.getValue());
-        }
+        outcome = RunState.IDLE;
         displayDestination = target;
-    }
-
-    private void rememberCodex(CodexView view, Set<Long> queued) {
-        var moving = new HashSet<Integer>();
-        var receipts = new HashMap<Integer, Long>();
-        pendingLines.forEach((id, index) -> {
-            if (queued.contains(id)) {
-                moving.add(index);
-            } else {
-                receipts.put(index, id);
-            }
-        });
-        var savedLines = new ArrayList<Line>();
-        var savedReceipts = new HashMap<Long, Integer>();
-        for (int index = 0; index < lines.size(); index++) {
-            if (moving.contains(index)) {
-                continue;
-            }
-            Long id = receipts.get(index);
-            if (id != null) {
-                savedReceipts.put(id, savedLines.size());
-            }
-            savedLines.add(lines.get(index));
-        }
-        view.lines = List.copyOf(savedLines);
-        view.receipts = Map.copyOf(savedReceipts);
-        view.undeliveredCount = undelivered.size();
     }
 
     private void discard(String target) {
@@ -1064,11 +1087,9 @@ public final class AtelierSession {
 
     private void discard(long id) {
         resumeMessages.remove(id);
-        Integer index = pendingLines.get(id);
-        mark(id, "atelier.undelivered");
-        if (index != null) {
-            undelivered.add(lines.get(index));
-        }
+        var failed = mark(id, "atelier.undelivered");
+        if (failed != null)
+            undelivered.add(failed);
     }
 
     public String draft() {
@@ -1086,7 +1107,7 @@ public final class AtelierSession {
     public boolean canRewind(Line line) {
         var p = points.get(line);
         return p != null && !restoring && !busy() && !design.locked() && !results.building() && !team.working()
-                && mailbox.pendingIds().isEmpty() && !mailbox.executing()
+                && outbox.isEmpty() && !mailbox.executing()
                 && (codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
     }
     private JsonObject rewindArgs(Point p) {
@@ -1183,6 +1204,7 @@ public final class AtelierSession {
                                 stopLine = -1;
                                 pendingLines.entrySet().removeIf(e -> e.getValue() >= position);
                                 visible = null;
+                                outcome = RunState.IDLE;
                                 draft(line.text());
                                 return 0;
                             });
@@ -1209,9 +1231,9 @@ public final class AtelierSession {
         if (constructionPaused) {
             resumeMessages.add(message.id());
         }
-        pendingLines.put(message.id(), lines.size());
-        var playerLine = new Line(I18n.get("atelier.you"), text, I18n.get("atelier.pending"), true);
-        append(playerLine);
+        var playerLine = new Line(I18n.get("atelier.you"), text, "", true);
+        outcome = RunState.WORKING;
+        outbox.put(message.id(), playerLine);
         var marker = new Point(message.id(), UUID.randomUUID());
         points.put(playerLine, marker);
         link.call("rewind_mark", rewindArgs(marker));
@@ -1221,6 +1243,7 @@ public final class AtelierSession {
     }
 
     public void interrupt() {
+        finishRun(false);
         constructionPaused = true;
         resumeMessages.clear();
         resumeMessages.addAll(mailbox.pendingIds());
@@ -1268,7 +1291,6 @@ public final class AtelierSession {
         var messages = mailbox.takeReady();
         if (!messages.isEmpty()) {
             loop.submit(messages);
-            messages.forEach(message -> mark(message.id(), ""));
         }
     }
 
@@ -1535,6 +1557,8 @@ public final class AtelierSession {
             if (op.equals("present"))
                 return design.present().thenApply(AtelierSession::content);
             if (op.equals("finish")) {
+                if (!managedModel())
+                    finishRun(true);
                 if (!design.hasDraft())
                     results.seal();
                 return CompletableFuture.completedFuture(content(new JsonObject()));
@@ -1593,6 +1617,8 @@ public final class AtelierSession {
                     throw new IllegalArgumentException("Send a shorter message");
                 }
                 append(new Line(speaker(), text, ""));
+                if (!managedModel())
+                    finishRun(true);
                 var reply = new JsonObject();
                 reply.addProperty("displayed", true);
                 return CompletableFuture.completedFuture(content(reply));
@@ -1720,6 +1746,7 @@ public final class AtelierSession {
             return null;
         }
         constructionPaused = false;
+        outcome = RunState.WORKING;
         var envelope = new JsonObject();
         var messages = new JsonArray();
         for (var message : ready) {
@@ -1735,17 +1762,25 @@ public final class AtelierSession {
         return envelope;
     }
 
-    private void mark(long id, String status) {
-        var index = "atelier.codex.unknown".equals(status) ? pendingLines.get(id) : pendingLines.remove(id);
-        if (index != null) {
-            var line = lines.get(index);
-            lines.set(index,
-                    new Line(line.author(), line.text(), status.isEmpty() ? "" : I18n.get(status), line.player()));
-            var boundary = points.remove(line);
-            if (boundary != null)
-                points.put(lines.get(index), boundary);
+    private Line mark(long id, String status) {
+        var queued = outbox.remove(id);
+        var index = pendingLines.remove(id);
+        if (queued == null && index == null)
+            return null;
+        var line = queued == null ? lines.get(index) : queued;
+        var sent = new Line(line.author(), line.text(), status.isEmpty() ? "" : I18n.get(status), true);
+        if (index == null) {
+            if ("atelier.codex.unknown".equals(status))
+                pendingLines.put(id, lines.size());
+            append(sent);
+        } else {
+            lines.set(index, sent);
             visible = null;
         }
+        var boundary = points.remove(line);
+        if (boundary != null)
+            points.put(sent, boundary);
+        return sent;
     }
 
     private static JsonObject error(String description) {

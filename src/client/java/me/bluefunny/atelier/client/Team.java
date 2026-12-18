@@ -33,8 +33,10 @@ public final class Team {
         return revision;
     }
     private List<Agent> tree = List.of();
+    private int treeRevision = -1;
     public List<Agent> agents() {
-        if (tree.size() != agents.size()) {
+        if (treeRevision != revision) {
+            treeRevision = revision;
             var ordered = new ArrayList<Agent>();
             append(ordered, null);
             tree = List.copyOf(ordered);
@@ -44,7 +46,8 @@ public final class Team {
     private void append(List<Agent> result, Agent parent) {
         for (var a : agents)
             if (a.parent == parent) {
-                result.add(a);
+                if (!a.hidden)
+                    result.add(a);
                 append(result, a);
             }
     }
@@ -76,6 +79,10 @@ public final class Team {
             if (!q.valid())
                 q.cancel();
         for (var a : List.copyOf(agents)) {
+            if (a.success && !a.hidden && System.nanoTime() - a.finishedAt >= 2_000_000_000L) {
+                a.hidden = true;
+                revision++;
+            }
             if (a.client != null)
                 a.client.tick();
             if (a.active && (!owner.results().controls(a.region) || anchors.find(a.region) == null
@@ -410,7 +417,18 @@ public final class Team {
         private final List<Line> history = new ArrayList<>();
         private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private AtelierSession client;
-        private boolean started, active = true, success;
+        private boolean started, active = true, success, hidden;
+        private long finishedAt;
+
+        public AtelierSession.RunState runState() {
+            return active
+                    ? AtelierSession.RunState.WORKING
+                    : success ? AtelierSession.RunState.COMPLETE : AtelierSession.RunState.INTERRUPTED;
+        }
+
+        public boolean waitingForPlayer() {
+            return questions.stream().anyMatch(q -> q.worker == this);
+        }
         Agent(Agent parent, String name, String task, Anchors.Anchor a, int depth) {
             this.parent = parent;
             this.depth = depth;
@@ -489,6 +507,7 @@ public final class Team {
                 return;
             active = false;
             success = ok;
+            finishedAt = System.nanoTime();
             for (var q : List.copyOf(questions))
                 if (q.worker == this)
                     q.cancel();

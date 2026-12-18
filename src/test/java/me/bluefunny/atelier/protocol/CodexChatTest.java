@@ -258,6 +258,8 @@ final class CodexChatTest {
         assertEquals(original, inputText(request.params()));
         JsonObject echo = userItem("user-local", original, clientId);
         harness.chat.event(itemEvent(THREAD, echo));
+        assertEquals(List.of(new Receipt(localMessage.id(), CodexChat.Delivery.ACCEPTED)), harness.receipts,
+                "The local input must precede any response, even before the start acknowledgement");
         harness.chat.event(itemEvent(THREAD, echo));
         request.reply().complete(turn("turn-1"));
 

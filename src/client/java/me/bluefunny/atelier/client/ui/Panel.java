@@ -178,6 +178,14 @@ final class Panel {
             icon = image;
             setMessage(Component.translatable(key));
         }
+        private java.util.function.Supplier<me.bluefunny.atelier.client.AtelierSession.RunState> state;
+        private java.util.function.BooleanSupplier waiting;
+        Action status(java.util.function.Supplier<me.bluefunny.atelier.client.AtelierSession.RunState> state,
+                java.util.function.BooleanSupplier waiting) {
+            this.state = state;
+            this.waiting = waiting;
+            return this;
+        }
         private boolean selected;
         private boolean arrow, aligned, danger, dropdown, popup, wrap;
         Action wrapped() {
@@ -248,6 +256,7 @@ final class Panel {
                 icon.draw(g, x + w / 2 - (icon == Icon.CLOSE ? 1 : 0), y + h / 2, ink);
             } else {
                 Font font = Minecraft.getInstance().font;
+                boolean question = waiting != null && waiting.getAsBoolean();
                 int right = arrow ? 23 : 9;
                 String suffix = fit(font, value,
                         Math.max(0, w - Math.min(font.width(getMessage()), w / 2) - right - 16));
@@ -256,7 +265,9 @@ final class Panel {
                             Panel.alpha(MUTED, alpha), false);
                 String text = fit(font, getMessage().getString(),
                         w - font.width(suffix) - (value.isEmpty() ? 0 : 8)
-                                - (toggle != null ? 46 : arrow ? 28 : aligned ? 18 : 10));
+                                - (toggle != null
+                                        ? 46
+                                        : state != null ? question ? 34 : 26 : arrow ? 28 : aligned ? 18 : 10));
                 if (wrap) {
                     var rows = font.split(getMessage(), w - 30);
                     float scale = Math.min(1f, (h - 6f) / (11 * rows.size()));
@@ -275,7 +286,13 @@ final class Panel {
                     int k = tx + (toggle ? 13 : 2);
                     g.fill(k, ty + 2, k + 7, ty + 8, Panel.alpha(toggle ? INK : MUTED, alpha));
                 }
-                if (dropdown) {
+                if (state != null) {
+                    int color = Panel.alpha(state.get().color, alpha);
+                    int sx = x + w - 13, sy = y + h / 2 - 2;
+                    g.fill(sx, sy, sx + 5, sy + 5, color);
+                    if (question)
+                        g.drawString(font, "?", sx - font.width("?") - 2, sy - 2, color, false);
+                } else if (dropdown) {
                     for (int i = 0; i < 4; i++)
                         g.fill(x + w - 15 + i, y + h / 2 - 2 + i, x + w - 8 - i, y + h / 2 - 1 + i,
                                 Panel.alpha(over ? AQUA : MUTED, alpha));

@@ -92,7 +92,8 @@ final class WorkflowTest {
             context.getInput().pressKey(GLFW.GLFW_KEY_ESCAPE);
             context.waitTicks(3);
             context.runOnClient(client -> {
-                require(client.screen == null && session.ready() && session.lines().size() == 1,
+                require(client.screen == null && session.ready() && session.lines().isEmpty()
+                        && session.queued().size() == 1,
                         "Esc did not leave chat cleanly");
                 require(session.draft().equals("unsubmitted"), "Esc lost the draft: " + session.draft());
                 session.anchors().clear();
@@ -117,6 +118,20 @@ final class WorkflowTest {
             require(mcp.raw("context", "{}").getAsJsonArray("content").size() == 1, "Duplicate delivery");
             mcp.call("message", "{\"text\":\"Surveying the banks.\"}");
             context.runOnClient(client -> require(session.lines().size() == 2, "Missing assistant reply"));
+            context.runOnClient(client -> {
+                require(session.send("First follow-up") && session.send("Second follow-up"),
+                        "Could not queue messages");
+                require(session.queued().size() == 2 && session.lines().size() == 2, "Queued text leaked into chat");
+            });
+            var delivered = mcp.raw("message", "{\"text\":\"Previous work complete\"}");
+            require(StdioClient.read(delivered, 1).getAsJsonArray("playerMessages").size() == 2, "Missing queue");
+            context.runOnClient(client -> {
+                var lines = session.lines();
+                require(session.queued().isEmpty() && lines.size() == 5
+                        && lines.get(2).text().equals("Previous work complete")
+                        && lines.get(3).text().equals("First follow-up")
+                        && lines.get(4).text().equals("Second follow-up"), "Bad delivery order");
+            });
             var survey = mcp.call("survey", """
                     {"from":[10,65,-3],"to":[21,82,19],"mode":"summary"}
                     """);

@@ -105,13 +105,20 @@ public final class ConversationTest {
         });
         context.runOnClient(c -> session.results().discardChild(child));
     }
-    public static void run(ClientGameTestContext context, TestServerContext server) {
+    private static void language(ClientGameTestContext context, String language, String expected) {
         var reload = context.computeOnClient(c -> {
-            c.getLanguageManager().setSelected("zh_cn");
+            c.getLanguageManager().setSelected(language);
             return c.reloadResourcePacks();
         });
         context.waitFor(c -> reload.isDone() && c.getOverlay() == null, 400);
         reload.join();
+        context.runOnClient(c -> require(c.getLanguageManager().getSelected().equals(language)
+                && Component.translatable("atelier.waiting_send", 2).getString().equals(expected),
+                "Queue translation or fallback failed for " + language));
+    }
+    public static void run(ClientGameTestContext context, TestServerContext server) {
+        language(context, "fr_fr", "Waiting to send (2)");
+        language(context, "zh_cn", "等待发送（2）");
         var bulk = data("{'parts':[{'shape':'box','from':[0,80,0],'to':[7,87,7],'block':'air'}]}");
         require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 256, "Bulk fill still paced like details");
         bulk.addProperty("interval", 2);
@@ -317,6 +324,9 @@ public final class ConversationTest {
             }
             root.team().call(agent, data("{'op':'ask','question':'屋顶用哪种做法？','choices':['氧化铜尖顶','石砖平顶']}"));
         });
+        context.runOnClient(c -> require(root.runState() == AtelierSession.RunState.WORKING
+                && root.team().agent(1).waitingForPlayer() && !root.team().agent(2).waitingForPlayer(),
+                "Worker question was attributed to the wrong agent"));
         snap(context, "question");
         context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.agents"));
         snap(context, "agents");
@@ -337,7 +347,8 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "gui.back");
             ConnectionScreenTest.press(c, "石砖平顶");
-            require(root.team().question() == null, "Question not resolved");
+            require(root.team().question() == null && !root.team().agent(1).waitingForPlayer(),
+                    "Question not resolved");
             boolean leftShown = button(c, "atelier.conversation.new") != null;
             c.setScreen(new AtelierScreen(root, anchors));
             require((button(c, "atelier.conversation.new") != null) == leftShown && button(c, "塔顶设计") != null,
@@ -401,8 +412,12 @@ public final class ConversationTest {
             root.team().agent(3).complete(true);
             root.team().agent(2).complete(true);
             root.team().agent(1).complete(true);
+            require(root.team().agent(1).runState() == AtelierSession.RunState.COMPLETE
+                    && root.team().agents().contains(root.team().agent(1)), "No green completion interval");
             c.setScreen(null);
         });
+        context.waitFor(c -> root.team().agents().isEmpty(), 100);
+        context.runOnClient(c -> require(root.team().agent(1) != null, "Worker report was lost"));
         var forbidden = context.computeOnClient(c -> build(root, 17));
         context.waitFor(c -> forbidden.isDone(), 100);
         require(forbidden.isCompletedExceptionally() || forbidden.join().has("isError"),
@@ -538,6 +553,39 @@ public final class ConversationTest {
         });
         snap(context, "pending-compact");
         context.runOnClient(c -> {
+            c.setScreen(null);
+            root.disconnect();
+        });
+        context.waitFor(c -> root.link().idle(), 80);
+        var local = new Local();
+        context.runOnClient(c -> {
+            root.connectApi(local);
+            if (!anchors.hasSelection())
+                anchors.add(new BlockPos(12, 100, 2));
+            root.title("消息顺序");
+            c.setScreen(new AtelierScreen(root, anchors));
+            require(root.send("第一条") && root.send("第二条") && root.send("第三条"), "Queue unavailable");
+            require(root.runState() == AtelierSession.RunState.WORKING && root.queued().size() == 2
+                    && root.lines().size() == 1, "API queue appeared in history");
+        });
+        snap(context, "queue");
+        context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
+        context.waitFor(c -> root.runState() == AtelierSession.RunState.COMPLETE, 80);
+        context.runOnClient(c -> {
+            require(root.queued().isEmpty() && root.lines().stream().map(AtelierScreen.Line::text).toList()
+                    .equals(java.util.List.of("第一条", "已收到", "第二条", "第三条", "已收到")), "Incorrect turn order");
+            require(root.results().phase().equals("idle"), "Unexpected workspace activity");
+        });
+        snap(context, "completed");
+        context.runOnClient(c -> {
+            require(root.runState() == AtelierSession.RunState.COMPLETE, "Completion cleared without a click");
+            if (button(c, "消息顺序") == null)
+                ConnectionScreenTest.press(c, "atelier.conversations");
+        });
+        snap(context, "completed-sidebar");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "消息顺序");
+            require(root.runState() == AtelierSession.RunState.IDLE, "Viewing did not clear completion");
             c.setScreen(null);
             root.disconnect();
         });

@@ -23,7 +23,7 @@ public final class AgentLoop {
     private final BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke;
     private final Consumer<String> visible;
     private final Consumer<String> failed;
-    private final Runnable playerInput;
+    private final Consumer<List<Mailbox.Message>> playerInput;
     private final JsonArray history = new JsonArray();
     private final List<Mailbox.Message> waiting = new ArrayList<>();
     private CompletableFuture<JsonObject> thinking;
@@ -34,13 +34,13 @@ public final class AgentLoop {
     public AgentLoop(Executor main, Function<JsonArray, CompletableFuture<JsonObject>> complete,
             BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke, Consumer<String> visible,
             Consumer<String> failed) {
-        this(main, complete, invoke, visible, failed, () -> {
+        this(main, complete, invoke, visible, failed, messages -> {
         });
     }
 
     public AgentLoop(Executor main, Function<JsonArray, CompletableFuture<JsonObject>> complete,
             BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke, Consumer<String> visible,
-            Consumer<String> failed, Runnable playerInput) {
+            Consumer<String> failed, Consumer<List<Mailbox.Message>> playerInput) {
         this.main = main;
         this.complete = complete;
         this.invoke = invoke;
@@ -105,8 +105,9 @@ public final class AgentLoop {
                 history.add(message);
                 boundaries.put(entry.id(), message);
             }
+            var inputs = List.copyOf(waiting);
             waiting.clear();
-            playerInput.run();
+            playerInput.accept(inputs);
         }
         long turn = generation;
         try {
