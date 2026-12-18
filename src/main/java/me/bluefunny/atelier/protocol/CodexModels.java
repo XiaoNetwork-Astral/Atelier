@@ -102,7 +102,9 @@ public final class CodexModels {
     }
 
     void apply(JsonObject params) {
-        if (tierChanged)
+        if (tier.equals("default"))
+            params.addProperty("serviceTierForTurn", "default");
+        else if (tierChanged)
             params.addProperty("serviceTier", tier.isEmpty() ? (String) null : tier);
         if (override) {
             submitted = true;

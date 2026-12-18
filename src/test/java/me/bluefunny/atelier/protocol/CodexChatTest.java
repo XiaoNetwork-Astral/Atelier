@@ -63,6 +63,19 @@ final class CodexChatTest {
         models.select(next, "high");
         assertEquals("next", next.display());
         assertThrows(IllegalArgumentException.class, () -> models.tier("unsupported"));
+        assertEquals("fast", models.current().tiers().getLast().display());
+        models.tier("default");
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var standard = new JsonObject();
+            models.apply(standard);
+            assertEquals("default", standard.get("serviceTierForTurn").getAsString());
+            assertFalse(standard.has("serviceTier"));
+        }
+        models.tier("");
+        var inherited = new JsonObject();
+        models.apply(inherited);
+        assertTrue(inherited.get("serviceTier").isJsonNull());
+        assertFalse(inherited.has("serviceTierForTurn"));
         models.tier("priority");
         harness.mailbox.submit("Start", null);
         harness.chat.deliver();

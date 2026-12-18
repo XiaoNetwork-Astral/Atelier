@@ -355,5 +355,6 @@
   "atelier.rules.default": "Restore defaults",
   "atelier.rules.none": "No editable properties",
   "atelier.display.cards": "Show selection cards",
-  "atelier.display.projection": "Show design projection"
+  "atelier.display.projection": "Show design projection",
+  "atelier.reload_tier": "Refresh service tiers"
 }

@@ -84,18 +84,20 @@ final class ConversationSettings extends Window {
                                         ? Component.translatable("atelier.model.auto").getString()
                                         : model.toLowerCase(java.util.Locale.ROOT));
                 addRenderableWidget(pick.bounds(x + 10, y + 54, w - 46, 20)).active = !labels.isEmpty();
-                if (codex != null && current != null && (!current.tiers().isEmpty() || !tier.isEmpty())) {
-                    var tiers = new java.util.ArrayList<>(current.tiers());
+                if (codex != null) {
+                    var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
+                    if (current != null)
+                        tiers.addAll(current.tiers());
                     tiers.addFirst(new me.bluefunny.atelier.protocol.ModelChoice.Tier("",
                             Component.translatable("atelier.model.auto").getString()));
-                    var names = tiers.stream().map(t -> (Component) Component.literal(t.name())).toList();
+                    var names = tiers.stream().map(t -> (Component) Component.literal(t.display())).toList();
                     int selected = java.util.stream.IntStream.range(0, tiers.size())
                             .filter(i -> tiers.get(i).id().equals(tier)).findFirst().orElse(0);
                     addRenderableWidget(Panel
                             .action(Component.translatable("atelier.service_tier"),
                                     b -> choices(b, names, selected, i -> tier = tiers.get(i).id()))
-                            .aligned().dropdown().value(tiers.get(selected).name())
-                            .bounds(x + 10, y + 106, w - 20, 20));
+                            .aligned().dropdown().value(tiers.get(selected).display())
+                            .bounds(x + 10, y + 106, w - 46, 20)).active = current != null;
                     doneRow += 26;
                 }
                 levels = current == null ? List.of() : current.efforts();
@@ -114,6 +116,9 @@ final class ConversationSettings extends Window {
         }
         if (remote) {
             boolean enabled = !refreshing && (session.codexModels() == null || !session.codexModels().loading());
+            if (session.codexModels() != null)
+                addRenderableWidget(Panel.icon(x + w - 31, y + 106, "atelier.reload_tier", Panel.Icon.REFRESH,
+                        this::refresh)).active = enabled;
             addRenderableWidget(Panel.icon(x + w - 31, y + 54, "atelier.subscription.reload_models", Panel.Icon.REFRESH,
                     this::refresh)).active = enabled;
             addRenderableWidget(Panel.icon(x + w - 31, y + 80, "atelier.reload_effort", Panel.Icon.REFRESH,

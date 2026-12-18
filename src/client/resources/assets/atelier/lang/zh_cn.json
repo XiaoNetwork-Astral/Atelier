@@ -355,5 +355,6 @@
   "atelier.rules.default": "恢复默认",
   "atelier.rules.none": "没有可编辑的属性",
   "atelier.display.cards": "显示选区信息卡",
-  "atelier.display.projection": "显示方案投影"
+  "atelier.display.projection": "显示方案投影",
+  "atelier.reload_tier": "刷新服务等级"
 }

@@ -8,6 +8,9 @@ import com.google.gson.JsonObject;
 /** A model and the controls actually advertised by the connected service. */
 public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers) {
     public record Tier(String id, String name) {
+        public String display() {
+            return name.toLowerCase(java.util.Locale.ROOT);
+        }
     }
     public ModelChoice(String id, String name, List<String> efforts, String defaultEffort) {
         this(id, name, efforts, defaultEffort, List.of());
@@ -45,6 +48,8 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
         }
         var tiers = new ArrayList<Tier>();
         if (!subscription) {
+            // Standard speed is a per-turn option even when the catalog only lists upgrades.
+            tiers.add(new Tier("default", "default"));
             var advertised = model.has("serviceTiers") ? model.get("serviceTiers") : model.get("additionalSpeedTiers");
             if (advertised != null && advertised.isJsonArray())
                 for (var item : advertised.getAsJsonArray()) {
