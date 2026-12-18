@@ -13,6 +13,7 @@ import me.bluefunny.atelier.client.AtelierClient;
 /** The front window is Minecraft's screen. Other windows keep their widgets and drafts. */
 abstract class Window extends Screen {
     private List<Window> windows = new ArrayList<>();
+    private Window dragParent;
     private long opened, refreshed;
     private static final float OPEN_NS = 185_000_000f;
 
@@ -144,6 +145,7 @@ abstract class Window extends Screen {
     @Override
     public final void removed() {
         dragging = false;
+        dragParent = null;
         if (!switching) {
             for (var window : windows)
                 window.dispose();
@@ -292,6 +294,11 @@ abstract class Window extends Screen {
             for (int i = windows.size() - 2; i >= 0; i--) {
                 var target = windows.get(i);
                 if (target.contains(x, y)) {
+                    if (embedded() && target instanceof AtelierScreen && button == 0
+                            && y < target.frameY + target.grip() && target.getChildAt(x, y).isEmpty()) {
+                        dragParent = target;
+                        return target.mouseClicked(x, y, button);
+                    }
                     if (embedded())
                         dismiss(false);
                     target.raise();
@@ -316,18 +323,32 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (dragParent != null) {
+            int oldX = dragParent.frameX, oldY = dragParent.frameY;
+            dragParent.mouseDragged(x, y, button, dx, dy);
+            dragTo(frameX + dragParent.frameX - oldX, frameY + dragParent.frameY - oldY);
+            return true;
+        }
         if (!dragging)
             return super.mouseDragged(x, y, button, dx, dy);
+        dragTo((int) (x - grabX), (int) (y - grabY));
+        return true;
+    }
+    private void dragTo(int x, int y) {
         int oldX = frameX, oldY = frameY;
-        move((int) (x - grabX), (int) (y - grabY));
+        move(x, y);
         for (var child : children())
             if (child instanceof AbstractWidget widget)
                 widget.setPosition(widget.getX() + frameX - oldX, widget.getY() + frameY - oldY);
-        return true;
     }
 
     @Override
     public final boolean mouseReleased(double x, double y, int button) {
+        if (dragParent != null) {
+            var parent = dragParent;
+            dragParent = null;
+            return parent.mouseReleased(x, y, button);
+        }
         if (!dragging)
             return super.mouseReleased(x, y, button);
         dragging = false;

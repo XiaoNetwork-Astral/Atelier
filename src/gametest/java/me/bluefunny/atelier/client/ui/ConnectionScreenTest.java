@@ -118,11 +118,31 @@ public final class ConnectionScreenTest {
         });
     }
 
+    public static void dragSettings(Minecraft client) {
+        press(client, "atelier.conversation.settings");
+        var screen = (ConversationSettings) client.screen;
+        var bounds = screen.find(AtelierScreen.class).bounds(client.screen.width, client.screen.height);
+        int x = bounds.left() + 45, y = bounds.top() + 12;
+        var field = field(client, "atelier.conversation.name");
+        String before = field.getValue();
+        field.setValue("draft");
+        int oldX = field.getX();
+        int distance = bounds.left() >= 8 ? -4 : 4;
+        screen.mouseClicked(x, y, 0);
+        screen.mouseDragged(x + distance, y, 0, distance, 0);
+        screen.mouseReleased(x + distance, y, 0);
+        require(client.screen == screen && field.getX() == oldX + distance && field.getValue().equals("draft"),
+                "Moving chat closed settings or lost edits");
+        field.setValue(before);
+        screen.onClose();
+    }
+
     public static void checkCodexModels(ClientGameTestContext context) {
         var session = AtelierClient.session();
         context.runOnClient(client -> client.setScreen(new AtelierScreen(session, session.anchors())));
         context.waitTicks(7);
         context.takeScreenshot("atelier-codex-connected");
+        context.runOnClient(ConnectionScreenTest::dragSettings);
         context.runOnClient(client -> {
             press(client, "screen.atelier.connections");
         });
