@@ -251,7 +251,10 @@ final class SelectionDetails extends Window {
             first = y + 22;
             step = 11;
         }
-        g.drawString(font, Component.translatable("atelier.owner", minecraft.player.getName().getString()), x + 11,
+        g.drawString(font,
+                Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
+                        minecraft.player.getName().getString()),
+                x + 11,
                 first, tint(Panel.INK), false);
         String dim = a.worldName().equals(a.dimension()) ? a.dimension() : a.worldName() + " (" + a.dimension() + ")";
         g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), w - 22),

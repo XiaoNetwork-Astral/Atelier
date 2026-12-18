@@ -21,12 +21,33 @@ public final class PreviewMotionChecks {
     }
 
     public static void run() {
+        stableCallouts();
         followsReverseTurn();
         animatesDefaultBatch();
         animatesConfirmedEdits();
         distinguishesSeparatedParts();
     }
 
+    private static void stableCallouts() {
+        var first = new RegionCallout();
+        var second = new RegionCallout();
+        var crosshair = new RegionCallout.Rect(380, 207, 40, 36);
+        var left = new RegionCallout.Rect(0, 0, 370, 450);
+        var right = new RegionCallout.Rect(430, 0, 370, 450);
+        float[] bounds = {.4f, .6f, .2f, .8f};
+        for (int i = 0; i < 45; i++) {
+            // Alternating obstacles should not flip the cards. A sustained change should.
+            long now = START + i * 16_000_000L;
+            var panel = i >= 18 || i % 2 == 1 ? right : left;
+            var a = first.place(800, 450, 120, 63, crosshair, List.of(), panel, bounds, now);
+            var b = second.place(800, 450, 120, 63, crosshair, List.of(a), panel, bounds, now);
+            require(!a.overlaps(b), "Callouts competed for the same slot");
+            if (i < 18)
+                require(a.x() >= 400 && b.x() >= 400, "Transient obstruction flipped callouts");
+            if (i == 44)
+                require(a.x() < 400 && b.x() < 400, "Callouts did not move after a sustained change");
+        }
+    }
     private static void followsReverseTurn() {
         Preview preview = new Preview();
         List<BlockPos> cells = List.of(new BlockPos(4, 150, 1), new BlockPos(3, 150, 1), new BlockPos(2, 150, 1),

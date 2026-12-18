@@ -19,6 +19,7 @@ final class ConversationManager extends Window {
     private int x, y, w, h, page, pages, rows;
     private List<Row> entries = List.of();
     private AtelierSession confirming;
+    private boolean selected, canCreate;
 
     ConversationManager(AtelierScreen chat, Conversations book, boolean pending) {
         super(Component.translatable(pending ? "atelier.conversation.pending" : "atelier.conversation.manage"), chat);
@@ -103,10 +104,18 @@ final class ConversationManager extends Window {
             });
             addRenderableWidget(button.aligned().value(row.detail()).arrow().selected(session == book.active()));
         }
-        if (!chat.hasSessionRail())
+        if (!chat.hasSessionRail()) {
+            selected = book.active().anchors().hasSelection();
+            canCreate = selected && !book.opening() && book.active().ready();
+            addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 4,
+                    selected ? "atelier.conversation.new" : "atelier.need_selection", Panel.Icon.ADD, () -> {
+                        book.create();
+                        onClose();
+                    })).active = canCreate;
             addRenderableWidget(Panel.button(x + 9, y + h - 25, Math.min(w / 2 - 20, 110),
                     Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
                     () -> switchPage(!pending)).aligned());
+        }
         if (pages > 1) {
             addRenderableWidget(Panel.icon(end - 44, y + h - 26, "atelier.previous", Panel.Icon.BACK,
                     () -> move(-1))).active = page > 0;
@@ -137,13 +146,16 @@ final class ConversationManager extends Window {
     }
     @Override
     protected void update() {
-        if (!entries.equals(filtered()))
+        if (!entries.equals(filtered()) || !chat.hasSessionRail() &&
+                (selected != book.active().anchors().hasSelection()
+                        || canCreate != (selected && !book.opening() && book.active().ready())))
             rebuildWidgets();
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - 35), x + 30, y + 10,
+        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() ? 35 : 58)), x + 30,
+                y + 10,
                 Panel.alpha(Panel.AQUA, opacity), false);
         if (entries.isEmpty()) {
             String message = Component.translatable(!search.empty()

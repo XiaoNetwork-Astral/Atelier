@@ -38,7 +38,10 @@ final class RegionCallout {
     private String title, owner, permission, status;
     private int color, side = -1, previousEdge = -1;
     private float x, y, alpha;
-    private long updated, lastSeen;
+    private long updated, lastSeen, candidateSince;
+    private int slot = -1, candidate = -1;
+    private Rect destination;
+    private float visibility = 1;
     private boolean through;
 
     record Rect(int x, int y, int w, int h) {
@@ -127,7 +130,7 @@ final class RegionCallout {
     }
 
     boolean expired(long now) {
-        return now - lastSeen > 160_000_000L;
+        return now - lastSeen > 320_000_000L;
     }
 
     boolean fresh(long now) {
@@ -145,7 +148,7 @@ final class RegionCallout {
     }
 
     void draw(GuiGraphics g, List<Rect> placed, Rect passive, float[] bounds, long now) {
-        if (expired(now) || edges.isEmpty())
+        if (expired(now) || (edges.isEmpty() && destination == null))
             return;
         var font = Minecraft.getInstance().font;
         String label = I18n.get("atelier.state");
@@ -166,51 +169,13 @@ final class RegionCallout {
         }
         if (width < 35 || h < HEIGHT + 12)
             return;
-        float minX = bounds[0] * w, maxX = bounds[1] * w, minY = bounds[2] * h, maxY = bounds[3] * h;
-        int l = Math.round(minX) - width - 25, r = Math.round(maxX) + 25;
-        int cy = Math.max(6, h / 2 - HEIGHT - 14);
-        int cx = w / 2 + 28;
-        Rect best = null;
-        double cost = Double.MAX_VALUE;
-        int chosen = 0;
-        for (int dir = 0; dir < 8; dir++) {
-            // Screen margins are fallback positions when the chat covers the nearby candidates.
-            int direction = dir >= 6 ? dir - 6 : dir % 4;
-            int left = switch (dir) {
-                case 0 -> r;
-                case 1 -> l;
-                case 6 -> w / 2 + 38;
-                case 7 -> w / 2 - width - 38;
-                case 4 -> w - width - 6;
-                case 5 -> 6;
-                default -> cx;
-            };
-            int top = direction < 2 ? cy : dir == 2 ? Math.round(minY) - HEIGHT - 22 : Math.round(maxY) + 22;
-            for (int i = 0; i <= 2 * placed.size() + 2; i++) {
-                int n = ((i + 1) / 2) * (i % 2 == 0 ? -1 : 1);
-                int px = Math.clamp(left + (direction < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
-                int py = Math.clamp(top + (direction < 2 ? n * (HEIGHT + GAP) : 0), 6, h - HEIGHT - 6);
-                var rect = new Rect(px, py, width, HEIGHT);
-                if (rect.overlaps(crosshair) || collides(rect, placed))
-                    continue;
-                boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + HEIGHT <= minY - 5;
-                double distance = Math.hypot(px + width * .5 - w * .5, py + HEIGHT * .5 - h * .5);
-                int margin = Math.min(py, h - py - HEIGHT);
-                double rank = (outside ? 0 : 65) + (direction == side ? 0 : 35) + Math.abs(n) * 6
-                        + distance * .36 + Math.max(0, 28 - margin) * 3 + (dir < 2 ? 0 : 10);
-                if (passive != null && rect.overlaps(passive))
-                    rank += 88;
-                if (rank < cost) {
-                    best = rect;
-                    cost = rank;
-                    chosen = direction;
-                }
-            }
-        }
+        var best = now == lastSeen && !edges.isEmpty()
+                ? place(w, h, width, HEIGHT, crosshair, placed, passive, bounds, now)
+                : destination;
         if (best == null)
             return;
         float dt = updated == 0 ? .016f : Math.clamp((now - updated) * 1e-9f, 0f, .12f);
-        if (side < 0 || updated == 0 || now - updated > 180_000_000L) {
+        if (side < 0 || updated == 0 || now - updated > 600_000_000L) {
             x = best.x;
             y = best.y;
             alpha = 0;
@@ -223,13 +188,16 @@ final class RegionCallout {
                 y += (best.y - y) * step;
         }
         updated = now;
-        side = chosen;
+        side = direction(slot % 8);
         alpha = Math.min(1, alpha + dt * 10);
-        float opacity = alpha * (1 - Math.clamp((now - lastSeen) / 160_000_000f, 0f, 1f));
+        float age = Math.clamp((now - lastSeen - 100_000_000L) / 220_000_000f, 0f, 1f);
         int left = Math.clamp(Math.round(x), 6, w - width - 6), top = Math.clamp(Math.round(y), 6, h - HEIGHT - 6);
         var rect = new Rect(left, top, width, HEIGHT);
-        if (rect.overlaps(crosshair) || collides(rect, placed))
-            opacity *= .45f;
+        float targetVisibility = rect.overlaps(crosshair) || collides(rect, placed) ? .45f : 1f;
+        visibility += (targetVisibility - visibility) * (1 - (float) Math.exp(-14 * dt));
+        float opacity = alpha * (1 - age) * visibility;
+        if (opacity < .02f)
+            return;
         int ink = fade(color, opacity);
         if (now == lastSeen) {
             var target = leader(rect, w, h);
@@ -237,7 +205,8 @@ final class RegionCallout {
                 drawLeader(g, rect, target, ink, placed);
             }
         }
-        placed.add(rect);
+        // Reserve the destination while sliding so adjacent cards do not chase each other.
+        placed.add(best);
         g.fill(left, top, left + width, top + HEIGHT, fade(0xe2101e2a, opacity));
         int strip = side == 1 ? left + width - 2 : left;
         g.fill(strip, top, strip + 2, top + HEIGHT, ink);
@@ -261,6 +230,75 @@ final class RegionCallout {
         if (!conversation.isBlank())
             g.drawString(font, font.plainSubstrByWidth(conversation, width - 12), start, top + 51,
                     fade(0xffacc9d6, opacity), false);
+    }
+
+    Rect place(int w, int h, int width, int height, Rect crosshair, List<Rect> placed, Rect passive, float[] bounds,
+            long now) {
+        float minX = bounds[0] * w, maxX = bounds[1] * w, minY = bounds[2] * h, maxY = bounds[3] * h;
+        int l = Math.round(minX) - width - 25, r = Math.round(maxX) + 25;
+        int cy = Math.max(6, h / 2 - height - 14);
+        int cx = w / 2 + 28;
+        Rect best = null, current = null;
+        double cost = Double.MAX_VALUE;
+        int chosen = -1;
+        for (int dir = 0; dir < 8; dir++) {
+            // Screen margins are fallback positions when the chat covers the nearby candidates.
+            int direction = direction(dir);
+            int left = switch (dir) {
+                case 0 -> r;
+                case 1 -> l;
+                case 6 -> w / 2 + 38;
+                case 7 -> w / 2 - width - 38;
+                case 4 -> w - width - 6;
+                case 5 -> 6;
+                default -> cx;
+            };
+            int top = direction < 2 ? cy : dir == 2 ? Math.round(minY) - height - 22 : Math.round(maxY) + 22;
+            for (int i = 0; i <= 2 * placed.size() + 2; i++) {
+                int n = ((i + 1) / 2) * (i % 2 == 0 ? -1 : 1);
+                int px = Math.clamp(left + (direction < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
+                int py = Math.clamp(top + (direction < 2 ? n * (height + GAP) : 0), 6, h - height - 6);
+                var rect = new Rect(px, py, width, height);
+                if (rect.overlaps(crosshair) || collides(rect, placed))
+                    continue;
+                boolean outside = px >= maxX + 5 || px + width <= minX - 5 || py >= maxY + 5 || py + height <= minY - 5;
+                double distance = Math.hypot(px + width * .5 - w * .5, py + height * .5 - h * .5);
+                int margin = Math.min(py, h - py - height);
+                double rank = (outside ? 0 : 65) + (direction == side ? 0 : 35) + Math.abs(n) * 6
+                        + distance * .36 + Math.max(0, 28 - margin) * 3 + (dir < 2 ? 0 : 10);
+                if (passive != null && rect.overlaps(passive))
+                    rank += 88;
+                int position = i * 8 + dir;
+                if (position == slot) {
+                    current = rect;
+                    rank -= 18;
+                }
+                if (rank < cost) {
+                    best = rect;
+                    cost = rank;
+                    chosen = position;
+                }
+            }
+        }
+        // Wait for a better slot to remain usable across a boundary before changing sides.
+        if (chosen != candidate) {
+            candidate = chosen;
+            candidateSince = now;
+        }
+        if (destination != null && (best == null
+                || chosen != slot && now - candidateSince < 150_000_000L)) {
+            best = current != null ? current : destination;
+            chosen = slot;
+        }
+        if (best == null)
+            return null;
+        destination = best;
+        slot = chosen;
+        return best;
+    }
+
+    private static int direction(int dir) {
+        return dir >= 6 ? dir - 6 : dir % 4;
     }
 
     private static boolean collides(Rect rect, List<Rect> placed) {

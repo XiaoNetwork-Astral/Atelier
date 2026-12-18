@@ -51,7 +51,7 @@ public final class SelectionScreen extends Window {
         if (locked.contains(confirming))
             confirming = 0;
         boolean badges = entries.stream().anyMatch(Anchors.Anchor::ai);
-        int stride = (stacked ? 54 : 31) + (badges ? 13 : 0);
+        int stride = (stacked ? 54 : 31) + (badges ? 21 : 0);
         rows = Math.max(1, (h - 61) / stride);
 
         pages = (entries.size() + rows - 1) / rows;
@@ -62,7 +62,7 @@ public final class SelectionScreen extends Window {
         int offset = page * rows;
         for (int i = offset; i < Math.min(entries.size(), offset + rows); i++) {
             var a = entries.get(i);
-            int top = y + 31 + (badges ? 11 : 0) + (i - offset) * stride;
+            int top = y + 31 + (badges ? 16 : 0) + (i - offset) * stride;
             boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
             int right = x + w - 10;
             int count = references ? 4 : 3;
@@ -216,9 +216,9 @@ public final class SelectionScreen extends Window {
                 g.fill(left - 11, top + 14, left - 3, top + 15, tint(Panel.MUTED));
             }
             if (a.ai()) {
-                g.renderOutline(left - 3, top - 2, w - 14 - (left - x - 10), w < 385 ? 53 : 32, tint(Anchors.AI_COLOR));
-                g.fill(left - 3, top - 12, left + 17, top - 1, tint(Anchors.AI_COLOR));
-                g.drawString(font, "AI", left + 2, top - 10, tint(0xff171229), false);
+                g.renderOutline(left - 6, top - 5, w - 8 - (left - x - 10), w < 385 ? 59 : 38, tint(Anchors.AI_COLOR));
+                g.fill(left - 6, top - 15, left + 14, top - 4, tint(Anchors.AI_COLOR));
+                g.drawString(font, "AI", left - 1, top - 13, tint(0xff171229), false);
             }
             String activity = anchors.activity(a, System.nanoTime());
             boolean working = !activity.equals("idle");

@@ -750,7 +750,15 @@ public final class ConnectionScreenTest {
             require(close.getX() != x + 50 || close.getY() != y - 3, "Independent window drag");
             front.mouseClicked(0, 0, 0);
             require(client.screen == null && session.workspace().hasPassive(), "No passive stack");
-            client.setScreen(session.workspace().focus());
+            AtelierControls.manage(client, session.anchors());
+            var list = (Window) client.screen;
+            require(list instanceof SelectionScreen && list.find(AtelierScreen.class) == chat,
+                    "Opening management lost the passive chat");
+            list.mouseClicked(0, 0, 0);
+            AtelierControls.manage(client, session.anchors());
+            require(client.screen == list && list.find(ConnectionScreen.class) == front,
+                    "Duplicated the selection list or dropped the settings window");
+            list.onClose();
             require(client.screen == front && front.find(AtelierScreen.class) == chat, "Window stack lost on focus");
             front.onClose();
             require(client.screen == chat, "Chat instance lost on settings close");

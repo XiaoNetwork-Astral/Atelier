@@ -35,6 +35,13 @@ final class RegionTest {
         var session = AtelierClient.session();
         var a = session.anchors();
         context.runOnClient(c -> me.bluefunny.atelier.client.preview.PreviewMotionChecks.run());
+        boolean shown = context.computeOnClient(c -> session.workspace().showRegions());
+        for (boolean expected : new boolean[]{!shown, shown}) {
+            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier.regions"));
+            context.waitTicks(2);
+            context.runOnClient(
+                    c -> require(session.workspace().showRegions() == expected, "Region shortcut did not sync"));
+        }
         extendedReach(context, world, 45);
         extendedReach(context, world, 145);
         drag(context);

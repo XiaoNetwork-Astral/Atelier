@@ -113,8 +113,6 @@ final class RegionOverlay {
             var box = follow(a.id(), target);
             // From inside there is no exterior silhouette to point at. Keep the outline and manual details.
             boolean inside = target.contains(camera) || box.contains(camera);
-            if (inside)
-                cards.remove(a.id());
             boolean hover = !inside && pointed.contains(a);
             String activity = anchors.activity(a, now);
             int color = anchors.color(a, activity);
@@ -124,7 +122,8 @@ final class RegionOverlay {
                             ? target.move(-camera.x, -camera.y, -camera.z)
                             : null));
             if (hover && client.screen == null && !anchors.dragging()) {
-                String detail = I18n.get("atelier.owner", client.player.getName().getString());
+                String detail = I18n.get(a.ai() ? "atelier.ai.creator" : "atelier.owner",
+                        client.player.getName().getString());
                 String permission = I18n.get("atelier.permission", I18n.get(anchors.permission(a).key));
                 var linked = AtelierClient.session().conversations().linked(a.id());
                 var card = cards.computeIfAbsent(a.id(), k -> new RegionCallout());
@@ -143,16 +142,8 @@ final class RegionOverlay {
         previous.keySet().retainAll(live);
         cards.entrySet().removeIf(e -> !live.contains(e.getKey()) || e.getValue().expired(now));
         order.clear();
-        if (!cards.isEmpty()) {
-            for (var a : hits) {
-                var card = cards.get(a.id());
-                if (card != null && card.fresh(now))
-                    order.add(card);
-            }
-            for (var card : cards.values())
-                if (!card.fresh(now))
-                    order.add(card);
-        }
+        // Ray hit order can reverse every frame for nested or intersecting selections.
+        order.addAll(cards.values());
     }
 
     private static void reserve(List<RegionCallout.Rect> placed,

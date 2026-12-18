@@ -48,6 +48,7 @@ public final class AtelierControls {
                 .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
         KeyMapping focus = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.atelier.focus",
                 GLFW.GLFW_KEY_U, "key.categories.atelier"));
+        KeyMapping regions = key("regions", GLFW.GLFW_KEY_B);
         KeyMapping cards = key("cards", GLFW.GLFW_KEY_H), show = key("projection", GLFW.GLFW_KEY_O),
                 up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
                 all = key("layer_all", GLFW.GLFW_KEY_HOME);
@@ -82,6 +83,8 @@ public final class AtelierControls {
                     anchors.drag(aim(client, Screen.hasAltDown()));
                 }
             }
+            while (regions.consumeClick())
+                session.workspace().set("hideRegions", session.workspace().showRegions());
             while (cards.consumeClick())
                 session.workspace().set("hideCards", session.workspace().showCards());
             while (show.consumeClick())
@@ -103,8 +106,18 @@ public final class AtelierControls {
                     Vec3 eye = client.player.getEyePosition();
                     var pointed = anchors.pointed(eye,
                             eye.add(client.player.getViewVector(1f).scale(Anchors.HOVER_DISTANCE)));
-                    if (pointed != null)
-                        client.setScreen(new SelectionDetails(null, anchors, pointed.id()));
+                    if (pointed != null) {
+                        var previous = session.workspace().focus();
+                        if (previous == null)
+                            client.setScreen(new SelectionDetails(null, anchors, pointed.id()));
+                        else {
+                            client.setScreen(previous);
+                            var dialog = previous.find(SelectionDetails.class);
+                            if (dialog != null)
+                                dialog.select(pointed.id(), null);
+                            previous.open(new SelectionDetails(previous, anchors, pointed.id()));
+                        }
+                    }
                 }
             }
             while (open.consumeClick()) {
@@ -150,16 +163,21 @@ public final class AtelierControls {
         return KeyBindingHelper
                 .registerKeyBinding(new KeyMapping("key.atelier." + name, key, "key.categories.atelier"));
     }
-    static void selectTarget(Minecraft client, Anchors anchors) {
-        if (client.player != null && client.level != null && !anchors.hasSelection())
-            target(client, anchors, false, false, client.hitResult);
+    static void manage(Minecraft client, Anchors anchors) {
+        var previous = AtelierClient.session().workspace().focus();
+        if (previous == null)
+            client.setScreen(new SelectionScreen(null, anchors, null));
+        else {
+            client.setScreen(previous);
+            previous.open(new SelectionScreen(previous, anchors, null));
+        }
     }
 
     static void corner(boolean second, HitResult hit) {
         Minecraft client = Minecraft.getInstance();
         var anchors = AtelierClient.session().anchors();
         if (second && client.player.isShiftKeyDown()) {
-            client.setScreen(new SelectionScreen(null, anchors, null));
+            manage(client, anchors);
             return;
         }
         target(client, anchors, second, true, hit);

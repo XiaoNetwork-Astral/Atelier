@@ -375,5 +375,9 @@
   "atelier.reason.unloaded": "Reference block at %s is unloaded. Move closer and ask AI to survey it again.",
   "atelier.team.resize.title": "Resize selection?",
   "atelier.team.resize.before": "Current   %s → %s",
-  "atelier.team.resize.after": "Proposed  %s → %s"
+  "atelier.team.resize.after": "Proposed  %s → %s",
+  "atelier.resize.conflict": "Selection unchanged. Check for overlapping claims or queued edits.",
+  "atelier.update.outline": "Block update area  %s",
+  "key.atelier.regions": "Toggle selection display",
+  "atelier.ai.creator": "Created by %s’s AI"
 }
