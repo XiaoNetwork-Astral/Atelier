@@ -477,6 +477,8 @@ final class PreviewTest {
         try {
             var renderer = context.computeOnClient(client -> liveRenderer());
             var title = PreviewRenderer.class.getDeclaredField("hoverTitle");
+            var detail = PreviewRenderer.class.getDeclaredField("hoverDetail");
+            detail.setAccessible(true);
             var part = PreviewRenderer.class.getDeclaredField("hoverPart");
             title.setAccessible(true);
             part.setAccessible(true);
@@ -484,10 +486,12 @@ final class PreviewTest {
                 int number = i + 1;
                 look(context, new Vec3(LAMP_COLUMNS.get(i) + 0.5, 155.5, 14.5));
                 context.waitFor(client -> {
-                    String destination = "→ " + Blocks.IRON_BLOCK.getName().getString();
+                    String destination = I18n.get("atelier.diff.after", Blocks.IRON_BLOCK.getName().getString());
                     String expected = I18n.get("atelier.diff.add") + "  "
                             + new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14).toShortString();
-                    return destination.equals(read(part, renderer)) && expected.equals(read(title, renderer));
+                    return I18n.get("atelier.diff.before", I18n.get("atelier.diff.empty"))
+                            .equals(read(detail, renderer))
+                            && destination.equals(read(part, renderer)) && expected.equals(read(title, renderer));
                 }, 30);
                 context.takeScreenshot("atelier-lights-hover-" + number);
             }
