@@ -169,10 +169,11 @@ final class PreviewTest {
             List<String> actions) {
         look(context, new Vec3(6.5, 156.8, 8.5));
         var selected = AtelierClient.session().anchors();
-        context.runOnClient(client -> {
+        int pavilion = context.computeOnClient(client -> {
             selected.begin(new BlockPos(2, 153, 5));
-            selected.extend(new BlockPos(10, 161, 11));
-            selected.rename(selected.size() - 1, "Pavilion");
+            require(selected.extend(new BlockPos(10, 161, 11)), "Cannot extend pavilion selection");
+            require(selected.rename(selected.size() - 1, "Pavilion"), "Cannot name pavilion selection");
+            return selected.lastId();
         });
         context.waitTicks(10);
         context.takeScreenshot("atelier-hover");
@@ -210,10 +211,12 @@ final class PreviewTest {
         context.takeScreenshot("atelier-assembly-end");
         undo(context, mcp, actions, id, count);
         assertAir(server, BlockBox.of(new BlockPos(2, 153, 5), new BlockPos(10, 161, 11)));
+        // The final block receipt can precede release of the selection by the task.
+        context.waitFor(client -> !selected.locked(selected.find(pavilion)), 100);
         context.runOnClient(client -> {
-            selected.undo();
-            selected.undo();
-            selected.undo();
+            require(selected.undo(), "Cannot undo pavilion rename");
+            require(selected.undo(), "Cannot undo pavilion extension");
+            require(selected.undo() && selected.find(pavilion) == null, "Cannot undo pavilion selection");
         });
     }
 
