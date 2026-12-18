@@ -38,6 +38,7 @@ final class RegionTest {
         extendedReach(context, world, 45);
         extendedReach(context, world, 145);
         drag(context);
+        movement(context, world);
         var clouds = context.computeOnClient(c -> c.options.cloudStatus().get());
         context.runOnClient(c -> c.options.cloudStatus().set(net.minecraft.client.CloudStatus.FANCY));
         context.runOnClient(c -> {
@@ -338,6 +339,48 @@ final class RegionTest {
         });
         context.waitFor(c -> c.level.isEmptyBlock(second), 60);
     }
+    // Exercise the same in-game key events for both tools. This does not emulate the OS input method.
+    private static void movement(ClientGameTestContext context, TestSingleplayerContext world) {
+        var origin = context.computeOnClient(c -> c.player.position());
+        int mirror = context.computeOnClient(c -> {
+            for (int i = 0; i < BuilderToolManager.getToolCount(); i++)
+                if (BuilderToolManager.getToolForIndex(i) instanceof com.moulberry.axiom.buildertools.MirrorBuilderTool)
+                    return i;
+            throw new AssertionError("Mirror tool missing");
+        });
+        int atelier = context.computeOnClient(c -> BuilderToolManager.getToolCount() - 1);
+        try {
+            for (int slot : new int[]{mirror, atelier, atelier, mirror}) {
+                context.runOnClient(c -> {
+                    BuilderToolManager.setToolSlotSelected(slot);
+                    BuilderToolManager.setToolSlotActive(true, false);
+                    c.player.lookAt(EntityAnchorArgument.Anchor.EYES, c.player.getEyePosition().add(0, 0, 5));
+                });
+                context.waitTicks(4);
+                int key = org.lwjgl.glfw.GLFW.GLFW_KEY_S;
+                context.getInput().holdKey(key);
+                GameMeasurements.begin(slot == mirror ? "move-mirror" : "move-atelier");
+                try {
+                    context.waitTicks(22);
+                    require(context.computeOnClient(c -> c.player.position().distanceToSqr(origin) > .2),
+                            "Synthetic movement did not reach the game");
+                } finally {
+                    GameMeasurements.end();
+                    context.getInput().releaseKey(key);
+                }
+                context.waitTicks(6);
+                world.getServer().runOnServer(
+                        s -> s.getPlayerList().getPlayers().getFirst().teleportTo(origin.x, origin.y, origin.z));
+                context.waitFor(c -> c.player.position().distanceToSqr(origin) < .04, 50);
+            }
+        } finally {
+            context.runOnClient(c -> {
+                BuilderToolManager.setToolSlotActive(false, false);
+                BuilderToolManager.setToolSlotSelected(0);
+            });
+        }
+    }
+
     private static void drag(ClientGameTestContext context) {
         var a = AtelierClient.session().anchors();
         context.runOnClient(c -> {
