@@ -77,6 +77,7 @@ public final class ConversationTest {
             root.title("北岬灯塔");
             root.draft("灯室");
             c.setScreen(new AtelierScreen(root, anchors));
+            me.bluefunny.atelier.client.ui.GameplayInputTest.check(c);
             book.create();
             require(book.all().isEmpty() && button(c, "atelier.create_selection") != null
                     && !button(c, "atelier.conversation.new").active, "Created a session with no selection");

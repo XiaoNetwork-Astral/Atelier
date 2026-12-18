@@ -25,7 +25,7 @@ public final class GameplayInput {
     private Pointer window;
     private Pointer previous;
 
-    private GameplayInput(InputMethod ime) {
+    GameplayInput(InputMethod ime) {
         this.ime = ime;
     }
 
@@ -46,7 +46,12 @@ public final class GameplayInput {
         if (client.player == null || client.screen != null || !client.mouseHandler.isMouseGrabbed()
                 || EditorUI.isActive() || ContextMenuManager.getInstance().isActive()) {
             restore();
-        } else if (window == null) {
+        } else
+            capture(client);
+    }
+
+    void capture(Minecraft client) {
+        if (window == null) {
             long handle = GLFWNativeWin32.glfwGetWin32Window(client.getWindow().getWindow());
             if (handle != 0) {
                 window = new Pointer(handle);
@@ -55,7 +60,7 @@ public final class GameplayInput {
         }
     }
 
-    private void restore() {
+    void restore() {
         if (previous != null)
             ime.ImmAssociateContext(window, previous);
         previous = null;
