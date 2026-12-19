@@ -23,7 +23,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-/** Local-only transport for the experimental Codex app-server WebSocket protocol. */
+/** Local app-server transport. Only the stdio child belongs to this connection. */
 public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     public static final class RpcException extends RuntimeException {
         private final int code;
@@ -47,6 +47,72 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     private final Object sendLock = new Object();
     private CompletableFuture<Void> sendTail = CompletableFuture.completedFuture(null);
     private volatile WebSocket socket;
+    public static final URI LOCAL = URI.create("stdio://localhost");
+    private volatile Process child;
+
+    private static java.nio.file.Path executable() throws IOException {
+        boolean windows = java.io.File.separatorChar == '\\';
+        String arch = System.getProperty("os.arch").equals("aarch64") ? "arm64" : "x64";
+        String triple = arch.equals("arm64") ? "aarch64" : "x86_64";
+        for (String dir : Objects.toString(System.getenv("PATH"), "").split(java.io.File.pathSeparator)) {
+            try {
+                var base = java.nio.file.Path.of(dir.replace("\"", ""));
+                if (!base.isAbsolute())
+                    continue;
+                var exe = base.resolve(windows ? "codex.exe" : "codex");
+                if (java.nio.file.Files.isRegularFile(exe) && java.nio.file.Files.isExecutable(exe))
+                    return exe;
+                if (windows) {
+                    var vendor = base.resolve("node_modules/@openai/codex/node_modules/@openai/codex-win32-" + arch
+                            + "/vendor/" + triple + "-pc-windows-msvc");
+                    for (var relative : List.of("bin/codex.exe", "codex/codex.exe")) {
+                        exe = vendor.resolve(relative);
+                        if (java.nio.file.Files.isRegularFile(exe))
+                            return exe;
+                    }
+                }
+            } catch (java.nio.file.InvalidPathException ignored) {
+            }
+        }
+        throw new IOException("Codex CLI missing from PATH");
+    }
+
+    static CodexSocket launch(ProcessBuilder builder, Consumer<JsonObject> notification, Runnable onDisconnect)
+            throws IOException {
+        var connection = new CodexSocket(notification, onDisconnect);
+        var process = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        connection.child = process;
+        Thread.ofVirtual().name("Atelier Codex input").start(() -> {
+            try (var in = process.inputReader(java.nio.charset.StandardCharsets.UTF_8)) {
+                char[] buffer = new char[8192];
+                for (int n; (n = in.read(buffer)) >= 0;) {
+                    for (int i = 0; i < n; i++) {
+                        char c = buffer[i];
+                        if (c == '\n') {
+                            if (!connection.incoming.isEmpty())
+                                connection.parse();
+                        } else if (c != '\r') {
+                            connection.incoming.append(c);
+                            if (connection.incoming.length() > 4 * 1024 * 1024)
+                                throw new IOException("App-server message too large");
+                        }
+                    }
+                }
+                throw new IOException("App-server stopped");
+            } catch (Exception failure) {
+                connection.disconnect(failure);
+            }
+        });
+        return connection;
+    }
+
+    private void parse() throws IOException {
+        JsonElement parsed = JsonParser.parseString(incoming.toString());
+        incoming.setLength(0);
+        if (!parsed.isJsonObject())
+            throw new IOException("Invalid app-server message");
+        receive(parsed.getAsJsonObject());
+    }
 
     private CodexSocket(Consumer<JsonObject> notification, Runnable onDisconnect) {
         this.notification = Objects.requireNonNull(notification, "notification");
@@ -56,6 +122,21 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     public static CompletableFuture<CodexSocket> connect(
             URI uri, Consumer<JsonObject> notification, Runnable onDisconnect) {
         Objects.requireNonNull(uri, "uri");
+        if (LOCAL.equals(uri)) {
+            var result = new CompletableFuture<CodexSocket>();
+            Thread.ofVirtual().name("Atelier Codex launch").start(() -> {
+                try {
+                    var connection = launch(
+                            new ProcessBuilder(executable().toString(), "app-server", "--listen", "stdio://"),
+                            notification, onDisconnect);
+                    if (!result.complete(connection))
+                        connection.close();
+                } catch (Exception failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+            return CodexThreads.stage(result, "launch");
+        }
         String host = uri.getHost();
         String path = uri.getRawPath();
         if (!"ws".equals(uri.getScheme()) || !("127.0.0.1".equals(host) || "[::1]".equals(host)
@@ -128,6 +209,16 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         sendTail = sendTail.thenCompose(ignored -> {
             if (closed.get())
                 return CompletableFuture.failedFuture(new IOException("Connection closed"));
+            if (child != null)
+                return CompletableFuture.runAsync(() -> {
+                    try {
+                        var out = child.getOutputStream();
+                        out.write((text + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        out.flush();
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }, Thread::startVirtualThread);
             return socket.sendText(text, true).thenApply(ws -> null);
         });
         sendTail.whenComplete((ignored, failure) -> {
@@ -149,11 +240,7 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
             if (incoming.length() > 4 * 1024 * 1024)
                 throw new IOException("WebSocket message too large");
             if (last) {
-                JsonElement parsed = JsonParser.parseString(incoming.toString());
-                incoming.setLength(0);
-                if (!parsed.isJsonObject())
-                    throw new IOException("Invalid app-server message");
-                receive(parsed.getAsJsonObject());
+                parse();
             }
             webSocket.request(1);
         } catch (Exception failure) {
@@ -238,6 +325,26 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         synchronized (sendLock) {
             if (!closed.compareAndSet(false, true))
                 return;
+        }
+        var process = child;
+        if (process != null && process.isAlive()) {
+            Thread.startVirtualThread(() -> {
+                var owned = process.descendants().toList();
+                try {
+                    process.getOutputStream().close();
+                } catch (IOException ignored) {
+                }
+                try {
+                    process.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (process.isAlive())
+                    process.destroyForcibly();
+                for (var p : owned)
+                    if (p.isAlive())
+                        p.destroyForcibly();
+            });
         }
         WebSocket current = socket;
         if (current != null)

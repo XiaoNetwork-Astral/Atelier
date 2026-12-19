@@ -68,12 +68,16 @@ public final class CodexModels {
         revision++;
     }
 
-    private String preferred, preferredEffort;
+    private String preferred, preferredEffort, preferredTier;
     public void prefer(String model, String effort) {
-        if (model.isBlank() || this.model.equals(model) && this.effort.equals(effort))
+        prefer(model, effort, "");
+    }
+    public void prefer(String model, String effort, String service) {
+        if (model.isBlank() || this.model.equals(model) && this.effort.equals(effort) && service.isEmpty())
             return;
         preferred = model;
         preferredEffort = effort;
+        preferredTier = service;
     }
 
     public void inherit(CodexModels source) {
@@ -133,6 +137,9 @@ public final class CodexModels {
                             select(item, preferredEffort.isEmpty() || item.efforts().contains(preferredEffort)
                                     ? preferredEffort
                                     : item.defaultEffort());
+                        if (!preferredTier.isBlank()
+                                && item.tiers().stream().anyMatch(t -> t.id().equals(preferredTier)))
+                            tier(preferredTier);
                     });
                 }
             }

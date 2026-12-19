@@ -31,6 +31,36 @@ import org.junit.jupiter.api.Test;
 
 final class CodexSocketTest {
     @Test
+    void managedPipeHandshakeAndClose(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        var script = temp.resolve("FakeServer.java");
+        java.nio.file.Files.writeString(script, """
+                class FakeServer {
+                    public static void main(String[] args)throws Exception{
+                        var in=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+                        if(!in.readLine().contains("initialize"))return;
+                        System.out.println("{\\"id\\":1,\\"result\\":{}}");
+                        if(!in.readLine().contains("initialized"))return;
+                        if(!in.readLine().contains("model/list"))return;
+                        System.out.println("{\\"id\\":2,\\"result\\":{\\"pid\\":"+ProcessHandle.current().pid()+"}}");
+                        while(in.readLine()!=null){}
+                    }
+                }
+                """);
+        var builder = new ProcessBuilder(
+                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+        builder.environment().put("CODEX_HOME", temp.toString());
+        var closed = new AtomicInteger();
+        ProcessHandle handle;
+        try (var connection = CodexSocket.launch(builder, event -> {
+        }, closed::incrementAndGet)) {
+            CodexThreads.initialize(connection).get(15, TimeUnit.SECONDS);
+            var result = connection.request("model/list", new JsonObject()).get(5, TimeUnit.SECONDS);
+            handle = ProcessHandle.of(result.get("pid").getAsLong()).orElseThrow();
+        }
+        handle.onExit().get(5, TimeUnit.SECONDS);
+        assertEquals(1, closed.get());
+    }
+    @Test
     void rejectsNonLoopbackAndCredentialsWithoutConnecting() {
         for (String url : List.of("ws://localhost:1234", "ws://127.0.0.2:1234", "wss://127.0.0.1:1234",
                 "ws://user@127.0.0.1:1234", "ws://127.0.0.1:1234/?token=secret",
