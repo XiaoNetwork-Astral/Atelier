@@ -51,6 +51,7 @@ dependencies {
     modImplementation fabricApiModule
     modImplementation(axiom) { transitive = false }
     modGametestImplementation(clientTestApi) { transitive = false }
+    modGametestImplementation('me.lucko:fabric-permissions-api:0.4.1') { transitive = false }
 
     // Loom strips nested mod declarations during remapping. Loader already supplies MixinExtras.
     def release = configurations.detachedConfiguration(dependencies.create(axiom))
@@ -139,6 +140,8 @@ tasks.named('runClientGameTest') {
         }
     }
     systemProperty 'atelier.test.integrations', providers.gradleProperty('atelierIntegrations').getOrElse('false')
+    systemProperty 'atelier.test.scratch', providers.gradleProperty('atelierScratch').getOrElse('false')
+    systemProperty 'atelier.test.materialize', providers.gradleProperty('atelierMaterialize').getOrElse('false')
     systemProperty 'atelier.test.regions', providers.gradleProperty('atelierRegions').getOrElse('false')
     systemProperty 'atelier.test.conversations', providers.gradleProperty('atelierConversations').getOrElse('false')
     systemProperty 'atelier.test.promptRead', providers.gradleProperty('atelierPromptRead').getOrElse('false')

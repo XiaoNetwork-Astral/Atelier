@@ -1,0 +1,201 @@
+package me.bluefunny.atelier.server;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+
+import org.slf4j.LoggerFactory;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+/** The viewing copy is sent only to the visitor. It cannot tick or affect an adjacent test. */
+final class ScratchVisits {
+    private record Return(ResourceKey<Level> level, Vec3 pos, float yaw, float pitch, GameType mode, boolean flying) {
+        static Return capture(ServerPlayer p) {
+            return new Return(p.level().dimension(), p.position(), p.getYRot(), p.getXRot(), p.gameMode(),
+                    p.getAbilities().flying);
+        }
+        String encode() {
+            return level.location() + " " + pos.x + " " + pos.y + " " + pos.z + " " + yaw + " " + pitch + " "
+                    + mode.getName() + " " + flying;
+        }
+        static Return decode(String row) {
+            var v = row.split(" ");
+            return new Return(ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(v[0])),
+                    new Vec3(Double.parseDouble(v[1]), Double.parseDouble(v[2]), Double.parseDouble(v[3])),
+                    Float.parseFloat(v[4]), Float.parseFloat(v[5]), GameType.byName(v[6]), Boolean.parseBoolean(v[7]));
+        }
+    }
+    private static final class View {
+        final Return home;
+        final UUID lease;
+        final BlockPos base;
+        final Map<BlockPos, BlockState> shown = new HashMap<>();
+        int ticks;
+        View(Return home, UUID lease, BlockPos base) {
+            this.home = home;
+            this.lease = lease;
+            this.base = base;
+        }
+    }
+    private final Map<UUID, View> visitors = new HashMap<>();
+    private static Path ticket(ServerPlayer p) {
+        return p.level().getServer().getWorldPath(LevelResource.ROOT).resolve("data/atelier-visits")
+                .resolve(p.getUUID() + ".txt");
+    }
+    boolean active(UUID player) {
+        return visitors.containsKey(player);
+    }
+    boolean watching(ServerPlayer player) {
+        return visitors.containsKey(player.getUUID());
+    }
+    void clear() {
+        visitors.clear();
+    }
+    void disconnect(UUID id) {
+        visitors.remove(id);
+    }
+    private static Return fallback(ServerPlayer p, GameType mode) {
+        var world = p.level().getServer().overworld();
+        var spawn = world.getSharedSpawnPos();
+        var at = world.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                spawn);
+        return new Return(world.dimension(), Vec3.atBottomCenterOf(at), world.getSharedSpawnAngle(), 0, mode, false);
+    }
+    void recover(ServerPlayer p) {
+        var file = ticket(p);
+        if (p.level().dimension() != ScratchSpace.KEY) {
+            // Only retire the ticket after a login proves the player data was saved outside the test dimension.
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException ex) {
+                LoggerFactory.getLogger("Atelier").warn("Could not retire visit ticket", ex);
+            }
+            return;
+        }
+        Return home;
+        try {
+            home = Return.decode(Files.readString(file));
+        } catch (IOException | RuntimeException ex) {
+            home = fallback(p, p.level().getServer().getDefaultGameType());
+        }
+        visitors.put(p.getUUID(), new View(home, null, BlockPos.ZERO));
+        back(p);
+    }
+    void enter(ServerPlayer p, UUID lease, int slot, BlockPos size) {
+        var world = p.level().getServer().getLevel(ScratchSpace.KEY);
+        if (world != null && p.level() == world && watching(p)) {
+            var previous = visitors.get(p.getUUID());
+            var view = new View(previous.home, lease, previous.base);
+            view.shown.putAll(previous.shown);
+            visitors.put(p.getUUID(), view);
+            p.teleportTo(view.base.getX() + size.getX() * .5, view.base.getY() + size.getY() * .75 + 2,
+                    view.base.getZ() - Math.max(6, size.getX() * .7));
+            return;
+        }
+        if (world == null || p.level() == world || watching(p) || !p.isAlive() || p.isPassenger() || p.isSleeping()
+                || !p.canTeleport(p.level(), world))
+            throw new IllegalStateException("Visit unavailable");
+        var base = new BlockPos(-4094 - slot * 128, 64, -4094);
+        var home = Return.capture(p);
+        try {
+            Files.createDirectories(ticket(p).getParent());
+            var tmp = Files.createTempFile(ticket(p).getParent(), "visit-", ".tmp");
+            try {
+                Files.writeString(tmp, home.encode());
+                Files.move(tmp, ticket(p), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot record return position", e);
+        }
+        visitors.put(p.getUUID(), new View(home, lease, base));
+        try {
+            if (!p.isSpectator() && !p.setGameMode(GameType.SPECTATOR))
+                throw new IllegalStateException("Spectator unavailable");
+            if (!p.teleportTo(world, base.getX() + size.getX() * .5, base.getY() + size.getY() * .75 + 2,
+                    base.getZ() - Math.max(6, size.getX() * .7), Set.of(), 0, 22, true))
+                throw new IllegalStateException("Cannot teleport");
+            p.resetFallDistance();
+        } catch (RuntimeException ex) {
+            back(p);
+            throw ex;
+        }
+    }
+    void back(ServerPlayer p) {
+        var v = visitors.get(p.getUUID());
+        if (v == null)
+            return;
+        var home = v.home;
+        if (home.level == ScratchSpace.KEY || p.level().getServer().getLevel(home.level) == null)
+            home = fallback(p, home.mode);
+        var level = p.level().getServer().getLevel(home.level);
+        if (level == null
+                || !p.teleportTo(level, home.pos.x, home.pos.y, home.pos.z, Set.of(), home.yaw, home.pitch, true))
+            return;
+        p.setGameMode(home.mode);
+        p.getAbilities().flying = home.flying && p.getAbilities().mayfly;
+        p.onUpdateAbilities();
+        p.resetFallDistance();
+        p.setDeltaMovement(Vec3.ZERO);
+        visitors.remove(p.getUUID());
+    }
+    void tick(ServerLevel world, Function<UUID, Map<BlockPos, BlockState>> snapshot) {
+        if (visitors.isEmpty())
+            return;
+        for (var id : Set.copyOf(visitors.keySet())) {
+            var view = visitors.get(id);
+            var p = world.getServer().getPlayerList().getPlayer(id);
+            if (p == null) {
+                visitors.remove(id);
+                continue;
+            }
+            if (p.level() != world || !p.isSpectator() || !p.blockPosition().closerThan(view.base, 44)
+                    || (++view.ticks % 20 == 0 && !ScratchPermission.allowed(p)) || view.lease == null) {
+                back(p);
+                continue;
+            }
+            if (view.ticks % 4 != 0)
+                continue;
+            var states = snapshot.apply(view.lease);
+            if (states == null) {
+                back(p);
+                continue;
+            }
+            for (var pos : Set.copyOf(view.shown.keySet())) {
+                if (!states.containsKey(pos)) {
+                    p.connection.send(
+                            new ClientboundBlockUpdatePacket(view.base.offset(pos), Blocks.AIR.defaultBlockState()));
+                    view.shown.remove(pos);
+                }
+            }
+            for (var entry : states.entrySet()) {
+                var state = entry.getValue();
+                var pos = entry.getKey();
+                if (state.isAir() && !view.shown.containsKey(pos))
+                    continue;
+                var prior = view.shown.put(pos, state);
+                if (state != prior || view.ticks == 12 || view.ticks % 80 == 0)
+                    p.connection.send(new ClientboundBlockUpdatePacket(view.base.offset(pos), state));
+            }
+        }
+    }
+}

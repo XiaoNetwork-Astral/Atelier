@@ -28,6 +28,7 @@ import me.bluefunny.atelier.survey.SceneData;
 public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
 
+    private final ScratchSpace scratch = new ScratchSpace();
     public void register() {
         AtelierPackets.register();
         ServerChunkEvents.CHUNK_LOAD.register(SiteMarks::loaded);
@@ -35,12 +36,18 @@ public final class AtelierServer {
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
                 (packet, context) -> receive(context.player(), packet));
         ServerTickEvents.END_WORLD_TICK.register(level -> {
+            scratch.tick(level);
             var sites = worlds.get(level);
             if (sites != null) {
-                sites.values().forEach(Worksite::tick);
+                sites.forEach((owner, site) -> {
+                    if (!scratch.visiting(owner))
+                        site.tick();
+                });
             }
         });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> scratch.join(handler.player));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            scratch.leave(handler.player.getUUID());
             SelectionAccess.leave(handler.player.getUUID());
             for (var sites : worlds.values()) {
                 var site = sites.get(handler.player.getUUID());
@@ -51,6 +58,8 @@ public final class AtelierServer {
             }
         });
         ServerWorldEvents.UNLOAD.register((server, level) -> {
+            if (level.dimension() == ScratchSpace.KEY)
+                scratch.leave(null);
             var sites = worlds.remove(level);
             if (sites != null) {
                 sites.values().forEach(site -> site.stop("World closed"));
@@ -91,11 +100,17 @@ public final class AtelierServer {
     }
 
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
+        if (tool.equals("scratch_settings"))
+            return CompletableFuture.completedFuture(scratch.manage(player, args));
+        if (player.level().dimension() == ScratchSpace.KEY)
+            throw new IllegalStateException("Return from the scratch area before using tools");
         return switch (tool) {
+            case "repair_check" -> site(player).verify(player, args);
+            case "repair_apply" -> CompletableFuture.completedFuture(site(player).repair(player, args));
             case "rewind_mark", "rewind_apply" ->
                 CompletableFuture.completedFuture(site(player).rewind(player, tool, args));
             case "design_revise", "design_present", "design_approve", "design_discard" ->
-                CompletableFuture.completedFuture(site(player).design(player, tool, args));
+                site(player).prepareDesign(player, tool, args);
             case "selection_claim", "selection_outline", "selection_update" ->
                 CompletableFuture.completedFuture(site(player).selection(player, tool, args));
             case "selection_masks" -> {
@@ -127,6 +142,7 @@ public final class AtelierServer {
             }
             case "selection_visit" -> CompletableFuture.completedFuture(SelectionVisit.teleport(player, args));
             case "scene" -> SceneData.read(player, args, site(player).projection(args));
+            case "atelier_scratch" -> scratch.call(player, site(player), args);
             case "atelier_survey" -> site(player).measure(player, args);
             case "atelier_build" -> site(player).submit(player, args,
                     () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)));

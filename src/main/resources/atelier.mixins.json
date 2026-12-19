@@ -9,7 +9,12 @@
     "BucketItemMixin",
     "PlayerEditMixin",
     "BlockEntityRevisionMixin",
-    "SectionRevisionMixin"
+    "SectionRevisionMixin",
+    "ScratchBlocksMixin",
+    "ScratchEventsMixin",
+    "ScratchNeighborsMixin",
+    "ScratchTicksMixin",
+    "ScratchPistonMixin"
   ],
   "injectors": {
     "defaultRequire": 1
