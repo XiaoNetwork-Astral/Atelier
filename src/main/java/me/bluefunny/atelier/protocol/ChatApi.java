@@ -47,7 +47,11 @@ public final class ChatApi implements ModelConnection {
     private final String key;
     private final JsonArray tools = new JsonArray();
     private final HttpClient http;
-    private boolean vision;
+    private volatile boolean vision;
+    @Override
+    public boolean vision() {
+        return vision;
+    }
     private long calls;
     private long inputTokens;
     private long outputTokens;
@@ -72,14 +76,22 @@ public final class ChatApi implements ModelConnection {
             throw new IllegalStateException("Cannot change provider during a request");
         options = settings;
         vision = options.vision();
-        responses = options.format() == ApiOptions.Format.RESPONSES ? new ResponsesJson(vision, false) : null;
+        detected = !options.autoVision();
+    }
+
+    private volatile boolean detected;
+
+    private void catalog(JsonArray messages) {
+        var definitions = ToolCatalog.direct(messages, vision);
+        responses = options.format() == ApiOptions.Format.RESPONSES
+                ? new ResponsesJson(vision, false, definitions)
+                : null;
         tools.asList().clear();
-        for (var tool : ToolCatalog.tools()) {
+        if (responses != null)
+            return;
+        for (var tool : definitions) {
             var schema = tool.getAsJsonObject();
             String name = schema.get("name").getAsString();
-            if (name.equals("atelier_message") || (!vision && name.equals("atelier_capture"))) {
-                continue;
-            }
             var function = new JsonObject();
             function.addProperty("name", name);
             function.add("description", schema.get("description"));
@@ -130,8 +142,12 @@ public final class ChatApi implements ModelConnection {
         return outputTokens;
     }
 
-    @Override
-    public CompletableFuture<JsonObject> complete(JsonArray messages) {
+    private HttpRequest request(JsonArray messages) throws InterruptedException {
+        if (!detected) {
+            vision = ModelImages.detect(http, endpoint, key, options);
+            detected = true;
+        }
+        catalog(messages);
         var history = vision ? messages.deepCopy() : withoutImages(messages);
         boolean anthropic = options.format() == ApiOptions.Format.MESSAGES;
         var request = new JsonObject();
@@ -153,6 +169,10 @@ public final class ChatApi implements ModelConnection {
             builder.header("anthropic-version", "2023-06-01");
         if (!key.isEmpty())
             builder.header(anthropic ? "x-api-key" : "Authorization", anthropic ? key : "Bearer " + key);
+        return builder.build();
+    }
+    @Override
+    public CompletableFuture<JsonObject> complete(JsonArray messages) {
         var result = new CompletableFuture<JsonObject>();
         var progress = new LiveReply();
         live = options.stream() ? progress : null;
@@ -162,7 +182,7 @@ public final class ChatApi implements ModelConnection {
             if (result.isDone())
                 return;
             try {
-                var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                var response = http.send(request(messages), HttpResponse.BodyHandlers.ofInputStream());
                 try (var body = response.body()) {
                     result.complete(read(response, progress));
                 }

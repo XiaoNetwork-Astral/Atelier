@@ -9,6 +9,10 @@ import com.google.gson.JsonObject;
 public final class ToolCatalog {
     public static final List<String> PROJECT_KINDS = List.of("goal", "task", "joint", "camera", "component", "protect");
 
+    private static final String TEAM_LOCAL = "仅玩家点名要求暂存时，主代理逐个用 stash 传父选区 region，等待玩家确认。只说暂停、退出或稍后继续不保存。仅恢复选区一次，不含投影、外部草稿或施工进度。ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。无草稿时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 请求玩家确认更新，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。status 查分工。";
+    private static final String TEAM_HELP = TEAM_LOCAL
+            + "返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。";
+
     private ToolCatalog() {
     }
 
@@ -36,12 +40,12 @@ public final class ToolCatalog {
         add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，from/to 含两端。不改世界或现有选区，不授权施工。",
                 object("name from", "name", text, "from", point, "to", point));
         add(tools, "survey",
-                "默认含当前设计，options.source=world 只读现场。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
+                "distance 算两点距离与方向。map 返回等高图数据，单层为平面或剖面，options.image 可附图。默认含当前设计，options.source=world 只读现场。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
                         + "walk 顶层 from/to 取脚下地面整块或直楼梯，options.area 可限界。范围含两端，最多读 32768 格、64 区块，section 最多 512 段。",
-                object("from", "from", point, "to", point, "block", text,
+                object("", "from", point, "to", point, "block", text,
                         "mode",
                         choices("summary", "heightmap", "section", "clearance", "match", "corridor", "terrain",
-                                "connectivity", "cavities", "walk"),
+                                "connectivity", "cavities", "walk", "map", "distance"),
                         "step", integer, "load", flag, "options", options));
         var part = type("object");
         part.addProperty("description",
@@ -53,7 +57,7 @@ public final class ToolCatalog {
         add(tools, "build",
                 "写入当前设计，可修改。air 删除，inside 限界，protect 仅本次保留。完整方案用 action present 交付。"
                         + "options.pace 为每批格数，options.interval 为间隔游戏刻。造型与蒙版见 help=build。",
-                object("parts", "parts", array(part), "label", text, "preview", flag,
+                object("parts", "parts", array(part), "label", text,
                         "inside", range, "protect", keep, "options", options));
         add(tools, "shape", "Axiom 原生造型。type 如 cylinder、cone、torus，size 为各轴直径或高度。详见 help=shape。",
                 object("type center size block", "type", text, "center", point, "size", vector(number),
@@ -65,7 +69,7 @@ public final class ToolCatalog {
                 object("op", "op",
                         choices("list", "status", "wait", "details", "parameters", "stop", "resume", "claim", "present",
                                 "finish"),
-                        "action", text, "regions", array(integer), "area", range, "block", text, "options", options));
+                        "action", text, "regions", array(integer), "options", options));
         add(tools, "project", "resume 续建。get/put/remove/ack 需 kind、name，put 可附 note。"
                 + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
                 object("op", "op", choices("resume", "projects", "select", "list", "get", "put", "remove", "ack"),
@@ -85,7 +89,7 @@ public final class ToolCatalog {
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
-                "仅玩家点名要求暂存时，主代理逐个用 stash 传父选区 region，等待玩家确认。只说暂停、退出或稍后继续不保存。仅恢复选区一次，不含投影、外部草稿或施工进度。ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。无草稿时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 请求玩家确认更新，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                TEAM_HELP,
                 object("op", "op",
                         choices("ask", "permission", "resize", "stash", "outline", "update", "delegate", "status",
                                 "report"),
@@ -103,15 +107,104 @@ public final class ToolCatalog {
         return tools;
     }
 
+    public static JsonArray managedTools(boolean codexSnapshots) {
+        var available = tools(codexSnapshots);
+        available.asList().removeIf(v -> v.getAsJsonObject().get("name").getAsString().equals("atelier_message"));
+        for (var item : available) {
+            var t = item.getAsJsonObject();
+            var name = t.get("name").getAsString();
+            var properties = t.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            properties.remove("worker");
+            if (name.equals("atelier_team")) {
+                properties.remove("text");
+                properties.getAsJsonObject("op").getAsJsonArray("enum")
+                        .remove(new com.google.gson.JsonPrimitive("report"));
+                t.addProperty("description",
+                        "ask 提问，permission 申请写权，resize 调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。");
+            } else if (name.equals("atelier_action")) {
+                properties.getAsJsonObject("op").getAsJsonArray("enum")
+                        .remove(new com.google.gson.JsonPrimitive("resume"));
+            }
+        }
+        return available;
+    }
+
+    // Load less frequent operations from a prior help result in this conversation only.
+    public static JsonArray direct(JsonArray messages, boolean vision) {
+        var available = managedTools(false);
+        var active = new java.util.HashSet<>(java.util.Set.of("context", "survey", "build", "action", "team"));
+        if (vision)
+            active.add("capture");
+        if (messages != null)
+            for (var raw : messages) {
+                if (!raw.isJsonObject())
+                    continue;
+                var tool = optionalHelp(raw.getAsJsonObject());
+                if (tool != null)
+                    active.add(tool);
+            }
+        available.asList().removeIf(v -> {
+            var t = v.getAsJsonObject();
+            var name = t.get("name").getAsString().substring(8);
+            if (messages != null && !active.contains(name)
+                    || !vision && name.equals("capture"))
+                return true;
+            if (name.equals("survey") && !vision)
+                t.addProperty("description", t.get("description").getAsString().replace("options.image 可附图。", ""));
+            if (name.equals("context") && messages != null)
+                t.addProperty("description", t.get("description").getAsString()
+                        + " 未加载时用 help 查短名，下轮可调用：mark 标记、shape 造型、stamp 复制、terrain 地形、structure 文件、project 项目。");
+            return false;
+        });
+        return available;
+    }
+
+    static String optionalHelp(JsonObject message) {
+        var content = message.get("content");
+        if (!message.has("role") || !"tool".equals(message.get("role").getAsString())
+                || content == null || !content.isJsonPrimitive())
+            return null;
+        String text = content.getAsString().strip();
+        if (!text.startsWith("{") || !text.contains("\"usage\""))
+            return null;
+        try {
+            var receipt = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            if (receipt.has("tool") && receipt.has("usage")) {
+                String name = receipt.get("tool").getAsString();
+                return switch (name) {
+                    case "atelier_mark", "atelier_shape", "atelier_stamp", "atelier_terrain", "atelier_structure",
+                            "atelier_project" ->
+                        name.substring(8);
+                    default -> null;
+                };
+            }
+        } catch (RuntimeException ignored) {
+            // Ordinary tool text can resemble a help receipt.
+        }
+        return null;
+    }
+
     public static JsonObject help(String topic) {
+        return help(topic, true);
+    }
+
+    public static JsonObject help(String topic, boolean vision) {
+        return help(topic, vision, false);
+    }
+
+    public static JsonObject help(String topic, boolean vision, boolean managed) {
         String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
+        if (!vision && name.equals("capture"))
+            throw new IllegalArgumentException("Images disabled. Use survey map or section.");
         String edit = """
-                options 可含 label、pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                label、inside、protect 在 build 顶层传递，其余造型工具放 options，勿重复。options 可含 pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
                 inside（强制边界）、protect（方块名或范围的数组）、
                 depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
                 from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
                 """;
         String detail = switch (name) {
+            case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
+            case "message" -> "text 为给玩家的简短回复。";
             case "mark" -> "可自由标出参考区，readOnly 为 true 时禁止写入，须等玩家批准。name 最多 36 字符，不用默认编号。省略 to 标记单格。最多同时保留 32 个 AI 选区。";
             case "context" ->
                 """
@@ -133,15 +226,15 @@ public final class ToolCatalog {
                     """;
             case "build" ->
                 """
-                        parts 依次叠加。裸方块名使用默认状态，不自动连接或推断朝向。新放树叶省略 persistent 时默认 true，允许自然凋落请显式写 false。
-                        栅栏沿 x 用 [east=true,west=true]，沿 z 用 [north=true,south=true]，
-                        端头只连向内一侧，独立柱用默认状态。lantern[hanging=true] 挂在上方支撑，hanging=false 放在下方支撑上。用小范围 survey section 核对。
+                        parts 依次叠加。朝向按方块默认值或显式属性。需要自然凋落时指定 persistent=false。
+                        手动覆盖连接时，栅栏沿 x 用 [east=true,west=true]，沿 z 用 [north=true,south=true]，
+                        端头只连向内一侧，独立柱可显式关闭各向连接。lantern[hanging=true] 挂在上方支撑，hanging=false 放在下方支撑上。用小范围 survey section 核对。
                         options.only 筛选整批可覆盖的原方块，parts[].only 只筛选该部件。两者同时指定时须都匹配。
                         only 可为 air、solid、原方块或 1–16 项任一匹配的字符串数组，默认 all。裸方块名匹配种类，带属性匹配完整状态。
                         栅栏、玻璃板和墙默认按邻接方块自动连接，树叶默认持久，铜默认涂蜡。玩家可改默认，显式指定的状态优先；铜可传 waxed:false 保持未涂蜡。\
                         单项可用 palette:[{block,weight}] 替代 block，1–16 项，weight 为 1–1000000 的整数（默认 1）；\
                         seed 为该项的有符号 64 位整数（默认 0）。相同材料表和种子按绝对坐标选材，重试和分片一致。
-                        options.select 是非空空间对象数组的并集，只施工交集；options.protect 可混合方块名与空间对象。空间对象可为 {from,to}、{positions:[[x,\
+                        options.select 是非空空间对象数组的并集，只施工交集；protect 可混合方块名与空间对象。空间对象可为 {from,to}、{positions:[[x,\
                         y,z],...]} 或 {shape:"brush",brush:"disk",center:[x,y,z],radius:数值}，笔触也可用 points 路径。\
                         select 和 protect 各最多 16 个栅格形状、合计 131072 个栅格位置；盒范围不展开计数。
                         box 用 from/to，line 加 width 和 height。bezier 用 3 或 4 个 points，dome 和 ellipsoid 用 center/radii。
@@ -189,6 +282,7 @@ public final class ToolCatalog {
             case "survey" ->
                 """
                         默认 summary，用聚合结果了解范围。要查某格的朝向或连接属性，用小范围 section。from/to 各轴尺寸为最大坐标减最小坐标加 1。每次最多读取 32768 格和 64 区块。
+                        distance 直接传两个坐标，不读世界。除 walk、distance 外可将上次 bounds 或 suggestedFirstPart 作为 options.area 传入，省去 from/to。map 立体范围按 heightmap 采样，options.interval 为等高距（默认 2，跨度大自动增大），行列依 step 含末端。等 Y 给楼层平面，等 X 或 Z 给垂直剖面，切片精确到格，最多 4096 格、单轴 256。largestAirRectangle 是该切片内最大全空气矩形，可作下一次 area，不判断用途或地面是否可走。%s
                         summary 和 heightmap 从最小 x、z 按 step 抽取完整 y 列，包含各轴端点；范围大时自动增大步距，heightmap 最多 1024 列。以返回的 step 和 sampledColumns 为准。
                         unsampledColumns 和 volume.unsampled 表示未采样区域，volume.unknown 只计取样后不可读的格。统计和 rareMaterials 只代表采样列。超限按提示分区。
                         heightmap 默认在更短时返回 bands，每段 [x0,z0,x1,z1,topY,waterSurfaceY] 为绝对坐标闭区间，仅含 axes 实际采样点。
@@ -196,16 +290,17 @@ public final class ToolCatalog {
                         section 最多 512 个连续同状态段，runs 为 [x,y,z,length,state]，绝对起点按 y,z,x 连续遍历，? 表示未读。clearance 检查整个立方体。
                         match 配 block 列出差异，有属性时匹配完整状态。load=false 只查已加载区块。
                         walk 用顶层 from/to 指定脚下地面块，勿在 options 重复。默认水平外扩 4 格、高度上下各 2 层，另预留 2 格头顶净空。\
-                        options.area:{from,to} 可限界，须包含端点及头顶净空。status 为 connected、disconnected 或 unknown。\
+                        options.area:{from,to} 可限界，须包含端点及头顶净空。status 为 connected、disconnected 或 unknown。extraSteps 为相比水平网格距离多走的步数，pinchedSteps 是路径上两侧同高度均不可站立的步数，未知和边界不算。\
                         失败可能给 nearest、obstacles，options.detail=true 取明细。
                         walk 按四方向、1 格宽和 2 格净空搜索，相邻高度差最多 1 格，支持干燥整块和朝向匹配的直楼梯；门、水、梯子和半砖等按保守规则处理。这不是实际玩家移动模拟，unknown 不能视为走通或堵死。
                         corridor 从下界测每列净空，可选 options.requiredHeight。terrain 估坡度和相对 referenceY 的填挖。
                         connectivity 以 options.start 和 end 检查框内六邻接空气，cavities 查空腔。options.detail=true 取明细。
                         作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。
-                        """;
+                        """
+                        .formatted(vision ? "可用 options.image=true 请求 PNG，detail=true 同时返回原始字符行。" : "");
             case "action" ->
                 """
-                        明确本次目标后，在读现场和提交动作前，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
+                        施工目标明确后，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
                         present 交付完整设计。awaitingPlayer 表示待确认，started 表示已获授权开工。修订仅提交变化部分，新材料替换旧投影，恢复现场材料可移除投影。
                         list 查最近动作。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
@@ -233,12 +328,32 @@ public final class ToolCatalog {
                         list 用 kind、area 筛选记录。entries 和早期未决动作 unresolved 各最多 16 项，传顶层 nextOffset 给 list 的 offset 翻页。recent、手改摘要等仅首屏返回。
                         review 提示有关施工。复查后用 op=ack 加 kind、name 清除提示，原记录不变。普通复拍不自动确认。不要保存聊天或凭据。
                         """;
-            default -> throw new IllegalArgumentException("Use the short tool name, for example capture or build");
+            default -> throw new IllegalArgumentException("Use the short tool name, for example survey or build");
         };
         var result = new JsonObject();
         result.addProperty("tool", "atelier_" + name);
         result.addProperty("usage", detail.strip());
         return result;
+    }
+
+    public static void checkBuildParts(JsonObject args) {
+        if (!args.has("parts") || !args.get("parts").isJsonArray())
+            return;
+        var parts = args.getAsJsonArray("parts");
+        for (int i = 0; i < parts.size(); i++) {
+            if (!parts.get(i).isJsonObject())
+                continue;
+            var part = parts.get(i).getAsJsonObject();
+            for (String key : List.of("protect", "inside", "select", "depends", "tile")) {
+                boolean nested = part.has("options") && part.get("options").isJsonObject()
+                        && part.getAsJsonObject("options").has(key);
+                if (part.has(key) || nested) {
+                    String target = key.equals("protect") || key.equals("inside") ? key : "options." + key;
+                    throw new IllegalArgumentException("parts[" + i + "]." + (part.has(key) ? "" : "options.") + key
+                            + " is ignored here. Use build." + target + " for the entire batch.");
+                }
+            }
+        }
     }
 
     public static void expandOptions(JsonObject args) {

@@ -158,6 +158,11 @@ final class PlanInferenceTest {
         var request = json.request(MODEL, history);
         assertTrue(history.toString().contains("c3ludGhldGlj"));
         assertTrue(request.toString().contains("Keep this"));
+        assertFalse(request.toString().contains("options.image"));
+        assertFalse(
+                me.bluefunny.atelier.protocol.ToolCatalog.help("survey", false).toString().contains("options.image"));
+        assertThrows(IllegalArgumentException.class,
+                () -> me.bluefunny.atelier.protocol.ToolCatalog.help("capture", false));
         assertFalse(request.toString().contains("c3ludGhldGlj"));
         var group = record(request.getAsJsonArray("tools"), 0);
         assertTrue(group.getAsJsonArray("tools").asList().stream()

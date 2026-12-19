@@ -450,6 +450,27 @@ final class AgentLoopTest {
         assertTrue(history.contains("survey-reading-6"));
     }
 
+    @Test
+    void avoidPinningEmptyLists() {
+        assertTrue(AgentLoop.retainedReceipt("{\"actions\":[{\"skipped\":2}]}"));
+        assertTrue(AgentLoop.retainedReceipt("{\"phase\":\"conflict\"}"));
+        assertTrue(AgentLoop.retainedReceipt("{\"conflict\":1}"));
+        assertFalse(AgentLoop.retainedReceipt("{\"actions\":[{\"phase\":\"complete\",\"skipped\":0}]}"));
+        assertFalse(AgentLoop.retainedReceipt("{\"conflicts\":[],\"unconfirmedActions\":[],\"unconfirmed\":0}"));
+        for (String key : java.util.List.of("unconfirmedActions", "conflicts", "unresolved"))
+            assertTrue(AgentLoop.retainedReceipt("{\"" + key + "\":[1]}"));
+        assertTrue(AgentLoop.retainedReceipt("{\"ok\":false}"));
+        assertTrue(AgentLoop.retainedReceipt("{\"awaitingPlayer\":true}"));
+    }
+
+    @Test
+    void keepsLatestDiscoveryAvailableAcrossCompaction() {
+        var history = historyAfterSurveys("x".repeat(24_000), false);
+        assertTrue(ToolCatalog.direct(history, false).toString().contains("atelier_shape"));
+        assertFalse(history.toString().contains("call-0"));
+        assertTrue(history.toString().contains("call-1"));
+    }
+
     private static JsonArray historyAfterSurveys(String padding, boolean firstUnconfirmed) {
         var requests = new ArrayList<JsonArray>();
         var count = new AtomicInteger();
@@ -464,6 +485,8 @@ final class AgentLoopTest {
             if (firstUnconfirmed && reading == 0) {
                 return CompletableFuture.failedFuture(new IllegalStateException("The tool reply was lost"));
             }
+            if (!padding.isEmpty() && !firstUnconfirmed && reading < 2)
+                return CompletableFuture.completedFuture(toolResult(ToolCatalog.help("shape").toString()));
             return CompletableFuture.completedFuture(toolResult("survey-reading-" + reading + padding));
         },
                 ignored -> {

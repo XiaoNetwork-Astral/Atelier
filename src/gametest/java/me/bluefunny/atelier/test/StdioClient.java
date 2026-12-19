@@ -26,6 +26,7 @@ final class StdioClient implements AutoCloseable {
     private final ArrayDeque<JsonObject> notifications = new ArrayDeque<>();
     private int sequence;
     private long measuredCalls;
+    private long errors;
     private long argumentChars;
     private long textChars;
     private long images;
@@ -87,6 +88,20 @@ final class StdioClient implements AutoCloseable {
         return request("tools/call", params);
     }
 
+    // A legacy caller may still send preview=false. The server must keep the full design pending.
+    JsonObject legacyPreview(String args) {
+        var legacy = JsonParser.parseString(args).getAsJsonObject();
+        if (legacy.remove("preview").getAsBoolean()
+                || schemas.get("build").getAsJsonObject("properties").has("preview"))
+            throw new AssertionError("Expected a retired preview override");
+        validateArguments("build", legacy);
+        legacy.addProperty("preview", false);
+        var params = new JsonObject();
+        params.addProperty("name", "atelier_build");
+        params.add("arguments", legacy);
+        return read(request("tools/call", params), 0);
+    }
+
     JsonObject raw(String name, String args) {
         var params = new JsonObject();
         params.addProperty("name", "atelier_" + name);
@@ -98,6 +113,8 @@ final class StdioClient implements AutoCloseable {
             argumentChars += arguments.toString().length();
         }
         var result = request("tools/call", params);
+        if (measuring && result.has("isError") && result.get("isError").getAsBoolean())
+            errors++;
         if (measuring && result.has("content")) {
             for (var item : result.getAsJsonArray("content")) {
                 var content = item.getAsJsonObject();
@@ -112,14 +129,14 @@ final class StdioClient implements AutoCloseable {
     }
 
     void beginCounts() {
-        measuredCalls = argumentChars = textChars = images = 0;
+        measuredCalls = argumentChars = textChars = images = errors = 0;
         measuring = true;
     }
 
     String endCounts() {
         measuring = false;
         return "calls=" + measuredCalls + " argumentsUtf16=" + argumentChars
-                + " contentTextUtf16=" + textChars + " images=" + images;
+                + " contentTextUtf16=" + textChars + " images=" + images + " errors=" + errors;
     }
 
     private void validateArguments(String name, JsonObject arguments) {

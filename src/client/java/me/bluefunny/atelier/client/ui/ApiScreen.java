@@ -44,7 +44,7 @@ public final class ApiScreen extends ConnectionForm {
     private String httpDestination;
     private String url = "", model = "", effort = "", temperature = "", topP = "", tokens = "", timeout = "180";
     private ApiOptions.Format format = ApiOptions.Format.CHAT;
-    private boolean vision, stream;
+    private boolean vision, stream, autoVision, thinkingSwitch;
     private Page page = Page.HOME;
     private Component notice = Component.empty();
     private int left, top, scroll, limit, row;
@@ -60,12 +60,15 @@ public final class ApiScreen extends ConnectionForm {
         this.confirmations = confirmations;
         connected = session.chatApi();
         vision = session.workspace().flag("api.vision");
+        autoVision = session.workspace().autoVision();
         if (connected != null) {
             var options = connected.options();
             format = options.format();
             model = options.model();
             effort = options.effort();
             vision = options.vision();
+            autoVision = options.autoVision();
+            thinkingSwitch = options.thinkingSwitch();
             stream = options.stream();
             temperature = java.util.Objects.toString(options.temperature(), "");
             topP = java.util.Objects.toString(options.topP(), "");
@@ -75,7 +78,7 @@ public final class ApiScreen extends ConnectionForm {
         }
         var defaults = session.conversations().defaults(Mode.API, model, effort);
         model = defaults.model();
-        effort = format.efforts.contains(defaults.effort()) ? defaults.effort() : "";
+        effort = ApiOptions.levels(format, thinkingSwitch).contains(defaults.effort()) ? defaults.effort() : "";
     }
 
     boolean home() {
@@ -112,7 +115,11 @@ public final class ApiScreen extends ConnectionForm {
                 group(Page.MODEL, "");
                 group(Page.IO,
                         Component.translatable(stream ? "atelier.api.stream" : "atelier.api.buffer").getString()
-                                + (vision ? " · " + Component.translatable("atelier.api.images").getString() : ""));
+                                + (autoVision
+                                        ? " · " + Component.translatable("atelier.api.vision_auto").getString()
+                                        : vision
+                                                ? " · " + Component.translatable("atelier.api.images").getString()
+                                                : ""));
                 group(Page.ADVANCED, "");
                 if (connected == null)
                     action("atelier.api.connect", this::connect).selected(true);
@@ -129,9 +136,17 @@ public final class ApiScreen extends ConnectionForm {
                 choice("atelier.api.format", formats.stream().map(f -> (Component) Component.literal(f.title)).toList(),
                         formats.indexOf(format), index -> {
                             format = formats.get(index);
+                            thinkingSwitch = false;
                             String saved = session.conversations().defaults(Mode.API, model, "").effort();
-                            effort = format.efforts.contains(saved) ? saved : "";
+                            effort = ApiOptions.levels(format, thinkingSwitch).contains(saved) ? saved : "";
                         });
+                if (format == ApiOptions.Format.CHAT)
+                    action("atelier.api.thinking_switch", () -> {
+                        thinkingSwitch = !thinkingSwitch;
+                        if (!ApiOptions.levels(format, thinkingSwitch).contains(effort))
+                            effort = "";
+                        rebuildWidgets();
+                    }).toggle(thinkingSwitch);
                 field("atelier.api.endpoint", url, 2048, Component.literal("https://…/" + format.path),
                         this::updateAddress);
                 row += 12;
@@ -151,21 +166,19 @@ public final class ApiScreen extends ConnectionForm {
             case MODEL -> {
                 field("atelier.api.model", model, 256, Component.translatable("atelier.api.model_hint"),
                         value -> model = value);
-                choice("atelier.effort", format.efforts.stream().map(Panel::level).toList(),
-                        format.efforts.indexOf(effort),
-                        index -> effort = format.efforts.get(index));
+                choice("atelier.effort", ApiOptions.levels(format, thinkingSwitch).stream().map(Panel::level).toList(),
+                        ApiOptions.levels(format, thinkingSwitch).indexOf(effort),
+                        index -> effort = ApiOptions.levels(format, thinkingSwitch).get(index));
             }
             case IO -> {
                 action("atelier.api.stream", () -> {
                     stream = !stream;
                     rebuildWidgets();
                 }).toggle(stream);
-                action("atelier.api.send", () -> {
-                    vision = !vision;
-                    rebuildWidgets();
-                })
-                        .value(Component.translatable(vision ? "atelier.api.vision_on" : "atelier.api.vision_off")
-                                .getString());
+                choice("atelier.api.send", visionChoices(), autoVision ? 0 : vision ? 1 : 2, index -> {
+                    autoVision = index == 0;
+                    vision = index == 1;
+                });
             }
             case AGENTS -> {
                 for (boolean depth : new boolean[]{false, true}) {
@@ -185,10 +198,11 @@ public final class ApiScreen extends ConnectionForm {
                         value -> tokens = value);
                 field("atelier.api.timeout", timeout, 4, Component.literal("180"), value -> timeout = value);
                 boolean defaultImages = session.workspace().flag("api.vision");
-                action("atelier.api.default_images", () -> {
-                    session.workspace().set("api.vision", !defaultImages);
-                    rebuildWidgets();
-                }).toggle(defaultImages);
+                choice("atelier.api.default_images", visionChoices(),
+                        session.workspace().autoVision() ? 0 : defaultImages ? 1 : 2, index -> {
+                            session.workspace().set("api.autoVision", index == 0);
+                            session.workspace().set("api.vision", index == 1);
+                        });
             }
         }
         limit = Math.max(0, row + scroll + 5 + font.split(notice, width - 22).size() * 11
@@ -207,6 +221,10 @@ public final class ApiScreen extends ConnectionForm {
         return add(Panel.button(left, top + row, width - 22, Component.translatable(key), callback).aligned());
     }
 
+    private java.util.List<Component> visionChoices() {
+        return java.util.List.of(Component.translatable("atelier.api.vision_auto"),
+                Component.translatable("atelier.api.vision_on"), Component.translatable("atelier.api.vision_off"));
+    }
     private void choice(String key, java.util.List<Component> entries, int selected,
             java.util.function.IntConsumer select) {
         add(Panel.action(Component.translatable(key), button -> host.choices(button, entries, selected, select))
@@ -273,7 +291,7 @@ public final class ApiScreen extends ConnectionForm {
                     temperature.isBlank() ? null : Double.valueOf(temperature),
                     topP.isBlank() ? null : Double.valueOf(topP),
                     tokens.isBlank() ? null : Integer.valueOf(tokens),
-                    timeout.isBlank() ? 180 : Integer.parseInt(timeout));
+                    timeout.isBlank() ? 180 : Integer.parseInt(timeout), autoVision, thinkingSwitch);
         } catch (IllegalArgumentException failure) {
             error("atelier.api.invalid_options");
             return;

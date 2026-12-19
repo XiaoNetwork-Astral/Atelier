@@ -18,7 +18,7 @@ import me.bluefunny.atelier.test.CreativeEvidence;
 
 @Mixin(value = ChatApi.class, remap = false)
 abstract class TestApiMixin {
-    @ModifyArg(method = "complete", index = 0, at = @At(value = "INVOKE", remap = false, target = "Ljava/net/http/HttpRequest$BodyPublishers;ofString(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/net/http/HttpRequest$BodyPublisher;"))
+    @ModifyArg(method = "request", index = 0, at = @At(value = "INVOKE", remap = false, target = "Ljava/net/http/HttpRequest$BodyPublishers;ofString(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/net/http/HttpRequest$BodyPublisher;"))
     private String atelier$observeRequest(String body) {
         return CreativeEvidence.request((ChatApi) (Object) this, body);
     }

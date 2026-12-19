@@ -174,7 +174,7 @@ final class ChatApiTest {
                 auth.set(exchange.getRequestHeaders()
                         .getFirst(format == ApiOptions.Format.MESSAGES ? "x-api-key" : "Authorization"));
                 respond(exchange, 200, switch (format) {
-                    case CHAT, DEEPSEEK -> response("ok");
+                    case CHAT -> response("ok");
                     case RESPONSES -> """
                             {"status":"completed","output":[{"type":"message","role":"assistant",
                             "content":[{"type":"output_text","text":"ok"}]}]}
@@ -206,8 +206,6 @@ final class ChatApiTest {
                 }).getAsInt());
                 switch (format) {
                     case CHAT -> assertEquals("high", body.get("reasoning_effort").getAsString());
-                    case DEEPSEEK ->
-                        assertEquals("enabled", body.getAsJsonObject("thinking").get("type").getAsString());
                     case RESPONSES -> {
                         assertFalse(body.get("store").getAsBoolean());
                         assertEquals("high", body.getAsJsonObject("reasoning").get("effort").getAsString());
@@ -333,8 +331,106 @@ final class ChatApiTest {
                 () -> new ApiOptions(ApiOptions.Format.CHAT, "test", false, true, "",
                         Double.NaN, 0.9, null, 10));
         assertThrows(IllegalArgumentException.class,
-                () -> new ApiOptions(ApiOptions.Format.DEEPSEEK, "test", false, true,
-                        "xhigh", null, null, null, 180));
+                () -> new ApiOptions(ApiOptions.Format.CHAT, "test", false, true,
+                        "xhigh", null, null, null, 180, false, true));
+        var request = new JsonObject();
+        new ApiOptions(ApiOptions.Format.CHAT, "example", false, true, "high", null, null, 250, 60, false, true)
+                .apply(request);
+        assertEquals(250, request.get("max_tokens").getAsInt());
+        assertEquals("enabled", request.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals(3, ApiOptions.Format.values().length);
+    }
+
+    @Test
+    void detectsImageInputByModelAndHonorsForcedText() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var seen = new java.util.concurrent.atomic.AtomicReference<String>();
+        var queries = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/v1/models", x -> {
+            queries.incrementAndGet();
+            respond(x, 200,
+                    "{\"data\":[{\"id\":\"unknown-name\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}}]}");
+        });
+        server.createContext("/v1/chat/completions", x -> {
+            seen.set(new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(x, 200, response("ok"));
+        });
+        server.start();
+        var opts = new ApiOptions(ApiOptions.Format.CHAT, "unknown-name", false, false, "", null, null, null, 8, true,
+                false);
+        try (var api = new ChatApi(uri(server, "/v1/chat/completions"), KEY, opts)) {
+            api.complete(new JsonArray()).get();
+            assertTrue(seen.get().contains("atelier_capture"));
+            api.configure(opts.withModel("second", ""));
+            api.complete(new JsonArray()).get();
+            assertFalse(seen.get().contains("atelier_capture"));
+            api.configure(ApiOptions.defaults("unknown-name", false));
+            api.complete(new JsonArray()).get();
+            assertFalse(seen.get().contains("atelier_capture"));
+            assertEquals(2, queries.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void misplacedBatchConstraintsNeverDisappearSilently() {
+        var args = com.google.gson.JsonParser.parseString(
+                "{\"protect\":[],\"parts\":[{\"only\":\"stone\"},{}]}").getAsJsonObject();
+        ToolCatalog.checkBuildParts(args);
+        var part = args.getAsJsonArray("parts").get(1).getAsJsonObject();
+        for (String key : java.util.List.of("protect", "inside", "select", "depends", "tile")) {
+            part.add(key, new JsonArray());
+            var problem = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.checkBuildParts(args));
+            assertTrue(problem.getMessage().contains("parts[1]." + key));
+            part.remove(key);
+        }
+        var options = new JsonObject();
+        options.add("select", new JsonArray());
+        part.add("options", options);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.checkBuildParts(args));
+    }
+
+    @Test
+    void externalOperationsStayWithExternalClients() {
+        for (boolean managed : new boolean[]{true, false}) {
+            var catalog = managed ? ToolCatalog.managedTools(true) : ToolCatalog.tools();
+            assertEquals(managed, catalog.toString().contains("\"message_id\""));
+            assertEquals(!managed, catalog.toString().contains("\"worker\""));
+            assertEquals(!managed, catalog.toString().contains("atelier_message"));
+            assertEquals(!managed, ToolCatalog.help("team", true, managed).toString().contains("report"));
+            for (var entry : catalog) {
+                var tool = entry.getAsJsonObject();
+                var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+                switch (tool.get("name").getAsString()) {
+                    case "atelier_team" -> {
+                        assertEquals(!managed, properties.has("text"));
+                        assertEquals(!managed, properties.toString().contains("\"report\""));
+                    }
+                    case "atelier_action" -> assertEquals(!managed, properties.toString().contains("\"resume\""));
+                    case "atelier_project" -> assertTrue(properties.toString().contains("\"resume\""));
+                }
+            }
+        }
+    }
+
+    @Test
+    void discoversAndForgetsOnlyOptionalOperations() {
+        var history = new JsonArray();
+        var initial = ToolCatalog.direct(history, false).toString();
+        assertFalse(initial.contains("atelier_shape"));
+        assertFalse(initial.contains("\"worker\""));
+        assertFalse(initial.contains("\"preview\""));
+        var item = new JsonObject();
+        item.addProperty("role", "tool");
+        item.addProperty("content", ToolCatalog.help("shape").toString());
+        history.add(item);
+        assertTrue(ToolCatalog.direct(history, false).toString().contains("atelier_shape"));
+        assertFalse(ToolCatalog.direct(new JsonArray(), false).toString().contains("atelier_shape"));
+        assertTrue(initial.length() < 6000);
+        System.out.println("Initial direct catalog characters=" + initial.length());
     }
 
     private static java.io.InputStream stream(String data) {

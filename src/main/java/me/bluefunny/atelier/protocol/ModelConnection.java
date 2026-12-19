@@ -9,6 +9,10 @@ import com.google.gson.JsonObject;
 public interface ModelConnection extends AutoCloseable {
     String provider();
 
+    default boolean vision() {
+        return false;
+    }
+
     default ModelConnection fork() {
         throw new IllegalStateException("This provider cannot start another conversation");
     }

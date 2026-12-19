@@ -261,7 +261,7 @@ final class DesignTest {
             var region = a.entries().getFirst();
             require(!a.undo() && a.locked(region) && a.activity(region, 0).equals("inspect"), "Lost survey lock");
         });
-        var receipt = mcp.call("build", facade);
+        var receipt = mcp.legacyPreview(facade);
         require("preview".equals(Values.required(receipt, "phase")) && !design.ready(), "Premature review");
         context.runOnClient(c -> {
             int before = design.size();

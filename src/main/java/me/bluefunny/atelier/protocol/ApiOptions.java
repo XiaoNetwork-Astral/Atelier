@@ -6,13 +6,23 @@ import com.google.gson.JsonObject;
 
 /** Optional parameters are omitted unless the player selects a value. */
 public record ApiOptions(Format format, String model, boolean vision, boolean stream, String effort,
-        Double temperature, Double topP, Integer maxTokens, int timeoutSeconds) {
+        Double temperature, Double topP, Integer maxTokens, int timeoutSeconds, boolean autoVision,
+        boolean thinkingSwitch) {
+    public ApiOptions(Format format, String model, boolean vision, boolean stream, String effort, Double temperature,
+            Double topP, Integer maxTokens, int timeoutSeconds) {
+        this(format, model, vision, stream, effort, temperature, topP, maxTokens, timeoutSeconds, false, false);
+    }
+    public static List<String> levels(Format format, boolean thinkingSwitch) {
+        return thinkingSwitch && format == Format.CHAT ? List.of("", "off", "low", "high", "max") : format.efforts;
+    }
+    public List<String> levels() {
+        return levels(format, thinkingSwitch);
+    }
     public enum Format {
         CHAT("Chat Completions", "chat/completions",
                 List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")), RESPONSES("Responses",
-                        "responses", CHAT.efforts), DEEPSEEK("DeepSeek", "chat/completions",
-                                List.of("", "off", "low", "high", "max")), MESSAGES("Anthropic Messages", "messages",
-                                        List.of("", "off", "adaptive", "low", "medium", "high", "max"));
+                        "responses", CHAT.efforts), MESSAGES("Anthropic Messages", "messages",
+                                List.of("", "off", "adaptive", "low", "medium", "high", "max"));
 
         public final String title, path;
         public final List<String> efforts;
@@ -25,7 +35,8 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
 
     public ApiOptions {
         model = model.strip();
-        if (model.isEmpty() || !format.efforts.contains(effort)
+        if (model.isEmpty() || !levels(format, thinkingSwitch).contains(effort)
+                || thinkingSwitch && format != Format.CHAT
                 || temperature != null && (!Double.isFinite(temperature) || temperature < 0
                         || temperature > (format == Format.MESSAGES ? 1 : 2))
                 || topP != null && (!Double.isFinite(topP) || topP <= 0 || topP > 1)
@@ -38,7 +49,8 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
     }
 
     public ApiOptions withModel(String name, String level) {
-        return new ApiOptions(format, name, vision, stream, level, temperature, topP, maxTokens, timeoutSeconds);
+        return new ApiOptions(format, name, vision, stream, level, temperature, topP, maxTokens, timeoutSeconds,
+                autoVision, thinkingSwitch);
     }
 
     public String label() {
@@ -62,7 +74,7 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
             body.addProperty("top_p", topP);
         if (maxTokens != null)
             body.addProperty(switch (format) {
-                case CHAT -> "max_completion_tokens";
+                case CHAT -> thinkingSwitch ? "max_tokens" : "max_completion_tokens";
                 case RESPONSES -> "max_output_tokens";
                 default -> "max_tokens";
             }, maxTokens);
@@ -72,8 +84,11 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
             return;
         switch (format) {
             case RESPONSES -> reasoning(body, effort);
-            case CHAT -> body.addProperty("reasoning_effort", effort);
-            case MESSAGES, DEEPSEEK -> {
+            case MESSAGES, CHAT -> {
+                if (format == Format.CHAT && !thinkingSwitch) {
+                    body.addProperty("reasoning_effort", effort);
+                    return;
+                }
                 boolean messages = format == Format.MESSAGES;
                 var thinking = new JsonObject();
                 thinking.addProperty("type", effort.equals("off") ? "disabled" : messages ? "adaptive" : "enabled");

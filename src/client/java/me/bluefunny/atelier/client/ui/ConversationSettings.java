@@ -62,7 +62,7 @@ final class ConversationSettings extends Window {
             List<String> levels;
             if (session.chatApi() != null) {
                 edit(54, "atelier.model", model, 256, text -> model = text);
-                levels = session.chatApi().options().format().efforts;
+                levels = session.chatApi().options().levels();
             } else {
                 var codex = session.codexModels();
                 if (codex != null)

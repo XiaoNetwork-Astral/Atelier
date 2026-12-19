@@ -124,6 +124,10 @@ public final class Workspace {
         return flag("throughBlocks");
     }
 
+    boolean autoVision() {
+        return Boolean.parseBoolean(settings.getProperty("api.autoVision",
+                Boolean.toString(!settings.containsKey("api.vision") && !settings.containsKey("vision"))));
+    }
     boolean flag(String key) {
         return Boolean.parseBoolean(
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));

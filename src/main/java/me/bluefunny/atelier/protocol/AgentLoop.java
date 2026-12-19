@@ -265,28 +265,34 @@ public final class AgentLoop {
         }
         var candidates = new ArrayList<CompletedBatch>();
         int batches = 0;
+        var discovered = new java.util.HashSet<String>();
+        boolean currentTurn = true;
         for (int i = history.size() - 1; i > 0; i--) {
             var entry = history.get(i).getAsJsonObject();
+            if ("user".equals(entry.get("role").getAsString()) && entry.get("content").isJsonPrimitive())
+                currentTurn = false;
             var calls = entry.get("tool_calls");
-            if (calls == null || !calls.isJsonArray() || calls.getAsJsonArray().isEmpty()
-                    || ++batches <= RECENT_TOOL_BATCHES) {
+            if (calls == null || !calls.isJsonArray() || calls.getAsJsonArray().isEmpty()) {
                 continue;
             }
             int end = i + 1;
             long batchLength = textLength(entry);
-            boolean uncertain = false;
+            boolean keep = ++batches <= RECENT_TOOL_BATCHES;
             while (end < history.size()) {
                 var answer = history.get(end).getAsJsonObject();
                 if (!answer.has("role") || !"tool".equals(answer.get("role").getAsString())) {
                     break;
                 }
-                if (answer.has("content") && answer.get("content").getAsString().contains("outcome is unknown")) {
-                    uncertain = true;
-                }
+                // Preserve the most recent discovery per optional tool during a long turn.
+                String name = currentTurn ? ToolCatalog.optionalHelp(answer) : null;
+                if (name != null && discovered.add(name))
+                    keep = true;
+                if (!keep && answer.has("content") && retainedReceipt(answer.get("content").getAsString()))
+                    keep = true;
                 batchLength += textLength(answer);
                 end++;
             }
-            if (!uncertain && end - i - 1 == calls.getAsJsonArray().size()) {
+            if (!keep && end - i - 1 == calls.getAsJsonArray().size()) {
                 candidates.add(new CompletedBatch(i, end, batchLength));
             }
         }
@@ -328,6 +334,48 @@ public final class AgentLoop {
         }
     }
 
+    static boolean retainedReceipt(String text) {
+        if (text.contains("outcome is unknown") || text.startsWith("Invalid tool arguments"))
+            return true;
+        if (!text.stripLeading().startsWith("{"))
+            return false;
+        try {
+            var receipt = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            if (important(receipt))
+                return true;
+            var actions = receipt.get("actions");
+            if (actions != null && actions.isJsonArray())
+                for (var item : actions.getAsJsonArray())
+                    if (item.isJsonObject() && important(item.getAsJsonObject()))
+                        return true;
+            return false;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+    private static boolean important(JsonObject receipt) {
+        if (receipt.has("phase")
+                && java.util.Set.of("conflict", "failed", "stopped").contains(receipt.get("phase").getAsString()))
+            return true;
+        if (receipt.has("ok") && !receipt.get("ok").getAsBoolean() || receipt.has("error")
+                || receipt.has("awaitingPlayer") && receipt.get("awaitingPlayer").getAsBoolean()
+                || receipt.has("outcome") && "unknown".equals(receipt.get("outcome").getAsString()))
+            return true;
+        for (String key : java.util.List.of("unconfirmedActions", "unconfirmed", "conflicts", "nextOffset",
+                "unresolved", "conflict", "skipped", "excluded", "excludedTotal")) {
+            var value = receipt.get(key);
+            if (value == null || value.isJsonNull())
+                continue;
+            if (value.isJsonArray()
+                    ? !value.getAsJsonArray().isEmpty()
+                    : value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()
+                            ? value.getAsLong() > 0
+                            : !"false".equals(value.toString()))
+                return true;
+        }
+        return false;
+    }
+
     private static String toolContent(JsonObject result, JsonArray images) {
         if (!result.has("content")) {
             return "Invalid tool arguments. Check the schema.";
@@ -346,6 +394,12 @@ public final class AgentLoop {
                 image.add("image_url", url);
                 images.add(image);
             }
+        }
+        if (Values.flag(result, "isError", false) && !text.toString().contains("\"ok\":false")) {
+            var status = new JsonObject();
+            status.addProperty("ok", false);
+            status.addProperty("error", text.toString().strip());
+            return status.toString();
         }
         return text.toString();
     }

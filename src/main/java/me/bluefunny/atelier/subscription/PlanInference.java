@@ -71,6 +71,7 @@ public final class PlanInference implements ModelConnection {
     public String effort() {
         return effort;
     }
+    @Override
     public boolean vision() {
         return vision;
     }

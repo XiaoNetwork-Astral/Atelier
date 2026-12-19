@@ -674,7 +674,13 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(7);
         context.takeScreenshot("atelier-api-image");
-        context.runOnClient(c -> press(c, "atelier.api.send"));
+        context.runOnClient(c -> {
+            press(c, "atelier.api.vision_on");
+            press(c, "atelier.api.send");
+            press(c, "atelier.api.vision_off");
+            press(c, "atelier.api.send");
+            press(c, "atelier.api.vision_auto");
+        });
         context.runOnClient(
                 c -> require(c.screen instanceof ConnectionScreen settings && settings.form instanceof ApiScreen,
                         "Editor escaped settings"));

@@ -31,10 +31,13 @@ public final class ResponsesJson {
     }
 
     public ResponsesJson(boolean vision, boolean grouped) {
+        this(vision, grouped, ToolCatalog.direct(null, vision));
+    }
+    public ResponsesJson(boolean vision, boolean grouped, JsonArray catalog) {
         this.grouped = grouped;
         this.vision = vision;
         var definitions = new JsonArray();
-        for (var tool : ToolCatalog.tools()) {
+        for (var tool : catalog) {
             var schema = tool.getAsJsonObject();
             String name = string(schema, "name");
             if (name.equals("atelier_message") || (!vision && name.equals("atelier_capture"))) {
