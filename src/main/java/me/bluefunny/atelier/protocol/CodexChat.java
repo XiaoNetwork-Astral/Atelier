@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -33,6 +34,46 @@ public final class CodexChat {
     }
     private String turn;
     private String completion;
+    private String failureKey;
+    private String throughTurn = "";
+
+    public String throughTurn() {
+        return busy() ? "" : throughTurn;
+    }
+
+    public String failureKey() {
+        return failureKey;
+    }
+
+    // Only expose structured error categories. Upstream messages may contain private data.
+    private static String failedTurn(JsonObject turn) {
+        var error = turn.get("error");
+        var info = error != null && error.isJsonObject() ? error.getAsJsonObject().get("codexErrorInfo") : null;
+        String category = "unknown";
+        if (info != null && info.isJsonPrimitive())
+            category = switch (info.getAsString()) {
+                case "unauthorized" -> "auth";
+                case "modelNotFound" -> "model";
+                case "badRequest" -> "request";
+                case "usageLimitExceeded", "rateLimitExceeded" -> "limit";
+                default -> "unknown";
+            };
+        else if (info != null && info.isJsonObject()) {
+            var data = info.getAsJsonObject();
+            for (String key : List.of("httpConnectionFailed", "responseStreamConnectionFailed",
+                    "responseStreamDisconnected", "responseTooManyFailedAttempts")) {
+                if (data.has(key) && data.get(key).isJsonObject()) {
+                    category = switch (text(data.getAsJsonObject(key), "httpStatusCode")) {
+                        case "401", "403" -> "auth";
+                        case "429" -> "limit";
+                        default -> "upstream";
+                    };
+                    break;
+                }
+            }
+        }
+        return "atelier.codex.turn." + category;
+    }
     private String turnModel = "";
 
     // A turn can finish before the server acknowledges its last start or steer request.
@@ -104,7 +145,8 @@ public final class CodexChat {
                     String model = text(previous, "model");
                     if (!model.isBlank())
                         turnModel = model;
-                }
+                } else
+                    throughTurn = text(previous, "id");
             }
         }
         transcript.history(history).forEach(entry -> show(entry, true));
@@ -135,7 +177,10 @@ public final class CodexChat {
             }
             case "turn/completed" -> {
                 if (text(params.getAsJsonObject("turn"), "id").equals(turn)) {
-                    completion = text(params.getAsJsonObject("turn"), "status");
+                    var completed = params.getAsJsonObject("turn");
+                    throughTurn = turn;
+                    completion = text(completed, "status");
+                    failureKey = "failed".equals(completion) ? failedTurn(completed) : null;
                     endTurn();
                     deliver();
                 }
@@ -211,6 +256,7 @@ public final class CodexChat {
         return request.apply("thread/revert", params).thenAcceptAsync(result -> {
             boundaries.keySet().removeIf(key -> key >= id);
             transcript.rewind(id);
+            throughTurn = "";
             completion = null;
         }, main);
     }

@@ -12,6 +12,7 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.client.AtelierSession;
 
 final class CodexScreen extends ConnectionForm {
+    private static final java.util.List<String> TERMINALS = java.util.List.of("cmd", "PowerShell", "Bash");
     private final AtelierSession session;
     private final Path jar;
     private EditBox port;
@@ -49,7 +50,17 @@ final class CodexScreen extends ConnectionForm {
         contentWidth = width - 22;
         panelHeight = height;
         int y = panelTop + 10 - offset;
-        y += textHeight(Component.translatable("atelier.codex.port")) + 4;
+        String terminal = session.workspace().terminal();
+        var picker = addRenderableWidget(Panel.action(Component.translatable("atelier.codex.terminal"),
+                button -> host.choices(button,
+                        TERMINALS.stream().map(name -> (Component) Component.literal(name)).toList(),
+                        TERMINALS.indexOf(terminal), i -> {
+                            session.workspace().terminal(TERMINALS.get(i));
+                            copiedUntil = 0;
+                        }))
+                .aligned().dropdown().value(terminal).bounds(contentX, y, contentWidth, 20));
+        setVisible(picker, y);
+        y += 26 + textHeight(Component.translatable("atelier.codex.port")) + 4;
         var copyLabel = Component.translatable("atelier.codex.copy_launch");
         boolean stacked = contentWidth < 70 + 6 + 16 + font.width(copyLabel);
         int copyX = stacked ? contentX : contentX + 76;
@@ -71,7 +82,7 @@ final class CodexScreen extends ConnectionForm {
                 Panel.action(copyLabel, button -> copyLaunch(minecraft.keyboardHandler::setClipboard))
                         .bounds(copyX, y, contentWidth - (copyX - contentX), 20));
         setVisible(copy, y);
-        y += 40 + textHeight(launchHint()) + 4;
+        y += 40;
         y += textHeight(Component.translatable("atelier.codex.thread")) + 4;
         thread = addRenderableWidget(new Panel.Field(font, contentX, y, contentWidth, 20,
                 Component.translatable("atelier.codex.thread")));
@@ -106,22 +117,15 @@ final class CodexScreen extends ConnectionForm {
         widget.active = widget.visible;
     }
 
-    private static boolean windows() {
-        return java.io.File.separatorChar == '\\';
-    }
-
-    private static Component launchHint() {
-        return Component.translatable("atelier.codex.home", windows() ? "PowerShell" : "sh");
-    }
-
     void copyLaunch(java.util.function.Consumer<String> clipboard) {
         var endpoint = endpoint();
         if (endpoint != null) {
-            String command = "codex app-server -c project_doc_max_bytes=0 --listen " + endpoint;
-            clipboard.accept(windows()
-                    ? "& { $old = $env:CODEX_HOME; try { $env:CODEX_HOME = $PWD.Path; " + command
-                            + " } finally { $env:CODEX_HOME = $old } }"
-                    : "CODEX_HOME=\"$PWD\" " + command);
+            String target = switch (session.workspace().terminal()) {
+                case "cmd" -> "\"" + endpoint + "\"";
+                case "PowerShell" -> "'" + endpoint + "'";
+                default -> endpoint.toString();
+            };
+            clipboard.accept("codex app-server --listen " + target);
             copiedUntil = System.nanoTime() + 2_000_000_000L;
         }
     }
@@ -170,14 +174,14 @@ final class CodexScreen extends ConnectionForm {
     protected void paint(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         graphics.enableScissor(contentX, panelTop, contentX + contentWidth, panelTop + panelHeight - 4);
         int y = panelTop + 10 - offset;
-        drawText(graphics, Component.translatable("atelier.codex.port"), y, 0xffbed6e6);
+        drawText(graphics, Component.translatable("atelier.codex.port"), y + 26, 0xffbed6e6);
         if (invalidPort || System.nanoTime() < copiedUntil) {
             var text = Component.translatable(invalidPort ? "atelier.codex.port_invalid" : "atelier.codex.copied");
             int center = invalidPort ? contentX + contentWidth / 2 : copy.getX() + copy.getWidth() / 2;
             graphics.drawString(font, text, center - font.width(text) / 2, copy.getY() + 24,
                     invalidPort ? host.tint(Panel.RED) : host.tint(Panel.GREEN), false);
         }
-        y = drawText(graphics, launchHint(), copy.getY() + 40, Panel.MUTED);
+        y = copy.getY() + 40;
         y = drawText(graphics, Component.translatable("atelier.codex.thread"), y, 0xffbed6e6);
         y += 48;
         drawText(graphics, notice, y, connecting ? Panel.MUTED : Panel.RED);

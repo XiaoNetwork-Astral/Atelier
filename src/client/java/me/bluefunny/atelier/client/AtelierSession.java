@@ -922,8 +922,10 @@ public final class AtelierSession {
         if (completion != null) {
             finishRun("completed".equals(completion));
             if ("failed".equals(completion) || "interrupted".equals(completion)) {
-                if ("failed".equals(completion))
+                if ("failed".equals(completion)) {
                     results.lostConnection();
+                    event(I18n.get(codex.failureKey()), 0, 0);
+                }
                 constructionPaused = true;
                 stop(true);
             } else

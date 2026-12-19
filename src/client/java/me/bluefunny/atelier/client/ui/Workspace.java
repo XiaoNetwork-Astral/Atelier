@@ -120,6 +120,18 @@ public final class Workspace {
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));
     }
 
+    String terminal() {
+        String selected = settings.getProperty("codex.terminal", "");
+        return switch (selected) {
+            case "cmd", "PowerShell", "Bash" -> selected;
+            default -> java.io.File.separatorChar == '\\' ? "PowerShell" : "Bash";
+        };
+    }
+    void terminal(String value) {
+        settings.setProperty("codex.terminal", value);
+        save();
+    }
+
     void sidebars(boolean left, boolean right) {
         settings.setProperty("hideSessions", Boolean.toString(!left));
         settings.setProperty("showAgents", Boolean.toString(right));

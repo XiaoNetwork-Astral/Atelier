@@ -445,13 +445,17 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-codex");
         context.runOnClient(c -> {
             var form = (CodexScreen) ((ConnectionScreen) c.screen).form;
-            form.copyLaunch(value -> require(
-                    value.contains("codex app-server -c project_doc_max_bytes=0 --listen ws://127.0.0.1:4500")
-                            && (java.io.File.separatorChar == '\\'
-                                    ? value.contains("$env:CODEX_HOME = $PWD.Path")
-                                            && value.contains("finally { $env:CODEX_HOME = $old")
-                                    : value.startsWith("CODEX_HOME=\"$PWD\" ")),
-                    "Wrong launch command"));
+            for (String terminal : java.util.List.of("cmd", "PowerShell", "Bash")) {
+                press(c, "atelier.codex.terminal");
+                press(c, terminal);
+                require(AtelierClient.session().workspace().terminal().equals(terminal), "Lost terminal selection");
+                String host = "ws://127.0.0.1:4500";
+                String quote = terminal.equals("cmd") ? "\"" : terminal.equals("PowerShell") ? "'" : "";
+                var command = new java.util.concurrent.atomic.AtomicReference<String>();
+                form.copyLaunch(command::set);
+                require(("codex app-server --listen " + quote + host + quote).equals(command.get()),
+                        "Wrong launch command");
+            }
         });
         context.waitTicks(2);
         context.takeScreenshot("atelier-codex-copied");

@@ -43,19 +43,31 @@ final class CodexFixture implements AutoCloseable {
                     .toAbsolutePath();
             Path home = Files.createDirectory(base.resolve("home"));
             Path workspace = Files.createDirectory(base.resolve("workspace"));
-            Path codex = workspace;
-            Files.createDirectories(home.resolve(".codex"));
-            Files.writeString(home.resolve(".codex/AGENTS.md"), "UNWANTED_DEVELOPER_MARKER");
+            Path codex = Files.createDirectory(home.resolve(".codex"));
+            Files.writeString(codex.resolve("AGENTS.md"), "FIXTURE_USER_INSTRUCTIONS");
             Files.createDirectory(base.resolve(".git"));
-            Files.writeString(base.resolve("AGENTS.md"), "UNWANTED_PROJECT_MARKER");
+            Files.writeString(base.resolve("AGENTS.md"), "FIXTURE_PROJECT_INSTRUCTIONS");
             Path appdata = Files.createDirectory(base.resolve("appdata"));
             Path localAppdata = Files.createDirectory(base.resolve("localappdata"));
             Path temp = Files.createDirectory(base.resolve("temp"));
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
             model = HttpServer.create(new InetSocketAddress(loopback, 0), 0);
             int modelPort = model.getAddress().getPort();
+            var catalog = codex.resolve("models.json");
+            Files.writeString(catalog,
+                    """
+                                    {"models":[{"slug":"gpt-6.3-astra","display_name":"Test model","description":"Local test",
+                                    "default_reasoning_level":"medium","supported_reasoning_levels":[
+                            {"effort":"low","description":"Test"},{"effort":"medium","description":"Test"},
+                            {"effort":"high","description":"Test"},{"effort":"xhigh","description":"Test"},{"effort":"max","description":"Test"},
+                            {"effort":"ultra","description":"Test"},{"effort":"persistent","description":"Test"}],
+                                    "shell_type":"unified_exec","visibility":"list","supported_in_api":true,"priority":1,
+                                    "base_instructions":"Local fixture","support_verbosity":false,"truncation_policy":{"mode":"tokens","limit":10000},
+                                    "use_responses_lite":true,"supports_reasoning_summaries":true,"supports_reasoning_effort_updates":true,"experimental_supported_tools":[]}]}
+                                    """);
             Files.writeString(codex.resolve("config.toml"), """
-                    model = "gpt-5.4"
+                    model_catalog_json = "%s"
+                    model = "gpt-6.3-astra"
                     model_provider = "fixture"
                     sandbox_mode = "read-only"
                     check_for_update_on_startup = false
@@ -70,13 +82,12 @@ final class CodexFixture implements AutoCloseable {
                     stream_max_retries = 0
                     [mcp_servers.unrelated]
                     url = "http://127.0.0.1:%d/unrelated"
-                    """.formatted(modelPort, modelPort), StandardCharsets.UTF_8);
+                    """.formatted(catalog.toString().replace('\\', '/'), modelPort, modelPort), StandardCharsets.UTF_8);
             int port;
             try (var reservation = new ServerSocket(0, 1, loopback)) {
                 port = reservation.getLocalPort();
             }
-            var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "-c",
-                    "project_doc_max_bytes=0", "--listen",
+            var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "--listen",
                     "ws://127.0.0.1:" + port).directory(workspace.toFile())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -159,7 +170,7 @@ final class CodexFixture implements AutoCloseable {
             }
             try {
                 var request = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
-                if (request.toString().contains("UNWANTED_")) {
+                if (!request.toString().contains("FIXTURE_USER_INSTRUCTIONS")) {
                     exchange.sendResponseHeaders(400, -1);
                     return;
                 }

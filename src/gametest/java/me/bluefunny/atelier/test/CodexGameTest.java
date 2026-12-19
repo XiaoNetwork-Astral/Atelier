@@ -48,7 +48,7 @@ final class CodexGameTest {
                 context.waitFor(client -> !session.codexModels().loading(), 600);
                 context.runOnClient(client -> {
                     require(session.badge().equals(I18n.get("atelier.online") + " / Codex"), "Missing Codex badge");
-                    require(session.codexModels().model().equals("gpt-5.4"), "Lost the attached thread model");
+                    require(session.codexModels().model().equals("gpt-6.3-astra"), "Lost the attached thread model");
                 });
                 require(fixture.unrelated.get() == 0, "Inherited MCP contacted before the first turn");
                 ConnectionScreenTest.checkCodexModels(context);
@@ -149,6 +149,26 @@ final class CodexGameTest {
                         "Reverted thread has no verified MCP bridge");
                 LOGGER.info("Atelier verified MCP after thread/revert");
                 edit(context, external, tool);
+                context.waitFor(client -> !session.codexModels().loading(), 600);
+                var mismatches = new java.util.ArrayList<String>();
+                for (var level : List.of("low", "medium", "high", "xhigh", "max", "ultra", "persistent")) {
+                    int count = fixture.requests();
+                    context.runOnClient(client -> {
+                        var models = session.codexModels();
+                        models.select(models.current(), level);
+                        require(session.send("What is 1 + 1?"), "Cannot send at " + level);
+                    });
+                    context.waitFor(client -> !session.busy(), 600);
+                    String attached = context.computeOnClient(client -> session.codexModels().effort());
+                    LOGGER.info("Local test selected {}, attached {}, provider {}", level, attached,
+                            fixture.lastEffort());
+                    if (fixture.requests() != count + 1 || !fixture.lastModel().equals("gpt-6.3-astra")
+                            || !attached.equals(level) || !fixture.lastUserText().equals("What is 1 + 1?"))
+                        mismatches.add(
+                                level + " -> " + fixture.lastEffort() + " requests=" + (fixture.requests() - count));
+                }
+                require(mismatches.isEmpty(), "Wrong provider requests " + mismatches);
+                LOGGER.info("All seven App Server selections completed against the local provider");
                 LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
                 context.runOnClient(client -> session.disconnect());
                 context.waitFor(client -> session.link().idle(), 60);

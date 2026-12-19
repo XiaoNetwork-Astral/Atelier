@@ -106,7 +106,6 @@ public final class CodexThreads {
         servers.add("atelier", entry);
         var config = new JsonObject();
         config.add("mcp_servers", servers);
-        config.addProperty("project_doc_max_bytes", 0);
         var params = new JsonObject();
         params.add("config", config);
         if (existing.isBlank()) {

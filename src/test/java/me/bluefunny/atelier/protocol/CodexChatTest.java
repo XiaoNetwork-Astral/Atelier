@@ -19,6 +19,40 @@ final class CodexChatTest {
     private static final String THREAD = "thread-selected";
 
     @Test
+    void distinguishesUpstreamFailuresFromAuthenticationWithoutEchoingErrorDetails() {
+        for (int status : List.of(401, 429, 503)) {
+            var h = new Harness();
+            h.chat.event(event("turn/started", THREAD, turn("a")));
+            var failed = object("""
+                    {"id":"a","status":"failed","error":{"message":"private error",
+                    "codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":%d}}}}
+                    """.formatted(status));
+            h.chat.event(event("turn/completed", THREAD, failed));
+            assertEquals("failed", h.chat.pollCompletion());
+            assertEquals("atelier.codex.turn." + (status == 401 ? "auth" : status == 429 ? "limit" : "upstream"),
+                    h.chat.failureKey());
+            assertTrue(h.displayed.isEmpty());
+        }
+    }
+
+    @Test
+    void forwardsEveryAdvertisedEffortWithoutRewritingIt() {
+        var models = new CodexModels();
+        var catalog = object("""
+                {"data":[{"model":"gpt-6.3-astra","defaultReasoningEffort":"medium",
+                "supportedReasoningEfforts":["low","medium","high","xhigh","max","ultra","persistent"]}]}
+                """);
+        models.refresh((method, params) -> CompletableFuture.completedFuture(catalog), Runnable::run).join();
+        for (var effort : List.of("low", "medium", "high", "xhigh", "max", "ultra", "persistent")) {
+            models.select(models.catalog().getFirst(), effort);
+            var params = new JsonObject();
+            models.apply(params);
+            assertEquals(effort, params.get("effort").getAsString());
+            assertEquals("gpt-6.3-astra", params.get("model").getAsString());
+        }
+    }
+
+    @Test
     void sendsAnIdleMailboxMessageWithTurnStart() {
         Harness harness = new Harness();
         Mailbox.Message message = harness.mailbox.submit("Build the bridge", null);
