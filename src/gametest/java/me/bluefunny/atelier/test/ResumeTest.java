@@ -696,8 +696,7 @@ final class ResumeTest {
 
     private static void requirePlotSurvey(StdioClient mcp, BlockBox area, String... expectedStates) {
         var args = Values.box(area);
-        args.addProperty("mode", "section");
-        var survey = mcp.call("survey", args.toString());
+        var survey = mcp.call("section", args.toString());
         var runs = survey.getAsJsonArray("runs");
         require(survey.getAsJsonObject("volume").get("known").getAsInt() == area.sizeX()
                 && runs.size() == expectedStates.length,

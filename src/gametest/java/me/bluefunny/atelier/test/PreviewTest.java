@@ -48,6 +48,59 @@ final class PreviewTest {
     private PreviewTest() {
     }
 
+    static void materialize(ClientGameTestContext context, TestServerContext server) {
+        context.runOnClient(client -> PreviewMotionChecks.run());
+        var cells = new JsonArray();
+        var state = Blocks.SPRUCE_PLANKS.defaultBlockState();
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            player.getAbilities().flying = true;
+            player.onUpdateAbilities();
+            player.teleportTo(.5, 156, -6.5);
+            player.setDeltaMovement(Vec3.ZERO);
+            for (int x = -6; x <= 6; x++)
+                for (int y = 154; y <= 160; y++) {
+                    var pos = new BlockPos(x, y, 4);
+                    var placed = y == 160 ? Blocks.SPRUCE_STAIRS.defaultBlockState() : state;
+                    game.overworld().setBlockAndUpdate(pos, placed);
+                    var row = new JsonArray();
+                    row.add(x);
+                    row.add(y);
+                    row.add(4);
+                    row.add(net.minecraft.world.level.block.Block.getId(placed));
+                    cells.add(row);
+                }
+        });
+        context.waitFor(mc -> mc.level.getBlockState(new BlockPos(6, 154, 4)).equals(state) && mc.player.getY() > 155,
+                100);
+        look(context, new Vec3(.5, 157, 4.5));
+        context.waitTicks(10);
+        var event = new JsonObject();
+        event.addProperty("action", "wall");
+        event.addProperty("planned", cells.size());
+        event.addProperty("phase", "preview");
+        event.add("cells", cells);
+        context.runOnClient(mc -> {
+            try {
+                var renderer = liveRenderer();
+                renderer.receive(event);
+                event.remove("cells");
+                event.addProperty("phase", "complete");
+                event.addProperty("processed", cells.size());
+                event.addProperty("changed", cells.size());
+                renderer.receive(event);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+        for (int i = 0; i < 6; i++) {
+            context.waitTicks(3);
+            context.takeScreenshot("atelier-materialize-" + i);
+        }
+        context.waitTicks(38);
+        context.takeScreenshot("atelier-materialize-final");
+    }
+
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
         var original = server.computeOnServer(game -> {
             for (var pos : AREA) {

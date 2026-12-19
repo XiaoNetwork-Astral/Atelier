@@ -66,6 +66,9 @@ final class StdioClient implements AutoCloseable {
         }
     }
 
+    boolean published(String name) {
+        return schemas.containsKey(name);
+    }
     JsonObject call(String name, String args) {
         var result = raw(name, args);
         if (result.has("isError") && result.get("isError").getAsBoolean()) {
@@ -87,8 +90,8 @@ final class StdioClient implements AutoCloseable {
     }
 
     void reread(BlockPos from, BlockPos to) {
-        call("survey", """
-                {"mode":"section","from":%s,"to":%s,"options":{"source":"world"}}
+        call("section", """
+                {"from":%s,"to":%s,"source":"world"}
                 """.formatted(Values.point(from), Values.point(to)));
     }
 

@@ -13,7 +13,6 @@ import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
-import me.bluefunny.atelier.client.ui.SelectionScreen;
 import me.bluefunny.atelier.client.ui.SelectionTool;
 
 public final class AnchorsTest {
@@ -78,6 +77,16 @@ public final class AnchorsTest {
         require(!a.beginEdit(current, current.from(), false) && !a.undo(), "Busy selection");
         a.result(current, null);
         require(a.undo() && a.find(box.id()).equals(box), "Undo thickness");
+        require(a.beginEdit(box, box.from(), false), "Could not start cancel test");
+        a.drag(box.from().above());
+        a.cancelDrag();
+        require(a.find(box.id()).equals(box) && !a.dragging(), "Cancel moved a previous region");
+        int size = a.size();
+        a.begin(box.from());
+        a.holdAir();
+        a.drag(box.to());
+        a.cancelDrag();
+        require(a.size() == size && !a.airDrag(), "New region survived cancellation");
         a.begin(box.from());
         a.drag(box.to());
         a.scroll(up, 4);
@@ -107,8 +116,8 @@ public final class AnchorsTest {
             BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
             BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
             require(anchors.size() == 1 && anchors.entries().getFirst().box(), "Axiom clicks did not create a region");
-            BuilderToolManager.setPos1(new BlockPos(1, 70, 1));
-            BuilderToolManager.setPos2(new BlockPos(2, 72, 2));
+            BuilderToolManager.setPos1(player.blockPosition());
+            BuilderToolManager.setPos2(player.blockPosition().above(2));
             anchors.rename(1, "Garden");
             var snapshot = anchors.snapshot(client);
             anchors.remove(0);
@@ -119,8 +128,7 @@ public final class AnchorsTest {
             player.input.keyPresses = new net.minecraft.world.entity.player.Input(false, false, false, false, false,
                     true, false);
             BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
-            require(client.screen instanceof SelectionScreen, "Sneak and right click did not open selection manager");
-            client.screen.onClose();
+            require(client.screen == null, "Sneak and right click opened selection manager");
             BuilderToolManager.setToolSlotSelected(original);
             require(anchors.size() == 1, "Switching Axiom modes erased selections");
         } finally {

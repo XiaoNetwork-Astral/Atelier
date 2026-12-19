@@ -320,20 +320,14 @@ public final class SurveyTest {
                 "512 runs should succeed: " + exact);
         var oneOver = Survey.measure(BlockBox.of(line.min(), new BlockPos(256, 0, 0)),
                 "section", 1, alternating);
-        require(oneOver.get("error").getAsString().equals("section_limit"),
-                "513 runs should fail: " + oneOver);
-        int[] reads = {0};
-        var overflow = Survey.measure(line, "section", 1, pos -> {
-            reads[0]++;
-            return alternating.apply(pos);
-        });
-        require(overflow.get("error").getAsString().equals("section_limit") && reads[0] == 513
-                && overflow.get("maximumSectionRuns").getAsInt() == 512 && !overflow.has("runs"),
-                "513 runs should fail immediately without partial output: " + overflow);
-        var part = Values.box(overflow.getAsJsonObject("suggestedFirstPart"));
-        require(part.min().equals(line.min()) && line.contains(part.max())
-                && Survey.measure(part, "section", 1, alternating).get("ok").getAsBoolean(),
-                "Suggested section part was not usable: " + overflow);
+        require(oneOver.get("nextOffset").getAsInt() == 512 && oneOver.getAsJsonArray("runs").size() == 512,
+                "Missing cursor");
+        JsonObject page = new JsonObject();
+        page.addProperty("offset", 512);
+        var last = Survey.measure(BlockBox.of(line.min(), new BlockPos(256, 0, 0)), "section", 1, alternating, page);
+        require(!last.has("nextOffset") && last.getAsJsonArray("runs").size() == 1
+                && last.getAsJsonArray("runs").get(0).getAsJsonArray().get(0).getAsInt() == 256,
+                "Cursor skipped the boundary");
         verifyLayeredSection(BlockBox.of(new BlockPos(12, 72, -3), new BlockPos(18, 80, 19)));
         verifyLayeredSection(BlockBox.of(new BlockPos(5, 78, -10), new BlockPos(26, 91, -4)));
     }

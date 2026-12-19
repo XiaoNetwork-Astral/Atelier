@@ -118,7 +118,7 @@ final class DesignTest {
                  "options":{"area":{"from":[1,100,1],"to":[5,104,1]}}}
                 """;
         String section = """
-                {"mode":"section","from":[3,101,1],"to":[3,102,1]}
+                {"from":[3,101,1],"to":[3,102,1]}
                 """;
         String shot = """
                 {"from":[0,99,0],"to":[6,104,3],"view":"side","options":{"width":320,"height":240}}
@@ -130,10 +130,10 @@ final class DesignTest {
         var solid = mcp.raw("capture", shot).getAsJsonArray("content").get(1);
         require(!open.equals(solid), "Camera ignored design wall");
         require(!mcp.call("survey", route).get("connected").getAsBoolean(), "Walk ignored design wall");
-        var projected = mcp.call("survey", section);
+        var projected = mcp.call("section", section);
         require(projected.toString().contains("gold_block"), "Missing draft section " + projected);
-        var actual = mcp.call("survey", """
-                {"mode":"section","from":[3,101,1],"to":[3,102,1],"options":{"source":"world"}}
+        var actual = mcp.call("section", """
+                {"from":[3,101,1],"to":[3,102,1],"source":"world"}
                 """);
         require(actual.toString().contains("air") && !actual.toString().contains("gold_block"), "Draft affected world");
         mcp.call("build", wall.replace("\"block\":\"gold_block\"", "\"block\":\"air\",\"only\":\"gold_block\""));
@@ -237,7 +237,21 @@ final class DesignTest {
                         && line.text().equals("调整设计方案")).findFirst().orElseThrow(), false, true));
         context.waitFor(c -> recovered.isDone() && design.ready(), 80);
         require(recovered.join() == 0 && design.size() == 2304, "Rewind lost previous draft");
-        context.runOnClient(c -> require(session.send("调整设计方案"), "Retry revision"));
+        context.runOnClient(c -> require(session.send("误发"), "Send typo"));
+        mcp.call("context", "{}");
+        context.runOnClient(c -> session.interrupt());
+        context.waitFor(c -> design.ready() && session.link().idle(), 100);
+        var typo = context.computeOnClient(c -> session.lines().stream()
+                .filter(line -> line.player() && line.text().equals("误发")).findFirst().orElseThrow());
+        var restored = context.computeOnClient(c -> session.rewind(typo, true, true));
+        context.waitFor(c -> restored.isDone() && design.ready(), 100);
+        require(restored.join() == 0 && design.projected() && design.size() == 2304,
+                "Interrupt/rewind lost an accepted draft");
+        context.runOnClient(c -> {
+            require("误发".equals(session.draft()), "Rewind lost the input");
+            session.draft("");
+            require(session.send("调整设计方案"), "Retry revision");
+        });
         mcp.call("context", "{}");
         mcp.call("build", large.replace("stone", "air"));
         context.runOnClient(c -> {
@@ -359,7 +373,7 @@ final class DesignTest {
         context.runOnClient(c -> require(c.level.isEmptyBlock(target.above(3)) && design.projected()
                 && !design.projectionVisible(), "Build mode exposed or wrote an incomplete proposal"));
         require("build".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing build mode");
-        require(mcp.call("survey", "{\"mode\":\"section\",\"from\":[15,84,5],\"to\":[15,84,5]}")
+        require(mcp.call("section", "{\"from\":[15,84,5],\"to\":[15,84,5]}")
                 .toString().contains("minecraft:stone"), "Hidden projection missing from survey");
         String hiddenShot = """
                 {"from":[13,81,4],"to":[17,86,6],"view":"side","options":{"width":320,"height":240}}

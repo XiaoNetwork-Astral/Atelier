@@ -354,7 +354,8 @@ public final class ConversationTest {
             var denied = team.call(null, expand);
             require(!denied.isDone() && previous.equals(anchors.find(first)), "Resized before approval");
             team.question().answer(1);
-            require(!denied.join().get("allowed").getAsBoolean() && previous.equals(anchors.find(first)),
+            require(denied.isDone() && !denied.join().get("allowed").getAsBoolean()
+                    && previous.equals(anchors.find(first)),
                     "Declining changed the selection");
             try {
                 second.team().call(null, expand);
@@ -416,7 +417,7 @@ public final class ConversationTest {
             }
             root.team().call(agent, data("{'op':'ask','question':'屋顶用哪种做法？','choices':['氧化铜尖顶','石砖平顶']}"));
         });
-        context.runOnClient(c -> require(root.runState() == AtelierSession.RunState.WORKING
+        context.runOnClient(c -> require(root.runState() == AtelierSession.RunState.QUESTION
                 && root.team().agent(1).waitingForPlayer() && !root.team().agent(2).waitingForPlayer(),
                 "Worker question was attributed to the wrong agent"));
         snap(context, "question");
@@ -523,6 +524,9 @@ public final class ConversationTest {
         context.waitFor(c -> plans.isDone(), 100);
         context.runOnClient(c -> {
             require(root.design().ready() && second.design().ready(), "No review");
+            require(root.design().canApprove() && second.design().canApprove(),
+                    "Cannot approve " + root.busy() + " " + second.busy() + " " + root.design().locked() + " "
+                            + second.design().locked());
             root.design().approve();
             second.design().approve();
         });

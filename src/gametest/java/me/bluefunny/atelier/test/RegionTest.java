@@ -52,6 +52,12 @@ final class RegionTest {
                 c.player.setPos(15.5, floor - 42, 2.5);
                 c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target));
                 new SelectionTool().leftClick(null);
+                if (!com.moulberry.axiom.capabilities.Capability.INFINITE_REACH.isEnabled())
+                    require(a.size() == 0, "Reached past normal range");
+                a.clear();
+                c.player.setPos(15.5, floor - 5, 2.5);
+                c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target));
+                new SelectionTool().leftClick(null);
                 require(a.size() == 1 && a.entries().getFirst().from().equals(target), "Missed bottom bedrock");
                 a.clear();
                 new SelectionTool().leftClick(new net.minecraft.world.phys.BlockHitResult(
@@ -360,31 +366,37 @@ final class RegionTest {
                 && hit.getBlockPos().equals(first), 60);
         context.runOnClient(c -> {
             BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
+            if (!com.moulberry.axiom.capabilities.Capability.INFINITE_REACH.isEnabled()) {
+                require(anchors.size() == 0, "Extended reach without Axiom");
+                return;
+            }
             require(anchors.size() == 1 && anchors.entries().getFirst().from().equals(first), "Extended reach click");
             c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(second));
         });
-        context.waitFor(c -> c.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
-                && hit.getBlockPos().equals(second), 60);
-        context.runOnClient(c -> {
-            BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
-            require(anchors.entries().getFirst().to().equals(second), "Extended reach second corner");
-        });
-        context.waitTicks(10);
-        context.takeScreenshot("atelier-reach-" + distance);
-        context.runOnClient(c -> anchors.clear());
-        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.select"));
-        context.waitFor(c -> anchors.size() == 1 && anchors.entries().getFirst().from().equals(second), 20);
-        context.runOnClient(c -> {
-            anchors.clear();
-            c.options.keyAttack.setDown(true);
-            BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
-            c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(first));
-        });
-        context.waitFor(c -> anchors.dragging() && anchors.entries().getFirst().to().equals(first), 40);
-        context.runOnClient(c -> {
-            c.options.keyAttack.setDown(false);
-            anchors.clear();
-        });
+        if (context.computeOnClient(c -> com.moulberry.axiom.capabilities.Capability.INFINITE_REACH.isEnabled())) {
+            context.waitFor(c -> c.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
+                    && hit.getBlockPos().equals(second), 60);
+            context.runOnClient(c -> {
+                BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
+                require(anchors.entries().getFirst().to().equals(second), "Extended reach second corner");
+            });
+            context.waitTicks(10);
+            context.takeScreenshot("atelier-reach-" + distance);
+            context.runOnClient(c -> anchors.clear());
+            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.select"));
+            context.waitFor(c -> anchors.size() == 1 && anchors.entries().getFirst().from().equals(second), 20);
+            context.runOnClient(c -> {
+                anchors.clear();
+                c.options.keyAttack.setDown(true);
+                BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
+                c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(first));
+            });
+            context.waitFor(c -> anchors.dragging() && anchors.entries().getFirst().to().equals(first), 40);
+            context.runOnClient(c -> {
+                c.options.keyAttack.setDown(false);
+                anchors.clear();
+            });
+        }
         world.getServer().runOnServer(s -> {
             for (var pos : java.util.List.of(first, second))
                 s.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
@@ -543,8 +555,8 @@ final class RegionTest {
         });
         context.waitTicks(3);
         context.runOnClient(c -> {
-            require(a.dragging() && last.equals(a.entries().getFirst().to()),
-                    "Dragging across a miss moved the endpoint");
+            require(a.dragging() && a.airDrag() && !last.equals(a.entries().getFirst().to()),
+                    "Air drag did not follow after releasing Alt");
             c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(RiverFixture.NORTH.east(3)));
             c.options.keyAttack.setDown(false);
             require(a.size() == 1 && !a.entries().getFirst().isPoint(), "Dragging failed to extend selection");

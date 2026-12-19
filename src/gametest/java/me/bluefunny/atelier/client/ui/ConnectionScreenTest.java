@@ -436,40 +436,13 @@ public final class ConnectionScreenTest {
             resize(client);
             press(client, "atelier.modes");
             press(client, "atelier.harness");
-            AtelierClient.session().workspace().set("codex.manual", false);
             press(client, "atelier.codex.mode");
-            require(!visibleButton(client, "atelier.codex.terminal"), "Default view should launch Codex automatically");
+            require(!visibleButton(client, "atelier.codex.terminal")
+                    && !visibleButton(client, "atelier.codex.copy_launch"), "Manual server controls remained");
             client.screen.onClose();
             press(client, "atelier.advanced");
-            press(client, "atelier.codex.manual");
-            client.screen.onClose();
-            press(client, "atelier.configure");
-            require(client.screen instanceof ConnectionScreen settings && settings.form instanceof CodexScreen,
-                    "Codex screen did not open");
-        });
-        context.waitTicks(8);
-        context.takeScreenshot("atelier-codex");
-        context.runOnClient(c -> {
-            var form = (CodexScreen) ((ConnectionScreen) c.screen).form;
-            for (String terminal : java.util.List.of("cmd", "PowerShell", "Bash")) {
-                press(c, "atelier.codex.terminal");
-                press(c, terminal);
-                require(AtelierClient.session().workspace().terminal().equals(terminal), "Lost terminal selection");
-                String host = "ws://127.0.0.1:4500";
-                String quote = terminal.equals("cmd") ? "\"" : terminal.equals("PowerShell") ? "'" : "";
-                var command = new java.util.concurrent.atomic.AtomicReference<String>();
-                form.copyLaunch(command::set);
-                require(("codex app-server --listen " + quote + host + quote).equals(command.get()),
-                        "Wrong launch command");
-            }
-        });
-        context.waitTicks(2);
-        context.takeScreenshot("atelier-codex-copied");
-        context.runOnClient(client -> {
-            resize(client);
-            field(client, "atelier.codex.port").setValue("0");
-            press(client, "atelier.codex.copy_launch");
-            reveal(client, "atelier.codex.attach");
+            require(!visibleButton(client, "atelier.codex.manual") && !visibleButton(client, "atelier.codex.prefill")
+                    && !visibleButton(client, "atelier.codex.copy_id"), "Manual session controls remained");
             client.screen.onClose();
             resize(client);
             press(client, "atelier.modes");

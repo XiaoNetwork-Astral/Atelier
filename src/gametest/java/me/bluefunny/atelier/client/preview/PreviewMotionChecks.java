@@ -77,14 +77,19 @@ public final class PreviewMotionChecks {
         progress.addProperty("processed", column.size());
         progress.addProperty("changed", column.size());
         preview.apply(progress, confirmation);
-        preview.advanceTrail(confirmation + 120_000_000L);
-        var cells = new ArrayList<Integer>();
-        preview.visitPlacements((cell, time) -> {
-            require(time > 0 && time < 1 && !cell.removal() && !cell.adjustment(), "Unexpected placement animation");
-            cells.add(cell.index);
-        });
-        require(cells.size() == 14 && cells.getLast() == 13, "Lost simultaneous placements");
-        preview.advanceTrail(confirmation + 430_000_000L);
+        var cells = new java.util.LinkedHashSet<Integer>();
+        for (int ms = 20; ms <= 1800; ms += 20) {
+            preview.advanceTrail(confirmation + ms * 1_000_000L);
+            preview.visitPlacements((cell, time) -> {
+                require(time >= 0 && time < 1 && !cell.removal() && !cell.adjustment(),
+                        "Unexpected placement animation");
+                cells.add(cell.index);
+            });
+            if (ms == 120)
+                require(cells.contains(0) && !cells.contains(13), "Column did not sweep in order");
+        }
+        require(new ArrayList<>(cells).equals(java.util.stream.IntStream.range(0, 14).boxed().toList()),
+                "Lost placement or wrong sweep direction");
         require(!preview.animating(), "Material overlay outlived confirmed placements");
     }
 
@@ -111,7 +116,7 @@ public final class PreviewMotionChecks {
         preview.visitPlacements((cell, time) -> cells.add(cell));
         require(cells.size() == 2 && cells.getFirst().removal() && cells.getLast().adjustment(),
                 "Mixed batch lost an effect or animated a skipped edit");
-        preview.advanceTrail(START + 460_000_000L);
+        preview.advanceTrail(START + 1_900_000_000L);
         require(!preview.animating(), "Effects did not expire");
     }
 
