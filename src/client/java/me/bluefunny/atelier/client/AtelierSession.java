@@ -131,7 +131,7 @@ public final class AtelierSession {
         if (api != null) {
             var provider = api.fork();
             if (provider instanceof ChatApi direct && !chat.model().isBlank()
-                    && direct.options().format().efforts.contains(chat.effort()))
+                    && direct.options().levels().contains(chat.effort()))
                 direct.configure(direct.options().withModel(chat.model(), chat.effort()));
             if (provider instanceof PlanInference plan
                     && planModels().stream().anyMatch(m -> m.id().equals(chat.model())
@@ -276,6 +276,27 @@ public final class AtelierSession {
     }
     void event(String message, int region, int worker, String kind) {
         append(new Line("", message, kind, false, region, worker, true));
+    }
+    // Keep arbitrary upstream messages, request parameters and credentials out of history.
+    private void toolFailure(JsonObject item) {
+        if (!"mcpToolCall".equals(Values.text(item, "type", "")) || !"atelier".equals(Values.text(item, "server", "")))
+            return;
+        String state = Values.text(item, "status", "");
+        if (!state.equals("failed") && !state.equals("declined"))
+            return;
+        String name = Values.text(item, "tool", "");
+        if (!name.matches("atelier_[a-z_]{1,40}"))
+            return;
+        String reason = item.has("error") ? item.get("error").toString().toLowerCase(java.util.Locale.ROOT) : "";
+        String kind = reason.contains("-32601")
+                ? "-32601"
+                : state.equals("declined") || reason.contains("approv") || reason.contains("denied")
+                        ? "approval"
+                        : reason.contains("timeout") ? "timeout" : "transport";
+        reportFailure(name, kind);
+    }
+    private void reportFailure(String name, String code) {
+        event(I18n.get("atelier.tool.failed", name), 0, 0, "tool:" + code);
     }
     private final ServerLink link = new ServerLink();
     private final Design design = new Design(this);
@@ -624,9 +645,14 @@ public final class AtelierSession {
 
     private JsonArray bridgeTools(boolean channel) {
         // The ordinary bridge can attach to Codex while its host keeps the initial tool schema.
-        var tools = ToolCatalog.tools(!channel);
-        if (codexCatalog) {
-            tools.asList().removeIf(item -> item.getAsJsonObject().get("name").getAsString().equals("atelier_message"));
+        var tools = codexCatalog ? ToolCatalog.managedTools(!channel) : ToolCatalog.tools(!channel);
+        for (var entry : tools) {
+            var tool = entry.getAsJsonObject();
+            if (Set.of("atelier_context", "atelier_survey").contains(tool.get("name").getAsString())) {
+                var tags = new JsonObject();
+                tags.addProperty("readOnlyHint", true);
+                tool.add("annotations", tags);
+            }
         }
         return tools;
     }
@@ -713,9 +739,15 @@ public final class AtelierSession {
             }
             if (codex != null) {
                 codex.event(event);
+                if ("item/completed".equals(Values.text(event, "method", ""))) {
+                    var p = event.getAsJsonObject("params");
+                    if (p != null && codex.thread().equals(Values.text(p, "threadId", "")) && p.has("item"))
+                        toolFailure(p.getAsJsonObject("item"));
+                }
             } else if (connecting && event.has("method")) {
                 String method = event.get("method").getAsString();
-                if (method.startsWith("turn/") || method.equals("item/started") || method.equals("item/completed")) {
+                if (event.has("id") || method.equals("serverRequest/resolved") || method.startsWith("turn/")
+                        || method.equals("item/started") || method.equals("item/completed")) {
                     if (early.size() == 256) {
                         early.removeFirst();
                     }
@@ -789,6 +821,9 @@ public final class AtelierSession {
                     && view.transcript.rememberThrough(thread, recorded.throughTurn()))
                 for (var message : recorded.messages())
                     append(new Line(message.author(), message.text(), "", message.player()));
+            codex.prompts(new me.bluefunny.atelier.protocol.CodexRequests(
+                    prompt -> (assignment == null ? team : assignment.ownerTeam()).codexPrompt(prompt, assignment),
+                    socket::respond));
             codex.history(thread);
             if (this == root)
                 conversations.attached(Mode.CODEX.name(), id);
@@ -1647,6 +1682,20 @@ public final class AtelierSession {
                 if (messages != null) {
                     response.getAsJsonArray("content").add(text(messages.toString()));
                 }
+                if (!(codex != null && tool.equals("atelier_message")) && response.has("isError")
+                        && response.get("isError").getAsBoolean() && tool.matches("atelier_[a-z_]{1,40}")) {
+                    String message = response.toString();
+                    reportFailure(tool,
+                            message.contains("Axiom")
+                                    ? "axiom"
+                                    : message.contains("Private selection")
+                                            ? "private"
+                                            : message.contains("permission") || message.contains("read-only")
+                                                    ? "access"
+                                                    : message.contains("limit") || message.contains("Split this")
+                                                            ? "limit"
+                                                            : "request");
+                }
                 result.complete(response);
             }, client);
         });
@@ -1655,6 +1704,8 @@ public final class AtelierSession {
 
     CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
         ToolCatalog.expandOptions(args);
+        if (tool.equals("atelier_build"))
+            ToolCatalog.checkBuildParts(args);
         if (assignment != null)
             return assignment.invoke(tool, args);
         return invoke(tool, args, team.external(args));
@@ -1715,7 +1766,9 @@ public final class AtelierSession {
         switch (tool) {
             case "atelier_context" -> {
                 if (args.has("help")) {
-                    return CompletableFuture.completedFuture(content(ToolCatalog.help(Values.required(args, "help"))));
+                    return CompletableFuture.completedFuture(
+                            content(ToolCatalog.help(Values.required(args, "help"), api == null || api.vision(),
+                                    managedModel())));
                 }
                 if (args.has("message_id")) {
                     if (anchors.hasHidden())
@@ -1762,6 +1815,8 @@ public final class AtelierSession {
                 return CompletableFuture.completedFuture(content(reply));
             }
             case "atelier_capture" -> {
+                if (api != null && !api.vision())
+                    throw new IllegalArgumentException("Images disabled. Use survey map or section.");
                 return pictures.capture(args, design.readVersion(args));
             }
             case "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape", "atelier_terrain",
@@ -1816,12 +1871,35 @@ public final class AtelierSession {
                 }
             }
             case "atelier_survey" -> {
+                if ("distance".equals(Values.text(args, "mode", ""))) {
+                    var span = Anchors.pointSpan(Values.point(args, "from"), Values.point(args, "to"));
+                    span.remove("survey");
+                    span.addProperty("source", "coordinates");
+                    return CompletableFuture.completedFuture(content(span));
+                }
+                boolean mapImage = (api == null || api.vision())
+                        && "map".equals(Values.text(args, "mode", "")) && Values.flag(args, "image", false);
+                if (args.has("area") && !"walk".equals(Values.text(args, "mode", ""))) {
+                    var bounds = args.remove("area").getAsJsonObject();
+                    if (args.has("from") || args.has("to"))
+                        throw new IllegalArgumentException("Use area or from/to");
+                    args.add("from", bounds.get(bounds.has("from") ? "from" : "min"));
+                    args.add("to", bounds.get(bounds.has("to") ? "to" : "max"));
+                }
                 var version = design.readVersion(args);
                 if (version != null)
                     args.addProperty("review", version);
                 return link.call(tool, args).thenApply(result -> {
                     result.addProperty("source", version == null ? "world" : "design");
-                    return content(result);
+                    var reply = content(result);
+                    if (mapImage && result.has("rows")) {
+                        var picture = me.bluefunny.atelier.survey.SurveyMap.image(result);
+                        if (!Values.flag(args, "detail", false))
+                            result.remove("rows");
+                        reply = content(result);
+                        reply.getAsJsonArray("content").add(picture);
+                    }
+                    return reply;
                 });
             }
             case "atelier_project" -> {

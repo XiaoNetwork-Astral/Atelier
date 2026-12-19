@@ -504,6 +504,31 @@ final class CodexChatTest {
         assertTrue(harness.displayed.isEmpty());
     }
 
+    @Test
+    void approvalsExpireAtInterruptCloseAndReplacementBeforeLateAnswers() {
+        for (String end : List.of("interrupt", "close", "replace")) {
+            var h = new Harness();
+            var pending = new CompletableFuture<CodexRequests.Answer>();
+            var replies = new ArrayList<JsonObject>();
+            h.chat.prompts(new CodexRequests(p -> pending, (id, reply) -> replies.add(reply)));
+            h.chat.event(event("turn/started", THREAD, turn("a")));
+            var req = event("item/commandExecution/requestApproval", THREAD, turn("a"));
+            req.addProperty("id", 11);
+            req.getAsJsonObject("params").addProperty("turnId", "a");
+            req.getAsJsonObject("params").addProperty("command", "test");
+            h.chat.event(req);
+            assertFalse(pending.isDone());
+            switch (end) {
+                case "interrupt" -> h.chat.interrupt();
+                case "close" -> h.chat.close();
+                default -> h.chat.event(event("turn/started", THREAD, turn("b")));
+            }
+            assertTrue(pending.isCancelled());
+            assertFalse(pending.complete(new CodexRequests.Answer(0, "")));
+            assertTrue(replies.isEmpty());
+        }
+    }
+
     private static JsonObject event(String method, String thread, JsonObject payload) {
         JsonObject params = new JsonObject();
         params.addProperty("threadId", thread);

@@ -15,6 +15,7 @@ import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockBox;
 
 import me.bluefunny.atelier.client.ui.AtelierScreen.Line;
+import me.bluefunny.atelier.protocol.CodexRequests;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Player decisions and temporary assignments live only as long as the owning conversation. */
@@ -108,7 +109,49 @@ public final class Team {
             throw new IllegalArgumentException("Use short plain text, up to " + limit + " characters");
         return text.strip();
     }
+    CompletableFuture<CodexRequests.Answer> codexPrompt(CodexRequests.Prompt prompt, Agent worker) {
+        if (questions.size() >= 16 || worker != null && !worker.active)
+            return CompletableFuture.completedFuture(null);
+        var q = new Question(worker, prompt);
+        questions.add(q);
+        revision++;
+        q.nativeReply.whenComplete((answer, error) -> {
+            if (questions.remove(q))
+                revision++;
+        });
+        return q.nativeReply;
+    }
     public final class Question {
+        private CompletableFuture<CodexRequests.Answer> nativeReply;
+        private boolean free = true;
+        private boolean approval;
+        public boolean approval() {
+            return approval;
+        }
+        public boolean free() {
+            return free;
+        }
+        public boolean nativeRequest() {
+            return nativeReply != null;
+        }
+        Question(Agent worker, CodexRequests.Prompt prompt) {
+            this.worker = worker;
+            region = 0;
+            revisionAtRequest = 0;
+            bounds = proposed = null;
+            stash = null;
+            update = false;
+            free = prompt.free();
+            approval = !prompt.type().equals("input");
+            nativeReply = new CompletableFuture<>();
+            text = I18n.get("atelier.prompt." + prompt.type()) + "\n" + prompt.detail();
+            if (prompt.type().equals("input")) {
+                choices.addAll(prompt.choices());
+            } else {
+                choices.add(I18n.get("atelier.prompt.accept"));
+                choices.add(I18n.get("atelier.prompt.deny"));
+            }
+        }
         private final Agent worker;
         private final String text;
         private final int region;
@@ -221,7 +264,10 @@ public final class Team {
             if (!questions.remove(this))
                 return;
             revision++;
-            reply.complete(Values.error("The question has expired. Refresh context."));
+            if (nativeReply != null)
+                nativeReply.complete(null);
+            else
+                reply.complete(Values.error("The question has expired. Refresh context."));
         }
         public void answer(int index) {
             if (this != question())
@@ -230,11 +276,15 @@ public final class Team {
                 cancel();
                 return;
             }
-            if (index >= choices.size() || index < 0 && (region != 0 || draft.isBlank()))
+            if (index >= choices.size() || index < 0 && (!free || region != 0 || draft.isBlank()))
                 return;
             var text = index < 0 ? draft.strip() : choices.get(index);
             questions.remove(this);
             revision++;
+            if (nativeReply != null) {
+                nativeReply.complete(new CodexRequests.Answer(index, text));
+                return;
+            }
             var answer = new JsonObject();
             answer.addProperty("answer", text);
             if (update) {
@@ -467,6 +517,9 @@ public final class Team {
     }
 
     public final class Agent {
+        Team ownerTeam() {
+            return Team.this;
+        }
         private final int id, region, depth;
         private final String name;
         private final BlockBox bounds;
@@ -601,6 +654,8 @@ public final class Team {
             var a = anchors.find(region);
             if (!active || a == null || !owner.results().controls(region) || anchors.hidden(bounds))
                 throw new IllegalStateException("Assignment expired");
+            if (read && tool.equals("atelier_capture") && args.has("save"))
+                throw new IllegalArgumentException("Read-only assignment cannot save project cameras");
             if (read && AtelierSession.changesWorld(tool, args))
                 throw new IllegalStateException("Read-only assignment");
             if (tool.equals("atelier_action")

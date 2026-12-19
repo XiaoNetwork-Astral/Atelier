@@ -33,6 +33,10 @@ public final class CodexChat {
         return models;
     }
     private String turn;
+    private CodexRequests inbox;
+    public void prompts(CodexRequests requests) {
+        this.inbox = requests;
+    }
     private String completion;
     private String failureKey;
     private String throughTurn = "";
@@ -157,6 +161,10 @@ public final class CodexChat {
         if (closed || params == null || !thread.equals(text(params, "threadId"))) {
             return;
         }
+        if (inbox != null && (event.has("id") || "serverRequest/resolved".equals(text(event, "method")))) {
+            inbox.event(event, thread, java.util.Objects.equals(turn, interruptedTurn) ? null : turn);
+            return;
+        }
         switch (text(event, "method")) {
             case "thread/settings/updated" -> models.updated(params.getAsJsonObject("threadSettings"));
             case "turn/started" -> {
@@ -188,11 +196,15 @@ public final class CodexChat {
             case "item/started" -> {
                 var item = params.getAsJsonObject("item");
                 if (isTool(text(item, "type")) && text(params, "turnId").equals(turn)) {
+                    if (inbox != null)
+                        inbox.item(item, true);
                     tools.computeIfAbsent(text(item, "id"), key -> mailbox.beginTool());
                 }
             }
             case "item/completed" -> {
                 var item = params.getAsJsonObject("item");
+                if (inbox != null && text(params, "turnId").equals(turn))
+                    inbox.item(item, false);
                 var tool = tools.remove(text(item, "id"));
                 if (tool != null) {
                     mailbox.finishTool(tool);
@@ -382,6 +394,8 @@ public final class CodexChat {
             return;
         }
         String interrupted = turn;
+        if (inbox != null)
+            inbox.expireExcept(null);
         interruptedTurn = interrupted;
         interruptingTurn = interrupted;
         var params = threadParams();
@@ -399,6 +413,8 @@ public final class CodexChat {
     }
 
     private void endTurn() {
+        if (inbox != null)
+            inbox.expireExcept(null);
         turnEvents++;
         turn = null;
         interruptingTurn = null;

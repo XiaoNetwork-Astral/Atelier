@@ -162,9 +162,19 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         return null;
     }
 
+    public void respond(JsonElement id, JsonObject result) {
+        var response = new JsonObject();
+        response.add("id", id);
+        response.add("result", result);
+        synchronized (sendLock) {
+            if (!closed.get())
+                queueSend(response.toString());
+        }
+    }
+
     private void receive(JsonObject message) throws IOException {
         if (message.has("method")) {
-            if (message.has("id")) {
+            if (message.has("id") && !CodexRequests.supports(message.get("method").getAsString())) {
                 JsonObject error = new JsonObject();
                 error.addProperty("code", -32601);
                 error.addProperty("message", "Method not found");

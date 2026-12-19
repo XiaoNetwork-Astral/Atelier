@@ -108,6 +108,7 @@ public final class CodexThreads {
         config.add("mcp_servers", servers);
         var params = new JsonObject();
         params.add("config", config);
+        params.addProperty("developerInstructions", BuildingGuidance.ROLE);
         if (existing.isBlank()) {
             return socket.request("thread/start", params).thenApply(CodexThreads::opened);
         }

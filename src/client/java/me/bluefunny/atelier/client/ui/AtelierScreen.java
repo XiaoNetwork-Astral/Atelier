@@ -152,7 +152,11 @@ public final class AtelierScreen extends Window {
         var line = hits.get(((int) y - top - 62) / 12);
         if (line == null)
             return false;
-        if (line.worker() != 0)
+        if (line.status().startsWith("tool:")) {
+            expandedFailure = expandedFailure == line ? null : line;
+            cachedLines = null;
+            wrappedByLine = Map.of();
+        } else if (line.worker() != 0)
             agent(session.team().agent(line.worker()));
         else if (line.region() != 0)
             details(line.region());
@@ -170,6 +174,8 @@ public final class AtelierScreen extends Window {
                 && session.team().question() == null);
     }
     private int designControls;
+    private int promptPage;
+    private boolean promptSeen;
     private boolean confirmingDiscard;
     private long footerChange;
     private void fold(boolean fold) {
@@ -195,6 +201,7 @@ public final class AtelierScreen extends Window {
         float t = Math.clamp((now - blurred) / 260_000_000f, 0f, 1f);
         return 1f - .55f * t * (2 - t);
     }
+    private Line expandedFailure;
     private List<Line> cachedLines;
     private int cachedWrapWidth = -1;
     private String cachedLive = "", cachedActivity = "", cachedSpeaker = "";
@@ -283,6 +290,8 @@ public final class AtelierScreen extends Window {
                         () -> open(new ConnectionScreen(this, root))));
         input = null;
         if (prompt != session.team().question() || review != session.design().ready()) {
+            promptPage = 0;
+            promptSeen = false;
             confirmingDiscard = false;
             collapsed = false;
             footerChange = System.nanoTime();
@@ -406,8 +415,31 @@ public final class AtelierScreen extends Window {
         int titleHeight = Math.clamp(11 * lines + 7, 20, Math.max(20, panelHeight - 61 - rest));
         footer = rest + titleHeight;
         int y = bottom - footer + 2;
-        addRenderableWidget(
-                Panel.action(label, b -> fold(true)).aligned().dropdown().wrapped().bounds(x, y, w, titleHeight));
+        if (q != null && q.nativeRequest() && lines * 11 + 7 > titleHeight) {
+            var wrapped = font.split(label, w - 77);
+            int pageSize = Math.max(1, (titleHeight - 7) / 11);
+            int pages = Math.ceilDiv(wrapped.size(), pageSize);
+            promptPage = Math.min(promptPage, pages - 1);
+            int start = promptPage * pageSize;
+            int rowY = y + 4;
+            if (promptPage == pages - 1)
+                promptSeen = true;
+            addRenderableWidget(Panel.action(Component.empty(), b -> fold(true)).aligned().dropdown().bounds(x, y,
+                    w - 48, titleHeight));
+            addRenderableOnly((g, mx, my, delta) -> {
+                for (int i = 0; i < pageSize && start + i < wrapped.size(); i++)
+                    g.drawString(font, wrapped.get(start + i), x + 4, rowY + 11 * i, Panel.alpha(Panel.INK, opacity),
+                            false);
+            });
+            addRenderableWidget(Panel.action(Component.literal((promptPage + 1) + "/" + pages + " >"), b -> {
+                promptPage = (promptPage + 1) % pages;
+                rebuildWidgets();
+            }).bounds(x + w - 46, y, 46, titleHeight));
+        } else {
+            promptSeen = true;
+            addRenderableWidget(
+                    Panel.action(label, b -> fold(true)).aligned().dropdown().wrapped().bounds(x, y, w, titleHeight));
+        }
         y += titleHeight + 3;
         if (auth) {
             var a = anchors.find(q.region());
@@ -454,10 +486,10 @@ public final class AtelierScreen extends Window {
                 }
                 rebuildWidgets();
             }).aligned().danger(q == null && confirmingDiscard && index == 0).bounds(x, y, w, row - 2));
-            button.active = q != null || !plan.locked();
+            button.active = q == null ? !plan.locked() : !q.approval() || index != 0 || promptSeen;
             y += row;
         }
-        if (!auth) {
+        if (!auth && (q == null || q.free())) {
             int submit = q == null ? 21 : 48;
             input = field(x, y, w - submit - 6, q == null ? session.draft() : q.draft(),
                     q == null ? session::draft : q::draft,
@@ -906,7 +938,8 @@ public final class AtelierScreen extends Window {
                 int y = startY + (i - first) * 12;
                 if (row.player() || row.event() != null) {
                     boolean link = row.event() != null
-                            && (row.event().worker() != 0 || anchors.find(row.event().region()) != null);
+                            && (row.event().status().startsWith("tool:") || row.event().worker() != 0
+                                    || anchors.find(row.event().region()) != null);
                     if (link && !passive)
                         hits.put(i - first, row.event());
                     boolean hover = link && row.event() == hovered;
@@ -1030,7 +1063,10 @@ public final class AtelierScreen extends Window {
     private List<Row> wrapLine(Line line, int wrapWidth) {
         var rows = new ArrayList<Row>();
         if (line.event()) {
-            for (var part : font.split(Component.literal(line.text()), wrapWidth - 21))
+            String value = line.text();
+            if (line.status().startsWith("tool:") && expandedFailure == line)
+                value += "\n" + Component.translatable("atelier.tool." + line.status().substring(5)).getString();
+            for (var part : font.split(Component.literal(value), wrapWidth - 21))
                 rows.add(new Row(part, line.worker() == 0 ? Panel.AQUA : Anchors.AI_COLOR, false, line));
             return List.copyOf(rows);
         }

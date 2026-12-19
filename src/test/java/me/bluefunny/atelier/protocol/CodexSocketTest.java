@@ -76,6 +76,14 @@ final class CodexSocketTest {
                     JsonObject rejected = parse(readFrame(peer));
                     assertEquals("approval", rejected.get("id").getAsString());
                     assertEquals(-32601, rejected.getAsJsonObject("error").get("code").getAsInt());
+                    send(peer, 0x81, "{\"id\":\"p1\",\"method\":\"item/fileChange/requestApproval\",\"params\":{}}");
+                    for (int i = 0; i < 200 && events.size() < 2; i++)
+                        Thread.sleep(5);
+                    assertEquals("p1", events.get(1).get("id").getAsString());
+                    var decision = new JsonObject();
+                    decision.addProperty("decision", "decline");
+                    client.respond(events.get(1).get("id"), decision);
+                    assertEquals(decision, parse(readFrame(peer)).getAsJsonObject("result"));
                     client.notify("initialized", new JsonObject());
                     assertEquals("initialized", parse(readFrame(peer)).get("method").getAsString());
                     CompletableFuture<JsonObject> pending = client.request("pending", new JsonObject());
