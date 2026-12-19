@@ -7,6 +7,7 @@ import java.util.Properties;
 
 import org.slf4j.LoggerFactory;
 
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -179,6 +180,17 @@ public final class Workspace {
         }
     }
 
+    // In 1.21.8 even addLast runs inside the subtitles branch, which F1 skips.
+    public static void hud(ResourceLocation after, ResourceLocation id,
+            HudElement element) {
+        HudElementRegistry.attachElementAfter(after, id, element);
+        HudElementRegistry.attachElementAfter(VanillaHudElements.SLEEP,
+                id.withSuffix("_hidden"), (graphics, tick) -> {
+                    if (Minecraft.getInstance().options.hideGui)
+                        element.render(graphics, tick);
+                });
+    }
+
     void register() {
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (exit != null && System.nanoTime() - exit.start() > 160_000_000L)
@@ -186,29 +198,30 @@ public final class Workspace {
         });
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenEvents.afterRender(screen).register((view, graphics, x, y, delta) -> {
-                if (client.screen == view && client.level != null && !client.options.hideGui)
+                if (client.screen == view && client.level != null)
                     me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                             .draw(graphics);
             });
             ScreenMouseEvents.allowMouseClick(screen)
                     .register((view, x, y, button) -> button != 0 || client.screen != view || client.level == null
-                            || client.options.hideGui
                             || !me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                                     .dismiss(view.width, x, y));
         });
-        HudElementRegistry.attachElementAfter(VanillaHudElements.CHAT,
+        hud(VanillaHudElements.CHAT,
                 ResourceLocation.fromNamespaceAndPath("atelier", "chat"),
                 (graphics, tick) -> {
                     var mc = Minecraft.getInstance();
-                    if (mc.screen == null && mc.level != null && !mc.options.hideGui)
+                    if (mc.screen == null && mc.level != null) {
+                        if (mc.options.hideGui)
+                            SelectionTool.hiddenHud(graphics);
                         renderExit(graphics);
+                    }
                     if (passive != null
                             && (mc.screen == null
                                     || mc.screen instanceof Window window && window.find(AtelierScreen.class) == null)
-                            && mc.level != null && mc.player != null
-                            && !mc.options.hideGui)
+                            && mc.level != null && mc.player != null)
                         passive.hud(graphics);
-                    if (mc.screen == null && mc.level != null && !mc.options.hideGui)
+                    if (mc.screen == null && mc.level != null)
                         me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                                 .draw(graphics);
                 });

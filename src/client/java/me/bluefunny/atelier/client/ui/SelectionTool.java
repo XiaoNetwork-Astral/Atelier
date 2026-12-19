@@ -94,7 +94,20 @@ public final class SelectionTool implements BuilderTool {
     @Override
     public void renderScreen(GuiGraphics graphics, int width, int height, float tick) {
         var mc = Minecraft.getInstance();
-        if (mc.screen != null || mc.player == null || mc.options.hideGui)
+        if (!mc.options.hideGui)
+            drawHints(graphics, width, height);
+    }
+
+    // Axiom's own tool overlay may be skipped with the vanilla HUD.
+    static void hiddenHud(GuiGraphics graphics) {
+        if (BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
+                && !ContextMenuManager.getInstance().isActive())
+            drawHints(graphics, graphics.guiWidth(), graphics.guiHeight());
+    }
+
+    private static void drawHints(GuiGraphics graphics, int width, int height) {
+        var mc = Minecraft.getInstance();
+        if (mc.screen != null || mc.player == null)
             return;
         var anchors = AtelierClient.session().anchors();
         boolean air = airPreview(mc) != null;

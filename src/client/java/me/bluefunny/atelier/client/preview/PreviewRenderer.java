@@ -15,7 +15,6 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
@@ -136,56 +135,59 @@ public final class PreviewRenderer {
                 stack.popMatrix();
             }
         });
-        HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, HOVER_HUD, (graphics, tick) -> {
-            if (Minecraft.getInstance().screen != null)
-                return;
-            if (projectedCell && hoverSource != null && hoverTitle != null && workspace.showProjection()
-                    && !projectionCard.expired(renderedAt)) {
-                overlay.projection(graphics, projectionCard, renderedAt);
-                return;
-            }
-            float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
-            if (projectedCell || hoverTitle == null || opacity <= 0.02f
-                    || hoverSource != null && hoverSource.projection && !workspace.showProjection()) {
-                if (workspace.showCards())
-                    overlay.hud(graphics, 0, 0);
-                return;
-            }
-            Minecraft client = Minecraft.getInstance();
-            int textWidth = Math.max(client.font.width(hoverTitle), client.font.width(hoverDetail));
-            if (hoverPart != null) {
-                textWidth = Math.max(textWidth, client.font.width(hoverPart));
-            }
-            int width = Math.min(Math.min(248, graphics.guiWidth() - 12), textWidth + 20);
-            int height = hoverPart == null ? 31 : 43;
-            int cx = graphics.guiWidth() / 2, cy = graphics.guiHeight() / 2;
-            var chat = workspace.chatBounds(graphics.guiWidth(),
-                    graphics.guiHeight());
-            boolean left = chat != null && chat.left() < cx + width + 44 && chat.left() + chat.width() > cx;
-            int x = Math.clamp(left ? cx - width - 44 : cx + 44, 4, graphics.guiWidth() - width - 4);
-            int y = Math.max(4, cy - height - 22);
-            if (workspace.showCards() && (hoverSource == null || !hoverSource.projection)
-                    && overlay.hud(graphics, width, height)) {
-                x = (graphics.guiWidth() - width) / 2;
-                y = 8;
-            }
-            int background = ((int) (205 * opacity) << 24) | 0x101d29;
-            int accent = ((int) (220 * opacity) << 24)
-                    | (hoverRemoval ? 0xff6569 : hoverRetained ? 0x85e69d : 0x86c8e1);
-            int detailColor = ((int) (220 * opacity) << 24) | 0xaac8d5;
-            graphics.fill(x, y, x + width, y + height, background);
-            int strip = left ? x + width - 2 : x;
-            graphics.fill(strip, y, strip + 2, y + height, accent);
-            graphics.enableScissor(x + 6, y, x + width - 3, y + height);
-            graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverTitle, width - 14), x + 8, y + 5,
-                    ((int) (255 * opacity) << 24) | 0xf0f8fc, false);
-            graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverDetail, width - 14), x + 8, y + 17,
-                    detailColor, false);
-            if (hoverPart != null) {
-                graphics.drawString(client.font, hoverPart, x + 8, y + 29, detailColor, false);
-            }
-            graphics.disableScissor();
-        });
+        Workspace.hud(VanillaHudElements.SUBTITLES, HOVER_HUD,
+                (graphics, tick) -> {
+                    if (Minecraft.getInstance().screen != null)
+                        return;
+                    if (projectedCell && hoverSource != null && hoverTitle != null && workspace.showProjection()
+                            && !projectionCard.expired(renderedAt)) {
+                        overlay.projection(graphics, projectionCard, renderedAt);
+                        return;
+                    }
+                    float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
+                    if (projectedCell || hoverTitle == null || opacity <= 0.02f
+                            || hoverSource != null && hoverSource.projection && !workspace.showProjection()) {
+                        if (workspace.showCards())
+                            overlay.hud(graphics, 0, 0);
+                        return;
+                    }
+                    Minecraft client = Minecraft.getInstance();
+                    int textWidth = Math.max(client.font.width(hoverTitle), client.font.width(hoverDetail));
+                    if (hoverPart != null) {
+                        textWidth = Math.max(textWidth, client.font.width(hoverPart));
+                    }
+                    int width = Math.min(Math.min(248, graphics.guiWidth() - 12), textWidth + 20);
+                    int height = hoverPart == null ? 31 : 43;
+                    int cx = graphics.guiWidth() / 2, cy = graphics.guiHeight() / 2;
+                    var chat = workspace.chatBounds(graphics.guiWidth(),
+                            graphics.guiHeight());
+                    boolean left = chat != null && chat.left() < cx + width + 44 && chat.left() + chat.width() > cx;
+                    int x = Math.clamp(left ? cx - width - 44 : cx + 44, 4, graphics.guiWidth() - width - 4);
+                    int y = Math.max(4, cy - height - 22);
+                    if (workspace.showCards() && (hoverSource == null || !hoverSource.projection)
+                            && overlay.hud(graphics, width, height)) {
+                        x = (graphics.guiWidth() - width) / 2;
+                        y = 8;
+                    }
+                    int background = ((int) (205 * opacity) << 24) | 0x101d29;
+                    int accent = ((int) (220 * opacity) << 24)
+                            | (hoverRemoval ? 0xff6569 : hoverRetained ? 0x85e69d : 0x86c8e1);
+                    int detailColor = ((int) (220 * opacity) << 24) | 0xaac8d5;
+                    graphics.fill(x, y, x + width, y + height, background);
+                    int strip = left ? x + width - 2 : x;
+                    graphics.fill(strip, y, strip + 2, y + height, accent);
+                    graphics.enableScissor(x + 6, y, x + width - 3, y + height);
+                    graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverTitle, width - 14), x + 8,
+                            y + 5,
+                            ((int) (255 * opacity) << 24) | 0xf0f8fc, false);
+                    graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverDetail, width - 14), x + 8,
+                            y + 17,
+                            detailColor, false);
+                    if (hoverPart != null) {
+                        graphics.drawString(client.font, hoverPart, x + 8, y + 29, detailColor, false);
+                    }
+                    graphics.disableScissor();
+                });
     }
 
     public void receive(JsonObject event) {

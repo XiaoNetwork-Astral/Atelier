@@ -797,6 +797,12 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(8);
         context.takeScreenshot("atelier-pinned");
+        context.getInput().pressKey(GLFW.GLFW_KEY_F1);
+        context.waitFor(client -> client.options.hideGui, 40);
+        context.waitTicks(5);
+        context.takeScreenshot("atelier-pinned-f1");
+        context.getInput().pressKey(GLFW.GLFW_KEY_F1);
+        context.waitFor(client -> !client.options.hideGui, 40);
         context.runOnClient(client -> {
             var resumed = session.workspace().resume();
             require(resumed != null, "Chat not retained");
