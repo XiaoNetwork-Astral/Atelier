@@ -106,6 +106,7 @@ final class Walkability {
     private JsonObject walk(BlockPos from, BlockPos to, boolean detail) {
         var open = new ArrayDeque<Step>();
         var reached = new HashSet<BlockPos>();
+        var previous = new java.util.HashMap<BlockPos, BlockPos>();
         var originIssue = standingIssue(from);
         var targetIssue = standingIssue(to);
         boolean unknownFrontier = false;
@@ -120,6 +121,23 @@ final class Walkability {
             if (floor.equals(to)) {
                 var result = report(from, to, "connected");
                 result.addProperty("steps", step.distance());
+                int direct = Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
+                result.addProperty("directXZ", direct);
+                result.addProperty("extraSteps", step.distance() - direct);
+                var narrow = new com.google.gson.JsonArray();
+                int count = 0;
+                for (var p = to; previous.containsKey(p); p = previous.get(p)) {
+                    var last = previous.get(p);
+                    var side = p.getX() == last.getX() ? Direction.EAST : Direction.SOUTH;
+                    if (blockedSide(p.relative(side)) && blockedSide(p.relative(side.getOpposite()))) {
+                        count++;
+                        if (narrow.size() < 6)
+                            narrow.add(Values.point(p));
+                    }
+                }
+                result.addProperty("pinchedSteps", count);
+                if (count > 0)
+                    result.add("pinchSamples", narrow);
                 addDetail(result, detail, reached.size());
                 return result;
             }
@@ -136,6 +154,7 @@ final class Walkability {
                     var issue = movementIssue(floor, next);
                     if (issue == null) {
                         reached.add(next);
+                        previous.put(next, floor);
                         open.addLast(new Step(next, step.distance() + 1));
                     } else if (issue.unread()) {
                         unknownFrontier = true;
@@ -241,6 +260,12 @@ final class Walkability {
         return blocked(overhead) || standing == null ? overhead : standing;
     }
 
+    private boolean blockedSide(BlockPos pos) {
+        if (!canStandInside(bounds, pos))
+            return false;
+        var issue = standingIssue(pos);
+        return issue != null && !issue.unread();
+    }
     private Issue standingIssue(BlockPos floor) {
         if (!canStandInside(bounds, floor)) {
             return new Issue(floor, "outside_bounds", null);

@@ -52,6 +52,31 @@ public final class SurveyTest {
         verifyOverviewAccess(level);
         verifySpatialMeasurements();
         verifyWalking();
+        maps();
+    }
+
+    private static void maps() {
+        var low = new BlockPos(0, 0, 0);
+        var terrain = BlockBox.of(low, new BlockPos(6, 7, 6));
+        Function<BlockPos, BlockState> hill = p -> p.getX() == 3
+                ? null
+                : (p.getY() <= p.getX() ? Blocks.STONE : Blocks.AIR).defaultBlockState();
+        var map = Survey.measure(terrain, "map", 1, hill);
+        require(map.get("relief").getAsInt() == 6 && map.get("unknown").getAsInt() == 7, "Terrain bands " + map);
+        require(map.getAsJsonArray("rows").get(0).getAsString().equals("001?223"), "Contour directions");
+        require(me.bluefunny.atelier.survey.SurveyMap.image(map).get("data").getAsString().startsWith("iVBOR"),
+                "Expected PNG");
+        var plan = Survey.measure(BlockBox.of(low.above(2), new BlockPos(6, 2, 4)), "map", 1, hill);
+        require(plan.getAsJsonArray("rows").get(0).getAsString().equals("..#?###"), "Floor plan " + plan);
+        require(Values.box(plan.getAsJsonObject("largestAirRectangle"))
+                .equals(BlockBox.of(low.above(2), new BlockPos(1, 2, 4))), "Air area");
+        var section = Survey.measure(BlockBox.of(low, new BlockPos(6, 4, 0)), "map", 1, hill);
+        require(section.getAsJsonArray("rows").get(0).getAsString().equals("...?###"), "Vertical slice");
+        require(section.get("airHeight").getAsInt() * section.get("airWidth").getAsInt() == 6, "Slice height");
+        require(Survey.measure(BlockBox.of(low, new BlockPos(99, 0, 99)), "map", 1, hill).has("error"), "Slice limits");
+        var huge = Survey.measure(BlockBox.of(low, new BlockPos(186, 73, 147)), "map", 1,
+                p -> Blocks.AIR.defaultBlockState());
+        require(huge.get("step").getAsInt() > 1 && huge.toString().length() < 2500, "Bounded overview");
     }
 
     private static void verifyTunnel(ServerLevel level) {
@@ -801,7 +826,8 @@ public final class SurveyTest {
                 "Walking crossed a two-block barrier or lost the nearest obstruction: " + blocked);
         var detour = Survey.measure(bounds, "walk", 1, pos -> pos.getY() == 0
                 || (pos.getX() == 0 && pos.getZ() == 0 && pos.getY() <= 2) ? stone : air, options);
-        require(detour.get("connected").getAsBoolean() && detour.get("steps").getAsInt() == 6,
+        require(detour.get("connected").getAsBoolean() && detour.get("steps").getAsInt() == 6
+                && detour.get("extraSteps").getAsInt() == 2,
                 "Walking failed to find a short detour around the barrier: " + detour);
 
         var missing = Survey.measure(bounds, "walk", 1, pos -> pos.getY() != 0

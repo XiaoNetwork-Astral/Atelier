@@ -77,6 +77,10 @@ public final class Survey {
 
         var known = observing(read, observed);
         JsonObject result = switch (mode) {
+            case "map" -> SurveyMap.flat(size)
+                    ? SurveyMap.slice(bounds, known)
+                    : SurveyMap.terrain(bounds, heightmap(bounds, read, sampling, volume, observed, true),
+                            Values.integer(options, "interval", 2, 1, 1024));
             case "summary" -> summarize(bounds, known, sampling, volume);
             case "heightmap" -> heightmap(bounds, read, sampling, volume, observed,
                     Values.flag(options, "detail", false));
@@ -86,7 +90,8 @@ public final class Survey {
             case "terrain" -> SpatialMeasure.measure(bounds, mode, read, options, observed);
             case "walk" -> Walkability.measure(bounds, known, options);
             default -> error("invalid_mode",
-                    "Mode must be summary, heightmap, section, clearance, corridor, terrain, connectivity, cavities," +
+                    "Mode must be summary, map, heightmap, section, clearance, corridor, terrain, connectivity, cavities,"
+                            +
                             " or walk.");
         };
         result.add("bounds", boundsJson(bounds.min(), bounds.max()));
@@ -107,13 +112,15 @@ public final class Survey {
     }
 
     static Sampling sampling(BlockBox bounds, WorldSurvey.Dimensions size, String mode, int step) {
-        if (!overviewMode(mode) || step < 1 || step > MAX_STEP || size.x() < 1 || size.y() < 1 || size.z() < 1) {
+        if (mode.equals("map") && SurveyMap.flat(size) || !overviewMode(mode) || step < 1 || step > MAX_STEP
+                || size.x() < 1 || size.y() < 1 || size.z() < 1) {
             return null;
         }
         long openColumns = MAX_VOLUME / size.y();
-        long requestedLimit = mode.equals("heightmap") ? Math.min(openColumns, MAX_HEIGHTMAP_COLUMNS) : openColumns;
+        long requestedLimit = !mode.equals("summary") ? Math.min(openColumns, MAX_HEIGHTMAP_COLUMNS) : openColumns;
         var requested = fitSampling(bounds, size, step, requestedLimit);
-        if (requested != null) {
+        if (requested != null
+                && (!mode.equals("map") || Math.max(requested.xs().size(), requested.zs().size()) <= 256)) {
             return requested;
         }
         long overviewLimit = Math.min(openColumns, MAX_OVERVIEW_COLUMNS);
@@ -152,7 +159,7 @@ public final class Survey {
     }
 
     private static boolean overviewMode(String mode) {
-        return mode.equals("summary") || mode.equals("heightmap");
+        return mode.equals("summary") || mode.equals("heightmap") || mode.equals("map");
     }
 
     static JsonObject checkSize(BlockBox bounds, WorldSurvey.Dimensions size, String mode, int step,
@@ -164,7 +171,10 @@ public final class Survey {
             return error("invalid_bounds", "Bounds must have ordered minimum and maximum coordinates.");
         }
         JsonObject result;
-        if (overviewMode(mode)) {
+        boolean slice = mode.equals("map") && SurveyMap.flat(size);
+        if (slice && (size.exceeds(4096) || size.x() > 256 || size.y() > 256 || size.z() > 256))
+            return error("map_limit", "Split the slice into at most 4096 cells and 256 per axis.");
+        if (overviewMode(mode) && !slice) {
             if (sampling != null) {
                 return null;
             }
