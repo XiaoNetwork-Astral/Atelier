@@ -19,6 +19,7 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BuildAction;
@@ -387,9 +388,23 @@ final class Worksite {
         history = projects.computeIfAbsent(book.selected(), name -> new BuildHistory(owner));
     }
 
+    // The draft belongs to this player, project and revision. A client never supplies block data here.
+    Map<BlockPos, BlockState> projection(JsonObject args) {
+        if (!args.has("review"))
+            return Map.of();
+        UUID version = Values.id(args, "review");
+        var states = new HashMap<BlockPos, BlockState>();
+        for (var action : history.pending()) {
+            if (version.equals(action.design()) && action.staged() && !action.finished())
+                for (var edit : action.edits())
+                    states.put(edit.pos(), edit.target().state());
+        }
+        return states;
+    }
+
     CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args) {
         var target = scope;
-        return WorldSurvey.measure(player, args, (view, cells) -> marks.observe(target, view, cells));
+        return WorldSurvey.measure(player, args, (view, cells) -> marks.observe(target, view, cells), projection(args));
     }
 
     CompletableFuture<JsonObject> submit(ServerPlayer player, JsonObject args,
@@ -443,7 +458,8 @@ final class Worksite {
                                     + reference.toShortString() + ". Read this position again before replanning.");
                         }
                     }
-                    var draft = plan.prepare(player, view, pos -> marks.changed(scope, pos),
+                    var draft = plan.prepare(player, view.withProjection(projection(args)),
+                            pos -> marks.changed(scope, pos),
                             pos -> marks.stale(scope, pos), book.protections());
                     var replaced = plan.proposedPositions(draft);
                     if (args.has("parts")) {

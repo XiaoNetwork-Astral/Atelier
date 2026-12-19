@@ -1757,7 +1757,7 @@ public final class AtelierSession {
                 return CompletableFuture.completedFuture(content(reply));
             }
             case "atelier_capture" -> {
-                return pictures.capture(args);
+                return pictures.capture(args, design.readVersion(args));
             }
             case "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape", "atelier_terrain",
                     "atelier_structure" -> {
@@ -1811,7 +1811,13 @@ public final class AtelierSession {
                 }
             }
             case "atelier_survey" -> {
-                return link.call(tool, args).thenApply(AtelierSession::content);
+                var version = design.readVersion(args);
+                if (version != null)
+                    args.addProperty("review", version);
+                return link.call(tool, args).thenApply(result -> {
+                    result.addProperty("source", version == null ? "world" : "design");
+                    return content(result);
+                });
             }
             case "atelier_project" -> {
             }

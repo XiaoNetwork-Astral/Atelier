@@ -60,6 +60,14 @@ public final class WorldSurvey {
     private final Map<Long, LevelChunk> chunks = new HashMap<>();
 
     private final ServerPlayer viewer;
+    private Map<BlockPos, BlockState> projection = Map.of();
+
+    /** Apply only to read results. Chunk permissions and revision checks always use live blocks. */
+    public WorldSurvey withProjection(Map<BlockPos, BlockState> states) {
+        projection = states;
+        return this;
+    }
+
     private WorldSurvey(ServerPlayer player) {
         this.level = player.level();
         this.viewer = player;
@@ -75,16 +83,22 @@ public final class WorldSurvey {
 
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args,
             BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed) {
+        return measure(player, args, observed, Map.of());
+    }
+
+    public static CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args,
+            BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed, Map<BlockPos, BlockState> projection) {
         String mode = Values.text(args, "mode", "summary");
         var bounds = mode.equals("walk") ? Walkability.bounds(player.level(), args) : Values.box(args);
         boolean load = Values.flag(args, "load", true);
         boolean match = mode.equals("match");
         int step = match ? 1 : Values.integer(args, "step", 1, 1, Survey.MAX_STEP);
-        return measure(player, bounds, mode, step, load, args, observed, match);
+        return measure(player, bounds, mode, step, load, args, observed, match, projection);
     }
 
     private static CompletableFuture<JsonObject> measure(ServerPlayer player, BlockBox bounds, String mode, int step,
-            boolean load, JsonObject args, BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed, boolean match) {
+            boolean load, JsonObject args, BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed, boolean match,
+            Map<BlockPos, BlockState> projection) {
         var size = new Dimensions(bounds);
         var sampling = Survey.sampling(bounds, size, mode, step);
         var sizeError = Survey.checkSize(bounds, size, mode, step, sampling);
@@ -97,6 +111,7 @@ public final class WorldSurvey {
         String spec = match ? Values.required(args, "block") : null;
         var target = match ? Values.state(player.level(), spec) : null;
         return read(player, bounds, load, sampling).thenApply(view -> {
+            view.withProjection(projection);
             var cells = new Long2ObjectOpenHashMap<BitSet>();
             Consumer<BlockPos> known = observed == null
                     ? null
@@ -148,7 +163,7 @@ public final class WorldSurvey {
 
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, BlockBox bounds, String mode, int step,
             boolean requestMissing) {
-        return measure(player, bounds, mode, step, requestMissing, new JsonObject(), null, false);
+        return measure(player, bounds, mode, step, requestMissing, new JsonObject(), null, false, Map.of());
     }
 
     public static void validateVolume(BlockBox bounds, int limit) {
@@ -383,7 +398,10 @@ public final class WorldSurvey {
 
     public BlockState state(BlockPos pos) {
         var chunk = chunk(pos);
-        return chunk == null ? null : chunk.getBlockState(pos);
+        if (chunk == null)
+            return null;
+        var proposed = projection.get(pos);
+        return proposed != null ? proposed : chunk.getBlockState(pos);
     }
 
     public LevelChunk chunk(BlockPos pos) {

@@ -35,12 +35,18 @@ public final class SceneData {
     }
 
     public static CompletableFuture<JsonObject> read(ServerPlayer player, JsonObject args) {
+        return read(player, args, Map.of());
+    }
+
+    public static CompletableFuture<JsonObject> read(ServerPlayer player, JsonObject args,
+            Map<BlockPos, BlockState> projection) {
         if (args == null || !args.has("from") || !args.has("to")) {
             throw new IllegalArgumentException("Both from and to are required");
         }
         BlockBox bounds = Values.box(args);
         WorldSurvey.validateVolume(bounds, ScenePlan.MAX_VOLUME);
-        return WorldSurvey.read(player, bounds, true).thenApply(view -> encode(bounds, view));
+        return WorldSurvey.read(player, bounds, true)
+                .thenApply(view -> encode(bounds, view.withProjection(projection)));
     }
 
     private static JsonObject encode(BlockBox bounds, WorldSurvey view) {

@@ -98,6 +98,41 @@ final class DesignTest {
         }
     }
 
+    private static void inspectDraft(StdioClient mcp) {
+        String floor = """
+                {"parts":[{"from":[1,100,1],"to":[5,100,1],"block":"stone"}]}
+                """;
+        String wall = """
+                {"parts":[{"from":[3,101,1],"to":[3,102,1],"block":"gold_block"}]}
+                """;
+        String route = """
+                {"mode":"walk","from":[1,100,1],"to":[5,100,1],
+                 "options":{"area":{"from":[1,100,1],"to":[5,104,1]}}}
+                """;
+        String section = """
+                {"mode":"section","from":[3,101,1],"to":[3,102,1]}
+                """;
+        String shot = """
+                {"from":[0,99,0],"to":[6,104,3],"view":"side","options":{"width":320,"height":240}}
+                """;
+        mcp.call("build", floor);
+        require(mcp.call("survey", route).get("connected").getAsBoolean(), "Missing projected path");
+        var open = mcp.raw("capture", shot).getAsJsonArray("content").get(1);
+        mcp.call("build", wall);
+        var solid = mcp.raw("capture", shot).getAsJsonArray("content").get(1);
+        require(!open.equals(solid), "Camera ignored design wall");
+        require(!mcp.call("survey", route).get("connected").getAsBoolean(), "Walk ignored design wall");
+        var projected = mcp.call("survey", section);
+        require(projected.toString().contains("gold_block"), "Missing draft section " + projected);
+        var actual = mcp.call("survey", """
+                {"mode":"section","from":[3,101,1],"to":[3,102,1],"options":{"source":"world"}}
+                """);
+        require(actual.toString().contains("air") && !actual.toString().contains("gold_block"), "Draft affected world");
+        mcp.call("build", wall.replace("\"block\":\"gold_block\"", "\"block\":\"air\",\"only\":\"gold_block\""));
+        require(mcp.call("survey", route).get("connected").getAsBoolean(), "Removed projection still obstructs path");
+        require(open.equals(mcp.raw("capture", shot).getAsJsonArray("content").get(1)), "Stale draft image");
+    }
+
     static void run(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
         context.runOnClient(c -> {
             designBudget();
@@ -138,6 +173,8 @@ final class DesignTest {
             session.draft("");
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
+        inspectDraft(mcp);
+        context.runOnClient(c -> design.discard());
         for (int i = 0; i < 35; i++) {
             String pos = "[" + i % 7 + ",100," + i / 7 + "]";
             mcp.call("build", "{\"parts\":[{\"from\":" + pos + ",\"to\":" + pos + ",\"block\":\"stone\"}]}");

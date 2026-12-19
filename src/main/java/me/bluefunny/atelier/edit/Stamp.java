@@ -44,6 +44,11 @@ public final class Stamp {
     }
 
     public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args) {
+        return plan(player, args, Map.of());
+    }
+
+    public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args,
+            Map<BlockPos, BlockState> projection) {
         if (args == null || !args.has("source") || !args.get("source").isJsonObject()) {
             throw new IllegalArgumentException("A source region is required");
         }
@@ -142,6 +147,7 @@ public final class Stamp {
         boolean placed = options.has("path") || ground != null;
         var plan = BuildPlan.stamping(options, placed, footprintSurvey);
         return WorldSurvey.read(player, bounds, true).thenApply(view -> {
+            view.withProjection(projection);
             if (player.level() != level || !WorldSurvey.canRead(player)) {
                 throw new IllegalStateException("Player, world or chunk permission changed");
             }
@@ -161,7 +167,8 @@ public final class Stamp {
                     if (!reaches(plan, blocks, origin, angle, mirror, sizeX, sizeZ, groundMin + 1L, groundMax + 1L)) {
                         continue;
                     }
-                    placement = align(player, plan, blocks, origin, angle, mirror, sizeX, sizeZ, groundMin, groundMax);
+                    placement = align(player, plan, blocks, origin, angle, mirror, sizeX, sizeZ, groundMin, groundMax,
+                            projection);
                     if (placement == null) {
                         continue;
                     }
@@ -286,10 +293,10 @@ public final class Stamp {
     }
 
     private static Placement align(ServerPlayer player, BuildPlan plan, List<SourceBlock> blocks, BlockPos origin,
-            int angle, Mirror mirror, int sizeX, int sizeZ, int minY, int maxY) {
+            int angle, Mirror mirror, int sizeX, int sizeZ, int minY, int maxY, Map<BlockPos, BlockState> projection) {
         var bottom = new BlockPos(origin.getX(), minY, origin.getZ());
         var top = new BlockPos(origin.getX(), maxY, origin.getZ());
-        var view = WorldSurvey.read(player, BlockBox.of(bottom, top), false).join();
+        var view = WorldSurvey.read(player, BlockBox.of(bottom, top), false).join().withProjection(projection);
         for (int y = maxY; y >= minY; y--) {
             var pos = new BlockPos(origin.getX(), y, origin.getZ());
             var state = view.state(pos);

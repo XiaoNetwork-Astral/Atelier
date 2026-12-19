@@ -28,6 +28,11 @@ public final class Terrain {
     }
 
     public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args) {
+        return plan(player, args, Map.of());
+    }
+
+    public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args,
+            Map<BlockPos, BlockState> projection) {
         if (args == null || !args.has("from") || !args.has("to")) {
             throw new IllegalArgumentException("Terrain bounds require from and to");
         }
@@ -58,6 +63,7 @@ public final class Terrain {
         SimplexNoise noise = op.equals("noise") ? new SimplexNoise(seed) : null;
         var level = player.level();
         return WorldSurvey.read(player, bounds, false).thenApply(view -> {
+            view.withProjection(projection);
             if (player.level() != level || !WorldSurvey.canRead(player)) {
                 throw new IllegalStateException("Player, world or chunk permission changed");
             }

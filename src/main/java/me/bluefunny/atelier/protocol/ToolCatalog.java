@@ -36,7 +36,7 @@ public final class ToolCatalog {
         add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，from/to 含两端。不改世界或现有选区，不授权施工。",
                 object("name from", "name", text, "from", point, "to", point));
         add(tools, "survey",
-                "只读。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
+                "默认含当前设计，options.source=world 只读现场。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。section 查精确状态。"
                         + "walk 顶层 from/to 取脚下地面整块或直楼梯，options.area 可限界。范围含两端，最多读 32768 格、64 区块，section 最多 512 段。",
                 object("from", "from", point, "to", point, "block", text,
                         "mode",
@@ -72,8 +72,9 @@ public final class ToolCatalog {
                         "project", text, "name", text, "kind", choices(PROJECT_KINDS.toArray(String[]::new)), "note",
                         text, "state", text, "area", range,
                         "data", type("object"), "offset", integer));
-        add(tools, "capture", "只传 action 或 from/to 即自动取景。view 可选 side、plan、overview、detail。"
-                + "save 命名，camera 复拍。手动构图见 help=capture。",
+        add(tools, "capture",
+                "默认含当前设计，options.source=world 只拍现场。传 action 或 from/to 自动取景。view 可选 side、plan、overview、detail。"
+                        + "save 命名，camera 复拍。手动构图见 help=capture。",
                 object("", "action", text, "from", point, "to", point, "view", text, "camera", text, "save", text,
                         "options", options));
         add(tools, "terrain", "框内地形。整平和噪声需指定 y。详见 help=terrain。",

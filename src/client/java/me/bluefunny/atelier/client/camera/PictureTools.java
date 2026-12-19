@@ -47,6 +47,10 @@ public final class PictureTools {
     }
 
     public CompletableFuture<JsonObject> capture(JsonObject args) {
+        return capture(args, null);
+    }
+
+    public CompletableFuture<JsonObject> capture(JsonObject args, String version) {
         var client = Minecraft.getInstance();
         if (!client.isSameThread() || client.level == null) {
             throw new IllegalStateException("Capture requires a world on the client thread");
@@ -60,11 +64,11 @@ public final class PictureTools {
                 if (!entry.has("data")) {
                     throw new IllegalArgumentException("The named camera is not available in this project");
                 }
-                return frame(entry.getAsJsonObject("data"));
+                return frame(entry.getAsJsonObject("data"), version);
             });
         }
         var world = client.level;
-        var shot = captureNew(args);
+        var shot = captureNew(args, version);
         if (!args.has("save")) {
             return shot;
         }
@@ -99,7 +103,7 @@ public final class PictureTools {
         }, client);
     }
 
-    private CompletableFuture<JsonObject> captureNew(JsonObject args) {
+    private CompletableFuture<JsonObject> captureNew(JsonObject args, String version) {
         if (args.has("regions") && (args.has("action") || args.has("from") || args.has("to"))) {
             throw new IllegalArgumentException("Use regions on their own, or provide an action or from/to");
         }
@@ -125,13 +129,13 @@ public final class PictureTools {
                     return actionAnchors(level, query, action).thenCompose(anchors -> {
                         requireWorld(level);
                         options.add("anchors", anchors);
-                        return frame(options);
+                        return frame(options, version);
                     });
                 }
-                return frame(options);
+                return frame(options, version);
             });
         }
-        return frame(args);
+        return frame(args, version);
     }
 
     private CompletableFuture<JsonArray> actionAnchors(ClientLevel level, JsonObject query, JsonObject action) {
@@ -145,7 +149,7 @@ public final class PictureTools {
         int count = Values.integer(action, preview ? "planned" : "changed", 0, 0, BuildPlan.MAX_TARGETS);
         String list = preview ? "proposed" : "changes";
         var result = CompletableFuture.completedFuture(points);
-        // Receipt coordinates guide the sampling. All rendered states still come from the world read.
+        // Receipt coordinates guide sampling. The scene read supplies the rendered states.
         for (int offset : new LinkedHashSet<>(List.of(0, count / 3, count * 2 / 3))) {
             if (count <= 0) {
                 break;
@@ -193,7 +197,7 @@ public final class PictureTools {
         return ScenePlan.fits(subject) ? subject : outer;
     }
 
-    private CompletableFuture<JsonObject> frame(JsonObject args) {
+    private CompletableFuture<JsonObject> frame(JsonObject args, String version) {
         var minecraft = Minecraft.getInstance();
         var level = minecraft.level;
         var regions = regions(args);
@@ -222,15 +226,16 @@ public final class PictureTools {
         }
         var plan = ScenePlan.tiles(regions, focus, anchors, true);
         var timings = ShotTimings.start();
-        return readTiles(level, plan, timings).thenComposeAsync(packets -> {
+        return readTiles(level, plan, timings, version).thenComposeAsync(packets -> {
             if (packets.size() == 1 && SceneData.REPLY_TOO_LARGE.equals(Values.text(packets.getFirst(), "error", ""))) {
-                return readTiles(level, ScenePlan.tiles(regions, focus, anchors, false), timings);
+                return readTiles(level, ScenePlan.tiles(regions, focus, anchors, false), timings, version);
             }
             return CompletableFuture.completedFuture(packets);
         }, minecraft).thenComposeAsync(packets -> {
             requireWorld(level);
             timings.sceneReadDone();
             var info = Values.box(area);
+            info.addProperty("source", version == null ? "world" : "design");
             info.add("focus", Values.box(focus));
             info.addProperty("quality", quality);
             if (args.has("regions")) {
@@ -273,13 +278,16 @@ public final class PictureTools {
     }
 
     private CompletableFuture<List<JsonObject>> readTiles(ClientLevel level, List<BlockBox> tiles,
-            ShotTimings timings) {
+            ShotTimings timings, String version) {
         var result = CompletableFuture.<List<JsonObject>>completedFuture(new ArrayList<>());
         for (var tile : tiles) {
             result = result.thenComposeAsync(packets -> {
                 requireWorld(level);
                 timings.sceneRequests++;
-                return link.call("scene", Values.box(tile)).thenApply(packet -> {
+                var query = Values.box(tile);
+                if (version != null)
+                    query.addProperty("review", version);
+                return link.call("scene", query).thenApply(packet -> {
                     if (!packet.has("ok") || !packet.get("ok").getAsBoolean()) {
                         var reason = Values.text(packet, "error", "Scene unavailable");
                         if (tiles.size() != 1 || !SceneData.REPLY_TOO_LARGE.equals(reason)) {

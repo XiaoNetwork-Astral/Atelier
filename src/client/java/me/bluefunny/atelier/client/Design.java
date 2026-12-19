@@ -105,6 +105,14 @@ public final class Design {
         pages.clear();
         loaded.clear();
     }
+    String readVersion(JsonObject args) {
+        return switch (Values.text(args, "source", "design")) {
+            case "world" -> null;
+            case "design" -> version;
+            default -> throw new IllegalArgumentException("Expected source=world or design");
+        };
+    }
+
     void describe(JsonObject context) {
         context.addProperty("constructionMode", direct && !hasDraft() ? "direct" : "design");
         if (!direct || hasDraft())

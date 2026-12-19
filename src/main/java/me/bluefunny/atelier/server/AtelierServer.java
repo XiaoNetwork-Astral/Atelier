@@ -126,12 +126,14 @@ public final class AtelierServer {
                 yield CompletableFuture.completedFuture(reply);
             }
             case "selection_visit" -> CompletableFuture.completedFuture(SelectionVisit.teleport(player, args));
-            case "scene" -> SceneData.read(player, args);
+            case "scene" -> SceneData.read(player, args, site(player).projection(args));
             case "atelier_survey" -> site(player).measure(player, args);
             case "atelier_build" -> site(player).submit(player, args,
                     () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)));
-            case "atelier_stamp" -> site(player).submit(player, args, () -> Stamp.plan(player, args));
-            case "atelier_terrain" -> site(player).submit(player, args, () -> Terrain.plan(player, args));
+            case "atelier_stamp" ->
+                site(player).submit(player, args, () -> Stamp.plan(player, args, site(player).projection(args)));
+            case "atelier_terrain" ->
+                site(player).submit(player, args, () -> Terrain.plan(player, args, site(player).projection(args)));
             case "structure_export" -> Structures.export(player, args);
             case "structure_import" -> {
                 // Project history keeps the file reference but never embeds the transported structure.

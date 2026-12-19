@@ -490,6 +490,12 @@ public final class ConversationTest {
         var left = context.computeOnClient(c -> build(root, 13));
         var right = context.computeOnClient(c -> build(otherPlan, 18));
         context.waitFor(c -> left.isDone() && right.isDone(), 100);
+        String query = "{'mode':'section','from':[13,100,10],'to':[13,100,10]}";
+        var mine = context.computeOnClient(c -> root.invoke("atelier_survey", data(query)));
+        var theirs = context.computeOnClient(c -> otherPlan.invoke("atelier_survey", data(query)));
+        context.waitFor(c -> mine.isDone() && theirs.isDone(), 100);
+        require(mine.join().toString().contains("stone") && theirs.join().toString().contains("air")
+                && !theirs.join().toString().contains("stone"), "Crossed survey projections");
         var reviewA = context.computeOnClient(c -> root.design().present());
         var reviewB = context.computeOnClient(c -> otherPlan.design().present());
         context.waitFor(c -> reviewA.isDone() && reviewB.isDone(), 100);

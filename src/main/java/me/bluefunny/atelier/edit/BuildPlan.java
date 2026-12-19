@@ -412,15 +412,16 @@ public final class BuildPlan {
             }
             var chunk = currentChunk(level, view, pos, checkedChunks);
             var before = BlockImage.read(chunk, pos);
-            if (keep.stream().anyMatch(test -> test.test(before.state()))) {
+            var visible = view.state(pos);
+            if (keep.stream().anyMatch(test -> test.test(before.state()) || test.test(visible))) {
                 excluded.put(pos, "protected material");
                 continue;
             }
-            var target = part.material.apply(pos, before.state());
-            if (target.matches(before) && part.mask.test(pos, before.state())) {
+            var target = part.material.apply(pos, visible);
+            if (target.matches(before) && part.mask.test(pos, visible)) {
                 continue;
             }
-            if (!part.mask.test(pos, before.state())) {
+            if (!part.mask.test(pos, visible)) {
                 excluded.put(pos, "filtered by only");
                 continue;
             }
