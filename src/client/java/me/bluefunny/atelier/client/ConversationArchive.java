@@ -22,6 +22,13 @@ import me.bluefunny.atelier.protocol.ConversationStore.Page;
 final class ConversationArchive {
     private final LinkedHashMap<String, Page> pages = new LinkedHashMap<>();
     private ConversationStore store;
+    private String key;
+    boolean available() {
+        return store != null;
+    }
+    String key() {
+        return key;
+    }
 
     private static String world(Minecraft client) throws IOException {
         var local = client.getSingleplayerServer();
@@ -41,6 +48,7 @@ final class ConversationArchive {
         try {
             String world = world(client);
             if (world != null) {
+                key = ConversationStore.key(client.player.getUUID() + ":" + world);
                 store = new ConversationStore(directory, client.player.getUUID(), world);
                 for (var page : store.read())
                     pages.put(page.provider(), page);
@@ -83,6 +91,7 @@ final class ConversationArchive {
     }
 
     void close() {
+        key = null;
         pages.clear();
         store = null;
     }

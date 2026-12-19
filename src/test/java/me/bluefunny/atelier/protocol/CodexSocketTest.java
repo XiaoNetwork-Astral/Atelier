@@ -61,6 +61,70 @@ final class CodexSocketTest {
         assertEquals(1, closed.get());
     }
     @Test
+    void sharedServiceReusesAndRestartsOnePipe(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp)
+            throws Exception {
+        var script = temp.resolve("FakeShared.java");
+        java.nio.file.Files.writeString(script, """
+                class FakeShared{
+                public static void main(String[] args)throws Exception{
+                var in=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+                if(!in.readLine().contains("initialize"))return;
+                System.out.println("{\\"id\\":1,\\"result\\":{}}");
+                if(!in.readLine().contains("initialized"))return;
+                for(int i=2;;i++){
+                var line=in.readLine();
+                if(line==null||!line.contains("model/list"))return;
+                System.out.println("{\\"id\\":"+i+",\\"result\\":{\\"pid\\":"+ProcessHandle.current().pid()+"}}");
+                }
+                }
+                }
+                """);
+        var starts = new AtomicInteger();
+        var lost = new AtomicInteger();
+        var builder = new ProcessBuilder(
+                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+        builder.environment().put("CODEX_HOME", temp.toString());
+        try (var s = new CodexSocket.Service((endpoint, event, disconnect) -> {
+            starts.incrementAndGet();
+            try {
+                return java.util.concurrent.CompletableFuture
+                        .completedFuture(CodexSocket.launch(builder, event, disconnect));
+            } catch (Exception ex) {
+                return java.util.concurrent.CompletableFuture.failedFuture(ex);
+            }
+        })) {
+            var a = s.attach(CodexSocket.LOCAL, e -> {
+            }, () -> {
+            });
+            var b = s.attach(CodexSocket.LOCAL, e -> {
+            }, lost::incrementAndGet);
+            var first = a.get(15, TimeUnit.SECONDS);
+            var second = b.get(15, TimeUnit.SECONDS);
+            CodexThreads.initialize(first).get(5, TimeUnit.SECONDS);
+            CodexThreads.initialize(second).get(5, TimeUnit.SECONDS);
+            long pid = first.request("model/list", new JsonObject()).get(5, TimeUnit.SECONDS).get("pid").getAsLong();
+            s.detach(first);
+            assertEquals(pid,
+                    second.request("model/list", new JsonObject()).get(5, TimeUnit.SECONDS).get("pid").getAsLong());
+            assertEquals(1, starts.get());
+            var proc = ProcessHandle.of(pid).orElseThrow();
+            proc.destroy();
+            proc.onExit().get(10, TimeUnit.SECONDS);
+            for (int i = 0; i < 100 && lost.get() == 0; i++)
+                Thread.sleep(20);
+            assertEquals(1, lost.get());
+            var fresh = s.attach(CodexSocket.LOCAL, e -> {
+            }, () -> {
+            }).get(15, TimeUnit.SECONDS);
+            assertEquals(2, starts.get());
+            var handle = ProcessHandle
+                    .of(fresh.request("model/list", new JsonObject()).get(5, TimeUnit.SECONDS).get("pid").getAsLong())
+                    .orElseThrow();
+            s.close();
+            handle.onExit().get(5, TimeUnit.SECONDS);
+        }
+    }
+    @Test
     void rejectsNonLoopbackAndCredentialsWithoutConnecting() {
         for (String url : List.of("ws://localhost:1234", "ws://127.0.0.2:1234", "wss://127.0.0.1:1234",
                 "ws://user@127.0.0.1:1234", "ws://127.0.0.1:1234/?token=secret",

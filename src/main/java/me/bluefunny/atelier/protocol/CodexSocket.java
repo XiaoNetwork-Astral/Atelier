@@ -49,6 +49,96 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     private volatile WebSocket socket;
     public static final URI LOCAL = URI.create("stdio://localhost");
     private volatile Process child;
+    private CodexSocket upstream;
+    // One initialized pipe per game connection. Each view owns only its thread and callbacks.
+    public static final class Service implements AutoCloseable {
+        private final java.util.Set<CodexSocket> views = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private CompletableFuture<CodexSocket> ready;
+        private CodexSocket transport;
+        private volatile int epoch;
+        @FunctionalInterface
+        interface Launcher {
+            CompletableFuture<CodexSocket> open(URI endpoint, Consumer<JsonObject> notification, Runnable lost);
+        }
+        private final Launcher launcher;
+        public Service() {
+            this(CodexSocket::connect);
+        }
+        Service(Launcher launcher) {
+            this.launcher = launcher;
+        }
+        private void deliver(int token, JsonObject event) {
+            if (token != epoch)
+                return;
+            for (var view : views)
+                if (!view.closed.get())
+                    view.notification.accept(event.deepCopy());
+        }
+        private synchronized void lost(int expected) {
+            if (expected != epoch)
+                return;
+            epoch++;
+            ready = null;
+            transport = null;
+            var old = List.copyOf(views);
+            views.clear();
+            old.forEach(v -> v.disconnect(new IOException("App-server stopped")));
+        }
+        public synchronized CompletableFuture<CodexSocket> attach(URI endpoint, Consumer<JsonObject> notification,
+                Runnable onDisconnect) {
+            if (!LOCAL.equals(endpoint))
+                return connect(endpoint, notification, onDisconnect);
+            int token = epoch;
+            if (ready == null) {
+                var launch = launcher.open(LOCAL, event -> deliver(token, event), () -> lost(token));
+                ready = launch.thenCompose(pipe -> {
+                    synchronized (this) {
+                        if (token != epoch) {
+                            pipe.close();
+                            return CompletableFuture.failedFuture(new IOException("World changed"));
+                        }
+                        transport = pipe;
+                    }
+                    return CodexThreads.initialize(pipe).thenApply(ignored -> pipe);
+                });
+                var stage = ready;
+                stage.whenComplete((pipe, error) -> {
+                    if (error != null)
+                        closeIfCurrent(token);
+                });
+                return view(stage, token, notification, onDisconnect);
+            }
+            return view(ready, token, notification, onDisconnect);
+        }
+        private CompletableFuture<CodexSocket> view(CompletableFuture<CodexSocket> stage, int token,
+                Consumer<JsonObject> notification, Runnable onDisconnect) {
+            return stage.thenApply(pipe -> {
+                synchronized (this) {
+                    if (token != epoch || pipe.closed.get())
+                        throw new IllegalStateException("App-server closed");
+                    var view = new CodexSocket(notification, onDisconnect);
+                    view.upstream = pipe;
+                    views.add(view);
+                    return view;
+                }
+            });
+        }
+        public synchronized void detach(CodexSocket view) {
+            views.remove(view);
+            view.close();
+        }
+        private synchronized void closeIfCurrent(int token) {
+            if (token == epoch)
+                close();
+        }
+        @Override
+        public synchronized void close() {
+            var pipe = transport;
+            lost(epoch);
+            if (pipe != null)
+                pipe.close();
+        }
+    }
 
     private static java.nio.file.Path executable() throws IOException {
         boolean windows = java.io.File.separatorChar == '\\';
@@ -174,6 +264,13 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
 
     public CompletableFuture<JsonObject> request(String method, JsonObject params) {
         Objects.requireNonNull(method, "method");
+        if (upstream != null) {
+            if (closed.get())
+                return CompletableFuture.failedFuture(new IOException("Session closed"));
+            if (method.equals("initialize"))
+                return CompletableFuture.completedFuture(new JsonObject());
+            return upstream.request(method, params);
+        }
         long id = nextId.incrementAndGet();
         CompletableFuture<JsonObject> result = new CompletableFuture<>();
         JsonObject message = message(method, params);
@@ -189,6 +286,11 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     }
 
     public void notify(String method, JsonObject params) {
+        if (upstream != null) {
+            if (!closed.get() && !method.equals("initialized"))
+                upstream.notify(method, params);
+            return;
+        }
         Objects.requireNonNull(method, "method");
         synchronized (sendLock) {
             if (closed.get())
@@ -250,6 +352,11 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     }
 
     public void respond(JsonElement id, JsonObject result) {
+        if (upstream != null) {
+            if (!closed.get())
+                upstream.respond(id, result);
+            return;
+        }
         var response = new JsonObject();
         response.add("id", id);
         response.add("result", result);
