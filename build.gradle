@@ -94,7 +94,7 @@ def smokeWindowJar = tasks.register('smokeWindowJar', Jar) {
     archiveClassifier = 'smoke-window-dev'
     destinationDirectory = layout.buildDirectory.dir('smoke/support')
     from(sourceSets.gametest.output.classesDirs) {
-        include 'me/bluefunny/atelier/test/mixin/TestWindowMixin.class'
+        include 'me/bluefunny/atelier/test/mixin/TestWindowMixin.class', 'me/bluefunny/atelier/test/mixin/TestSoundMixin.class'
     }
     from 'src/smoke/resources'
 }
@@ -107,6 +107,8 @@ def remapSmokeWindowJar = tasks.register('remapSmokeWindowJar', net.fabricmc.loo
     classpath.from(sourceSets.gametest.compileClasspath)
 }
 
+def testAudio = providers.gradleProperty('atelierTestAudio').getOrElse('false').toBoolean()
+
 tasks.register('smokeClient', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
     group = 'verification'
     description = 'Load the packaged mod on a test client, then exit without opening a world.'
@@ -116,12 +118,14 @@ tasks.register('smokeClient', net.fabricmc.loom.task.prod.ClientProductionRunTas
     mods.from(configurations.detachedConfiguration(runner))
     mods.from(remapSmokeWindowJar.flatMap { it.archiveFile })
     jvmArgs.add('-Dfabric.client.gametest')
+    jvmArgs.add("-Datelier.test.audio=$testAudio".toString())
     jvmArgs.add('-Djava.awt.headless=true')
     doLast verifyEntrypoints
 }
 
 tasks.named('runClientGameTest') {
     dependsOn tasks.remapJar
+    systemProperty 'atelier.test.audio', testAudio
     systemProperty 'atelier.test.jar', tasks.remapJar.archiveFile.get().asFile.absolutePath
     systemProperty 'atelier.test.profile', providers.gradleProperty('atelierCameraProfile').getOrElse('false')
     systemProperty 'atelier.test.profileShots', providers.gradleProperty('atelierProfileShots').getOrElse('0')
