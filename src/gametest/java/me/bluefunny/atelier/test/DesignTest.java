@@ -98,6 +98,14 @@ final class DesignTest {
         }
     }
 
+    static void approve(ClientGameTestContext context, StdioClient mcp) {
+        var plan = AtelierClient.session().design();
+        var review = mcp.call("action", "{\"op\":\"present\"}");
+        require(review.has("awaitingPlayer") && plan.ready(), "Expected a complete design awaiting review " + review);
+        context.runOnClient(c -> plan.approve());
+        context.waitFor(c -> !plan.hasDraft(), 100);
+    }
+
     private static void inspectDraft(StdioClient mcp) {
         String floor = """
                 {"parts":[{"from":[1,100,1],"to":[5,100,1],"block":"stone"}]}
@@ -149,9 +157,10 @@ final class DesignTest {
             a.extend(corner.above(3));
             c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target));
             c.setScreen(new AtelierScreen(session, a));
-            ConnectionScreenTest.press(c, "atelier.design.direct");
-            ConnectionScreenTest.press(c, "atelier.design.mode");
-            require(!design.direct(), "Design switch");
+            ConnectionScreenTest.press(c, "atelier.design.manual");
+            ConnectionScreenTest.press(c, "atelier.design.automatic");
+            require(design.automatic(), "Advance authorization switch");
+            design.automatic(false);
             c.screen.onClose();
         });
         require("design".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing design mode");
@@ -318,8 +327,8 @@ final class DesignTest {
         context.runOnClient(c -> {
             require(design.ready(), "Stale design started");
             design.discard();
-            design.toggle();
-            require(design.direct(), "Direct switch failed");
+            design.automatic(true);
+            require(design.automatic(), "Failed to preauthorize one complete design");
         });
         mcp.call("action", claim);
         mcp.call("survey", "{\"from\":[15,81,5]}");
@@ -330,18 +339,16 @@ final class DesignTest {
                           {"from":[14,82,5],"block":"air"},
                           {"from":[16,82,5],"block":"chiseled_stone_bricks"}]}
                 """);
+        context.waitTicks(10);
+        context.runOnClient(c -> require(c.level.isEmptyBlock(target.above(3)) && design.projected(),
+                "Preauthorization wrote an incomplete proposal"));
+        require(mcp.call("action", present).get("started").getAsBoolean(), "Explicit presentation was not started");
         context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE)
                 && c.level.isEmptyBlock(target.above().west())
                 && c.level.getBlockState(target.above().east()).is(Blocks.CHISELED_STONE_BRICKS), 80);
         context.waitTick();
         context.takeScreenshot("atelier-mixed-edits");
-        context.runOnClient(c -> require(session.send("Continue the same task"), "Direct steer failed"));
-        mcp.call("context", "{}");
-        context.waitTicks(55);
-        context.runOnClient(c -> require(
-                a.locked(a.entries().getFirst()) && a.activity(a.entries().getFirst(), 0).equals("building"),
-                "Steer or idle gap completed an active build"));
-        mcp.call("action", "{\"op\":\"finish\"}");
+        context.runOnClient(c -> require(!design.automatic(), "Approval persisted after use"));
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
         ConnectionScreenTest.placement(context);
         var sample = new BlockPos(13, 92, 8);
@@ -360,6 +367,7 @@ final class DesignTest {
                 {"from":[13,94,8],"block":"oak_sign"},
                 {"from":[16,93,8],"block":"oak_leaves[persistent=true]"}]}
                 """);
+        approve(context, mcp);
         context.waitFor(c -> c.level.getBlockState(sample.east(3).above()).is(Blocks.OAK_LEAVES), 80);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
@@ -389,6 +397,7 @@ final class DesignTest {
         mcp.call("build", """
                 {"parts":[{"from":[12,92,8],"block":"oak_fence"}]}
                 """);
+        approve(context, mcp);
         context.waitFor(c -> c.level.getBlockState(sample.west()).is(Blocks.OAK_FENCE)
                 && c.level.getBlockState(sample.west()).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
                 && c.level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.WEST), 80);
@@ -401,6 +410,7 @@ final class DesignTest {
             });
             mcp.call("context", "{}");
             mcp.call("build", "{\"parts\":[{\"from\":[13,90,8],\"to\":[14,90,8],\"block\":\"stone\"}]}");
+            approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(rewindTarget.east()).is(Blocks.STONE), 80);
             mcp.call("action", "{\"op\":\"finish\"}");
             context.waitFor(c -> session.canRewind(session.lines().get(message)), 80);

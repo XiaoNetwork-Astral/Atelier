@@ -51,7 +51,7 @@ public final class ToolCatalog {
         keep.addProperty("description", "要保留的方块名或 {from,to} 区域，例如 [\"oak_log\"]");
         keep.add("items", new JsonObject());
         add(tools, "build",
-                "先查 context.constructionMode。design 只生成方案，整份完成后必须 action present，等玩家开工。direct 默认开工，preview=true 仅试算。air 删除，inside 限界，protect 仅本次保留。按可见部件分步提交，每步留意玩家新指令。"
+                "写入当前设计，可修改。air 删除，inside 限界，protect 仅本次保留。完整方案用 action present 交付。"
                         + "options.pace 为每批格数，options.interval 为间隔游戏刻。造型与蒙版见 help=build。",
                 object("parts", "parts", array(part), "label", text, "preview", flag,
                         "inside", range, "protect", keep, "options", options));
@@ -61,7 +61,7 @@ public final class ToolCatalog {
         add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
                 object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
         add(tools, "action",
-                "先用 claim 和 regions（选区 id 数组）锁定本次涉及的选区，勿锁无关区域，不改变权限。design 用 present 提交整份方案给玩家，禁止自行开工。direct 最后一批提交后用 finish 标记委托结束。查进度、撤销。仅换材优先原动作 replace_remaining，传 action、block。未派发部分保留形状次序。wait 等完工或留言，最多 20 秒。stop 不填编号全停。release 仅限玩家交还区域。",
+                "claim 和 regions 锁定本次涉及的选区 id，不改变权限。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。",
                 object("op", "op",
                         choices("list", "status", "wait", "details", "parameters", "start", "stop", "replace_remaining",
                                 "undo", "redo", "release", "resume", "claim", "present", "finish"),
@@ -85,7 +85,7 @@ public final class ToolCatalog {
                 object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
-                "仅玩家点名要求暂存时，主代理逐个用 stash 传父选区 region，等待玩家确认。只说暂停、退出或稍后继续不保存。仅恢复选区一次，不含投影、外部草稿或施工进度。ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。仅 direct 调试时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 通知其中方块，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
+                "仅玩家点名要求暂存时，主代理逐个用 stash 传父选区 region，等待玩家确认。只说暂停、退出或稍后继续不保存。仅恢复选区一次，不含投影、外部草稿或施工进度。ask 提问，question 和两个 choices 或允许自填。permission 为未锁定的只读 region 请求写入，传 question。resize 随时请求玩家确认扩大或缩小已接管的原选区，传 region 和完整新 area（from、to），不能平移。无草稿时主代理先 outline 用 region 父区、name、area 标出更小的更新子区（最多 4096 格），再 update 用 region 子区 id 请求玩家确认更新，连锁反应可能传到区外，之后复查。delegate 派发 task，传 name、已接管的 region，可选 area、selection（子区名）、readOnly。返回 worker 后外部客户端自行派发，子代理用 worker 标识调用工具，report 交回 text。status 查分工。",
                 object("op", "op",
                         choices("ask", "permission", "resize", "stash", "outline", "update", "delegate", "status",
                                 "report"),
@@ -106,7 +106,7 @@ public final class ToolCatalog {
     public static JsonObject help(String topic) {
         String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
         String edit = """
-                options 可含 label、preview、pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                options 可含 label、pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
                 inside（强制边界）、protect（方块名或范围的数组）、
                 depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
                 from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
@@ -206,17 +206,15 @@ public final class ToolCatalog {
             case "action" ->
                 """
                         明确本次目标后，在读现场和提交动作前，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
-                        design 模式每步提交更新投影，最后用 present 交付完整方案，不能调用 start。修改仅提交变化部分，重叠位置采用新提交，恢复现场材料可移除对应投影。direct 模式用 finish 汇总本次施工。list 查最近动作。status 立即回报，wait 等完工、留言或 20 秒，按返回的 phase 判断进度。
+                        present 交付完整设计。awaitingPlayer 表示待确认，started 表示已获授权开工。修订仅提交变化部分，新材料替换旧投影，恢复现场材料可移除投影。
+                        list 查最近动作。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
-                        parameters 取原始输入及 amendments 换材记录。start 开始执行已有预览。replace_remaining 指定 block，
-                        可用 area 和 options.only 限制位置及原计划材料，只改尚未派发的非空气目标，形状次序不变。
-                        已派发尾部不变，按需等待回执并核对实际变化。stop 不回滚。
+                        parameters 取原始输入。stop 不回滚。
                         改口涉及已写入的格子时，先用原动作 details 核对位置和材料，\
                         再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，保留玩家手改。
                         details 内 excluded 是计划时排除，conflicts 是执行时冲突，按各自 NextOffset 翻页。
-                        undo、redo 默认最近本工程可用动作，可指定 area:{from,to}。options.request 用于同号重试。
-                        release 交还 area 内的手改，options.keep:[{from,to}] 和工程保护区继续保留。
+                        options.request 用于同号重试。撤销、重做由玩家操作。
                         停工后先查 context 的 lastStop 和 unconfirmedActions，勿重复提交未知结果；恢复方式按当前连接和工具返回的提示操作。
                         """;
             case "project" ->

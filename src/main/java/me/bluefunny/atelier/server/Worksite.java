@@ -724,7 +724,8 @@ final class Worksite {
             case "status" -> {
                 var result = ActionReport.summary(action);
                 action.checkSupport(player, result);
-                if (action.phase() == BuildAction.Phase.RUNNING && action.undispatchedPlacements() > 0
+                if (action.design() == null && action.phase() == BuildAction.Phase.RUNNING
+                        && action.undispatchedPlacements() > 0
                         && !history.isInverse(id)) {
                     var materialChange = new JsonObject();
                     materialChange.addProperty("undispatchedPlacements", action.undispatchedPlacements());

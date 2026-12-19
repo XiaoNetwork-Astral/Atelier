@@ -209,23 +209,25 @@ final class RegionTest {
                     "AI selection not read-only or retried twice");
             mcp.call("mark", "{\"name\":\"Wall\",\"from\":[15,80,4],\"to\":[16,80,4]}");
             mcp.call("survey", area);
-            denied(mcp.raw("build", plan), "read-only");
-            var preview = mcp.call("build",
-                    plan.replace("{\"parts\"", "{\"preview\":true,\"options\":{\"pace\":1,\"interval\":80},\"parts\""));
+            String staged = plan.replace("{\"parts\"", "{\"options\":{\"pace\":1,\"interval\":80},\"parts\"");
+            var preview = mcp.call("build", staged);
             String start = "{\"op\":\"start\",\"action\":\"" + preview.get("action").getAsString() + "\"}";
-            denied(mcp.raw("action", start), "read-only");
+            denied(mcp.raw("action", start), "Only the player");
+            blockedApproval(context, mcp);
             context.runOnClient(c -> c.setScreen(new SelectionScreen(null, a, null)));
             context.waitTicks(8);
             context.takeScreenshot("atelier-access");
             ConnectionScreenTest.approve(context, "Roof");
-            denied(mcp.raw("action", start), "read-only");
+            mcp.call("build", staged);
+            blockedApproval(context, mcp);
             ConnectionScreenTest.approve(context, "Wall");
             world.getServer().runOnServer(server -> {
                 for (int x = 14; x <= 16; x++)
                     require(server.overworld().getBlockState(new BlockPos(x, 80, 4)).isAir(),
                             "Partial write without approval");
             });
-            mcp.call("action", start);
+            var accepted = mcp.call("build", staged);
+            DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(14, 80, 4)).is(Blocks.BIRCH_PLANKS), 60);
             context.runOnClient(c -> {
                 var roof = a.managed().get(1);
@@ -242,7 +244,8 @@ final class RegionTest {
             context.runOnClient(c -> require(a.activity(a.managed().get(1), System.nanoTime()).equals("failed"),
                     "Revocation did not remain interrupted"));
             context.takeScreenshot("atelier-interrupted");
-            var status = mcp.call("action", start.replace("start", "status"));
+            var status = mcp.call("action", start.replace("start", "status")
+                    .replace(preview.get("action").getAsString(), accepted.get("action").getAsString()));
             require("stopped".equals(Values.text(status, "phase", "")), "Not stopped after revocation " + status);
             world.getServer().runOnServer(s -> {
                 for (int x = 15; x <= 16; x++)
@@ -269,6 +272,7 @@ final class RegionTest {
                 a.permission(a.managed().get(1), me.bluefunny.atelier.client.Anchors.Permission.WRITE);
             });
             mcp.call("build", plan);
+            DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(16, 80, 4)).is(Blocks.BIRCH_PLANKS), 120);
             mcp.call("action", "{\"op\":\"finish\"}");
             context.waitFor(c -> !a.hasLocks(), 80);
@@ -277,6 +281,7 @@ final class RegionTest {
             var active = mcp.call("build", """
                     {"parts":[{"from":[13,90,7],"to":[15,90,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
+            DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 90, 7)).is(Blocks.STONE), 60);
             context.runOnClient(c -> c.setScreen(new AtelierScreen(session, a)));
             context.waitTicks(7);
@@ -299,6 +304,7 @@ final class RegionTest {
             mcp.call("build", """
                     {"parts":[{"from":[13,88,7],"to":[15,88,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
+            DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 88, 7)).is(Blocks.STONE), 60);
             mcp.closeInputAndWait();
             context.waitFor(c -> a.activity(a.entries().getFirst(), System.nanoTime()).equals("failed"), 80);
@@ -543,9 +549,21 @@ final class RegionTest {
         });
     }
 
+    private static void blockedApproval(ClientGameTestContext context, StdioClient mcp) {
+        var session = AtelierClient.session();
+        mcp.call("action", "{\"op\":\"present\"}");
+        context.runOnClient(c -> session.design().approve());
+        context.waitFor(c -> !session.design().locked() && session.link().idle(), 80);
+        context.runOnClient(c -> {
+            require(session.design().ready() && c.level.isEmptyBlock(new BlockPos(14, 80, 4)),
+                    "Read-only area accepted");
+            session.design().discard();
+        });
+    }
+
     private static void deniedUndo(ClientGameTestContext context, StdioClient mcp) {
         var a = AtelierClient.session().anchors();
         context.runOnClient(c -> a.permission(a.managed().get(1), me.bluefunny.atelier.client.Anchors.Permission.READ));
-        denied(mcp.raw("action", "{\"op\":\"undo\"}"), "read-only");
+        denied(mcp.raw("action", "{\"op\":\"undo\"}"), "Only the player");
     }
 }

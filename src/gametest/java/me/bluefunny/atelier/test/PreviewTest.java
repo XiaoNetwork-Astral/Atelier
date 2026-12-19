@@ -363,10 +363,7 @@ final class PreviewTest {
             List<String> actions) {
         String label = "Street lights stop test";
         var design = AtelierClient.session().design();
-        context.runOnClient(client -> {
-            require(design.direct(), "Expected direct mode before design review");
-            design.toggle();
-        });
+        context.runOnClient(client -> require(!design.automatic(), "Unexpected automatic approval"));
         String id = previewLamps(mcp, actions, label, LAMP_COLUMNS, 1, 8);
         mcp.call("action", "{\"op\":\"present\"}");
         context.waitFor(c -> design.ready(), 60);
@@ -400,7 +397,6 @@ final class PreviewTest {
         } finally {
             GameMeasurements.end();
         }
-        context.runOnClient(client -> design.toggle());
         undo(context, mcp, actions, id, confirmed);
         requireLampCells(context, server, 0);
     }

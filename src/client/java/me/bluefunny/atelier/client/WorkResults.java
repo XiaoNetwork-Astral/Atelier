@@ -283,9 +283,11 @@ public final class WorkResults {
 
     void seal() {
         cancelDraft();
-        if (current != null)
+        if (current != null) {
             current.sealed = true;
-        current = null;
+            if (current.pending.isEmpty())
+                current = null;
+        }
     }
     void leave() {
         reset();

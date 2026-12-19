@@ -115,6 +115,7 @@ public final class Team {
         private final long revisionAtRequest;
         private final BlockBox bounds, proposed;
         private final Anchors.Anchor stash;
+        private final boolean update;
         private final List<String> choices = new ArrayList<>();
         private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private String draft = "";
@@ -130,6 +131,15 @@ public final class Team {
                 throw new IllegalArgumentException("Pass the complete new area with from and to.");
             proposed = resize ? Values.box(args.getAsJsonObject("area")) : null;
             stash = op.equals("stash") ? target : null;
+            update = op.equals("update");
+            if (update) {
+                if (!valid())
+                    throw new IllegalStateException("Live update area changed");
+                text = I18n.get("atelier.update.confirm", target.title(), range(bounds));
+                choices.add(I18n.get("atelier.update.allow"));
+                choices.add(I18n.get("gui.cancel"));
+                return;
+            }
             if (op.equals("stash")) {
                 if (worker != null || !anchors.canStash(target))
                     throw new IllegalArgumentException("Only the main agent can request a visible parent selection");
@@ -191,6 +201,12 @@ public final class Team {
             if (region == 0)
                 return bounds == null;
             var a = anchors.find(region);
+            if (update)
+                return a != null && bounds.equals(a.bounds()) && anchors.revision(a) == revisionAtRequest
+                        && anchors.here(a) && anchors.parent(a) != 0 && !anchors.readOnly(a) && !anchors.hidden(bounds)
+                        && owner.results().controls(region) && !owner.design().hasDraft()
+                        && agents.stream()
+                                .noneMatch(agent -> agent.active && agent.bounds.aabb().intersects(bounds.aabb()));
             if (stash != null)
                 return stash.equals(a) && anchors.canStash(a) && anchors.revision(a) == revisionAtRequest;
             if (proposed != null)
@@ -221,6 +237,16 @@ public final class Team {
             revision++;
             var answer = new JsonObject();
             answer.addProperty("answer", text);
+            if (update) {
+                if (index != 0) {
+                    answer.addProperty("allowed", false);
+                    reply.complete(answer);
+                } else {
+                    owner.results().updateArea(anchors.find(region), false).whenComplete((result, error) -> reply
+                            .complete(error == null ? result : Values.error(AtelierSession.describe(error))));
+                }
+                return;
+            }
             if (stash != null) {
                 if (index != 0) {
                     answer.addProperty("saved", false);
@@ -268,14 +294,27 @@ public final class Team {
                 reply.complete(answer);
         }
     }
+    private CompletableFuture<JsonObject> ask(Agent worker, JsonObject args, String op) {
+        if (questions.size() >= 16)
+            throw new IllegalArgumentException("Resolve pending questions first");
+        Question q = new Question(worker, args, op);
+        questions.add(q);
+        revision++;
+        owner.event(q.text(), q.region(), 0, q.region() != 0 ? "permission" : "question");
+        if (worker != null)
+            worker.event(q.text(), q.region());
+        return q.reply;
+    }
+
     CompletableFuture<JsonObject> call(Agent worker, JsonObject args) {
         if (worker != null && !worker.active)
             throw new IllegalStateException("Assignment expired");
         String op = Values.required(args, "op");
         switch (op) {
             case "outline", "update" -> {
-                if (worker != null || !owner.design().direct() || owner.design().hasDraft())
-                    throw new IllegalStateException("Only the main agent in direct mode may update live blocks");
+                if (worker != null || owner.design().hasDraft())
+                    throw new IllegalStateException(
+                            "Only the main agent can request live updates without a pending design");
                 boolean outline = op.equals("outline");
                 int id = Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
                 var region = anchors.find(id);
@@ -288,7 +327,7 @@ public final class Team {
                 if (agents.stream().anyMatch(a -> a.active && a.bounds.aabb().intersects(area.aabb())))
                     throw new IllegalStateException("A worker is using this area");
                 if (!outline)
-                    return owner.results().updateArea(region, false);
+                    return ask(worker, args, op);
                 if (area.equals(region.bounds())
                         || area.aabb().getXsize() * area.aabb().getYsize() * area.aabb().getZsize() > 4096)
                     throw new IllegalArgumentException("Use a smaller child area of at most 4096 cells");
@@ -308,15 +347,7 @@ public final class Team {
                 });
             }
             case "permission", "resize", "ask", "stash" -> {
-                if (questions.size() >= 16)
-                    throw new IllegalArgumentException("Resolve pending questions first");
-                Question q = new Question(worker, args, op);
-                questions.add(q);
-                revision++;
-                owner.event(q.text(), q.region(), 0, q.region() != 0 ? "permission" : "question");
-                if (worker != null)
-                    worker.event(q.text(), q.region());
-                return q.reply;
+                return ask(worker, args, op);
             }
             case "delegate" -> {
                 return delegate(worker, args);

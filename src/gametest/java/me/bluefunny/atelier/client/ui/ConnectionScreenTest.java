@@ -27,8 +27,6 @@ public final class ConnectionScreenTest {
     }
 
     public static void prepare() {
-        if (!AtelierClient.session().design().direct())
-            AtelierClient.session().design().toggle();
         var state = AtelierClient.session().workspace();
         state.set("intro", true);
         state.set("tour", true);
@@ -256,13 +254,13 @@ public final class ConnectionScreenTest {
         context.runOnClient(client -> {
             require(visibleButton(client, "screen.atelier.send") && !visibleButton(client, "atelier.stop"),
                     "Idle chat should only show send");
-            press(client, "atelier.design.direct");
+            press(client, "atelier.design.manual");
         });
         context.waitTicks(4);
         context.takeScreenshot("atelier-mode-menu");
         context.runOnClient(client -> {
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
-            require(client.screen instanceof AtelierScreen && AtelierClient.session().design().direct(),
+            require(client.screen instanceof AtelierScreen && !AtelierClient.session().design().automatic(),
                     "Esc should only dismiss the mode menu");
         });
         context.getInput().holdControl();

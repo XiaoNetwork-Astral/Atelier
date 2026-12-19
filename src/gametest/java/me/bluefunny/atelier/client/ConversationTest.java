@@ -79,8 +79,6 @@ public final class ConversationTest {
                     "Fixture updated before notification");
         });
         var outline = context.computeOnClient(c -> {
-            if (!session.design().direct())
-                session.design().toggle();
             try {
                 session.team().call(null, data("{'op':'update','region':" + first + "}"));
                 throw new AssertionError("Allowed update of an entire parent");
@@ -94,7 +92,14 @@ public final class ConversationTest {
         int child = outline.join().get("id").getAsInt();
         var result = context.computeOnClient(c -> {
             require(session.anchors().parent(session.anchors().find(child)) == first, "Missing update outline");
-            return session.team().call(null, data("{'op':'update','region':" + child + "}"));
+            var update = data("{'op':'update','region':" + child + "}");
+            var refused = session.team().call(null, update);
+            require(!refused.isDone(), "Live update skipped confirmation");
+            session.team().question().answer(1);
+            require(!refused.join().get("allowed").getAsBoolean(), "Ignored declined update");
+            var approved = session.team().call(null, update);
+            session.team().question().answer(0);
+            return approved;
         });
         context.waitFor(c -> result.isDone(), 100);
         require(result.join().has("notified") && result.join().get("notified").getAsInt() == 1,
@@ -243,13 +248,10 @@ public final class ConversationTest {
             c.screen.onClose();
         });
         context.waitTicks(6);
-        boolean direct = context.computeOnClient(c -> root.design().direct());
         var previous = context.computeOnClient(c -> anchors.find(first));
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.allow");
             require(!anchors.readOnly(anchors.find(other)), "Approval not applied");
-            if (direct)
-                root.design().toggle();
         });
         claim(context, root, first);
         claim(context, second, other);
@@ -293,8 +295,6 @@ public final class ConversationTest {
             require(root.results().phase().equals("building"), "Resize changed the phase");
             root.results().phase("inspect");
             require(previous.equals(anchors.find(first)) && book.linked(first) == root, "Resize did not round trip");
-            if (direct != root.design().direct())
-                root.design().toggle();
         });
         context.waitFor(c -> resizeReply.isDone() && root.link().idle(), 100);
         require(resizeReply.join().has("selection"), "Missing resized selection receipt");
@@ -428,6 +428,14 @@ public final class ConversationTest {
         var b = context.computeOnClient(c -> build(second, 17));
         context.waitFor(c -> a.isDone() && b.isDone(), 80);
         require(!a.join().has("isError") && !b.join().has("isError"), "Build failed " + a.join() + b.join());
+        var plans = context
+                .computeOnClient(c -> CompletableFuture.allOf(root.design().present(), second.design().present()));
+        context.waitFor(c -> plans.isDone(), 100);
+        context.runOnClient(c -> {
+            require(root.design().ready() && second.design().ready(), "No review");
+            root.design().approve();
+            second.design().approve();
+        });
         context.waitFor(c -> root.results().building() && second.results().building(), 40);
         context.waitFor(c -> c.level.getBlockState(new BlockPos(12, 100, 2)).is(Blocks.STONE), 40);
         var liveResize = context.computeOnClient(c -> {
@@ -468,8 +476,6 @@ public final class ConversationTest {
             root.disconnect();
             root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
                     java.net.URI.create("http://127.0.0.1:1/v1/chat/completions"), "local-model", "", false));
-            if (root.design().direct())
-                root.design().toggle();
             book.create();
             c.setScreen(new AtelierScreen(root, anchors));
             ConnectionScreenTest.press(c, "atelier.conversation.settings");

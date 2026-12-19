@@ -180,7 +180,7 @@ public final class AtelierScreen extends Window {
     }
     private int controls() {
         var plan = session.design();
-        return (plan.ready() ? 1 : 0) | (plan.hasDraft() ? 2 : 0) | (plan.direct() ? 4 : 0) | (plan.locked() ? 8 : 0)
+        return (plan.ready() ? 1 : 0) | (plan.hasDraft() ? 2 : 0) | (plan.automatic() ? 4 : 0) | (plan.locked() ? 8 : 0)
                 | (session.stoppable() ? 16 : 0);
     }
     private long resumed;
@@ -550,15 +550,17 @@ public final class AtelierScreen extends Window {
                     Panel.icon(x, y, "gui.back", Panel.Icon.BACK, () -> agent(session.team().agent(worker.parent()))));
         if (worker == null && !root.conversations().all().isEmpty()) {
             var plan = session.design();
-            var modes = List.<Component>of(Component.translatable("atelier.design.mode"),
-                    Component.translatable("atelier.design.direct"));
+            var modes = List.<Component>of(Component.translatable("atelier.design.manual"),
+                    Component.translatable("atelier.design.automatic"));
             int w = Math.min(90, Math.min((end - x) / 3 + 4,
                     Math.max(font.width(modes.getFirst()), font.width(modes.getLast())) + 32));
             addRenderableWidget(Panel
-                    .action(modes.get(plan.direct() ? 1 : 0), src -> choices(src, modes, plan.direct() ? 1 : 0, i -> {
-                        if (plan.direct() != (i == 1))
-                            plan.toggle();
-                    })).dropdown().bounds(end - w - 74, y, w, 21));
+                    .action(modes.get(plan.automatic() ? 1 : 0),
+                            src -> choices(src, modes, plan.automatic() ? 1 : 0, i -> {
+                                plan.automatic(i == 1);
+                            }))
+                    .dropdown().bounds(end - w - 74, y, w, 21)).active = plan.automatic()
+                            || !plan.hasDraft() && !plan.locked();
             addRenderableWidget(Panel.icon(end - 72, y, "atelier.conversation.settings", Panel.Icon.SLIDERS,
                     () -> open(new ConversationSettings(this, session)))).active = ready || session.localMcp();
         }

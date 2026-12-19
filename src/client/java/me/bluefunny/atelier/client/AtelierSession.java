@@ -170,8 +170,6 @@ public final class AtelierSession {
         team = new Team(this);
         this.assignment = assignment;
         design.renderer(root.renderer);
-        if (parent.design.direct())
-            design.toggle();
     }
     public Conversations conversations() {
         return conversations;
@@ -1046,6 +1044,7 @@ public final class AtelierSession {
     }
 
     public void disconnect() {
+        design.automatic(false);
         if (runState() == RunState.WORKING)
             finishRun(false);
         apiWorking = false;
@@ -1352,6 +1351,8 @@ public final class AtelierSession {
         if (restoring || conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
+        if (design.hasDraft() || busy() || !outbox.isEmpty())
+            design.automatic(false);
         if ((design.reviewing() || design.failed()) && !design.revise())
             return false;
         var snapshot = anchors.snapshot(Minecraft.getInstance());
@@ -1688,17 +1689,23 @@ public final class AtelierSession {
             if ((op.equals("present") || op.equals("finish")) && team.working())
                 return CompletableFuture.completedFuture(error("Finish delegated work and questions first."));
             if (op.equals("present"))
-                return design.present().thenApply(AtelierSession::content);
+                return design.submitComplete().thenApply(AtelierSession::content);
             if (op.equals("finish")) {
+                if (design.hasDraft() && !design.reviewing()) {
+                    if (design.size() > 0)
+                        return CompletableFuture.completedFuture(error("Submit the design with action present."));
+                    if (!design.locked())
+                        design.discard();
+                }
                 if (!managedModel())
                     finishRun(true);
                 if (!design.hasDraft())
                     results.seal();
                 return CompletableFuture.completedFuture(content(new JsonObject()));
             }
-            if ((!design.direct() || design.hasDraft()) && changesWorld(tool, args))
+            if (changesWorld(tool, args))
                 return CompletableFuture.completedFuture(
-                        error("Design mode requires player approval. Submit the entire proposal with action present."));
+                        error("Only the player can change live work. Submit the complete design with action present."));
         }
         if (constructionPaused && changesWorld(tool, args)) {
             String instruction = codex == null && api == null

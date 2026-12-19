@@ -14,7 +14,7 @@ import net.minecraft.client.resources.language.I18n;
 
 import me.bluefunny.atelier.protocol.Values;
 
-/** One player-owned revision. Only the local approval control can commit it. */
+/** An explicit one-design grant may commit a complete proposal. Inferred completions always require review. */
 public final class Design {
     private final AtelierSession session;
     private final Map<String, Integer> actions = new LinkedHashMap<>();
@@ -27,13 +27,13 @@ public final class Design {
     private String version;
     private boolean presenting, ready, approving, failed;
     private int pending;
-    private boolean direct;
+    private boolean automatic;
 
     Design(AtelierSession session) {
         this.session = session;
     }
-    public boolean direct() {
-        return direct;
+    public boolean automatic() {
+        return automatic;
     }
     public boolean ready() {
         return ready && !approving;
@@ -53,8 +53,9 @@ public final class Design {
     public boolean hasDraft() {
         return version != null;
     }
-    public void toggle() {
-        direct = !direct;
+    public void automatic(boolean enabled) {
+        if (!enabled || !hasDraft() && !locked())
+            automatic = enabled;
     }
     boolean revise() {
         if (approving || presenting)
@@ -99,6 +100,7 @@ public final class Design {
     void reset() {
         session.results().clearReview();
         version = null;
+        automatic = false;
         ready = presenting = approving = failed = restoring = false;
         pending = 0;
         actions.clear();
@@ -114,17 +116,11 @@ public final class Design {
     }
 
     void describe(JsonObject context) {
-        context.addProperty("constructionMode", direct && !hasDraft() ? "direct" : "design");
-        if (!direct || hasDraft())
-            context.addProperty("review",
-                    ready
-                            ? "awaiting_player"
-                            : "incremental projection; submit only changes, then action present; never start");
+        context.addProperty("constructionMode", "design");
+        context.addProperty("review", ready ? "awaiting_player" : automatic ? "auto_on_present" : "player_on_present");
     }
+
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
-        args.remove("review");
-        if (direct && !hasDraft())
-            return submit.get();
         if (ready || presenting || approving)
             throw new IllegalStateException("Wait for the player's review. Do not start or change this design.");
         if (version == null)
@@ -138,6 +134,7 @@ public final class Design {
             result = submit.get();
         } catch (RuntimeException e) {
             pending--;
+            automatic = false;
             failed = true;
             throw e;
         }
@@ -147,9 +144,12 @@ public final class Design {
             pending--;
             if (error != null || !current.equals(Values.text(receipt, "design", ""))
                     || !"preview".equals(Values.text(receipt, "phase", ""))) {
+                automatic = false;
                 failed = true;
                 return;
             }
+            if (receipt.has("excludedTotal"))
+                automatic = false;
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
             session.results().proposal(receipt);
             receipt.remove("design");
@@ -166,6 +166,14 @@ public final class Design {
         return args;
     }
     public CompletableFuture<JsonObject> present() {
+        return present(false);
+    }
+
+    CompletableFuture<JsonObject> submitComplete() {
+        return present(true);
+    }
+
+    private CompletableFuture<JsonObject> present(boolean explicit) {
         if (ready) {
             var answer = new JsonObject();
             answer.addProperty("presented", true);
@@ -184,15 +192,31 @@ public final class Design {
             presenting = false;
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
                     .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
+                automatic = false;
                 session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
                 return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
             }
             loaded.values().forEach(this::display);
             ready = true;
+            return answer;
+        }).thenCompose(answer -> {
+            if (!current.equals(version) || !ready)
+                return CompletableFuture.completedFuture(answer);
+            boolean allowed = automatic && explicit && !failed && session.queued().isEmpty();
+            automatic = false;
+            if (allowed)
+                return start().thenApply(started -> {
+                    if (started)
+                        answer.addProperty("started", true);
+                    else
+                        answer.addProperty("awaitingPlayer", true);
+                    return answer;
+                });
             session.event(I18n.get("atelier.design.ready"), 0, 0);
             session.results().phase("planning");
             session.results().notify("planning", I18n.get("atelier.design.ready"));
-            return answer;
+            answer.addProperty("awaitingPlayer", true);
+            return CompletableFuture.completedFuture(answer);
         });
     }
     void finishTurn() {
@@ -200,29 +224,38 @@ public final class Design {
             return;
         if (version == null)
             session.results().seal();
-        if (version != null && !ready && !presenting && pending == 0 && !approving && !failed)
-            present();
+        if (version != null && !ready && !presenting && pending == 0 && !approving && !failed) {
+            if (size() == 0)
+                discard();
+            else
+                present();
+        }
     }
     public void approve() {
-        if (!ready || locked())
-            return;
+        if (ready && !locked())
+            start();
+    }
+
+    private CompletableFuture<Boolean> start() {
         String current = version;
         approving = true;
         session.results().phase("building");
-        session.link().call("design_approve", request()).whenComplete((answer, error) -> {
+        return session.link().call("design_approve", request()).handle((answer, error) -> {
             if (!current.equals(version))
-                return;
+                return false;
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
                 session.results().seal();
                 reset();
+                return true;
             } else {
                 session.results().phase("planning");
                 session.results().notify("blocked",
                         I18n.get(error == null && Values.text(answer, "error", "").contains("read-only")
                                 ? "atelier.design.read_only"
                                 : "atelier.design.stale"));
+                return false;
             }
         });
     }
