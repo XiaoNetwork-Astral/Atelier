@@ -32,7 +32,7 @@ public final class AtelierControls {
         this.anchors = anchors;
     }
 
-    private int idleTicks;
+    private int idleTicks, visitTicks;
     private boolean replayIntro;
     public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
         if (registered) {
@@ -48,6 +48,7 @@ public final class AtelierControls {
                 .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
         KeyMapping focus = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.atelier.focus",
                 GLFW.GLFW_KEY_U, "key.categories.atelier"));
+        KeyMapping manager = key("manage", GLFW.GLFW_KEY_I);
         KeyMapping regions = key("regions", GLFW.GLFW_KEY_B);
         KeyMapping cards = key("cards", GLFW.GLFW_KEY_H), show = key("projection", GLFW.GLFW_KEY_O),
                 up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
@@ -59,6 +60,45 @@ public final class AtelierControls {
                     return 1;
                 })));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client.options.hideGui) {
+                idleTicks = 0;
+                replayIntro = false;
+                for (var binding : java.util.List.of(manager, open, focus, details, regions, cards, show, up, down, all,
+                        select))
+                    while (binding.consumeClick()) {
+                    }
+                if (anchors.dragging() && !client.options.keyAttack.isDown())
+                    anchors.finishDrag();
+                if (client.screen instanceof Window window) {
+                    session.workspace().suspend(window);
+                    client.setScreen(null);
+                }
+                return;
+            }
+            if (client.level != null && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+                if (client.player != null && visitTicks < 60 && visitTicks++ % 20 == 0)
+                    client.gui.setOverlayMessage(Component.translatable("atelier.scratch.visiting",
+                            manager.getTranslatedKeyMessage(), open.getTranslatedKeyMessage()), false);
+                while (manager.consumeClick()) {
+                    if (client.screen == null) {
+                        var back = new com.google.gson.JsonObject();
+                        back.addProperty("op", "back");
+                        me.bluefunny.atelier.client.AtelierClient.scratch(back);
+                    }
+                }
+                while (open.consumeClick()) {
+                    if (client.screen == null)
+                        client.setScreen(new ScratchScreen(null));
+                }
+                for (var binding : java.util.List.of(focus, details, regions, cards, show, up, down, all, select))
+                    while (binding.consumeClick()) {
+                    }
+                return;
+            }
+            visitTicks = 0;
+            while (manager.consumeClick())
+                if (client.screen == null && client.player != null && client.level != null)
+                    manage(client, anchors);
             if (replayIntro) {
                 replayIntro = false;
                 if (client.level != null && client.screen == null)
@@ -177,15 +217,30 @@ public final class AtelierControls {
     static void corner(boolean second, HitResult hit) {
         Minecraft client = Minecraft.getInstance();
         var anchors = AtelierClient.session().anchors();
-        if (second && client.player.isShiftKeyDown()) {
-            manage(client, anchors);
-            return;
+        if (anchors.dragging()) {
+            if (!second)
+                return;
+            if (client.options.keyAttack.isDown()) {
+                anchors.cancelDrag();
+                return;
+            }
+            anchors.finishDrag();
         }
         if (!second && client.options.keyAttack.isDown() && SelectionTool.grab(client))
             return;
         target(client, anchors, second, true, hit);
     }
 
+    static double reach(Minecraft client) {
+        return com.moulberry.axiom.capabilities.Capability.INFINITE_REACH.isEnabled()
+                ? Math.max(128, client.options.getEffectiveRenderDistance() * 16)
+                : client.player.blockInteractionRange() + 2;
+    }
+    static boolean inReach(BlockPos pos) {
+        var client = Minecraft.getInstance();
+        return client.player != null && new net.minecraft.world.phys.AABB(pos)
+                .distanceToSqr(client.player.getEyePosition()) <= Math.pow(reach(client), 2);
+    }
     static BlockPos aim(Minecraft client, boolean air) {
         return aim(client, air, client.hitResult);
     }
@@ -196,12 +251,13 @@ public final class AtelierControls {
         if (!air) {
             // Axiom starts its search one cell past the world entry point when flying below the floor.
             boolean outside = eye.y < client.level.getMinY() || eye.y >= client.level.getMaxY() + 1;
+            double reach = reach(client);
             BlockPos selected = target instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
-                    ? block.getBlockPos()
-                    : null;
+                    && block.getLocation().distanceToSqr(eye) <= reach * reach && inReach(block.getBlockPos())
+                            ? block.getBlockPos()
+                            : null;
             if (selected != null && !outside)
                 return selected;
-            double reach = Math.max(128, client.options.getEffectiveRenderDistance() * 16);
             var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(reach)), ClipContext.Block.OUTLINE,
                     client.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER, client.player));
             return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : selected;
@@ -227,9 +283,11 @@ public final class AtelierControls {
                 feedback(client, "message.atelier.no_point");
             }
         } else {
-            if (builder && client.options.keyAttack.isDown())
+            if (builder && client.options.keyAttack.isDown()) {
                 anchors.begin(point);
-            else
+                if (Screen.hasAltDown())
+                    anchors.holdAir();
+            } else
                 anchors.add(point);
             if (!builder)
                 feedback(client, "message.atelier.selected_numbered", anchors.lastTitle(),

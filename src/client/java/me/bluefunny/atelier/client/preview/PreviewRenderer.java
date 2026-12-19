@@ -67,12 +67,13 @@ public final class PreviewRenderer {
     private static final RenderPipeline DISSOLVE = RenderPipelines
             .register(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
                     .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", "materialize"))
-                    .withVertexShader(MATERIALIZE).withFragmentShader(MATERIALIZE)
-                    .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS)
-                    .withBlend(BlendFunction.TRANSLUCENT).withCull(false).withDepthWrite(false).build());
+                    .withVertexShader(MATERIALIZE).withFragmentShader(MATERIALIZE).withSampler("Sampler0")
+                    .withVertexFormat(DefaultVertexFormat.POSITION_TEX_COLOR, VertexFormat.Mode.QUADS)
+                    .withBlend(BlendFunction.TRANSLUCENT).withCull(true).withDepthWrite(false).build());
     private static final RenderType DISSOLVE_TYPE = RenderType.create("atelier_materialize", 1536, false, true,
             DISSOLVE,
-            RenderType.CompositeState.builder().createCompositeState(false));
+            RenderType.CompositeState.builder().setTextureState(RenderStateShard.BLOCK_SHEET)
+                    .createCompositeState(false));
 
     private final Anchors anchors;
     private final RegionOverlay overlay;
@@ -99,43 +100,18 @@ public final class PreviewRenderer {
         this.overlay = new RegionOverlay(anchors);
     }
 
-    private int topLayer = Integer.MAX_VALUE;
-    private double ceiling = Double.POSITIVE_INFINITY, targetHeight = Double.POSITIVE_INFINITY;
-    private long layerFrame;
+    private final ProjectionLayers layers = new ProjectionLayers();
     private AABB focus;
-
-    private void advanceLayer(long now) {
-        if (Double.isFinite(ceiling)) {
-            ceiling += (targetHeight - ceiling) * (1 - Math.pow(.5, Math.max(0, now - layerFrame) / 50_000_000d));
-            if (Math.abs(ceiling - targetHeight) < .01)
-                ceiling = topLayer == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : targetHeight;
-        }
-        layerFrame = now;
-    }
     private float thickness(Preview p, Preview.Cell c) {
-        return p.projection ? (float) Math.clamp(ceiling - c.pos.getY(), 0d, 1d) : 1f;
+        return p.projection ? (float) Math.clamp(c.layer.ceiling - c.pos.getY(), 0d, 1d) : 1f;
     }
-
     public void layer(int direction, me.bluefunny.atelier.client.Design design) {
-        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-        for (var p : previews.values())
-            if (p.projection && p.bounds != null) {
-                min = Math.min(min, (int) p.bounds.minY);
-                max = Math.max(max, (int) p.bounds.maxY - 1);
-            }
-        if (max < min)
+        var player = Minecraft.getInstance().player;
+        if (player == null)
             return;
-        advanceLayer(System.nanoTime());
-        if (!Double.isFinite(ceiling))
-            ceiling = max + 1d;
-        topLayer = direction == 0
-                ? Integer.MAX_VALUE
-                : Math.clamp((long) Math.min(topLayer, max) + direction, min, max);
-        if (topLayer == max)
-            topLayer = Integer.MAX_VALUE;
-        targetHeight = Math.min(topLayer, max) + 1d;
+        layers.update(anchors, previews.values(), System.nanoTime());
+        layers.step(direction, player.getEyePosition());
         focus = null;
-        design.projectionVisible(true);
         hoverTitle = null;
     }
     public void register() {
@@ -221,8 +197,7 @@ public final class PreviewRenderer {
     public void clear() {
         Minecraft.getInstance().execute(() -> {
             previews.clear();
-            topLayer = Integer.MAX_VALUE;
-            ceiling = Double.POSITIVE_INFINITY;
+            layers.clear();
             focus = null;
             models.clear();
             hoverTitle = null;
@@ -234,6 +209,7 @@ public final class PreviewRenderer {
 
     private void apply(JsonObject event, me.bluefunny.atelier.client.Design design) {
         if (event.has("dismiss")) {
+            layers.dirty = true;
             var removed = previews.remove(event.get("dismiss").getAsString());
             if (removed != null && hoverSource == removed) {
                 hoverTitle = null;
@@ -262,6 +238,7 @@ public final class PreviewRenderer {
         }
         if (design != null)
             preview.design = design;
+        layers.dirty |= preview.projection || event.has("design");
         preview.apply(event, System.nanoTime());
         if (hoverSource == preview && !preview.showsSelection()) {
             hoverTitle = null;
@@ -288,12 +265,8 @@ public final class PreviewRenderer {
             return;
         }
         long now = System.nanoTime();
-        previews.values().removeIf(preview -> preview.expired(now));
-        if (previews.values().stream().noneMatch(p -> p.projection)) {
-            topLayer = Integer.MAX_VALUE;
-            ceiling = Double.POSITIVE_INFINITY;
-        }
-        advanceLayer(now);
+        layers.dirty |= previews.values().removeIf(preview -> preview.expired(now));
+        layers.update(anchors, previews.values(), now);
         Vec3 camera = context.camera().getPosition();
         Vec3 eye = client.player.getEyePosition();
         Vec3 end = eye.add(client.player.getViewVector(1).scale(Anchors.HOVER_DISTANCE));
@@ -331,11 +304,21 @@ public final class PreviewRenderer {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 float height = thickness(preview, cell);
-                boolean cut = preview.projection && cell.pos.getY() + 1 >= ceiling;
+                boolean cut = preview.projection && cell.pos.getY() + 1 >= cell.layer.ceiling;
                 if (!cell.removal() && (cell.hiddenFaces != 63 || cut)
                         && cell.distance + 1 <= reveal
                         && (preview.projection || cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED)) {
-                    drawModel(client, poses, tint, cell, height, cut);
+                    if (cell.state.getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
+                        poses.pushPose();
+                        poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
+                        poses.scale(1, height, 1);
+                        me.bluefunny.atelier.client.BedGeometry.draw(cell.state, cell.pos, poses,
+                                new TintConsumer(context.consumers().getBuffer(
+                                        RenderType.entityTranslucent(net.minecraft.client.renderer.Sheets.BED_SHEET))));
+                        poses.popPose();
+                        tint = new TintConsumer(context.consumers().getBuffer(MODEL_TYPE));
+                    } else
+                        drawModel(client, poses, tint, cell, height, cut);
                 }
             }
         }
@@ -346,7 +329,7 @@ public final class PreviewRenderer {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 double fraction = Math.min(1, reveal - cell.distance);
-                if (cell.removal() || fraction < 1) {
+                if (!cell.removal() && fraction < 1) {
                     float height = thickness(preview, cell);
                     if (height < 1) {
                         poses.pushPose();
@@ -360,7 +343,7 @@ public final class PreviewRenderer {
             }
             preview.advanceTrail(now);
             preview.visitPlacements((cell, time) -> {
-                if (effects[0] > 0 && (cell.removal() || cell.adjustment()) && inView(context, cell, camera)) {
+                if (effects[0] > 0 && cell.removal() && inView(context, cell, camera)) {
                     effects[0]--;
                     drawChange(client, poses, color, cell, time);
                 }
@@ -368,11 +351,18 @@ public final class PreviewRenderer {
         }
         VertexConsumer veil = context.consumers().getBuffer(DISSOLVE_TYPE);
         int[] remaining = {384};
+        int[] visiblePlacements = {0};
+        for (Preview preview : previews.values())
+            preview.visitPlacements((cell, time) -> {
+                if (!cell.removal() && inView(context, cell, camera))
+                    visiblePlacements[0]++;
+            });
+        float strength = (float) Math.clamp(Math.sqrt(32d / Math.max(1, visiblePlacements[0])), .48, 1);
         for (Preview preview : previews.values()) {
             preview.visitPlacements((cell, time) -> {
-                if (remaining[0] > 0 && !cell.removal() && !cell.adjustment() && inView(context, cell, camera)) {
+                if (remaining[0] > 0 && !cell.removal() && inView(context, cell, camera)) {
                     remaining[0]--;
-                    drawDissolve(client, poses, veil, cell, time);
+                    drawDissolve(client, poses, veil, cell, time, strength);
                 }
             });
         }
@@ -406,7 +396,7 @@ public final class PreviewRenderer {
                 }
                 if (height < 1)
                     first = first.setMaxY(first.minY + height);
-                if (tryHover && (!preview.projection || cell.pos.getY() <= topLayer)) {
+                if (tryHover) {
                     hover.test(preview, first, cell, false, cell.removal());
                     if (second != null) {
                         hover.test(preview, second, cell, false, cell.removal());
@@ -420,9 +410,9 @@ public final class PreviewRenderer {
                 if (fraction >= 1 && height >= 1) {
                     drawEdges(poses, lines, cell);
                 } else {
-                    float r = cell.removal() ? 1f : 0.46f;
-                    float g = cell.removal() ? 0.27f : 0.76f;
-                    float b = cell.removal() ? 0.29f : 0.96f;
+                    float r = cell.removal() ? .97f : 0.46f;
+                    float g = cell.removal() ? .51f : 0.76f;
+                    float b = cell.removal() ? .44f : 0.96f;
                     ShapeRenderer.renderLineBox(poses, lines, first, r, g, b, 0.74f);
                     if (second != null) {
                         ShapeRenderer.renderLineBox(poses, lines, second, r, g, b, 0.74f);
@@ -430,7 +420,8 @@ public final class PreviewRenderer {
                 }
             }
         }
-        if (preview.projection && topLayer != Integer.MAX_VALUE)
+        if (preview.projection && !preview.retained.isEmpty()
+                && preview.cells.stream().anyMatch(cell -> cell.layer.partial()))
             return limited;
         for (AABB box : preview.retained) {
             if (box.distanceToSqr(camera) <= MAX_DISTANCE_SQUARED) {
@@ -475,6 +466,13 @@ public final class PreviewRenderer {
         var hits = anchors.pointedRegions(eye, eye.add(client.player.getViewVector(1).scale(Anchors.HOVER_DISTANCE)));
         overlay.prepare(context, entries, hits, System.nanoTime());
         overlay.render(context, COLOR_TYPE);
+        if (!client.options.hideGui)
+            for (var session : me.bluefunny.atelier.client.AtelierClient.session().conversations().all())
+                for (var pos : session.results().residuals()) {
+                    var box = new AABB(pos);
+                    if (box.distanceToSqr(eye) < 4096)
+                        overlay.focus(box, context.camera().getPosition());
+                }
         if (focus != null && projectedCell && hoverSource != null && hoverTitle != null
                 && hoverSource.projectionVisible() && !projectionCard.expired(renderedAt) && !client.options.hideGui)
             overlay.focus(focus, context.camera().getPosition());
@@ -559,15 +557,15 @@ public final class PreviewRenderer {
             for (Direction direction : DIRECTIONS) {
                 if ((cell.hiddenFaces & (1 << direction.ordinal())) == 0
                         || direction == Direction.UP && cut)
-                    putQuads(poses, tint, part.getQuads(direction));
+                    putQuads(cell, poses, tint, part.getQuads(direction));
             }
-            putQuads(poses, tint, part.getQuads(null));
+            putQuads(cell, poses, tint, part.getQuads(null));
         }
         poses.popPose();
     }
 
     private static void drawFill(PoseStack poses, VertexConsumer buffer, Preview.Cell cell, double fraction) {
-        float r = cell.removal() ? 1f : 0.46f;
+        float r = cell.removal() ? .97f : 0.46f;
         float g = cell.removal() ? 0.25f : 0.76f;
         float b = cell.removal() ? 0.27f : 0.96f;
         if (fraction >= 1) {
@@ -591,48 +589,54 @@ public final class PreviewRenderer {
     private static void drawChange(Minecraft client, PoseStack poses, VertexConsumer buffer, Preview.Cell cell,
             double time) {
         var block = client.level.getBlockState(cell.pos);
-        if (cell.removal() ? !block.isAir() : !block.is(cell.state.getBlock()))
+        if (!block.isAir())
             return;
         poses.pushPose();
         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
-        if (cell.removal()) {
-            // Eight fragments separate, fall and shrink over the confirmed cell's lifetime.
-            double radius = .23 * (1 - time), spread = .25 + time * .27;
-            double fall = .58 * time * time - .17 * time;
-            for (int i = 0; i < 8; i++) {
-                double x = .5 + ((i & 1) == 0 ? -spread : spread);
-                double y = .5 + ((i & 2) == 0 ? -spread : spread) - fall;
-                double z = .5 + ((i & 4) == 0 ? -spread : spread);
-                var piece = new AABB(x - radius, y - radius, z - radius, x + radius, y + radius, z + radius);
-                PreviewGeometry.boxFaces(poses, buffer, piece, 1f, .45f, .28f, (float) (.38 * (1 - time)));
-            }
-        } else {
-            // Sweep the actual new shape so an adjusted stair or slab keeps its silhouette.
-            for (var shape : block.getShape(client.level, cell.pos).toAabbs()) {
-                var band = PreviewGeometry.slice(shape.inflate(.006), Direction.UP,
-                        Math.max(0, time - .09), Math.min(1, time + .09));
-                PreviewGeometry.boxFaces(poses, buffer, band, .28f, .95f, 1f, (float) (.52 * Math.sin(Math.PI * time)));
-            }
+        // Eight fragments separate, fall and shrink over the confirmed cell's lifetime.
+        double radius = .23 * (1 - time), spread = .25 + time * .27;
+        double fall = .58 * time * time - .17 * time;
+        for (int i = 0; i < 8; i++) {
+            double x = .5 + ((i & 1) == 0 ? -spread : spread);
+            double y = .5 + ((i & 2) == 0 ? -spread : spread) - fall;
+            double z = .5 + ((i & 4) == 0 ? -spread : spread);
+            var piece = new AABB(x - radius, y - radius, z - radius, x + radius, y + radius, z + radius);
+            PreviewGeometry.boxFaces(poses, buffer, piece, 1f, .45f, .28f, (float) (.38 * (1 - time)));
         }
         poses.popPose();
     }
 
     private static void drawDissolve(Minecraft client, PoseStack poses, VertexConsumer buffer, Preview.Cell cell,
-            double time) {
-        BlockState block = client.level.getBlockState(cell.pos);
+            double time, float strength) {
+        var level = client.level;
+        BlockState block = level.getBlockState(cell.pos);
         if (!block.is(cell.state.getBlock()))
             return;
+        var offset = block.getOffset(cell.pos);
         poses.pushPose();
-        poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
-        for (AABB shape : block.getShape(client.level, cell.pos).toAabbs()) {
-            PreviewGeometry.dissolve(poses, buffer, shape, cell.enter, time);
+        poses.translate(cell.pos.getX() + offset.x, cell.pos.getY() + offset.y, cell.pos.getZ() + offset.z);
+        var parts = client.getBlockRenderer().getBlockModel(block)
+                .collectParts(RandomSource.create(block.getSeed(cell.pos)));
+        for (var part : parts) {
+            for (var dir : DIRECTIONS)
+                if (net.minecraft.world.level.block.Block.shouldRenderFace(block,
+                        level.getBlockState(cell.pos.relative(dir)), dir))
+                    for (var q : part.getQuads(dir))
+                        cell.wave.emit(poses, buffer, cell.pos, q, time, strength);
+            for (var q : part.getQuads(null))
+                cell.wave.emit(poses, buffer, cell.pos, q, time, strength);
         }
         poses.popPose();
     }
 
-    private static void putQuads(PoseStack poses, VertexConsumer buffer, List<BakedQuad> quads) {
+    private static void putQuads(Preview.Cell cell, PoseStack poses, VertexConsumer buffer, List<BakedQuad> quads) {
         for (BakedQuad quad : quads) {
-            buffer.putBulkData(poses.last(), quad, 1f, 1f, 1f, 1f, LightTexture.FULL_BRIGHT,
+            var client = Minecraft.getInstance();
+            int tint = quad.tintIndex() < 0
+                    ? -1
+                    : client.getBlockColors().getColor(cell.state, client.level, cell.pos, quad.tintIndex());
+            buffer.putBulkData(poses.last(), quad, (tint >>> 16 & 255) / 255f, (tint >>> 8 & 255) / 255f,
+                    (tint & 255) / 255f, 1f, LightTexture.FULL_BRIGHT,
                     OverlayTexture.NO_OVERLAY);
         }
     }
@@ -674,9 +678,9 @@ public final class PreviewRenderer {
         float x = cell.pos.getX();
         float y = cell.pos.getY();
         float z = cell.pos.getZ();
-        float r = cell.removal() ? 1f : 0.46f;
-        float g = cell.removal() ? 0.27f : 0.76f;
-        float blue = cell.removal() ? 0.29f : 0.96f;
+        float r = cell.removal() ? .97f : 0.46f;
+        float g = cell.removal() ? .51f : 0.76f;
+        float blue = cell.removal() ? .44f : 0.96f;
         for (int axis = 0; axis < 3; axis++) {
             for (int sideA = 0; sideA < 2; sideA++) {
                 for (int sideB = 0; sideB < 2; sideB++) {
@@ -689,9 +693,10 @@ public final class PreviewRenderer {
                     float nx = axis == 0 ? 1 : 0;
                     float ny = axis == 1 ? 1 : 0;
                     float nz = axis == 2 ? 1 : 0;
-                    buffer.addVertex(poses.last(), px, py, pz).setColor(r, g, blue, 0.72f)
+                    buffer.addVertex(poses.last(), px, py, pz).setColor(r, g, blue, cell.removal() ? .54f : .72f)
                             .setNormal(poses.last(), nx, ny, nz);
-                    buffer.addVertex(poses.last(), px + nx, py + ny, pz + nz).setColor(r, g, blue, 0.72f)
+                    buffer.addVertex(poses.last(), px + nx, py + ny, pz + nz)
+                            .setColor(r, g, blue, cell.removal() ? .54f : .72f)
                             .setNormal(poses.last(), nx, ny, nz);
                 }
             }

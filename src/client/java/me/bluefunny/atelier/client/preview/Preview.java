@@ -24,8 +24,8 @@ final class Preview {
     boolean projectionVisible() {
         return !projection || design == null || design.projectionVisible();
     }
-    private static final long DISSOLVE_NANOS = 340_000_000L;
-    static final long END_NANOS = 450_000_000L;
+    private static final long BREAK_NANOS = 340_000_000L;
+    static final long END_NANOS = 1_850_000_000L;
     private static final int MAX_CELLS = 2048;
     private static final int MAX_TRAIL = 192;
     private static final Direction[] DIRECTIONS = Direction.values();
@@ -36,7 +36,7 @@ final class Preview {
     final List<Cell> drawn = new ArrayList<>();
     final List<Section> nearby = new ArrayList<>();
     private final ArrayDeque<Placement> trail = new ArrayDeque<>();
-    private List<Cell> cells = List.of();
+    List<Cell> cells = List.of();
     private List<Section> sections = List.of();
     String label = "Atelier";
     String phase = "preview";
@@ -54,7 +54,9 @@ final class Preview {
     private long revealStart;
     private double sweepDistance;
     private long frame;
-    private record Placement(Cell cell, long started) {
+    private AssemblyWave wave;
+
+    private record Placement(Cell cell, long started, long duration) {
     }
 
     void apply(JsonObject event, long now) {
@@ -84,15 +86,20 @@ final class Preview {
             int count = last - first;
             // Sample very large updates across the entire confirmed batch, never across unbuilt cells.
             int shown = Math.min(count, MAX_TRAIL);
-            int lanes = Math.min(12, Math.max(1, (int) Math.ceil(Math.sqrt(shown))));
+            if (shown > 0 && wave == null)
+                wave = new AssemblyWave(cells, bounds, now);
             for (int n = 0; n < shown; n++) {
                 Cell cell = at(first + n * count / shown);
                 if (cell.skipped)
                     continue;
                 if (trail.size() == MAX_TRAIL)
                     trail.removeFirst();
-                long delay = (long) (80_000_000.0 * (n * lanes % shown) / shown);
-                trail.addLast(new Placement(cell, now + delay));
+                if (cell.removal()) {
+                    trail.addLast(new Placement(cell, now, BREAK_NANOS));
+                } else {
+                    cell.wave = wave;
+                    trail.addLast(new Placement(cell, wave.start(cell.pos, now), wave.duration));
+                }
             }
         }
         changed = confirmed;
@@ -187,13 +194,13 @@ final class Preview {
 
     void advanceTrail(long now) {
         frame = now;
-        trail.removeIf(p -> now - p.started >= DISSOLVE_NANOS);
+        trail.removeIf(p -> now - p.started >= p.duration);
     }
 
     void visitPlacements(PlacementVisitor visitor) {
         for (var p : trail) {
             if (frame >= p.started)
-                visitor.draw(p.cell, (frame - p.started) / (double) DISSOLVE_NANOS);
+                visitor.draw(p.cell, (frame - p.started) / (double) p.duration);
         }
     }
 
@@ -222,7 +229,7 @@ final class Preview {
     }
 
     boolean expired(long now) {
-        return ended != 0 && now - ended >= END_NANOS;
+        return ended != 0 && (now - ended >= END_NANOS || trail.isEmpty() && now - ended >= 450_000_000L);
     }
 
     void collectNearby(Vec3 camera, double maxDistanceSquared) {
@@ -267,7 +274,7 @@ final class Preview {
         return number;
     }
 
-    private static int edgeMask(Cell cell, Map<BlockPos, Cell> positions) {
+    static int edgeMask(Cell cell, Map<BlockPos, Cell> positions) {
         int mask = 0;
         for (int axis = 0; axis < 3; axis++) {
             Direction.Axis a = AXES[(axis + 1) % 3];
@@ -319,8 +326,10 @@ final class Preview {
         final AABB box;
         final BlockState state;
         BlockState before;
+        AssemblyWave wave;
         boolean replacing;
         int hiddenFaces;
+        ProjectionLayers.Layer layer;
         final int index;
         Direction enter;
         Direction exit;

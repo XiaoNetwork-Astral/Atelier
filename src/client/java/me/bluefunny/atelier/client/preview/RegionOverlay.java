@@ -123,7 +123,10 @@ final class RegionOverlay {
             if (target.distanceToSqr(camera) > far * far)
                 continue;
             live.add(a.id());
-            var box = follow(a.id(), target);
+            var from = follow(a.id(), new AABB(a.from()));
+            var to = follow(-a.id(), new AABB(a.to()));
+            live.add(-a.id());
+            var box = from.minmax(to).inflate(.014);
             // From inside there is no exterior silhouette to point at. Keep the outline and manual details.
             boolean inside = target.contains(camera) || box.contains(camera);
             boolean hover = !inside && pointed.contains(a);
@@ -132,12 +135,12 @@ final class RegionOverlay {
             visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color,
                     hover || (!inside && anchors.dragging(a)),
                     (hover || inside || anchors.dragging(a)) && target.distanceToSqr(camera) <= 196
-                            ? target.move(-camera.x, -camera.y, -camera.z)
+                            ? box.move(-camera.x, -camera.y, -camera.z)
                             : null));
             if (anchors.editable(a) && SelectionTool.active(client)) {
-                visible.add(new Outline(new AABB(a.from()).inflate(.032).move(-camera.x, -camera.y, -camera.z),
+                visible.add(new Outline(from.inflate(.032).move(-camera.x, -camera.y, -camera.z),
                         0xffff5362, true, null));
-                visible.add(new Outline(new AABB(a.to()).inflate(.032).move(-camera.x, -camera.y, -camera.z),
+                visible.add(new Outline(to.inflate(.032).move(-camera.x, -camera.y, -camera.z),
                         0xff428aff, true, null));
             }
             if (hover && client.screen == null && !anchors.dragging()) {

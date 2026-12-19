@@ -367,7 +367,38 @@ public final class Anchors {
 
     private Anchor editStart;
     private BlockPos grip;
-    private boolean shiftBox, recorded;
+    private boolean shiftBox, recorded, airDrag;
+    public boolean airDrag() {
+        return dragging() && airDrag;
+    }
+    public void holdAir() {
+        airDrag = dragging();
+    }
+    public void cancelDrag() {
+        var current = find(dragging);
+        if (current == null || locked(current)) {
+            finishDrag();
+            return;
+        }
+        int index = anchors.indexOf(current);
+        if (editStart == null) {
+            anchors.remove(index);
+            permissions.remove(current.id());
+            revisions.remove(current.id());
+            results.remove(current.id());
+            removed.accept(current.id());
+            edits.removeIf(e -> e.index() == index);
+            edits.replaceAll(e -> e.index() > index ? new Edit(e.index() - 1, e.previous()) : e);
+        } else if (recorded) {
+            anchors.set(index, editStart);
+            revisions.merge(current.id(), 1L, Long::sum);
+            int previous = edits.lastIndexOf(new Edit(index, editStart));
+            if (previous >= 0)
+                edits.remove(previous);
+        }
+        finishDrag();
+        changed.run();
+    }
     private int dragging;
 
     public boolean editing() {
@@ -444,7 +475,7 @@ public final class Anchors {
             return;
         if (front) {
             anchors.set(anchors.indexOf(a),
-                    new Anchor(a.id(), next, end, !next.equals(end), a.name(), a.number(), false, a.dimension()));
+                    new Anchor(a.id(), next, end, true, a.name(), a.number(), false, a.dimension()));
             if (permission(a) != Permission.WRITE)
                 changed.run();
             return;
@@ -487,6 +518,7 @@ public final class Anchors {
     }
 
     public void finishDrag() {
+        airDrag = false;
         offset = BlockPos.ZERO;
         editStart = null;
         grip = null;
@@ -527,7 +559,7 @@ public final class Anchors {
             return;
         dragStart = 0;
         // A drag is one edit, even if it crosses many blocks.
-        anchors.set(index, start.withEnd(copy(end), !start.from().equals(end)));
+        anchors.set(index, start.withEnd(copy(end), true));
         if (permission(start) != Permission.WRITE)
             changed.run();
     }
@@ -639,9 +671,6 @@ public final class Anchors {
         if (!here(a) || parent(a) != 0 || !heldBy(a.id(), session) || foreign(a, session)
                 || old.equals(next) || hidden(old) || hidden(next)
                 || dragging(a))
-            return false;
-        if (!(next.contains(old.min()) && next.contains(old.max()))
-                && !(old.contains(next.min()) && old.contains(next.max())))
             return false;
         var level = Minecraft.getInstance().level;
         if (level == null)

@@ -92,31 +92,6 @@ final class PreviewGeometry {
         return direction.getAxisDirection() == Direction.AxisDirection.POSITIVE;
     }
 
-    // Encode the three local surface coordinates and the placement time in POSITION_COLOR.
-    static void dissolve(PoseStack poses, VertexConsumer out, AABB shape, Direction direction, double progress) {
-        for (int axis = 0; axis < 3; axis++) {
-            Direction.Axis normal = AXES[axis], u = AXES[(axis + 1) % 3], v = AXES[(axis + 2) % 3];
-            for (int side = 0; side < 2; side++) {
-                float t = (float) (side == 0 ? shape.min(normal) - .003 : shape.max(normal) + .003);
-                for (int corner = 0; corner < 4; corner++) {
-                    float a = (float) (corner == 0 || corner == 3 ? shape.min(u) : shape.max(u));
-                    float b = (float) (corner < 2 ? shape.min(v) : shape.max(v));
-                    float x = axis == 0 ? t : axis == 1 ? b : a;
-                    float y = axis == 0 ? a : axis == 1 ? t : b;
-                    float z = axis == 0 ? b : axis == 1 ? a : t;
-                    float along = switch (direction.getAxis()) {
-                        case X -> x;
-                        case Y -> y;
-                        case Z -> z;
-                    };
-                    out.addVertex(poses.last(), x, y, z).setColor(
-                            Math.clamp(forward(direction) ? along : 1 - along, 0f, 1f),
-                            Math.clamp(a, 0f, 1f), Math.clamp(b, 0f, 1f), (float) progress);
-                }
-            }
-        }
-    }
-
     static void boxFaces(PoseStack p, VertexConsumer b, AABB a, float r, float g, float blue, float alpha) {
         boxFaces(p, b, a, r, g, blue, alpha, false);
     }

@@ -42,7 +42,7 @@ public final class SelectionTool implements BuilderTool {
         var eye = mc.player.getEyePosition();
         var view = mc.player.getViewVector(1f);
         var end = anchors.visibleEnd(eye,
-                eye.add(view.scale(Math.max(128, mc.options.getEffectiveRenderDistance() * 16))));
+                eye.add(view.scale(AtelierControls.reach(mc))));
         Handle closest = null;
         var hits = anchors.regionsAlong(eye, end);
         for (var a : hits)
@@ -89,16 +89,17 @@ public final class SelectionTool implements BuilderTool {
         return true;
     }
     static BlockPos target(Minecraft mc) {
-        if (dragOrigin == null || !AtelierClient.session().anchors().editing() || Screen.hasAltDown())
-            return AtelierControls.aim(mc, Screen.hasAltDown());
+        var anchors = AtelierClient.session().anchors();
+        if (Screen.hasAltDown())
+            anchors.holdAir();
+        if (dragOrigin == null || !anchors.editing() || anchors.airDrag())
+            return AtelierControls.aim(mc, anchors.airDrag());
         var delta = mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(distanceAtGrab))
                 .subtract(dragOrigin);
         if (AtelierClient.session().anchors().sizing()) {
             if (delta.lengthSqr() < 0.000001)
                 return dragGrip;
-            var aim = AtelierControls.aim(mc, false);
-            if (aim != null)
-                return aim;
+            return AtelierControls.aim(mc, false);
         }
         return dragGrip.offset((int) Math.round(delta.x), (int) Math.round(delta.y), (int) Math.round(delta.z));
     }
@@ -147,12 +148,14 @@ public final class SelectionTool implements BuilderTool {
     }
     @Override
     public boolean setPos1(BlockPos pos) {
+        if (!AtelierControls.inReach(pos))
+            return false;
         AtelierClient.session().anchors().add(pos);
         return true;
     }
     @Override
     public boolean setPos2(BlockPos pos) {
-        return AtelierClient.session().anchors().extend(pos);
+        return AtelierControls.inReach(pos) && AtelierClient.session().anchors().extend(pos);
     }
     @Override
     public boolean scroll(int amount) {
@@ -195,7 +198,7 @@ public final class SelectionTool implements BuilderTool {
     }
     @Override
     public boolean shouldRenderBlockOutline(BlockPos pos) {
-        return !Screen.hasAltDown();
+        return !Screen.hasAltDown() && !AtelierClient.session().anchors().airDrag();
     }
     @Override
     public void reset(boolean apply) {
@@ -230,6 +233,7 @@ public final class SelectionTool implements BuilderTool {
         int hintHeight = height + clearance * 2;
         int row = 0;
         if (anchors.dragHints()) {
+            inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.cancel_drag"), mc.options.keyUse);
             if (!air && anchors.sizing())
                 hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.stretch"));
             hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.alt", airKey()));
@@ -247,11 +251,6 @@ public final class SelectionTool implements BuilderTool {
             inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.drag"), mc.options.keyAttack);
             if (!air)
                 hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.alt", airKey()));
-            var shift = mc.options.keyShift;
-            String key = shift.matches(GLFW.GLFW_KEY_LEFT_SHIFT, 0)
-                    ? "Shift"
-                    : shift.getTranslatedKeyMessage().getString();
-            inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.manage", key), mc.options.keyUse);
         }
         if (air)
             BuilderTool.renderScrollHelp(graphics, width, hintHeight, I18n.get("atelier.hint.air", airDistance), row);

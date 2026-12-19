@@ -82,11 +82,25 @@ public final class WorldMesh {
         PoseStack pose = new PoseStack();
         for (BlockPos pos : positions) {
             BlockState state = snapshot.get(pos);
-            if (state.getRenderShape() == RenderShape.MODEL) {
+            if (state.getBlock() instanceof net.minecraft.world.level.block.BedBlock bed) {
+                var sprite = net.minecraft.client.renderer.Sheets.getBedMaterial(bed.getColor()).sprite();
+                var texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
+                var collector = new QuadCollector(sprite) {
+                    @Override
+                    public VertexConsumer setNormal(float x, float y, float z) {
+                        if (count == 4) {
+                            mesh.add(new MeshQuad(finish(pos), texture, Direction.getApproximateNearest(x, y, z)));
+                            count = 0;
+                        }
+                        return this;
+                    }
+                };
+                me.bluefunny.atelier.client.BedGeometry.draw(state, pos, pose, collector);
+            } else if (state.getRenderShape() == RenderShape.MODEL) {
                 captureBlock(level, blockColors, snapshot, textures, mesh, pos, state, pose);
             }
-            if (isWater(state.getFluidState())) {
-                captureWater(level, blockColors, snapshot, textures, mesh, pos, state);
+            if (isWater(state.getFluidState()) || state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
+                captureFluid(level, blockColors, snapshot, textures, mesh, pos, state);
             }
         }
         return new WorldMesh(mesh, unavailable);
@@ -264,16 +278,17 @@ public final class WorldMesh {
         return 0.68f + 0.32f * Math.max(sky, block) / 15.0f;
     }
 
-    private static void captureWater(ClientLevel level, BlockColors blockColors,
+    private static void captureFluid(ClientLevel level, BlockColors blockColors,
             Map<BlockPos, BlockState> snapshot, Map<TextureAtlasSprite, RasterCamera.Texture> textures,
             List<MeshQuad> output, BlockPos pos, BlockState state) {
         FluidState fluid = state.getFluidState();
         BlockState above = snapshot.getOrDefault(pos.above(), Blocks.AIR.defaultBlockState());
+        boolean lava = fluid.is(net.minecraft.tags.FluidTags.LAVA);
         boolean surface = above.getFluidState().isEmpty() && !above.canOcclude();
         int sides = 0;
         for (int i = 0; i < WATER_SIDES.length; i++) {
             var neighbor = snapshot.getOrDefault(pos.relative(WATER_SIDES[i]), Blocks.AIR.defaultBlockState());
-            if (!isWater(neighbor.getFluidState()) && !neighbor.canOcclude()) {
+            if (!fluid.getType().isSame(neighbor.getFluidState().getType()) && !neighbor.canOcclude()) {
                 sides |= 1 << i;
             }
         }
@@ -282,18 +297,19 @@ public final class WorldMesh {
         }
 
         TextureAtlasSprite sprite = Minecraft.getInstance().getModelManager()
-                .getAtlas(ModelBakery.WATER_FLOW.atlasLocation()).getSprite(WATER_STILL);
+                .getAtlas(ModelBakery.WATER_FLOW.atlasLocation())
+                .getSprite(lava ? ResourceLocation.withDefaultNamespace("block/lava_still") : WATER_STILL);
         RasterCamera.Texture texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
-        int tint = blockColors.getColor(Blocks.WATER.defaultBlockState(), level, pos, 0);
-        float illumination = illumination(LevelRenderer.getLightColor(level, pos.above()));
+        int tint = lava ? -1 : blockColors.getColor(Blocks.WATER.defaultBlockState(), level, pos, 0);
+        float illumination = lava ? 1 : illumination(LevelRenderer.getLightColor(level, pos.above()));
         int red = Math.round(((tint >>> 16) & 255) * illumination);
         int green = Math.round(((tint >>> 8) & 255) * illumination);
         int blue = Math.round((tint & 255) * illumination);
-        int color = WATER_ALPHA << 24 | red << 16 | green << 8 | blue;
+        int color = (lava ? 255 : WATER_ALPHA) << 24 | red << 16 | green << 8 | blue;
         double y = pos.getY();
         double x = pos.getX();
         double z = pos.getZ();
-        float ownHeight = isWater(above.getFluidState()) ? 1 : fluid.getOwnHeight();
+        float ownHeight = fluid.getType().isSame(above.getFluidState().getType()) ? 1 : fluid.getOwnHeight();
         float nw = waterCornerHeight(snapshot, pos, ownHeight, -1, -1);
         float sw = waterCornerHeight(snapshot, pos, ownHeight, -1, 1);
         float se = waterCornerHeight(snapshot, pos, ownHeight, 1, 1);
@@ -342,9 +358,9 @@ public final class WorldMesh {
             var sample = pos.offset(i == 0 ? 0 : x, 0, i == 1 ? 0 : z);
             var state = snapshot.getOrDefault(sample, Blocks.AIR.defaultBlockState());
             var fluid = state.getFluidState();
-            if (isWater(fluid)) {
+            if (snapshot.get(pos).getFluidState().getType().isSame(fluid.getType())) {
                 var above = snapshot.get(sample.above());
-                if (above != null && isWater(above.getFluidState())) {
+                if (above != null && fluid.getType().isSame(above.getFluidState().getType())) {
                     return 1;
                 }
                 float height = fluid.getOwnHeight();
@@ -395,7 +411,7 @@ public final class WorldMesh {
     private record MeshQuad(RasterCamera.Vertex[] vertices, RasterCamera.Texture texture, Direction outward) {
     }
 
-    private static final class QuadCollector implements VertexConsumer {
+    private static class QuadCollector implements VertexConsumer {
         private final TextureAtlasSprite sprite;
         private final float[] x = new float[4];
         private final float[] y = new float[4];
@@ -403,7 +419,7 @@ public final class WorldMesh {
         private final float[] u = new float[4];
         private final float[] v = new float[4];
         private final int[] color = new int[4];
-        private int count;
+        int count;
 
         private QuadCollector(TextureAtlasSprite sprite) {
             this.sprite = sprite;
@@ -452,7 +468,7 @@ public final class WorldMesh {
             return this;
         }
 
-        private RasterCamera.Vertex[] finish(BlockPos pos) {
+        RasterCamera.Vertex[] finish(BlockPos pos) {
             if (count != 4) {
                 return null;
             }
