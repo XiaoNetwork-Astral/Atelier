@@ -22,6 +22,7 @@ import me.bluefunny.atelier.protocol.ModelConnection;
 
 public final class ConversationTest {
     private static final class Local implements ModelConnection {
+        private JsonArray history;
         private final CompletableFuture<JsonObject> turn = new CompletableFuture<>();
         public String provider() {
             return "Local";
@@ -30,6 +31,7 @@ public final class ConversationTest {
             return new Local();
         }
         public CompletableFuture<JsonObject> complete(JsonArray history) {
+            this.history = history;
             return turn;
         }
         public void close() {
@@ -587,7 +589,15 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "消息顺序");
             require(root.runState() == AtelierSession.RunState.IDLE, "Viewing did not clear completion");
             c.setScreen(null);
-            root.disconnect();
+            require(book.all().size() == 2 && book.all().getLast().title().equals("东港栈桥")
+                    && book.remove(book.all().getLast()), "Previous provider chat not retained or removable");
+            root.draft("继续修桥");
+            book.create();
+            var secondChat = book.active();
+            require(secondChat != root, "Missing second chat");
+            secondChat.title("另一个会话");
+            secondChat.draft("未发送");
+            book.select(root);
         });
         context.waitFor(c -> root.link().idle(), 80);
         var receipt = context.computeOnClient(c -> {
@@ -618,6 +628,34 @@ public final class ConversationTest {
     public static void restored(ClientGameTestContext context) {
         var root = AtelierClient.session();
         context.waitFor(c -> root.accessReady().isDone() && root.link().idle(), 100);
+        var book = root.conversations();
+        context.runOnClient(c -> {
+            require(!root.connected() && !root.busy() && root.queued().isEmpty(),
+                    "Reconnected or replayed automatically");
+            require(book.all().size() == 2 && book.active() == root && root.title().equals("消息顺序")
+                    && root.lines().size() == 5 && root.draft().equals("继续修桥"),
+                    "Did not restore primary chat: " + book.all().size() + "/" + root.title() + "/"
+                            + root.lines().size());
+            require(book.all().getLast().draft().equals("未发送"), "Did not restore secondary chat");
+            c.setScreen(new AtelierScreen(root, root.anchors()));
+        });
+        snap(context, "reopened");
+        var local = new Local();
+        context.runOnClient(c -> {
+            c.setScreen(null);
+            root.connectApi(local);
+            require(root.lines().size() == 5 && !root.busy() && local.history == null,
+                    "Lost or replayed restored context");
+            var other = book.all().getLast();
+            book.select(other);
+            book.resume(other);
+            require(other.ready() && other.title().equals("另一个会话") && other.lines().isEmpty()
+                    && other.draft().equals("未发送"), "Second chat mixed with primary");
+            book.select(root);
+            require(root.send("下一条") && local.history.toString().contains("第三条")
+                    && !local.history.toString().contains("未发送"), "Wrong provider context");
+            local.turn.complete(data("{'role':'assistant','content':'继续'}"));
+        });
         var check = context.computeOnClient(c -> {
             var anchors = root.anchors();
             require(anchors.managed().size() == 1, "Restored the wrong selections");
@@ -629,5 +667,27 @@ public final class ConversationTest {
         });
         context.waitFor(c -> check.isDone(), 80);
         require(check.join().size() == 0, "Stashed selections were not consumed");
+        context.runOnClient(c -> {
+            root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
+                    java.net.URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
+                    me.bluefunny.atelier.protocol.ApiOptions.defaults("saved-model", false).withModel("saved-model",
+                            "high")));
+            require(root.lines().isEmpty() && root.draft().isEmpty(), "History leaked to a different API endpoint");
+            book.syncInitial();
+            book.create();
+            var selected = book.active();
+            require(selected != root, "No secondary model");
+            selected.title("Model test");
+            selected.chatApi().configure(selected.chatApi().options().withModel("other-model", "medium"));
+            root.leave();
+            root.join(c.level);
+        });
+        context.waitFor(c -> root.accessReady().isDone() && root.link().idle(), 100);
+        context.runOnClient(c -> {
+            var defaults = book.defaults(AtelierSession.Mode.API, "", "");
+            require(!root.connected() && book.active().title().equals("Model test")
+                    && defaults.model().equals("other-model") && defaults.effort().equals("medium"),
+                    "Selected conversation or model settings changed");
+        });
     }
 }

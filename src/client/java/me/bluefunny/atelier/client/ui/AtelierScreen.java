@@ -293,9 +293,15 @@ public final class AtelierScreen extends Window {
         if (ready || !root.conversations().all().isEmpty())
             navigation();
         if (!ready) {
-            addRenderableWidget(Panel.button((bodyLeft() + bodyRight() - 142) / 2, top + panelHeight / 2 + 12, 142,
-                    Component.translatable("atelier.setup"), () -> open(new ConnectionScreen(this, root)))
-                    .selected(true));
+            boolean resume = root.conversations().canResume(session);
+            int y = session.lines().isEmpty() ? top + panelHeight / 2 + 12 : bottom - 33;
+            addRenderableWidget(Panel.button((bodyLeft() + bodyRight() - 142) / 2, y, 142,
+                    Component.translatable(resume ? "atelier.conversation.resume" : "atelier.setup"), () -> {
+                        if (resume)
+                            root.conversations().resume(session);
+                        else
+                            open(new ConnectionScreen(this, root));
+                    }).selected(true)).active = !root.conversations().opening();
             return;
         }
         if (showGuide) {
@@ -810,10 +816,10 @@ public final class AtelierScreen extends Window {
         int ink = Panel.alpha(Panel.INK, opacity), muted = Panel.alpha(Panel.MUTED, opacity);
         Panel.frame(g, left, top, panelWidth, panelHeight, opacity);
         g.fill(left + 10, top + 27, right - 10, top + 28, Panel.alpha(0x606fa7be, opacity));
-        String badge = Panel.fit(font, root.badge(), panelWidth - 150);
+        String badge = Panel.fit(font, session.badge(), panelWidth - 150);
         int end = right - (passive ? 12 : 58), start = end - font.width(badge);
         g.fill(start - 10, top + 12, start - 6, top + 16,
-                Panel.alpha(root.ready() ? Panel.GREEN : Panel.RED, opacity));
+                Panel.alpha(session.ready() ? Panel.GREEN : Panel.RED, opacity));
         g.drawString(font, badge, start, top + 10, muted, false);
         g.drawString(font, "Atelier", left + 11, top + 10, ink, false);
         if (covered)
@@ -852,7 +858,7 @@ public final class AtelierScreen extends Window {
                 g.setTooltipForNextFrame(font, Component.literal(label), mx, my);
         }
         boolean empty = session.ready() && showGuide;
-        if (!session.ready() || empty) {
+        if (!session.ready() && session.lines().isEmpty() || empty) {
             int cx = (body + right) / 2, cy = top + panelHeight / 2;
             (empty ? Panel.Icon.BOX : Panel.Icon.LINK).draw(g, cx, cy - 26, Panel.alpha(Panel.AQUA, opacity));
             String hint = Component.translatable(

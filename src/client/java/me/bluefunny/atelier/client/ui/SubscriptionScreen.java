@@ -346,7 +346,7 @@ public final class SubscriptionScreen extends ConnectionForm {
                 if (models.isEmpty() && session.planProvider() != null)
                     effort = session.planProvider().effort();
                 if (models.isEmpty()) {
-                    var defaults = session.workspace().defaults(Mode.SUBSCRIPTION, previous, effort);
+                    var defaults = session.conversations().defaults(Mode.SUBSCRIPTION, previous, effort);
                     previous = defaults.model();
                     effort = defaults.effort();
                 }

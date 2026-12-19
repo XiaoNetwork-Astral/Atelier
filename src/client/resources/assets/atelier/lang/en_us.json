@@ -4,6 +4,7 @@
   "atelier.conversation.linked": "Session: %s",
   "atelier.conversation.settings": "Session settings",
   "atelier.conversation.name": "Session name",
+  "atelier.conversation.resume": "Resume conversation",
   "atelier.conversation.new": "New session",
   "atelier.conversation.pending": "Pending",
   "atelier.conversation.manage": "All sessions",

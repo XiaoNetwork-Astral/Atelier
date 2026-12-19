@@ -169,6 +169,29 @@ final class CodexGameTest {
                 }
                 require(mismatches.isEmpty(), "Wrong provider requests " + mismatches);
                 LOGGER.info("All seven App Server selections completed against the local provider");
+                int beforeReopen = fixture.requests();
+                var messages = context.computeOnClient(client -> {
+                    session.title("Codex test");
+                    session.draft("Do not send");
+                    var total = session.lines();
+                    session.leave();
+                    session.join(client.level);
+                    return total;
+                });
+                context.waitTicks(10);
+                context.runOnClient(client -> require(!session.connected() && session.lastThread().equals(id)
+                        && session.title().equals("Codex test") && session.draft().equals("Do not send")
+                        && session.lines().equals(messages), "Lost offline Codex history"));
+                require(attach(context, fixture, id).equals(id), "Did not resume archived thread");
+                context.waitFor(client -> !session.codexModels().loading(), 600);
+                context.runOnClient(client -> require(session.lines().equals(messages)
+                        && session.codexModels().effort().equals("persistent")
+                        && session.draft().equals("Do not send") && !session.busy()
+                        && beforeReopen == fixture.requests(),
+                        "Archive recovery: " + messages.size() + " -> " + session.lines().size() + " effort "
+                                + session.codexModels().effort() + " draft " + session.draft().length() + " busy "
+                                + session.busy() + " requests " + (fixture.requests() - beforeReopen)));
+                LOGGER.info("Codex thread and MCP restored after clearing the client session");
                 LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
                 context.runOnClient(client -> session.disconnect());
                 context.waitFor(client -> session.link().idle(), 60);

@@ -178,6 +178,23 @@ public final class CodexTranscript {
         return List.copyOf(entries);
     }
 
+    /** A resumed thread can coalesce steers. Keep the player's exact lines through the last completed turn. */
+    public boolean rememberThrough(JsonObject thread, String id) {
+        if (id.isBlank() || !thread.has("turns"))
+            return false;
+        var prefix = new JsonArray();
+        for (var item : thread.getAsJsonArray("turns")) {
+            prefix.add(item);
+            if (id.equals(string(item.getAsJsonObject(), "id"))) {
+                var covered = new JsonObject();
+                covered.add("turns", prefix);
+                history(covered);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Accepts the {@code params.item} payload of an {@code item/completed} notification. */
     public Optional<Entry> accept(JsonObject item) {
         return accept(item, null);

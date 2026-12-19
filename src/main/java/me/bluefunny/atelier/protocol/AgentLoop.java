@@ -50,6 +50,24 @@ public final class AgentLoop {
         history.add(message("system", BuildingGuidance.INSTRUCTIONS));
     }
 
+    /** Restore visible chat without replaying old tool or selection data. */
+    public void restore(List<ConversationStore.Message> messages) {
+        if (history.size() != 1 || busy())
+            throw new IllegalStateException("Conversation already started");
+        for (var entry : messages) {
+            if (entry.player()) {
+                var input = new JsonObject();
+                input.addProperty("text", entry.text());
+                history.add(message("user", input.toString()));
+            } else {
+                history.add(message("assistant", entry.text()));
+            }
+        }
+        if (!messages.isEmpty())
+            history.add(message("system",
+                    "The player has reconnected. Previous messages are history only. Check the current world and selections before acting on new requests."));
+    }
+
     public boolean busy() {
         return thinking != null || working;
     }

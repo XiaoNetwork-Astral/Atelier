@@ -45,7 +45,7 @@ final class CodexScreen extends ConnectionForm {
     protected void init() {
         String previousPort = port == null ? "4500" : port.getValue();
         String previousThread = thread == null
-                ? session.workspace().flag("codex.fresh") ? "" : session.lastThread()
+                ? session.workspace().flag("codex.fresh") ? "" : session.conversations().lastThread()
                 : thread.getValue();
         contentWidth = width - 22;
         panelHeight = height;

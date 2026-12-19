@@ -116,7 +116,13 @@ final class DedicatedTest {
                         }
                     }
                 } finally {
-                    context.runOnClient(client -> session.disconnect());
+                    context.runOnClient(client -> {
+                        if (peer) {
+                            session.title("Server chat");
+                            session.draft("Server draft");
+                        }
+                        session.disconnect();
+                    });
                     context.waitFor(client -> session.link().idle(), 60);
                     if (descriptor != null && Files.exists(descriptor)) {
                         throw new AssertionError("MCP descriptor remained after dedicated session disconnect");
@@ -128,6 +134,17 @@ final class DedicatedTest {
                     throw new AssertionError("Dedicated client remained connected after test teardown");
                 }
             });
+            if (peer) {
+                try (var reconnect = dedicated.connect()) {
+                    context.waitTicks(10);
+                    context.runOnClient(client -> {
+                        var restored = AtelierClient.session();
+                        require(!restored.connected() && restored.title().equals("Server chat")
+                                && restored.draft().equals("Server draft"), "Lost chat on server reconnect");
+                    });
+                    LOGGER.info("Dedicated server conversation restored offline");
+                }
+            }
         }
         LOGGER.info("Dedicated server test passed with {} local test client(s)", peer ? 2 : 1);
     }

@@ -13,6 +13,21 @@ import org.junit.jupiter.api.Test;
 
 final class CodexTranscriptTest {
     @Test
+    void resumesAfterTheLastKnownTurnAndFallsBackToServerHistoryWhenItWasReverted() {
+        var history = object("""
+                {"turns":[{"id":"before","items":[{"id":"1","type":"agentMessage","text":"old"}]},
+                          {"id":"after","items":[{"id":"2","type":"agentMessage","text":"new"}]}]}
+                """);
+        var prior = new CodexTranscript();
+        assertTrue(prior.rememberThrough(history, "before"));
+        assertEquals(List.of("new"), prior.history(history).stream().map(CodexTranscript.Entry::text).toList());
+        assertTrue(prior.history(history).isEmpty());
+        var rewound = new CodexTranscript();
+        assertFalse(rewound.rememberThrough(history, "removed"));
+        assertEquals(2, rewound.history(history).size());
+    }
+
+    @Test
     void acceptsOnlyCompletedVisibleMessageItemsAndDeduplicatesByItemId() {
         CodexTranscript transcript = new CodexTranscript();
         JsonObject notification = object("""

@@ -73,7 +73,7 @@ public final class ApiScreen extends ConnectionForm {
             timeout = Integer.toString(options.timeoutSeconds());
             updateAddress(connected.endpoint().toString());
         }
-        var defaults = session.workspace().defaults(Mode.API, model, effort);
+        var defaults = session.conversations().defaults(Mode.API, model, effort);
         model = defaults.model();
         effort = format.efforts.contains(defaults.effort()) ? defaults.effort() : "";
     }
@@ -129,7 +129,7 @@ public final class ApiScreen extends ConnectionForm {
                 choice("atelier.api.format", formats.stream().map(f -> (Component) Component.literal(f.title)).toList(),
                         formats.indexOf(format), index -> {
                             format = formats.get(index);
-                            String saved = session.workspace().defaults(Mode.API, model, "").effort();
+                            String saved = session.conversations().defaults(Mode.API, model, "").effort();
                             effort = format.efforts.contains(saved) ? saved : "";
                         });
                 field("atelier.api.endpoint", url, 2048, Component.literal("https://…/" + format.path),

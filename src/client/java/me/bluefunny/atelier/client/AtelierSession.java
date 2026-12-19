@@ -37,6 +37,9 @@ import me.bluefunny.atelier.protocol.CodexModels;
 import me.bluefunny.atelier.protocol.CodexSocket;
 import me.bluefunny.atelier.protocol.CodexThreads;
 import me.bluefunny.atelier.protocol.CodexTranscript;
+import me.bluefunny.atelier.protocol.ConversationStore;
+import me.bluefunny.atelier.protocol.ConversationStore.Chat;
+import me.bluefunny.atelier.protocol.ConversationStore.Message;
 import me.bluefunny.atelier.protocol.HttpMcp;
 import me.bluefunny.atelier.protocol.Mailbox;
 import me.bluefunny.atelier.protocol.McpServer;
@@ -68,6 +71,79 @@ public final class AtelierSession {
     private URI endpoint;
     private Path launcher;
     private String title;
+    private Workspace.Defaults savedModel = new Workspace.Defaults("", "");
+
+    Workspace.Defaults savedModel() {
+        return savedModel;
+    }
+    private UUID bridgeId;
+    private String throughTurn = "";
+
+    boolean hasHistory() {
+        return !lines.isEmpty() || !draft.isEmpty() || title != null || !lastThread.isEmpty();
+    }
+
+    Chat snapshot() {
+        var models = codexModels();
+        var options = chatApi() == null ? null : chatApi().options();
+        var plan = planProvider();
+        var selection = savedModel;
+        if (models != null)
+            selection = new Workspace.Defaults(models.model(), models.effort());
+        else if (options != null)
+            selection = new Workspace.Defaults(options.model(), options.effort());
+        else if (plan != null)
+            selection = new Workspace.Defaults(plan.model(), plan.effort());
+        var messages = lines.stream().filter(line -> !line.event() && line.status().isEmpty()
+                && !line.author().equals("Atelier"))
+                .map(line -> new Message(line.author(), line.text(), line.player())).toList();
+        return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
+                codex != null ? codex.throughTurn() : throughTurn, messages);
+    }
+
+    void restore(Chat chat, boolean online) {
+        savedModel = new Workspace.Defaults(chat.model(), chat.effort());
+        title = chat.title();
+        number = chat.number();
+        draft = chat.draft();
+        if (!online) {
+            lastThread = chat.thread();
+            bridgeId = chat.bridge();
+            throughTurn = chat.throughTurn();
+        }
+        if (online && codex != null) {
+            codex.models().prefer(chat.model(), chat.effort());
+            return;
+        }
+        lines.clear();
+        for (var message : chat.messages())
+            lines.add(new Line(message.author(), message.text(), "", message.player()));
+        visible = null;
+        if (online && loop != null)
+            loop.restore(chat.messages());
+    }
+
+    CompletableFuture<Void> resume(AtelierSession next) throws IOException {
+        var chat = next.snapshot();
+        if (codex != null)
+            return next.connectCodex(endpoint, chat.thread(), launcher).thenAccept(id -> {
+            });
+        if (api != null) {
+            var provider = api.fork();
+            if (provider instanceof ChatApi direct && !chat.model().isBlank()
+                    && direct.options().format().efforts.contains(chat.effort()))
+                direct.configure(direct.options().withModel(chat.model(), chat.effort()));
+            if (provider instanceof PlanInference plan
+                    && planModels().stream().anyMatch(m -> m.id().equals(chat.model())
+                            && (chat.effort().isBlank() || m.efforts().contains(chat.effort()))))
+                plan.configure(chat.model(), chat.effort(), plan.vision());
+            next.connectApi(provider);
+        } else
+            next.connectMcp(claudeChannel);
+        next.restore(chat, true);
+        return CompletableFuture.completedFuture(null);
+    }
+
     int number = 1;
     private java.util.function.Consumer<JsonObject> renderer;
 
@@ -452,6 +528,7 @@ public final class AtelierSession {
         design.reset();
         world = null;
         disconnect();
+        conversations.leave();
         link.disconnect();
         access = CompletableFuture.completedFuture(null);
         clearConversation();
@@ -460,6 +537,9 @@ public final class AtelierSession {
     void clearConversation() {
         stopSequence++;
         title = null;
+        savedModel = new Workspace.Defaults("", "");
+        bridgeId = null;
+        throughTurn = "";
         pictures.clear();
         team.reset();
         design.reset();
@@ -495,6 +575,8 @@ public final class AtelierSession {
         }
         openBridge(channel, descriptor(), false);
         selectDestination(UUID.randomUUID().toString(), null);
+        if (this == root)
+            conversations.attached(activeMode().name(), "");
     }
 
     private void openBridge(boolean channel, Path file, boolean sync) throws IOException {
@@ -608,11 +690,13 @@ public final class AtelierSession {
         this.launcher = jar;
         boolean shared = canAttach() && !existing.isBlank();
         var previousView = codexViews.get(codexDestination(endpoint, existing));
-        var file = shared
-                ? descriptor()
+        var recorded = conversations.thread(existing);
+        UUID descriptorId = shared
+                ? null
                 : previousView != null
-                        ? previousView.descriptor
-                        : directory.resolve("codex-" + UUID.randomUUID() + ".json");
+                        ? previousView.bridgeId
+                        : recorded != null && recorded.bridge() != null ? recorded.bridge() : UUID.randomUUID();
+        var file = descriptorId == null ? descriptor() : directory.resolve("codex-" + descriptorId + ".json");
         if (!shared) {
             openBridge(false, file, true);
         }
@@ -668,13 +752,16 @@ public final class AtelierSession {
             }
             String target = codexDestination(endpoint, id);
             var view = codexViews.computeIfAbsent(target, ignored -> new CodexView());
-            view.descriptor = file;
+            view.bridgeId = descriptorId;
+            if (shared && this == root)
+                conversations.closeOthers();
             selectDestination(target, pendingDestination);
             while (codexViews.size() > RECENT_THREADS) {
                 codexViews.remove(codexViews.keySet().iterator().next());
             }
             pendingDestination = null;
             lastThread = id;
+            bridgeId = descriptorId;
             boolean switchedPeer = activePeer != null && activePeer != peer;
             activePeer = peer;
             codexCatalog = true;
@@ -699,7 +786,15 @@ public final class AtelierSession {
                             constructionPaused = false;
                         }
                     });
+            if (previousView == null && recorded != null
+                    && view.transcript.rememberThrough(thread, recorded.throughTurn()))
+                for (var message : recorded.messages())
+                    append(new Line(message.author(), message.text(), "", message.player()));
             codex.history(thread);
+            if (this == root)
+                conversations.attached(Mode.CODEX.name(), id);
+            else if (recorded != null && assignment == null)
+                restore(recorded, true);
             if (existing.isBlank() && assignment == null) {
                 var models = codex.models();
                 var defaults = workspace.defaults(Mode.CODEX, models.model(), models.effort());
@@ -768,6 +863,13 @@ public final class AtelierSession {
                         setNotice("");
                     }
                 });
+        if (this == root)
+            conversations.attached(provider instanceof ChatApi direct
+                    ? "API:" + ConversationStore.key(direct.options().format() + ":" + direct.endpoint())
+                    : provider instanceof PlanInference
+                            ? "SUBSCRIPTION"
+                            : "API:" + ConversationStore.key(provider.getClass().getName()),
+                    "");
         deliver();
     }
 
@@ -898,6 +1000,7 @@ public final class AtelierSession {
         var mc = Minecraft.getInstance();
         if (masksPending && world != null && world == mc.level && mc.getConnection() != null && mc.player != null) {
             masksPending = false;
+            conversations.enter(directory, mc);
             var waiting = access;
             access = CompletableFuture.completedFuture(null);
             if (hasSyncedAccess)
@@ -1100,6 +1203,12 @@ public final class AtelierSession {
         }
         outcome = RunState.IDLE;
         displayDestination = target;
+        lastThread = "";
+        bridgeId = null;
+        throughTurn = "";
+        savedModel = new Workspace.Defaults("", "");
+        title = null;
+        draft = "";
     }
 
     private void discard(String target) {
@@ -1831,7 +1940,7 @@ public final class AtelierSession {
 
     private static final class CodexView {
         private final CodexTranscript transcript = new CodexTranscript();
-        private Path descriptor;
+        private UUID bridgeId;
         private List<Line> lines = List.of();
         private Map<Long, Integer> receipts = Map.of();
         private int undeliveredCount;

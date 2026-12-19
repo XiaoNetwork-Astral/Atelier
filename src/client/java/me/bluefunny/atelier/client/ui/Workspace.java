@@ -82,6 +82,14 @@ public final class Workspace {
         return passive != null;
     }
     me.bluefunny.atelier.client.AtelierSession.Mode mode;
+    public void restoreMode(String provider) {
+        for (Mode candidate : Mode.values())
+            if (provider.equals(candidate.name()) || provider.startsWith(candidate.name() + ":")) {
+                mode = candidate;
+                return;
+            }
+    }
+
     int left = 8;
     int top = -1;
 
