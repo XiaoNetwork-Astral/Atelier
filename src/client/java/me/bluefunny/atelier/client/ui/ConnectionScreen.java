@@ -68,13 +68,13 @@ public final class ConnectionScreen extends Window {
             "atelier.scratch.tab"};
     private JsonObject scratch;
     private int scratchRevision;
-    private boolean checked, saving, disabling;
+    private boolean checked, saving;
     private long nextPermission;
 
     private void permission() {
         if (minecraft.level == null || minecraft.player == null)
             return;
-        if (checked && System.nanoTime() < nextPermission)
+        if (saving || checked && System.nanoTime() < nextPermission)
             return;
         checked = true;
         nextPermission = System.nanoTime() + 5_000_000_000L;
@@ -83,7 +83,7 @@ public final class ConnectionScreen extends Window {
                     if (minecraft.screen != this)
                         return;
                     if (error == null && result != null && result.has("limits")) {
-                        if (scratch == null) {
+                        if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision)) {
                             scratch = result.getAsJsonObject("limits");
                             scratchRevision = result.get("revision").getAsInt();
                             rebuildWidgets();
@@ -105,48 +105,38 @@ public final class ConnectionScreen extends Window {
                 .mapToObj(n -> (Component) Component.literal(Integer.toString(n))).toList();
         addRow(Panel.action(Component.translatable("atelier.scratch." + field),
                 source -> choices(source, labels, value - min, i -> {
-                    scratch.addProperty(field, min + i);
-                    disabling = false;
-                    notice = Component.translatable("atelier.scratch.hint");
-                    messageColor = Panel.MUTED;
+                    if (min + i != value)
+                        saveScratch(field, min + i);
                 })).value(Integer.toString(value)).aligned().dropdown()).active &= !saving;
     }
 
-    private void saveScratch() {
+    private void saveScratch(String field, int value) {
         if (saving || scratch == null)
             return;
-        if (scratch.get("maxAreas").getAsInt() == 0 && !disabling && !Screen.hasShiftDown()) {
-            disabling = true;
-            notice = Component.translatable("atelier.scratch.disable_warning");
-            messageColor = Panel.RED;
-            rebuildWidgets();
-            return;
-        }
         var args = scratch.deepCopy();
+        args.addProperty(field, value);
         args.addProperty("revision", scratchRevision);
         args.addProperty("op", "save");
         saving = true;
-        disabling = false;
-        rebuildWidgets();
         me.bluefunny.atelier.client.AtelierClient.scratch(args)
                 .whenComplete((result, error) -> minecraft.execute(() -> {
                     saving = false;
-                    if (minecraft.screen != this)
-                        return;
-                    if (error != null || !result.has("limits")) {
-                        scratch = null;
-                        page = 0;
-                        show(View.HOME);
+                    if (error != null || result == null || !result.has("limits")) {
                         checked = false;
-                        notice = Component.translatable("atelier.scratch.failed");
-                        messageColor = Panel.RED;
+                        if (page == 4) {
+                            notice = Component.translatable("atelier.scratch.failed");
+                            messageColor = Panel.RED;
+                        }
                     } else {
                         scratch = result.getAsJsonObject("limits");
                         scratchRevision = result.get("revision").getAsInt();
-                        notice = Component.translatable("atelier.scratch.saved");
-                        messageColor = Panel.GREEN;
+                        if (page == 4) {
+                            notice = Component.translatable("atelier.scratch.hint");
+                            messageColor = Panel.MUTED;
+                        }
                     }
-                    rebuildWidgets();
+                    if (minecraft.screen == this)
+                        rebuildWidgets();
                 }));
     }
 
@@ -209,7 +199,6 @@ public final class ConnectionScreen extends Window {
                         if (page != tab)
                             transition(true);
                         resetRules = false;
-                        disabling = false;
                         page = tab;
                         show(View.HOME);
                     }).selected(i == page));
@@ -248,9 +237,6 @@ public final class ConnectionScreen extends Window {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
             scratchSetting("perPlayer", 1, 8);
             scratchSetting("maxAreas", 0, 256);
-            scratchSetting("parallel", 1, 4);
-            option(disabling ? "atelier.scratch.disable" : "atelier.scratch.save", this::saveScratch)
-                    .danger(disabling).confirm(disabling).active &= !saving;
             if (notice.getString().isEmpty())
                 notice = Component.translatable("atelier.scratch.hint");
         } else if (page == 3) {

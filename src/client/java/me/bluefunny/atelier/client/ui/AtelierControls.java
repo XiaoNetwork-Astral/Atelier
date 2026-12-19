@@ -32,7 +32,7 @@ public final class AtelierControls {
         this.anchors = anchors;
     }
 
-    private int idleTicks, visitTicks;
+    private int idleTicks;
     private boolean replayIntro;
     public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
         if (registered) {
@@ -54,6 +54,14 @@ public final class AtelierControls {
                 up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
                 all = key("layer_all", GLFW.GLFW_KEY_HOME);
         session.workspace().register();
+        Workspace.hud(net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.SUBTITLES,
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("atelier", "scratch_keys"),
+                (graphics, tick) -> {
+                    var client = Minecraft.getInstance();
+                    if (client.screen == null && client.level != null
+                            && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
+                        SelectionTool.scratchHints(graphics, manager, open);
+                });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> dispatcher
                 .register(ClientCommandManager.literal("atelierintro").executes(context -> {
                     replayIntro = true;
@@ -76,9 +84,6 @@ public final class AtelierControls {
                 return;
             }
             if (client.level != null && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
-                if (client.player != null && visitTicks < 60 && visitTicks++ % 20 == 0)
-                    client.gui.setOverlayMessage(Component.translatable("atelier.scratch.visiting",
-                            manager.getTranslatedKeyMessage(), open.getTranslatedKeyMessage()), false);
                 while (manager.consumeClick()) {
                     if (client.screen == null) {
                         var back = new com.google.gson.JsonObject();
@@ -90,12 +95,15 @@ public final class AtelierControls {
                     if (client.screen == null)
                         client.setScreen(new ScratchScreen(null));
                 }
-                for (var binding : java.util.List.of(focus, details, regions, cards, show, up, down, all, select))
+                while (cards.consumeClick())
+                    if (client.screen == null)
+                        session.workspace().set("hideCards", session.workspace().showCards());
+                for (var binding : java.util.List.of(focus, details, regions, show, up, down, all, select))
                     while (binding.consumeClick()) {
                     }
                 return;
             }
-            visitTicks = 0;
+
             while (manager.consumeClick())
                 if (client.screen == null && client.player != null && client.level != null)
                     manage(client, anchors);

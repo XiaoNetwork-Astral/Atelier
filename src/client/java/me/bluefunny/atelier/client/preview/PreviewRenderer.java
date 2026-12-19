@@ -114,6 +114,13 @@ public final class PreviewRenderer {
         focus = null;
         hoverTitle = null;
     }
+    public void scratch(JsonObject layout) {
+        overlay.scratch(layout);
+        focus = null;
+        hoverTitle = null;
+        projectedCell = false;
+    }
+
     public void register() {
         if (registered) {
             return;
@@ -135,6 +142,11 @@ public final class PreviewRenderer {
                 (graphics, tick) -> {
                     if (Minecraft.getInstance().screen != null || !workspace.showCards())
                         return;
+                    var level = Minecraft.getInstance().level;
+                    if (level != null && level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+                        overlay.hud(graphics, 0, 0);
+                        return;
+                    }
                     if (projectedCell && hoverSource != null && hoverTitle != null && hoverSource.projectionVisible()
                             && !projectionCard.expired(renderedAt)) {
                         overlay.projection(graphics, projectionCard, renderedAt);
@@ -261,7 +273,8 @@ public final class PreviewRenderer {
             return;
         }
         Minecraft client = Minecraft.getInstance();
-        if (client.player == null || client.level == null) {
+        if (client.player == null || client.level == null
+                || client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
             return;
         }
         long now = System.nanoTime();
@@ -459,6 +472,11 @@ public final class PreviewRenderer {
         var client = Minecraft.getInstance();
         if (client.player == null || client.level == null || context.camera() == null) {
             overlay.clear();
+            return;
+        }
+        if (client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+            overlay.prepareScratch(context, System.nanoTime());
+            overlay.render(context, COLOR_TYPE);
             return;
         }
         var entries = anchors.entries();

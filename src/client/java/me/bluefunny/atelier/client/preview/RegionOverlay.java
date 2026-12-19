@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
 
+import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.DepthTestFunction;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -26,6 +27,7 @@ import net.minecraft.world.phys.AABB;
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.ui.SelectionTool;
+import me.bluefunny.atelier.protocol.Values;
 
 final class RegionOverlay {
     private static final RenderType CONTRAST = outline("projection_contrast", 7, true);
@@ -86,6 +88,73 @@ final class RegionOverlay {
         cards.clear();
         order.clear();
         frame = 0;
+    }
+
+    private record Draft(int number, AABB box, String player, String title, String size, String state, int color) {
+    }
+    private static final int[] DRAFT_COLORS = {0xff80beff, 0xffffbb75, 0xffdb9fff, 0xfff78da9, 0xffb6ed82, 0xff79e4fc,
+            0xfffee78f, 0xffae9eff};
+    private final List<Draft> drafts = new ArrayList<>();
+
+    void scratch(JsonObject layout) {
+        drafts.clear();
+        if (layout == null) {
+            clear();
+            return;
+        }
+        var origin = net.minecraft.world.phys.Vec3.atLowerCornerOf(Values.point(layout, "scratchPlot"));
+        String player = Values.required(layout, "player");
+        drafts.add(new Draft(0, Values.box(layout).aabb().move(origin).inflate(.035), player, "", "", "", 0xff60e7cb));
+        for (var value : layout.getAsJsonArray("drafts")) {
+            var item = value.getAsJsonObject();
+            int n = item.get("number").getAsInt();
+            drafts.add(new Draft(n, Values.box(item).aabb().move(origin).inflate(.01), player,
+                    Values.text(item, "title", ""), Values.required(item, "size"), Values.required(item, "state"),
+                    DRAFT_COLORS[(drafts.size() - 1) % DRAFT_COLORS.length]));
+        }
+        cards.keySet().removeIf(id -> drafts.stream().noneMatch(d -> d.number == id));
+    }
+
+    void prepareScratch(WorldRenderContext context, long now) {
+        frame = now;
+        through = AtelierClient.session().workspace().throughBlocks();
+        visible.clear();
+        order.clear();
+        var client = Minecraft.getInstance();
+        if (client.options.hideGui)
+            return;
+        var camera = context.camera().getPosition();
+        var end = camera.add(client.player.getViewVector(1).scale(64));
+        Draft target = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (var d : drafts) {
+            if (d.number == 0 || d.box.contains(camera))
+                continue;
+            var hit = d.box.clip(camera, end);
+            double dist = hit.isPresent() ? hit.get().distanceToSqr(camera) : Double.POSITIVE_INFINITY;
+            if (dist < nearest) {
+                nearest = dist;
+                target = d;
+            }
+        }
+        for (var d : drafts) {
+            boolean outer = d.number == 0;
+            boolean hover = d == target || outer && target == null && d.box.clip(camera, end).isPresent();
+            var local = d.box.move(-camera.x, -camera.y, -camera.z);
+            visible.add(new Outline(local, d.color, hover && !outer, hover && !outer ? local : null));
+            if (hover && client.screen == null && !d.box.contains(camera)) {
+                var card = cards.computeIfAbsent(d.number, unused -> new RegionCallout());
+                card.conversation = d.title.isEmpty() ? "" : I18n.get("atelier.conversation.linked", d.title);
+                card.update(context, d.box, outer
+                        ? I18n.get("atelier.scratch.plot", d.player)
+                        : I18n.get("atelier.scratch.name", d.number), I18n.get("atelier.owner", d.player),
+                        outer ? I18n.get("atelier.scratch.count", drafts.size() - 1) : d.size,
+                        outer ? I18n.get("atelier.scratch.viewing") : I18n.get("atelier.scratch." + d.state), d.color,
+                        through, now);
+            }
+        }
+        cards.values().removeIf(card -> card.expired(now));
+        order.addAll(cards.values());
     }
 
     private AABB follow(int id, AABB target) {

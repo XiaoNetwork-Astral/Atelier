@@ -22,25 +22,31 @@ public final class RegionCoordinates {
 
     RegionCoordinates(Font font, List<Anchors.Anchor> entries) {
         for (var a : entries) {
-            var values = coordinates(a);
-            for (int i = 0; i < 6; i++)
-                columns[i] = Math.max(columns[i], font.width(values[i]));
+            measure(font, a.from(), a.to());
         }
     }
+    RegionCoordinates() {
+    }
+    void measure(Font font, BlockPos p, BlockPos q) {
+        var values = coordinates(p, q);
+        for (int i = 0; i < 6; i++)
+            columns[i] = Math.max(columns[i], font.width(values[i]));
+    }
 
-    private static String[] coordinates(Anchors.Anchor a) {
-        var p = a.from();
-        var q = a.to();
+    private static String[] coordinates(BlockPos p, BlockPos q) {
         return new String[]{"" + p.getX(), "" + p.getY(), "" + p.getZ(), "" + q.getX(), "" + q.getY(), "" + q.getZ()};
     }
 
     void draw(GuiGraphics g, Font font, Anchors.Anchor a, int left, int top, int width, float opacity) {
+        draw(g, font, a.from(), a.to(), left, top, width, opacity);
+    }
+    void draw(GuiGraphics g, Font font, BlockPos p, BlockPos q, int left, int top, int width, float opacity) {
         int gap = 5, arrow = font.width("→") + 10;
         int size = Arrays.stream(columns).sum() + gap * 4 + arrow;
         float scale = Math.min(1f, width / (float) size);
         g.pose().pushMatrix();
         g.pose().translate(left, top).scale(scale);
-        var values = coordinates(a);
+        var values = coordinates(p, q);
         int pos = 0;
         for (int i = 0; i < 6; i++) {
             if (i == 3) {

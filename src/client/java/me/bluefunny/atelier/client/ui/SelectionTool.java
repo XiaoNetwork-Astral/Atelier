@@ -105,7 +105,20 @@ public final class SelectionTool implements BuilderTool {
     }
     private static ScreenRectangle hints;
 
+    static void scratchHints(GuiGraphics g, net.minecraft.client.KeyMapping back,
+            net.minecraft.client.KeyMapping manage) {
+        int width = g.guiWidth(), height = g.guiHeight();
+        hint(g, width, height, 0, I18n.get("atelier.scratch.return_hint", back.getTranslatedKeyMessage().getString()));
+        hint(g, width, height, 1,
+                I18n.get("atelier.scratch.manage_hint", manage.getTranslatedKeyMessage().getString()));
+        int stride = Minecraft.getInstance().font.lineHeight + 4;
+        hints = new ScreenRectangle(width / 2 - 100, height / 2 + stride - 4, 200, 2 * stride + 4);
+    }
+
     public static ScreenRectangle hintBounds() {
+        var mc = Minecraft.getInstance();
+        if (mc.level != null && mc.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
+            return mc.screen == null && !mc.options.hideGui ? hints : null;
         return BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
                 && !ContextMenuManager.getInstance().isActive() ? hints : null;
     }
@@ -207,7 +220,8 @@ public final class SelectionTool implements BuilderTool {
     @Override
     public void renderScreen(GuiGraphics graphics, int width, int height, float tick) {
         var mc = Minecraft.getInstance();
-        if (!mc.options.hideGui)
+        if (!mc.options.hideGui && mc.level != null
+                && mc.level.dimension() != me.bluefunny.atelier.server.ScratchSpace.KEY)
             drawHints(graphics, width, height);
     }
 

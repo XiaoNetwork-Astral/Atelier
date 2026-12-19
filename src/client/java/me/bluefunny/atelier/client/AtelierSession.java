@@ -2021,6 +2021,7 @@ public final class AtelierSession {
                 }
             }
             case "atelier_scratch" -> {
+                args.addProperty("conversationTitle", title());
                 args.addProperty("conversation", scope);
                 args.addProperty("operator", worker == null ? 0 : worker.id());
                 if (Values.required(args, "op").equals("import")) {

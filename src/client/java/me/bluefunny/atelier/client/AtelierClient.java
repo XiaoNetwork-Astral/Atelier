@@ -42,6 +42,10 @@ public final class AtelierClient implements ClientModInitializer {
                 });
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
+            if (change.has("scratchPlot")) {
+                previews.scratch(change);
+                return;
+            }
             if (change.has("hidden")) {
                 SESSION.masks(change);
                 return;
@@ -59,6 +63,7 @@ public final class AtelierClient implements ClientModInitializer {
             previews.receive(change);
         });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
+            previews.scratch(null);
             if (world.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
                 SESSION.visiting();
                 return;
@@ -69,6 +74,7 @@ public final class AtelierClient implements ClientModInitializer {
             SESSION.join(world);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            previews.scratch(null);
             previews.clear();
             ADMIN.disconnect();
             SESSION.leave();
