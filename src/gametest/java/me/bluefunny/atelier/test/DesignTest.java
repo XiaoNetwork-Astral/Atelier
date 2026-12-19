@@ -159,7 +159,7 @@ final class DesignTest {
             c.setScreen(new AtelierScreen(session, a));
             ConnectionScreenTest.press(c, "atelier.design.manual");
             ConnectionScreenTest.press(c, "atelier.design.automatic");
-            require(design.automatic(), "Advance authorization switch");
+            require(design.automatic() && !design.projectionVisible(), "Build mode must hide drafts by default");
             design.automatic(false);
             c.screen.onClose();
         });
@@ -183,6 +183,14 @@ final class DesignTest {
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
         inspectDraft(mcp);
+        var interrupted = context.computeOnClient(c -> {
+            var inFlight = design.present();
+            require(session.send("保留地板，先不要开工"), "Lost input while the proposal was being presented");
+            return inFlight;
+        });
+        context.waitFor(c -> interrupted.isDone() && !design.ready() && design.hasDraft(), 100);
+        require(interrupted.join().has("error"), "A superseded design remained eligible for approval");
+        mcp.call("context", "{}");
         context.runOnClient(c -> design.discard());
         for (int i = 0; i < 35; i++) {
             String pos = "[" + i % 7 + ",100," + i / 7 + "]";
@@ -262,7 +270,7 @@ final class DesignTest {
         });
         mcp.call("context", "{}");
         var start = "{\"op\":\"start\",\"action\":\"" + receipt.get("action").getAsString() + "\"}";
-        require(mcp.raw("action", start).has("isError"), "Model approved its own design");
+        require(mcp.rejectedAction(start).has("isError"), "Model approved its own design");
         mcp.call("build", side);
         mcp.call("action", present);
         context.waitFor(c -> design.ready(), 100);
@@ -328,7 +336,7 @@ final class DesignTest {
             require(design.ready(), "Stale design started");
             design.discard();
             design.automatic(true);
-            require(design.automatic(), "Failed to preauthorize one complete design");
+            require(design.automatic(), "Failed to enter build mode");
         });
         mcp.call("action", claim);
         mcp.call("survey", "{\"from\":[15,81,5]}");
@@ -340,15 +348,29 @@ final class DesignTest {
                           {"from":[16,82,5],"block":"chiseled_stone_bricks"}]}
                 """);
         context.waitTicks(10);
-        context.runOnClient(c -> require(c.level.isEmptyBlock(target.above(3)) && design.projected(),
-                "Preauthorization wrote an incomplete proposal"));
+        context.runOnClient(c -> require(c.level.isEmptyBlock(target.above(3)) && design.projected()
+                && !design.projectionVisible(), "Build mode exposed or wrote an incomplete proposal"));
+        require("build".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing build mode");
+        require(mcp.call("survey", "{\"mode\":\"section\",\"from\":[15,84,5],\"to\":[15,84,5]}")
+                .toString().contains("minecraft:stone"), "Hidden projection missing from survey");
+        String hiddenShot = """
+                {"from":[13,81,4],"to":[17,86,6],"view":"side","options":{"width":320,"height":240}}
+                """;
+        var projectedImage = mcp.raw("capture", hiddenShot).getAsJsonArray("content").get(1);
+        var worldImage = mcp.raw("capture", hiddenShot.replace("\"width\":", "\"source\":\"world\",\"width\":"))
+                .getAsJsonArray("content").get(1);
+        require(!projectedImage.equals(worldImage), "Hidden projection missing from camera");
+        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier.projection"));
+        context.waitFor(c -> design.projectionVisible() && c.level.isEmptyBlock(target.above(3)), 30);
+        context.takeScreenshot("atelier-build-preview");
         require(mcp.call("action", present).get("started").getAsBoolean(), "Explicit presentation was not started");
         context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE)
                 && c.level.isEmptyBlock(target.above().west())
                 && c.level.getBlockState(target.above().east()).is(Blocks.CHISELED_STONE_BRICKS), 80);
         context.waitTick();
         context.takeScreenshot("atelier-mixed-edits");
-        context.runOnClient(c -> require(!design.automatic(), "Approval persisted after use"));
+        context.runOnClient(
+                c -> require(design.automatic() && !design.projectionVisible(), "Build mode did not carry over"));
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
         ConnectionScreenTest.placement(context);
         var sample = new BlockPos(13, 92, 8);
@@ -367,8 +389,14 @@ final class DesignTest {
                 {"from":[13,94,8],"block":"oak_sign"},
                 {"from":[16,93,8],"block":"oak_leaves[persistent=true]"}]}
                 """);
-        approve(context, mcp);
+        context.runOnClient(c -> require(c.level.isEmptyBlock(sample) && !design.projectionVisible(),
+                "The second design was visible or committed before presentation"));
+        require(mcp.call("action", present).get("started").getAsBoolean(), "Second design required new approval");
         context.waitFor(c -> c.level.getBlockState(sample.east(3).above()).is(Blocks.OAK_LEAVES), 80);
+        context.runOnClient(c -> {
+            design.automatic(false);
+            require(design.projectionVisible() && !design.automatic(), "Design mode did not restore the projection");
+        });
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
             require(level.getBlockState(sample.above(2))

@@ -87,14 +87,15 @@ public final class AtelierControls {
                 session.workspace().set("hideRegions", session.workspace().showRegions());
             while (cards.consumeClick())
                 session.workspace().set("hideCards", session.workspace().showCards());
+            var design = session.conversations().active().design();
             while (show.consumeClick())
-                session.workspace().set("hideProjection", session.workspace().showProjection());
+                design.projectionVisible(!design.projectionVisible());
             while (up.consumeClick())
-                previews.layer(1);
+                previews.layer(1, design);
             while (down.consumeClick())
-                previews.layer(-1);
+                previews.layer(-1, design);
             while (all.consumeClick())
-                previews.layer(0);
+                previews.layer(0, design);
             while (focus.consumeClick()) {
                 if (client.screen == null && client.level != null && client.player != null
                         && session.workspace().hasPassive())

@@ -14,20 +14,20 @@ import net.minecraft.client.resources.language.I18n;
 
 import me.bluefunny.atelier.protocol.Values;
 
-/** An explicit one-design grant may commit a complete proposal. Inferred completions always require review. */
+/** Both modes stage edits. Only an explicit presentation may start construction in build mode. */
 public final class Design {
     private final AtelierSession session;
     private final Map<String, Integer> actions = new LinkedHashMap<>();
     private final Map<String, JsonArray> pages = new HashMap<>();
     private final Map<String, JsonObject> loaded = new LinkedHashMap<>();
-    private java.util.function.Consumer<JsonObject> show;
-    void renderer(java.util.function.Consumer<JsonObject> display) {
+    private java.util.function.BiConsumer<JsonObject, Design> show;
+    void renderer(java.util.function.BiConsumer<JsonObject, Design> display) {
         show = display;
     }
     private String version;
-    private boolean presenting, ready, approving, failed;
+    private boolean presenting, ready, approving, failed, reviseAfterPresent;
     private int pending;
-    private boolean automatic;
+    private boolean automatic, revealed, needsReview;
 
     Design(AtelierSession session) {
         this.session = session;
@@ -54,19 +54,33 @@ public final class Design {
         return version != null;
     }
     public void automatic(boolean enabled) {
-        if (!enabled || !hasDraft() && !locked())
-            automatic = enabled;
+        if (enabled == automatic || enabled && (hasDraft() || locked()))
+            return;
+        automatic = enabled;
+        revealed = false;
     }
-    boolean revise() {
-        if (approving || presenting)
-            return false;
+    public boolean projectionVisible() {
+        return automatic ? revealed : session.workspace().showProjection();
+    }
+    public void projectionVisible(boolean visible) {
+        if (automatic)
+            revealed = visible;
+        else
+            session.workspace().projectionVisible(visible);
+    }
+    void revise() {
+        if (presenting) {
+            reviseAfterPresent = true;
+            return;
+        }
+        if (approving)
+            return;
         if (ready) {
             ready = false;
             session.link().call("design_revise", request());
             session.results().phase("inspect");
         }
         failed = false;
-        return true;
     }
     public boolean projected() {
         return loaded.values().stream().anyMatch(event -> !event.getAsJsonArray("cells").isEmpty());
@@ -100,8 +114,8 @@ public final class Design {
     void reset() {
         session.results().clearReview();
         version = null;
-        automatic = false;
-        ready = presenting = approving = failed = restoring = false;
+        revealed = needsReview = false;
+        ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
         pending = 0;
         actions.clear();
         pages.clear();
@@ -116,8 +130,9 @@ public final class Design {
     }
 
     void describe(JsonObject context) {
-        context.addProperty("constructionMode", "design");
-        context.addProperty("review", ready ? "awaiting_player" : automatic ? "auto_on_present" : "player_on_present");
+        context.addProperty("constructionMode", automatic ? "build" : "design");
+        context.addProperty("review",
+                ready ? "awaiting_player" : automatic && !needsReview ? "auto_on_present" : "player_on_present");
     }
 
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
@@ -134,7 +149,6 @@ public final class Design {
             result = submit.get();
         } catch (RuntimeException e) {
             pending--;
-            automatic = false;
             failed = true;
             throw e;
         }
@@ -144,12 +158,11 @@ public final class Design {
             pending--;
             if (error != null || !current.equals(Values.text(receipt, "design", ""))
                     || !"preview".equals(Values.text(receipt, "phase", ""))) {
-                automatic = false;
                 failed = true;
                 return;
             }
             if (receipt.has("excludedTotal"))
-                automatic = false;
+                needsReview = true;
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
             session.results().proposal(receipt);
             receipt.remove("design");
@@ -186,24 +199,28 @@ public final class Design {
         pages.clear();
         loaded.clear();
         presenting = true;
+        reviseAfterPresent = false;
         return session.link().call("design_present", request()).handle((answer, error) -> {
             if (!current.equals(version))
                 return Values.error("Design superseded");
             presenting = false;
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
                     .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
-                automatic = false;
+                needsReview = true;
                 session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
                 return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
             }
             loaded.values().forEach(this::display);
             ready = true;
+            if (reviseAfterPresent || explicit && !session.queued().isEmpty()) {
+                revise();
+                return Values.error("New player input. Review it and update this design before presenting again.");
+            }
             return answer;
         }).thenCompose(answer -> {
             if (!current.equals(version) || !ready)
                 return CompletableFuture.completedFuture(answer);
-            boolean allowed = automatic && explicit && !failed && session.queued().isEmpty();
-            automatic = false;
+            boolean allowed = automatic && explicit && !needsReview && !failed;
             if (allowed)
                 return start().thenApply(started -> {
                     if (started)
@@ -297,8 +314,8 @@ public final class Design {
         if (event.getAsJsonArray("cells").isEmpty()) {
             var removal = new JsonObject();
             removal.add("dismiss", event.get("action"));
-            show.accept(removal);
+            show.accept(removal, this);
         } else
-            show.accept(event);
+            show.accept(event, this);
     }
 }

@@ -144,7 +144,11 @@ public final class ConnectionScreen extends Window {
             toggle("hideRegions", "atelier.display", true);
             toggle("hideCards", "atelier.display.cards", true);
             toggle("throughBlocks", "atelier.through", false);
-            toggle("hideProjection", "atelier.display.projection", true);
+            var design = session.conversations().active().design();
+            option("atelier.display.projection", () -> {
+                design.projectionVisible(!design.projectionVisible());
+                rebuildWidgets();
+            }).toggle(design.projectionVisible());
             defaultAccess(false);
             defaultAccess(true);
         } else if (page == 3) {

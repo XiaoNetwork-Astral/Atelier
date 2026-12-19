@@ -101,7 +101,7 @@ public final class PreviewRenderer {
 
     private int topLayer = Integer.MAX_VALUE;
 
-    public void layer(int direction) {
+    public void layer(int direction, me.bluefunny.atelier.client.Design design) {
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         for (var p : previews.values())
             if (p.projection && p.bounds != null) {
@@ -115,7 +115,7 @@ public final class PreviewRenderer {
                 : Math.clamp((long) Math.min(topLayer, max) + direction, min, max);
         if (topLayer == max)
             topLayer = Integer.MAX_VALUE;
-        workspace.revealProjection();
+        design.projectionVisible(true);
         hoverTitle = null;
     }
     public void register() {
@@ -139,14 +139,14 @@ public final class PreviewRenderer {
                 (graphics, tick) -> {
                     if (Minecraft.getInstance().screen != null)
                         return;
-                    if (projectedCell && hoverSource != null && hoverTitle != null && workspace.showProjection()
+                    if (projectedCell && hoverSource != null && hoverTitle != null && hoverSource.projectionVisible()
                             && !projectionCard.expired(renderedAt)) {
                         overlay.projection(graphics, projectionCard, renderedAt);
                         return;
                     }
                     float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
                     if (projectedCell || hoverTitle == null || opacity <= 0.02f
-                            || hoverSource != null && hoverSource.projection && !workspace.showProjection()) {
+                            || hoverSource != null && !hoverSource.projectionVisible()) {
                         if (workspace.showCards())
                             overlay.hud(graphics, 0, 0);
                         return;
@@ -191,8 +191,11 @@ public final class PreviewRenderer {
     }
 
     public void receive(JsonObject event) {
+        receive(event, null);
+    }
+    public void receive(JsonObject event, me.bluefunny.atelier.client.Design design) {
         JsonObject copy = event.deepCopy();
-        Minecraft.getInstance().execute(() -> apply(copy));
+        Minecraft.getInstance().execute(() -> apply(copy, design));
     }
 
     public void clear() {
@@ -207,7 +210,7 @@ public final class PreviewRenderer {
         });
     }
 
-    private void apply(JsonObject event) {
+    private void apply(JsonObject event, me.bluefunny.atelier.client.Design design) {
         if (event.has("dismiss")) {
             var removed = previews.remove(event.get("dismiss").getAsString());
             if (removed != null && hoverSource == removed) {
@@ -235,6 +238,8 @@ public final class PreviewRenderer {
             preview = new Preview();
             previews.put(id, preview);
         }
+        if (design != null)
+            preview.design = design;
         preview.apply(event, System.nanoTime());
         if (hoverSource == preview && !preview.showsSelection()) {
             hoverTitle = null;
@@ -283,7 +288,7 @@ public final class PreviewRenderer {
         }
         int allowance = FRAME_CELLS / Math.max(1, visible);
         for (Preview preview : previews.values()) {
-            if (!preview.showsSelection() || preview.projection && !workspace.showProjection()) {
+            if (!preview.showsSelection() || !preview.projectionVisible()) {
                 continue;
             }
             double reveal = preview.reveal(now);
@@ -429,7 +434,8 @@ public final class PreviewRenderer {
         AABB area = region.bounds().aabb();
         Preview match = null;
         for (Preview p : previews.values()) {
-            if (p.bounds == null || !p.bounds.intersects(area) || p.phase.equals("preview") && !p.projection)
+            if (!p.projectionVisible() || p.bounds == null || !p.bounds.intersects(area)
+                    || p.phase.equals("preview") && !p.projection)
                 continue;
             if (p.ended == 0 && !"preview".equals(p.phase))
                 return p;

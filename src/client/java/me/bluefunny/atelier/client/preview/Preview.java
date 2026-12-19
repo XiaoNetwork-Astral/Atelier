@@ -20,6 +20,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 final class Preview {
+    me.bluefunny.atelier.client.Design design;
+    boolean projectionVisible() {
+        return !projection || design == null || design.projectionVisible();
+    }
     private static final long DISSOLVE_NANOS = 340_000_000L;
     static final long END_NANOS = 450_000_000L;
     private static final int MAX_CELLS = 2048;
@@ -220,7 +224,7 @@ final class Preview {
     void collectNearby(Vec3 camera, double maxDistanceSquared) {
         nearby.clear();
         drawn.clear();
-        if (showsSelection()) {
+        if (showsSelection() && projectionVisible()) {
             for (Section section : sections) {
                 section.distance = section.bounds.distanceToSqr(camera);
                 if (section.distance <= maxDistanceSquared) {

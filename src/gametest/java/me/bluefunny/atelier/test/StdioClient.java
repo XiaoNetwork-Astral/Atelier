@@ -75,6 +75,18 @@ final class StdioClient implements AutoCloseable {
         return JsonParser.parseString(text).getAsJsonObject();
     }
 
+    // Exercise server-side enforcement even if a stale caller ignores the advertised schema.
+    JsonObject rejectedAction(String args) {
+        var action = JsonParser.parseString(args).getAsJsonObject();
+        var ops = schemas.get("action").getAsJsonObject("properties").getAsJsonObject("op").getAsJsonArray("enum");
+        if (ops.contains(action.get("op")))
+            throw new AssertionError("Player-only action advertised to the model");
+        var params = new JsonObject();
+        params.addProperty("name", "atelier_action");
+        params.add("arguments", action);
+        return request("tools/call", params);
+    }
+
     JsonObject raw(String name, String args) {
         var params = new JsonObject();
         params.addProperty("name", "atelier_" + name);

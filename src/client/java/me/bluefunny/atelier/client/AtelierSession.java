@@ -145,7 +145,7 @@ public final class AtelierSession {
     }
 
     int number = 1;
-    private java.util.function.Consumer<JsonObject> renderer;
+    private java.util.function.BiConsumer<JsonObject, Design> renderer;
 
     public AtelierSession() {
         root = this;
@@ -231,7 +231,7 @@ public final class AtelierSession {
     private void finishRun(boolean ok) {
         outcome = ok ? RunState.COMPLETE : RunState.INTERRUPTED;
     }
-    void renderer(java.util.function.Consumer<JsonObject> display) {
+    void renderer(java.util.function.BiConsumer<JsonObject, Design> display) {
         renderer = display;
         design.renderer(display);
     }
@@ -541,6 +541,7 @@ public final class AtelierSession {
         pictures.clear();
         team.reset();
         design.reset();
+        design.automatic(false);
         results.reset();
         mailbox.clear();
         outbox.clear();
@@ -1044,7 +1045,6 @@ public final class AtelierSession {
     }
 
     public void disconnect() {
-        design.automatic(false);
         if (runState() == RunState.WORKING)
             finishRun(false);
         apiWorking = false;
@@ -1351,10 +1351,8 @@ public final class AtelierSession {
         if (restoring || conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
-        if (design.hasDraft() || busy() || !outbox.isEmpty())
-            design.automatic(false);
-        if ((design.reviewing() || design.failed()) && !design.revise())
-            return false;
+        if (design.reviewing() || design.failed())
+            design.revise();
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         if (assignment == null)
             design.describe(snapshot);

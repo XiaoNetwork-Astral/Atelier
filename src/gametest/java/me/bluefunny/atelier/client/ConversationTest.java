@@ -577,6 +577,7 @@ public final class ConversationTest {
             if (!anchors.hasSelection())
                 anchors.add(new BlockPos(12, 100, 2));
             root.title("消息顺序");
+            root.design().automatic(true);
             c.setScreen(new AtelierScreen(root, anchors));
             require(root.send("第一条") && root.send("第二条") && root.send("第三条"), "Queue unavailable");
             require(root.runState() == AtelierSession.RunState.WORKING && root.queued().size() == 2
@@ -607,6 +608,8 @@ public final class ConversationTest {
             book.create();
             var secondChat = book.active();
             require(secondChat != root, "Missing second chat");
+            require(root.design().automatic() && !secondChat.design().automatic(),
+                    "Queued messages reset build mode or a new conversation inherited it");
             secondChat.title("另一个会话");
             secondChat.draft("未发送");
             book.select(root);
@@ -642,6 +645,8 @@ public final class ConversationTest {
         context.waitFor(c -> root.accessReady().isDone() && root.link().idle(), 100);
         var book = root.conversations();
         context.runOnClient(c -> {
+            require(book.all().stream().noneMatch(s -> s.design().automatic()),
+                    "Build authorization crossed a world reload");
             require(!root.connected() && !root.busy() && root.queued().isEmpty(),
                     "Reconnected or replayed automatically");
             require(book.all().size() == 2 && book.active() == root && root.title().equals("消息顺序")

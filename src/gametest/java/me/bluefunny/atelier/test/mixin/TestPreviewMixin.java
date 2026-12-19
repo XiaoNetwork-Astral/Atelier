@@ -21,7 +21,7 @@ abstract class TestPreviewMixin {
     private Map<String, ?> previews;
 
     @Inject(method = "apply", at = @At("RETURN"))
-    private void recordPreview(JsonObject event, CallbackInfo ci) {
+    private void recordPreview(JsonObject event, me.bluefunny.atelier.client.Design design, CallbackInfo ci) {
         if (event.has("dismiss") && previews.containsKey(event.get("dismiss").getAsString())) {
             throw new AssertionError("Dismissed preview remained in the client renderer");
         }

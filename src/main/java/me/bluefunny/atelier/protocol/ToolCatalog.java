@@ -32,7 +32,7 @@ public final class ToolCatalog {
             context.getAsJsonObject("properties").add("message_id", messageId);
         }
         add(tools, "context",
-                "选点、维度与朝向。按 label 引用选区，确定施工目标后立即用 action claim 声明选区 id。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
+                "选点、维度与朝向。按 label 引用选区，确定施工目标后用 action claim 声明选区 id。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
         add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，from/to 含两端。不改世界或现有选区，不授权施工。",
                 object("name from", "name", text, "from", point, "to", point));
         add(tools, "survey",
@@ -63,8 +63,8 @@ public final class ToolCatalog {
         add(tools, "action",
                 "claim 和 regions 锁定本次涉及的选区 id，不改变权限。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。",
                 object("op", "op",
-                        choices("list", "status", "wait", "details", "parameters", "start", "stop", "replace_remaining",
-                                "undo", "redo", "release", "resume", "claim", "present", "finish"),
+                        choices("list", "status", "wait", "details", "parameters", "stop", "resume", "claim", "present",
+                                "finish"),
                         "action", text, "regions", array(integer), "area", range, "block", text, "options", options));
         add(tools, "project", "resume 续建。get/put/remove/ack 需 kind、name，put 可附 note。"
                 + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
@@ -228,7 +228,7 @@ public final class ToolCatalog {
                         camera、protect（必须有 area，持续排除后续施工）。只需本次保留时，用施工参数 protect。
                         get、put、remove 和 ack 都要指定 kind 和 name。get 看完整记录，remove 删除记录。仅当当前委托明确改变保护范围才修订保护区。
                         未结束的 task 带 area 时会观察范围内的玩家手改，施工前也有效。纯文字待办可省略 area。
-                        收工时更新已处理的待办。done、complete、completed 或 cancelled 结束任务范围的观察，已有手改仍需 action release 交还。
+                        收工时更新已处理的待办。done、complete、completed 或 cancelled 结束任务范围的观察，已有手改仍受保护。
                         同名 put 整条替换，带上要保留的原字段（包括 area）。
                         list 用 kind、area 筛选记录。entries 和早期未决动作 unresolved 各最多 16 项，传顶层 nextOffset 给 list 的 offset 翻页。recent、手改摘要等仅首屏返回。
                         review 提示有关施工。复查后用 op=ack 加 kind、name 清除提示，原记录不变。普通复拍不自动确认。不要保存聊天或凭据。

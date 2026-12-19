@@ -212,7 +212,7 @@ final class RegionTest {
             String staged = plan.replace("{\"parts\"", "{\"options\":{\"pace\":1,\"interval\":80},\"parts\"");
             var preview = mcp.call("build", staged);
             String start = "{\"op\":\"start\",\"action\":\"" + preview.get("action").getAsString() + "\"}";
-            denied(mcp.raw("action", start), "Only the player");
+            denied(mcp.rejectedAction(start), "Only the player");
             blockedApproval(context, mcp);
             context.runOnClient(c -> c.setScreen(new SelectionScreen(null, a, null)));
             context.waitTicks(8);
@@ -564,6 +564,6 @@ final class RegionTest {
     private static void deniedUndo(ClientGameTestContext context, StdioClient mcp) {
         var a = AtelierClient.session().anchors();
         context.runOnClient(c -> a.permission(a.managed().get(1), me.bluefunny.atelier.client.Anchors.Permission.READ));
-        denied(mcp.raw("action", "{\"op\":\"undo\"}"), "Only the player");
+        denied(mcp.rejectedAction("{\"op\":\"undo\"}"), "Only the player");
     }
 }

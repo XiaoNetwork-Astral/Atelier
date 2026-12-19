@@ -115,9 +115,9 @@ public final class Workspace {
         return !flag("hideProjection");
     }
 
-    public void revealProjection() {
-        if (!showProjection())
-            set("hideProjection", false);
+    public void projectionVisible(boolean visible) {
+        if (visible != showProjection())
+            set("hideProjection", !visible);
     }
 
     public boolean throughBlocks() {
