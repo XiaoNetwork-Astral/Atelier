@@ -12,10 +12,10 @@ import org.slf4j.LoggerFactory;
 
 import me.bluefunny.atelier.protocol.Values;
 
-record ScratchLimits(int perPlayer, int maxAreas, int parallel) {
-    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 128, 2);
+record ScratchLimits(int perPlayer, int maxAreas) {
+    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 128);
     ScratchLimits {
-        if (perPlayer < 1 || perPlayer > 8 || maxAreas < 0 || maxAreas > 256 || parallel < 1 || parallel > 4)
+        if (perPlayer < 1 || perPlayer > 8 || maxAreas < 0 || maxAreas > 256)
             throw new IllegalArgumentException("Invalid scratch limits");
     }
     int capacity(int online) {
@@ -25,24 +25,24 @@ record ScratchLimits(int perPlayer, int maxAreas, int parallel) {
         var json = new JsonObject();
         json.addProperty("perPlayer", perPlayer);
         json.addProperty("maxAreas", maxAreas);
-        json.addProperty("parallel", parallel);
         return json;
     }
     static ScratchLimits parse(JsonObject request) {
         return new ScratchLimits(Values.integer(request, "perPlayer", -1, 1, 8),
-                Values.integer(request, "maxAreas", -1, 0, 256), Values.integer(request, "parallel", -1, 1, 4));
+                Values.integer(request, "maxAreas", -1, 0, 256));
     }
     void store(Path file) throws IOException {
         Files.createDirectories(file.getParent());
         var temporary = Files.createTempFile(file.getParent(), "atelier-scratch-", ".tmp");
         try {
-            Files.writeString(temporary, """
-                    # One plot per online player. Number of active leases = min(maxAreas, online * perPlayer).
-                    # Set maxAreas to zero to disable trials. Use the admin panel for live changes.
-                    perPlayer=%d
-                    maxAreas=%d
-                    parallel=%d
-                    """.formatted(perPlayer, maxAreas, parallel));
+            Files.writeString(temporary,
+                    """
+                            # One plot per online player. Number of active leases = min(maxAreas, online * perPlayer).
+                            # Set maxAreas to zero to suspend trials until enabled or expired. Use the admin panel for live changes.
+                            perPlayer=%d
+                            maxAreas=%d
+                            """
+                            .formatted(perPlayer, maxAreas));
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
@@ -63,11 +63,10 @@ record ScratchLimits(int perPlayer, int maxAreas, int parallel) {
                 properties.load(reader);
             }
             return new ScratchLimits(Integer.parseInt(properties.getProperty("perPlayer", "4").strip()),
-                    Integer.parseInt(properties.getProperty("maxAreas", "128").strip()),
-                    Integer.parseInt(properties.getProperty("parallel", "2").strip()));
+                    Integer.parseInt(properties.getProperty("maxAreas", "128").strip()));
         } catch (IOException | IllegalArgumentException failure) {
             LoggerFactory.getLogger("Atelier").warn("Invalid scratch configuration, disabling trials", failure);
-            return new ScratchLimits(4, 0, 1);
+            return new ScratchLimits(4, 0);
         }
     }
 }

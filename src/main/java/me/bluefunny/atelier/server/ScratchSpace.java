@@ -66,8 +66,8 @@ public final class ScratchSpace {
     private final Map<UUID, java.util.ArrayDeque<Long>> requests = new HashMap<>();
     private final ScratchVisits visits = new ScratchVisits();
     private ScratchLimits limits;
-    private final Map<Trial, JsonObject> queue = new LinkedHashMap<>();
-    private long nextStart = -1, nextSave = -1;
+    private final java.util.ArrayDeque<Long> saves = new java.util.ArrayDeque<>();
+    private int serial;
     private int revision;
 
     private static java.nio.file.Path file() {
@@ -85,29 +85,31 @@ public final class ScratchSpace {
         });
         visits.recover(player);
     }
-    private boolean available(Trial trial, long now) {
-        return now >= nextStart && !trial.frozen
-                && trials.values().stream().noneMatch(t -> t.slot == trial.slot && t.run != null)
-                && trials.values().stream().filter(t -> t.run != null).count() < limits.parallel();
-    }
-    // A plot stays inside one chunk. Empty plots only occupy an integer slot.
+    // Layout is compact. The live copies run in separate chunks so adjacent circuits cannot interact.
     private void assign(long now) {
         if (limits == null)
             return;
         int free = limits.capacity(plots.size()) - (int) trials.values().stream().filter(t -> t.base != null).count();
         if (free <= 0)
             return;
+        var occupied = new BitSet();
+        for (var t : trials.values())
+            if (t.base != null)
+                occupied.set(t.cell);
         for (var t : trials.values()) {
             if (t.base != null || t.frozen)
                 continue;
             var used = trials.values().stream().filter(q -> q.slot == t.slot && q.base != null)
-                    .map(q -> at(q.box, q.base.subtract(t.origin()))).toList();
+                    .map(q -> at(q.box, q.offset)).toList();
             if (used.size() >= limits.perPlayer())
                 continue;
             var offset = fit(t.box, used);
             if (offset == null)
                 continue;
-            t.base = t.origin().offset(offset);
+            t.offset = offset;
+            t.cell = occupied.nextClearBit(0);
+            occupied.set(t.cell);
+            t.base = new BlockPos(2050 + t.cell * 128, 64, 2050);
             t.expires = now + 6000;
             if (--free <= 0)
                 break;
@@ -136,7 +138,6 @@ public final class ScratchSpace {
         return null;
     }
     private CompletableFuture<JsonObject> start(Trial trial, JsonObject args, long now) {
-        nextStart = now + 1;
         trial.next = now + 20;
         return trial.start(args);
     }
@@ -146,10 +147,13 @@ public final class ScratchSpace {
         final UUID id = UUID.randomUUID();
         final BlockBox box;
         final int slot;
-        BlockPos base;
-        BlockPos origin() {
-            return new BlockPos(2050 + slot * 128, 64, 2050);
-        }
+        BlockPos base, offset;
+        int cell, number;
+        String title;
+        JsonObject continuation;
+        boolean disabled;
+        final ScratchBudget budget = new ScratchBudget();
+
         final Map<BlockPos, CompoundTag> pistons = new HashMap<>();
         final Set<BlockPos> edits = new LinkedHashSet<>();
         boolean frozen;
@@ -172,7 +176,7 @@ public final class ScratchSpace {
                 issue = "Button lost its support at " + pos.toShortString();
         }
         long expires;
-        long next, deadline;
+        long next;
         int updates, frames, remaining, failures;
         boolean loading, clearing, quiet;
         String issue = "";
@@ -191,7 +195,7 @@ public final class ScratchSpace {
                 return true;
             if (!issue.isEmpty())
                 return false;
-            if (++updates > 2048 || (!quiet && updates >= 128 && System.nanoTime() > deadline)) {
+            if (budget.exceeded(++updates, quiet)) {
                 issue = kind + " budget at " + p.subtract(base).toShortString() + " after " + updates + " updates";
                 return false;
             }
@@ -212,10 +216,19 @@ public final class ScratchSpace {
             result.add("updates", log.deepCopy());
             return result;
         }
+        boolean paused() {
+            return frozen || disabled;
+        }
         String state() {
-            return frozen
-                    ? "frozen"
-                    : base == null ? "waiting_space" : run != null ? "running" : issue.isEmpty() ? "ready" : "halted";
+            if (disabled)
+                return "disabled";
+            if (frozen)
+                return "frozen";
+            if (base == null)
+                return "waiting_space";
+            if (run != null || continuation != null)
+                return "running";
+            return issue.isEmpty() ? "ready" : "halted";
         }
         void edit(Map<BlockPos, BlockState> changes) {
             plan.putAll(changes);
@@ -279,7 +292,7 @@ public final class ScratchSpace {
             ACTIVE.set(this);
             try {
                 updates = 0;
-                deadline = System.nanoTime() + 4_000_000L;
+                budget.begin(false);
                 elapsed++;
                 if (presses.containsKey(frames))
                     press(presses.get(frames));
@@ -371,7 +384,7 @@ public final class ScratchSpace {
                         issue = "Moving piston could not resume. Reset this trial.";
                 }
                 quiet = false;
-                deadline = System.nanoTime() + 8_000_000L;
+                budget.begin(true);
                 for (var pos : snapshot == null ? plan.keySet() : edits) {
                     if (!issue.isEmpty())
                         break;
@@ -453,7 +466,9 @@ public final class ScratchSpace {
     void tick(ServerLevel world) {
         if (world.dimension() != KEY)
             return;
-        long now = world.getServer().getTickCount();
+        advance(world, world.getServer().getTickCount());
+    }
+    void advance(ServerLevel world, long now) {
         boolean freed = false;
         for (var t : List.copyOf(trials.values())) {
             var player = world.getServer().getPlayerList().getPlayer(t.owner.player);
@@ -463,32 +478,86 @@ public final class ScratchSpace {
                 freed = true;
             } else if (t.run != null)
                 t.step();
+            else if (t.continuation != null && !t.paused()) {
+                var job = t.continuation;
+                t.continuation = null;
+                try {
+                    start(t, job, now);
+                } catch (RuntimeException ex) {
+                    t.issue = java.util.Objects.toString(ex.getMessage(), "Invalid saved run");
+                }
+            }
         }
         if (freed)
             assign(now);
-        visits.tick(world, id -> {
-            var trial = trials.get(id);
-            if (trial == null)
-                return null;
-            if (trial.run == null)
-                return trial.snapshot == null ? trial.plan : trial.snapshot;
-            var states = new HashMap<BlockPos, BlockState>();
-            for (var p : trial.box)
-                states.put(p.immutable(), world.getBlockState(trial.base.offset(p)));
-            return states;
-        });
-        if (!queue.isEmpty()) {
-            var t = queue.keySet().stream().filter(candidate -> available(candidate, now)).findFirst().orElse(null);
-            if (t == null)
-                return;
-            var args = queue.remove(t);
-            try {
-                start(t, args, now);
-            } catch (RuntimeException ex) {
-                t.issue = java.util.Objects.toString(ex.getMessage(), "Invalid scheduled run");
+        visits.tick(world, this::scene);
+    }
+
+    private static void pause(Trial t) {
+        if (t.run == null)
+            return;
+        var job = new JsonObject();
+        job.addProperty("ticks", t.remaining);
+        var sequence = new JsonArray();
+        t.presses.forEach((tick, pos) -> {
+            if (tick >= t.frames) {
+                var press = new JsonObject();
+                press.addProperty("tick", tick - t.frames);
+                press.add("at", Values.point(pos));
+                sequence.add(press);
             }
+        });
+        job.add("presses", sequence);
+        t.continuation = job;
+        ACTIVE.set(t);
+        try {
+            t.finish("");
+        } finally {
+            ACTIVE.remove();
         }
     }
+
+    private JsonObject describe(Trial t) {
+        var entry = t.base == null ? new JsonObject() : Values.box(at(t.box, t.offset));
+        entry.addProperty("number", t.number);
+        entry.addProperty("title", t.title);
+        entry.addProperty("state", t.state());
+        entry.addProperty("size", t.box.sizeX() + " × " + t.box.sizeY() + " × " + t.box.sizeZ());
+        return entry;
+    }
+
+    private ScratchVisits.Scene scene(UUID id) {
+        var target = trials.get(id);
+        if (target == null || target.base == null)
+            return null;
+        var player = target.world.getServer().getPlayerList().getPlayer(target.owner.player);
+        if (player == null)
+            return null;
+        var states = new HashMap<BlockPos, BlockState>();
+        var children = new JsonArray();
+        for (var t : trials.values()) {
+            if (t.base == null || !t.owner.player.equals(target.owner.player))
+                continue;
+            children.add(describe(t));
+            if (t.run == null)
+                (t.snapshot == null ? t.plan : t.snapshot).forEach((p, s) -> {
+                    if (!s.isAir())
+                        states.put(t.offset.offset(p), s);
+                });
+            else
+                for (var p : t.box) {
+                    var state = t.world.getBlockState(t.base.offset(p));
+                    if (!state.isAir())
+                        states.put(t.offset.offset(p), state);
+                }
+        }
+        var layout = Values.box(BlockBox.of(BlockPos.ZERO, new BlockPos(11, 31, 11)));
+        layout.addProperty("player", player.getGameProfile().getName());
+
+        layout.add("drafts", children);
+        return new ScratchVisits.Scene(states, layout);
+    }
+
     void leave(UUID owner) {
         for (var t : List.copyOf(trials.values()))
             if (owner == null || owner.equals(t.owner.player))
@@ -496,11 +565,10 @@ public final class ScratchSpace {
         if (owner == null) {
             plots.clear();
             requests.clear();
-            nextSave = -1;
+            saves.clear();
             visits.clear();
             limits = null;
-            nextStart = -1;
-            queue.clear();
+            serial = 0;
         } else {
             visits.disconnect(owner);
             plots.remove(owner);
@@ -524,7 +592,9 @@ public final class ScratchSpace {
         var server = player.level().getServer();
         long now = server.getTickCount();
         if (op.equals("save")) {
-            if (Values.integer(args, "revision", -1, 0, Integer.MAX_VALUE) != revision || now < nextSave)
+            while (!saves.isEmpty() && saves.peekFirst() <= now - 100)
+                saves.removeFirst();
+            if (Values.integer(args, "revision", -1, 0, Integer.MAX_VALUE) != revision || saves.size() >= 12)
                 throw new IllegalStateException("Refresh scratch settings before saving");
             var next = ScratchLimits.parse(args);
             try {
@@ -533,13 +603,14 @@ public final class ScratchSpace {
                 throw new IllegalStateException("Could not save scratch settings", ex);
             }
             limits = next;
-            nextSave = now + 10;
+            saves.addLast(now);
             revision++;
-            if (limits.maxAreas() == 0) {
-                for (var t : List.copyOf(trials.values()))
-                    close(t);
-            } else
-                assign(now);
+            for (var t : trials.values()) {
+                t.disabled = limits.maxAreas() == 0;
+                if (t.disabled)
+                    pause(t);
+            }
+            assign(now);
         } else if (!op.equals("get") && !op.equals("list")) {
             var t = trials.get(Values.id(args, "lease"));
             if (t == null)
@@ -548,7 +619,7 @@ public final class ScratchSpace {
                 case "visit" -> {
                     if (t.base == null)
                         throw new IllegalStateException("Waiting for scratch space");
-                    visits.enter(player, t.id, plots.get(player.getUUID()),
+                    visits.enter(player, t.id, plots.get(player.getUUID()), t.offset,
                             new BlockPos(t.box.sizeX(), t.box.sizeY(), t.box.sizeZ()));
                     return reply;
                 }
@@ -558,29 +629,11 @@ public final class ScratchSpace {
                 }
                 case "freeze" -> {
                     t.frozen = true;
-                    if (t.run != null) {
-                        var job = new JsonObject();
-                        job.addProperty("ticks", t.remaining);
-                        var sequence = new JsonArray();
-                        t.presses.forEach((tick, pos) -> {
-                            if (tick >= t.frames) {
-                                var press = new JsonObject();
-                                press.addProperty("tick", tick - t.frames);
-                                press.add("at", Values.point(pos));
-                                sequence.add(press);
-                            }
-                        });
-                        job.add("presses", sequence);
-                        queue.put(t, job);
-                        ACTIVE.set(t);
-                        try {
-                            t.finish("");
-                        } finally {
-                            ACTIVE.remove();
-                        }
-                    }
+                    pause(t);
                 }
                 case "resume" -> {
+                    if (t.disabled)
+                        throw new IllegalStateException("Scratch disabled by server");
                     t.frozen = false;
                     assign(now);
                 }
@@ -594,12 +647,10 @@ public final class ScratchSpace {
             return reply;
         var entries = new JsonArray();
         for (var t : trials.values()) {
-            var entry = new JsonObject();
+            var entry = describe(t);
             var owner = server.getPlayerList().getPlayer(t.owner.player);
             entry.addProperty("player", owner == null ? "?" : owner.getGameProfile().getName());
             entry.addProperty("lease", t.id.toString());
-            entry.addProperty("state", !t.frozen && queue.containsKey(t) ? "queued" : t.state());
-            entry.addProperty("size", t.box.sizeX() + " × " + t.box.sizeY() + " × " + t.box.sizeZ());
             entry.addProperty("remaining", Math.max(0, (t.expires - now + 19) / 20));
             entry.addProperty("allocated", t.base != null);
             entries.add(entry);
@@ -608,7 +659,6 @@ public final class ScratchSpace {
         return reply;
     }
     private void close(Trial t) {
-        queue.remove(t);
         trials.remove(t.id);
         if (t.run != null) {
             ACTIVE.set(t);
@@ -627,6 +677,10 @@ public final class ScratchSpace {
                 || area.sizeZ() > 12
                 || area.sizeX() * area.sizeY() * area.sizeZ() > 1024)
             throw new IllegalArgumentException("Max 12x24x12 and 1024 blocks");
+    }
+    private static String conversationTitle(JsonObject args) {
+        var title = Values.text(args, "conversationTitle", "").replaceAll("[\\p{Cntrl}\\p{Cf}§]", "").strip();
+        return title.substring(0, title.offsetByCodePoints(0, Math.min(32, title.codePointCount(0, title.length()))));
     }
     CompletableFuture<JsonObject> call(ServerPlayer player, Worksite site, JsonObject args) {
         var level = player.level();
@@ -656,6 +710,8 @@ public final class ScratchSpace {
                 throw new IllegalStateException("Scratch queue full. Release unused leases or poll read.");
             recent.addLast(now);
             var t = new Trial(owner, world, size, plots.get(owner.player), now);
+            t.number = ++serial;
+            t.title = conversationTitle(args);
             trials.put(t.id, t);
             assign(now);
             return CompletableFuture.completedFuture(t.info());
@@ -668,18 +724,17 @@ public final class ScratchSpace {
             assign(now);
             return CompletableFuture.completedFuture(new JsonObject());
         }
-        if (t.base == null || t.frozen && !op.equals("read")) {
+        if (args.has("conversationTitle"))
+            t.title = conversationTitle(args);
+        if (t.base == null || (t.paused() && !op.equals("read"))) {
             if (!op.equals("read"))
                 throw new IllegalStateException("Lease " + t.state() + ". Check read later.");
             return CompletableFuture.completedFuture(t.info());
         }
-        if (!t.frozen && queue.containsKey(t) || t.run != null) {
+        if (t.run != null || (t.continuation != null && !t.paused())) {
             if (!op.equals("read"))
                 throw new IllegalStateException("Trial pending. Check read or release.");
-            var status = t.info();
-            if (queue.containsKey(t))
-                status.addProperty("state", "queued");
-            return CompletableFuture.completedFuture(status);
+            return CompletableFuture.completedFuture(t.info());
         }
         if (t.loading)
             throw new IllegalStateException("Scratch busy");
@@ -703,24 +758,8 @@ public final class ScratchSpace {
         }
         if (t.next > now)
             throw new IllegalStateException("Scratch cooldown. Try after " + (t.next - now) + " ticks.");
-        if (op.equals("run")) {
-            if (queue.keySet().stream().anyMatch(q -> available(q, now)) || !available(t, now)) {
-                var job = new JsonObject();
-                job.addProperty("ticks", Values.integer(args, "ticks", 20, 1, 100));
-                if (args.has("press"))
-                    job.add("press", Values.point(Values.point(args, "press")));
-                if (args.has("presses")) {
-                    if (!args.get("presses").isJsonArray() || args.get("presses").toString().length() > 2048)
-                        throw new IllegalArgumentException("Use short button sequences");
-                    job.add("presses", args.get("presses").deepCopy());
-                }
-                queue.put(t, job);
-                var reply = t.info();
-                reply.addProperty("state", "queued");
-                return CompletableFuture.completedFuture(reply);
-            }
+        if (op.equals("run"))
             return start(t, args, now);
-        }
         t.next = now + 1;
         if (op.equals("write")) {
             var parts = args.getAsJsonArray("parts");
@@ -756,7 +795,7 @@ public final class ScratchSpace {
                     : site.projection(args);
             t.loading = true;
             return WorldSurvey.read(player, area, true).thenApply(view -> {
-                if (trials.get(t.id) != t || t.frozen || level != player.level() || !NativeBatch.canBuild(player)
+                if (trials.get(t.id) != t || t.paused() || level != player.level() || !NativeBatch.canBuild(player)
                         || !WorldSurvey.canRead(player))
                     throw new IllegalStateException("Lease expired");
                 var copy = new LinkedHashMap<BlockPos, Source>();
