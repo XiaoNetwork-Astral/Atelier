@@ -93,6 +93,10 @@ public final class AgentLoop {
         boundaries.keySet().removeIf(key -> key >= id);
     }
 
+    public boolean withdraw(long id) {
+        return waiting.removeIf(message -> message.id() == id);
+    }
+
     public void resumeQueued() {
         if (!busy() && !waiting.isEmpty()) {
             next();

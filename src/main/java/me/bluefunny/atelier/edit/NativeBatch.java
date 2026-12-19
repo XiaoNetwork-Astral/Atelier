@@ -225,7 +225,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
         });
     }
 
-    private String conflict(ServerPlayer player, LevelChunk chunk, Edit edit, Map<Support, Boolean> supportChecks) {
+    static String denied(ServerPlayer player, Edit edit) {
         if (edit.before.image().state().hasBlockEntity() && edit.before.image().data() == null) {
             return "missing block entity";
         }
@@ -240,6 +240,12 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 && !AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)) {
             return "block entity not authorized";
         }
+        return null;
+    }
+    private String conflict(ServerPlayer player, LevelChunk chunk, Edit edit, Map<Support, Boolean> supportChecks) {
+        var denied = denied(player, edit);
+        if (denied != null)
+            return denied;
         var supportFailure = supportConflict(edit, supportChecks);
         if (supportFailure != null) {
             return supportFailure;

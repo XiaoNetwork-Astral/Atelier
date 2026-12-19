@@ -312,7 +312,7 @@ public final class ToolCatalog {
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
                         parameters 取原始输入。stop 不回滚。
                         改口涉及已写入的格子时，先用原动作 details 核对位置和材料，\
-                        再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，保留玩家手改。
+                        再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，遇到现场变化先重读实际世界再修订。
                         details 内 excluded 是计划时排除，conflicts 是执行时冲突，按各自 NextOffset 翻页。
                         options.request 用于同号重试。撤销、重做由玩家操作。
                         停工后先查 context 的 lastStop 和 unconfirmedActions，勿重复提交未知结果；恢复方式按当前连接和工具返回的提示操作。
@@ -321,14 +321,14 @@ public final class ToolCatalog {
                 """
                         projects 列出工程，select 用 project 选择或创建。resume 返回近期工作，换会话后先核对现场。
                         resume 的 openTasks 和 review 最多各列 6 项。\
-                        changedPositions 与 changedBy 是受保护变化的最多 32 个样本，changedStates 为当前状态，unknown 表示不可读取。\
-                        protectedChanges 是总数。观察到变化时重读现场，不能凭样本推断全部。
+                        changedPositions 与 changedBy 是玩家修改的最多 32 个样本，changedStates 为当前状态，unknown 表示不可读取。\
+                        playerChanges 是玩家修改总数，重读对应现场后可重新提交。观察到变化时重读现场，不能凭样本推断全部。
                         旧动作详情的 conflictsAvailable=false 表示冲突明细未留存，不代表没有冲突；结合 conflictsTotal 和现场复核。
                         put 用 kind、name 和 note、state、area:{from,to}、data 记录。kind 为 goal、task、joint、component、
                         camera、protect（必须有 area，持续排除后续施工）。只需本次保留时，用施工参数 protect。
                         get、put、remove 和 ack 都要指定 kind 和 name。get 看完整记录，remove 删除记录。仅当当前委托明确改变保护范围才修订保护区。
                         未结束的 task 带 area 时会观察范围内的玩家手改，施工前也有效。纯文字待办可省略 area。
-                        收工时更新已处理的待办。done、complete、completed 或 cancelled 结束任务范围的观察，已有手改仍受保护。
+                        收工时更新已处理的待办。done、complete、completed 或 cancelled 结束任务范围的观察，已记录的变化需重读后再写。
                         同名 put 整条替换，带上要保留的原字段（包括 area）。
                         list 用 kind、area 筛选记录。entries 和早期未决动作 unresolved 各最多 16 项，传顶层 nextOffset 给 list 的 offset 翻页。recent、手改摘要等仅首屏返回。
                         review 提示有关施工。复查后用 op=ack 加 kind、name 清除提示，原记录不变。普通复拍不自动确认。不要保存聊天或凭据。

@@ -26,6 +26,7 @@ import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -126,6 +127,7 @@ final class Worksite {
                 }
                 history.checkProjection(version, null, boundary.drafts().values().stream().mapToInt(List::size).sum());
                 reviews.remove(version);
+                confirmations.remove(version);
                 for (var a : staged) {
                     a.restoreDraft(boundary.drafts().getOrDefault(a.id(), List.of()));
                     project(player, a);
@@ -153,6 +155,30 @@ final class Worksite {
     private final String displayName;
     private final ProjectBook book;
     private final Map<UUID, List<BuildAction>> reviews = new HashMap<>();
+    private record Confirmation(String token, Map<BlockPos, ObservedBlock> changes) {
+    }
+    private final Map<UUID, Confirmation> confirmations = new HashMap<>();
+
+    private JsonObject reread(java.util.Collection<BlockPos> positions) {
+        var answer = Values.error(
+                "World changed since survey. No writes accepted. Read changes with atelier_survey (section, options.source=world), then resubmit affected parts.");
+        var sample = new JsonArray();
+        BlockBox bounds = null;
+        for (var pos : positions) {
+            access().checkRead(pos);
+            bounds = bounds == null ? BlockBox.of(pos) : bounds.include(pos);
+            if (sample.size() < 32)
+                sample.add(Values.point(pos));
+        }
+        if (positions.size() > 32) {
+            answer.add("from", Values.point(bounds.min()));
+            answer.add("to", Values.point(bounds.max()));
+        }
+        answer.addProperty("code", "world_changed");
+        answer.addProperty("total", positions.size());
+        answer.add("changes", sample);
+        return answer;
+    }
 
     // These operations are player control packets, never exported as model tools.
     JsonObject design(ServerPlayer player, String operation, JsonObject args) {
@@ -160,6 +186,7 @@ final class Worksite {
         var actions = history.pending().stream().filter(a -> id.equals(a.design()) && a.staged() && !a.finished())
                 .toList();
         var report = new JsonObject();
+        var prior = confirmations.remove(id);
         if (operation.equals("design_revise")) {
             reviews.remove(id);
             report.addProperty("revising", true);
@@ -196,20 +223,49 @@ final class Worksite {
         }
         if (!AtelierPackets.matchesDesign(ids, args.get("actions")))
             throw new IllegalStateException("Review the entire current design");
-        if (operation.equals("design_present")) {
+        boolean presenting = operation.equals("design_present");
+        if (!presenting && !actions.equals(reviews.get(id)))
+            throw new IllegalStateException("Review expired");
+        var changes = new java.util.LinkedHashMap<BlockPos, ObservedBlock>();
+        var dependencies = new java.util.LinkedHashSet<BlockPos>();
+        var protections = book.protections().values();
+        for (var a : actions) {
+            if (!presenting)
+                access().checkWrite(a.edits());
+            checkClaims(a.agent().substring(a.agent().lastIndexOf('@') + 1),
+                    a.edits().stream().map(NativeBatch.Edit::pos).toList());
+            for (var e : a.edits())
+                if (protections.stream().anyMatch(b -> b.contains(e.pos())))
+                    throw new IllegalStateException("Project protection");
+            a.validateDesign(level, player, changes, dependencies);
+        }
+        if (!dependencies.isEmpty()) {
+            dependencies.addAll(changes.keySet());
+            reviews.remove(id);
+            return reread(dependencies);
+        }
+        var supplied = Values.text(args, "confirm", "");
+        if (!changes.isEmpty()) {
+            if (!presenting && prior != null && prior.token().equals(supplied) && changes.equals(prior.changes())) {
+                for (var a : actions)
+                    a.rebase(changes);
+            } else {
+                var conflict = reread(changes.keySet());
+                if (!presenting) {
+                    var challenge = new Confirmation(UUID.randomUUID().toString(), changes);
+                    confirmations.put(id, challenge);
+                    conflict.addProperty("confirm", challenge.token());
+                }
+                return conflict;
+            }
+        } else if (!supplied.isEmpty())
+            throw new IllegalStateException("Confirmation expired");
+        if (presenting) {
             reviews.put(id, actions);
             for (var a : actions)
                 project(player, a);
             report.addProperty("presented", true);
             return report;
-        }
-        if (!actions.equals(reviews.get(id)))
-            throw new IllegalStateException("Review expired");
-        for (var a : actions) {
-            access().checkWrite(a.edits());
-            checkClaims(a.agent().substring(a.agent().lastIndexOf('@') + 1),
-                    a.edits().stream().map(NativeBatch.Edit::pos).toList());
-            a.validateDesign(level, player);
         }
         // Complete the entire preflight before dispatching the first cell.
         BuildAction.approveDesign(actions, level.getGameTime() + 6);
@@ -264,6 +320,7 @@ final class Worksite {
 
     void clearClaims() {
         claims.clear();
+        confirmations.clear();
     }
 
     private void checkClaims(String conversation, java.util.Collection<BlockPos> positions) {
@@ -348,9 +405,15 @@ final class Worksite {
         }
         if (!box.equals(claim.outlines.get(child)))
             throw new IllegalArgumentException("Outline this update area first");
-        for (var pos : box)
-            if (!level.hasChunkAt(pos) || !NativeBatch.mayEdit(player, pos) || marks.changed(scope, pos))
-                throw new IllegalStateException("Update area contains an unavailable or player-edited block");
+        var changes = new ArrayList<BlockPos>();
+        for (var pos : box) {
+            if (!level.hasChunkAt(pos) || !NativeBatch.mayEdit(player, pos))
+                throw new IllegalStateException("Update area unavailable");
+            if (marks.stale(scope, conversation, pos))
+                changes.add(pos.immutable());
+        }
+        if (!changes.isEmpty())
+            return reread(changes);
         int count = 0;
         for (var pos : box) {
             if (!level.getBlockState(pos).isAir()) {
@@ -404,7 +467,15 @@ final class Worksite {
 
     CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args) {
         var target = scope;
-        return WorldSurvey.measure(player, args, (view, cells) -> marks.observe(target, view, cells), projection(args));
+        return WorldSurvey.measure(player, args,
+                (view, cells) -> marks.observe(target, Values.text(args, "conversation", ""), view, cells),
+                projection(args));
+    }
+
+    private void watch(BlockPos pos) {
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk != null)
+            marks.watch(scope, chunk, pos);
     }
 
     CompletableFuture<JsonObject> submit(ServerPlayer player, JsonObject args,
@@ -434,7 +505,7 @@ final class Worksite {
             throw new IllegalArgumentException("Use a short action label and agent name");
         }
         UUID design = args.has("review") ? Values.id(args, "review") : null;
-        if (design != null && reviews.containsKey(design))
+        if (design != null && reviews.containsKey(design) && !confirmations.containsKey(design))
             throw new IllegalStateException("Design is already presented");
         boolean preview = design != null || Values.flag(args, "preview", false);
         int pace = BuildPlan.pace(args);
@@ -452,15 +523,17 @@ final class Worksite {
                         throw new IllegalStateException("Stopped or changed world before dispatch");
                     }
                     requireBuild(player);
-                    for (var reference : plan.references()) {
-                        if (marks.stale(scope, reference)) {
-                            throw new IllegalStateException("Connection changed since survey at "
-                                    + reference.toShortString() + ". Read this position again before replanning.");
-                        }
-                    }
-                    var draft = plan.prepare(player, view.withProjection(projection(args)),
-                            pos -> marks.changed(scope, pos),
-                            pos -> marks.stale(scope, pos), book.protections());
+                    var reader = Values.text(args, "conversation", "");
+                    var changes = new java.util.LinkedHashSet<BlockPos>();
+                    for (var pos : plan.observedReferences())
+                        if (marks.stale(scope, reader, pos))
+                            changes.add(pos);
+                    for (var pos : plan.targets())
+                        if (marks.stale(scope, reader, pos))
+                            changes.add(pos);
+                    if (!changes.isEmpty())
+                        return reread(changes);
+                    var draft = plan.prepare(player, view.withProjection(projection(args)), book.protections());
                     var replaced = plan.proposedPositions(draft);
                     if (args.has("parts")) {
                         var rules = access();
@@ -469,11 +542,16 @@ final class Worksite {
                                 pos -> adjacent(player, args, plan, pos),
                                 pos -> rules.hidden().stream().noneMatch(mask -> mask.contains(pos)));
                     }
+                    for (var edit : draft.edits())
+                        if (marks.stale(scope, reader, edit.pos()))
+                            changes.add(edit.pos());
+                    if (!changes.isEmpty())
+                        return reread(changes);
                     checkAssignment(args, draft.edits());
                     if (!preview)
                         access().checkWrite(draft.edits());
                     if (design != null) {
-                        if (reviews.containsKey(design))
+                        if (reviews.containsKey(design) && !confirmations.containsKey(design))
                             throw new IllegalStateException("Design already under review");
                         if (args.has("assignment") || args.has("reserved")) {
                             replaced.clear();
@@ -485,6 +563,8 @@ final class Worksite {
                         for (var old : previous)
                             access().checkRead(old.bounds());
                         history.checkProjection(design, replaced, draft.edits().size());
+                        if (confirmations.remove(design) != null)
+                            reviews.remove(design);
                         for (var old : previous) {
                             if (old.supersede(replaced))
                                 project(player, old);
@@ -495,10 +575,11 @@ final class Worksite {
                     if (design != null)
                         action.stage(design);
                     action.recordPlan(draft, plan.feedback());
+                    draft.dependencies().keySet().forEach(this::watch);
                     for (var edit : action.edits()) {
-                        var chunk = level.getChunkSource().getChunkNow(edit.pos().getX() >> 4, edit.pos().getZ() >> 4);
-                        if (chunk != null)
-                            marks.watch(scope, chunk, edit.pos());
+                        watch(edit.pos());
+                        if (edit.support() != null)
+                            watch(edit.support().pos());
                     }
                     if (!preview) {
                         action.start(level.getGameTime() + 6);
@@ -614,7 +695,7 @@ final class Worksite {
                 if (sample.size() < 32)
                     sample.add(pos.immutable());
                 return true;
-            }, false);
+            });
 
             if (count > 0) {
                 var changed = new JsonArray();
@@ -624,7 +705,7 @@ final class Worksite {
                     authors.add(marks.author(scope, pos));
                 }
                 result.add("changedBy", authors);
-                result.addProperty("protectedChanges", count);
+                result.addProperty("playerChanges", count);
                 result.add("changedPositions", changed);
                 if (selecting || op.equals("resume")) {
                     var states = new JsonArray();
@@ -678,21 +759,6 @@ final class Worksite {
             result.add("actions", recent);
             result.addProperty("total", actions.size());
             result.addProperty("planning", planning.size());
-            return result;
-        }
-        if (operation.equals("release")) {
-            requireBuild(player);
-            var area = Values.box(args.getAsJsonObject("area"));
-            var result = new JsonObject();
-            var keep = new ArrayList<>(book.protections().values());
-            if (args.has("keep")) {
-                for (var box : args.getAsJsonArray("keep"))
-                    keep.add(Values.box(box.getAsJsonObject()));
-            }
-            access().checkRead(area);
-            if (access().readOnly().stream().anyMatch(box -> box.aabb().intersects(area.aabb())))
-                throw new IllegalArgumentException("Selection is read-only");
-            result.addProperty("released", marks.release(scope, area, keep));
             return result;
         }
         if (operation.equals("undo") || operation.equals("redo")) {
@@ -909,8 +975,10 @@ final class Worksite {
     }
 
     private void stop(BuildAction action, String reason) {
-        if (action.design() != null)
+        if (action.design() != null) {
             reviews.remove(action.design());
+            confirmations.remove(action.design());
+        }
         int previous = action.changes().size();
         int processed = action.processed();
         action.stop(reason);
@@ -984,7 +1052,7 @@ final class Worksite {
             event.remove("verifiedAt");
             event.remove("personal");
         }
-        if (action.staged())
+        if (action.staged() || action.edits().isEmpty())
             return;
         // Bystanders never receive the player's label, notes or tool arguments.
         event.remove("design");

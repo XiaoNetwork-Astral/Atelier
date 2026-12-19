@@ -13,7 +13,6 @@ import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -48,7 +47,7 @@ public final class BuildPlan {
     }
 
     public record Draft(List<NativeBatch.Edit> edits, Map<BlockPos, ObservedBlock> dependencies,
-            Map<BlockPos, String> excluded) {
+            Map<BlockPos, String> excluded, BiPredicate<BlockPos, BlockState> protectedTarget) {
     }
 
     private final Map<BlockPos, java.util.Set<String>> pins = new HashMap<>();
@@ -364,8 +363,14 @@ public final class BuildPlan {
         return bounds;
     }
 
-    public List<BlockPos> references() {
-        return List.copyOf(references);
+    public java.util.Set<BlockPos> targets() {
+        return targets.keySet();
+    }
+    public java.util.Set<BlockPos> observedReferences() {
+        var points = new java.util.LinkedHashSet<>(references);
+        supports.values().forEach(s -> points.add(s.pos()));
+        stampAnchors.values().forEach(s -> points.add(s.pos()));
+        return points;
     }
 
     public CompletableFuture<WorldSurvey> survey(ServerPlayer player) {
@@ -380,12 +385,10 @@ public final class BuildPlan {
         return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
     }
 
-    public Draft prepare(ServerPlayer player, WorldSurvey view, Predicate<BlockPos> changed) {
-        return prepare(player, view, changed, pos -> false, Map.of());
+    public Draft prepare(ServerPlayer player, WorldSurvey view) {
+        return prepare(player, view, Map.of());
     }
-
-    public Draft prepare(ServerPlayer player, WorldSurvey view, Predicate<BlockPos> changed,
-            Predicate<BlockPos> stale, Map<String, BlockBox> projectProtections) {
+    public Draft prepare(ServerPlayer player, WorldSurvey view, Map<String, BlockBox> projectProtections) {
         feedback.remove("alreadyMatched");
         var level = player.level();
         var keep = protectedMaterials.stream().map(name -> BuildMaterials.match(level, name)).toList();
@@ -440,19 +443,13 @@ public final class BuildPlan {
                 excluded.put(pos, "project protection");
                 continue;
             }
-            if (changed.test(pos)) {
-                excluded.put(pos, "edited by a player");
-            } else if (stale.test(pos)) {
-                excluded.put(pos, "changed since survey; survey again");
-            } else {
-                if (checkStampTargets && !Stamp.safeTarget(pos, before.state())) {
-                    throw new IllegalArgumentException(
-                            "Placement would replace a sensitive block at " + pos.toShortString());
-                }
-                var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
-                edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,
-                        support, pins.get(pos)));
+            if (checkStampTargets && !Stamp.safeTarget(pos, before.state())) {
+                throw new IllegalArgumentException(
+                        "Placement would replace a sensitive block at " + pos.toShortString());
             }
+            var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
+            edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,
+                    support, pins.get(pos)));
         }
         if (!stampAnchors.isEmpty()) {
             var writes = new LongOpenHashSet();
@@ -490,7 +487,10 @@ public final class BuildPlan {
         if (!targets.isEmpty() && edits.isEmpty() && excluded.isEmpty()) {
             feedback.addProperty("alreadyMatched", "规划时所有目标均已是指定状态。");
         }
-        return new Draft(edits, dependencies, excluded);
+        // Keep only the material tests, never the plan's entire target map.
+        boolean stamp = checkStampTargets;
+        return new Draft(edits, dependencies, excluded, (pos, state) -> stamp && !Stamp.safeTarget(pos, state)
+                || keep.stream().anyMatch(test -> test.test(state)));
     }
 
     private void reportProjectProtections(Set<String> matched, Map<String, BlockBox> protections) {
@@ -510,7 +510,7 @@ public final class BuildPlan {
         }
         var report = new JsonObject();
         report.add("entries", records);
-        String hint = "先用 project get（kind=protect、name）核对相交记录。仅当玩家明确改变保护要求才用 put 修订范围。手改仍保留。";
+        String hint = "先用 project get（kind=protect、name）核对相交记录。仅当玩家明确改变保护要求才用 put 修订范围。现场变动需重新读取。";
         if (matched.size() > records.size()) {
             report.addProperty("more", matched.size() - records.size());
             hint += "其余可用 project list 按 kind=protect 和施工范围筛查。";

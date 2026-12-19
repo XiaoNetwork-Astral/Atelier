@@ -115,9 +115,11 @@ public final class WorldSurvey {
             var cells = new Long2ObjectOpenHashMap<BitSet>();
             Consumer<BlockPos> known = observed == null
                     ? null
-                    : pos -> cells
-                            .computeIfAbsent(SectionPos.asLong(pos), key -> new BitSet())
-                            .set(SectionPos.sectionRelativePos(pos));
+                    : pos -> {
+                        if (!projection.containsKey(pos))
+                            cells.computeIfAbsent(SectionPos.asLong(pos), key -> new BitSet())
+                                    .set(SectionPos.sectionRelativePos(pos));
+                    };
             var result = match
                     ? match(bounds, spec, target, Survey.observing(view::state, known))
                     : Survey.measure(bounds, size, mode, sampling, view::state, args, known);

@@ -110,16 +110,45 @@ public final class BuildAction {
         approvedReferences.replace(change.pos(), change.before(), change.after());
     }
 
-    public void validateDesign(ServerLevel level, ServerPlayer player) {
-        if (!staged() || phase != Phase.PREVIEW || dependencyFailure(level) != null)
+    private java.util.function.BiPredicate<BlockPos, net.minecraft.world.level.block.state.BlockState> protectedTarget = (
+            pos, state) -> false;
+    public void validateDesign(ServerLevel level, ServerPlayer player, Map<BlockPos, ObservedBlock> changes,
+            java.util.Set<BlockPos> dependenciesChanged) {
+        if (!staged() || phase != Phase.PREVIEW)
             throw new IllegalStateException("Design changed");
+        if (edits.isEmpty())
+            return;
+        for (var entry : dependencies.entrySet())
+            if (!entry.getValue().equals(current(level, entry.getKey())))
+                dependenciesChanged.add(entry.getKey());
         for (var edit : edits) {
             var pos = edit.pos();
-            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-            if (chunk == null || !NativeBatch.mayEdit(player, pos)
-                    || !edit.before().equals(ObservedBlock.read(chunk, pos)))
-                throw new IllegalStateException("Design site changed or unloaded");
+            if (!NativeBatch.mayEdit(player, pos))
+                throw new IllegalStateException("Outside build limits");
+            if (edit.support() != null && !edit.support().observed().equals(current(level, edit.support().pos())))
+                dependenciesChanged.add(edit.support().pos());
+            var actual = current(level, pos);
+            if (!actual.equals(edit.before())) {
+                if (protectedTarget.test(pos, actual.image().state()) ||
+                        NativeBatch.denied(player,
+                                new Edit(pos, actual, edit.target(), edit.support(), edit.pinned())) != null)
+                    dependenciesChanged.add(pos);
+                else
+                    changes.put(pos, actual);
+            }
         }
+    }
+    private static ObservedBlock current(ServerLevel level, BlockPos pos) {
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null)
+            throw new IllegalStateException("Design chunk unloaded");
+        return ObservedBlock.read(chunk, pos);
+    }
+    public void rebase(Map<BlockPos, ObservedBlock> changes) {
+        edits.replaceAll(e -> changes.containsKey(e.pos())
+                ? new Edit(e.pos(), changes.get(e.pos()), e.target(), e.support(), e.pinned())
+                : e);
+        refreshBounds();
     }
     private String reason = "";
     private long earliestTick;
@@ -201,6 +230,7 @@ public final class BuildAction {
 
     public void recordPlan(BuildPlan.Draft draft, JsonObject feedback) {
         this.excluded = Collections.unmodifiableMap(draft.excluded());
+        this.protectedTarget = draft.protectedTarget();
         this.feedback = feedback;
         displayOutline = null;
     }

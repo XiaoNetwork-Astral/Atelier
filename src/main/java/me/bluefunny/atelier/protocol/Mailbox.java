@@ -115,6 +115,10 @@ public final class Mailbox {
         return List.copyOf(ready);
     }
 
+    public synchronized boolean withdraw(long id) {
+        return messages.removeIf(entry -> entry.message.id() == id);
+    }
+
     /** Redact unpublished snapshots when the player hides a region. */
     public synchronized void redact(java.util.function.Consumer<JsonObject> filter) {
         for (var queued : messages)

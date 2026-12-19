@@ -100,11 +100,11 @@ final class SiteMarks extends SavedData {
 
     private record Layer(long section, UUID player, String project, BitSet watched, BitSet changed,
             Map<String, BitSet> authors,
-            BitSet surveyed, BitSet unread, BitSet unreadManual) {
-        Layer(long section, UUID player, String project, BitSet watched, BitSet changed,
-                Map<String, BitSet> authors, BitSet surveyed) {
-            this(section, player, project, watched, changed, new HashMap<>(authors), (BitSet) surveyed.clone(),
-                    new BitSet(), new BitSet());
+            BitSet surveyed, BitSet unread) {
+        Layer {
+            authors = new HashMap<>(authors);
+            surveyed = (BitSet) surveyed.clone();
+            unread = (BitSet) unread.clone();
         }
 
         void edited(int cell, UUID player) {
@@ -120,7 +120,6 @@ final class SiteMarks extends SavedData {
 
         void read(int cell) {
             unread.clear(cell);
-            unreadManual.clear(cell);
         }
 
         static final Codec<Layer> CODEC = RecordCodecBuilder.create(instance -> instance.group(
@@ -131,7 +130,8 @@ final class SiteMarks extends SavedData {
                 ExtraCodecs.BIT_SET.fieldOf("changed").forGetter(Layer::changed),
                 Codec.unboundedMap(Codec.STRING, ExtraCodecs.BIT_SET).optionalFieldOf("authors", Map.of())
                         .forGetter(Layer::authors),
-                ExtraCodecs.BIT_SET.optionalFieldOf("surveyed", new BitSet()).forGetter(Layer::surveyed))
+                ExtraCodecs.BIT_SET.optionalFieldOf("surveyed", new BitSet()).forGetter(Layer::surveyed),
+                ExtraCodecs.BIT_SET.optionalFieldOf("unread", new BitSet()).forGetter(Layer::unread))
                 .apply(instance, Layer::new));
     }
 
@@ -362,11 +362,16 @@ final class SiteMarks extends SavedData {
         return boxes != null && boxes.stream().anyMatch(box -> box.contains(at));
     }
 
+    // A real read acknowledges only the observing conversation, until the next change.
+    private final Map<Layer, Map<String, BitSet>> readers = new java.util.IdentityHashMap<>();
     private void recordChange(Layer layer, int cell, UUID author, boolean inOwnershipArea) {
+        var seen = readers.get(layer);
+        if (seen != null)
+            seen.values().forEach(bits -> bits.clear(cell));
         boolean hasBaseline = layer.watched().get(cell) || layer.surveyed().get(cell);
-        if (hasBaseline) {
+        if (hasBaseline && !layer.unread().get(cell)) {
             layer.unread().set(cell);
-            layer.unreadManual().set(cell, author != null);
+            setDirty();
         }
         if (author != null && (hasBaseline || inOwnershipArea || layer.changed().get(cell))) {
             layer.edited(cell, author);
@@ -388,7 +393,7 @@ final class SiteMarks extends SavedData {
     private Layer layer(Scope owner, long section) {
         return sections.computeIfAbsent(section, key -> new HashMap<>()).computeIfAbsent(owner,
                 id -> new Layer(section, id.player(), id.project(), new BitSet(), new BitSet(), Map.of(),
-                        new BitSet()));
+                        new BitSet(), new BitSet()));
     }
 
     void watch(Scope owner, LevelChunk chunk, BlockPos pos) {
@@ -400,8 +405,8 @@ final class SiteMarks extends SavedData {
         }
     }
 
-    // A survey updates the read baseline, never the player's decision to keep an edit.
-    void observe(Scope owner, WorldSurvey view, Long2ObjectMap<BitSet> cells) {
+    // Read receipts do not erase attribution.
+    void observe(Scope owner, String reader, WorldSurvey view, Long2ObjectMap<BitSet> cells) {
         for (var entry : cells.long2ObjectEntrySet()) {
             var known = entry.getValue();
             var section = SectionPos.of(entry.getLongKey());
@@ -412,8 +417,15 @@ final class SiteMarks extends SavedData {
             if (layer.surveyed().cardinality() != prior) {
                 setDirty();
             }
-            layer.unread().andNot(known);
-            layer.unreadManual().andNot(known);
+            var dirty = (BitSet) layer.unread().clone();
+            dirty.or(layer.changed());
+            dirty.and(known);
+            if (!dirty.isEmpty()) {
+                var byReader = readers.computeIfAbsent(layer, k -> new java.util.LinkedHashMap<>());
+                if (byReader.size() >= 128 && !byReader.containsKey(reader))
+                    byReader.remove(byReader.keySet().iterator().next());
+                byReader.computeIfAbsent(reader, k -> new BitSet()).or(dirty);
+            }
         }
     }
 
@@ -439,16 +451,16 @@ final class SiteMarks extends SavedData {
         }
     }
 
-    boolean changed(Scope owner, BlockPos pos) {
+    boolean stale(Scope owner, String reader, BlockPos pos) {
         var owners = sections.get(SectionPos.asLong(pos));
         var layer = owners == null ? null : owners.get(owner);
-        return layer != null && layer.changed().get(SectionPos.sectionRelativePos(pos));
-    }
-
-    boolean stale(Scope owner, BlockPos pos) {
-        var owners = sections.get(SectionPos.asLong(pos));
-        var layer = owners == null ? null : owners.get(owner);
-        return layer != null && layer.unread().get(SectionPos.sectionRelativePos(pos));
+        if (layer == null)
+            return false;
+        int cell = SectionPos.sectionRelativePos(pos);
+        if (!layer.unread().get(cell) && !layer.changed().get(cell))
+            return false;
+        var byReader = readers.get(layer);
+        return byReader == null || !byReader.containsKey(reader) || !byReader.get(reader).get(cell);
     }
 
     void confirm(Scope owner, ServerLevel level, NativeBatch.Change change) {
@@ -465,11 +477,7 @@ final class SiteMarks extends SavedData {
         }
     }
 
-    int release(Scope owner, BlockBox area, List<BlockBox> keep) {
-        return visitChanges(owner, area, pos -> keep.stream().noneMatch(box -> box.contains(pos)), true);
-    }
-
-    int visitChanges(Scope owner, BlockBox area, Predicate<BlockPos> visitor, boolean release) {
+    int visitChanges(Scope owner, BlockBox area, Predicate<BlockPos> visitor) {
         int count = 0;
         for (var entry : sections.long2ObjectEntrySet()) {
             var layer = entry.getValue().get(owner);
@@ -485,18 +493,9 @@ final class SiteMarks extends SavedData {
             for (int i = changed.nextSetBit(0); i >= 0; i = changed.nextSetBit(i + 1)) {
                 var pos = section.relativeToBlockPos((short) i);
                 if ((area == null || area.contains(pos)) && visitor.test(pos)) {
-                    if (release) {
-                        if (layer.unreadManual().get(i)) {
-                            layer.read(i);
-                        }
-                        layer.clearEdit(i);
-                    }
                     count++;
                 }
             }
-        }
-        if (release && count > 0) {
-            setDirty();
         }
         return count;
     }
