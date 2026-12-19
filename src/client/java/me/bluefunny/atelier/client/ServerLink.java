@@ -247,6 +247,13 @@ public final class ServerLink {
         waits.clear();
     }
 
+    void returned(ClientLevel current) {
+        if (session == Minecraft.getInstance().getConnection() && current.dimension().location().equals(dimension)) {
+            world = current;
+            pending.replaceAll((id, request) -> new Pending(request.future, request.startedAtNanos,
+                    request.session, current, request.dimension, request.check));
+        }
+    }
     public void disconnect() {
         clearStopObservation();
         cancelWaits();

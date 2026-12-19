@@ -37,6 +37,7 @@ public final class Design {
         return ready() && (canOverride() || !locked());
     }
     void playerInput() {
+        resumeWhenIdle = null;
         overrideStarted = false;
     }
     boolean superseded() {
@@ -59,9 +60,8 @@ public final class Design {
         if (confirmation == null)
             ready = false;
         boolean sent = forward && session.recheck(feedback);
-        if (confirmation != null)
-            session.results().notify("blocked",
-                    I18n.get(sent ? "atelier.design.override" : "atelier.design.override_offline"));
+        if (confirmation != null && !sent)
+            session.results().notify("blocked", I18n.get("atelier.design.override_offline"));
         else if (forward && !sent)
             session.results().notify("blocked", I18n.get("atelier.design.stale"));
     }
@@ -106,6 +106,34 @@ public final class Design {
         else
             session.workspace().projectionVisible(visible);
     }
+    private boolean revisingReview;
+    private String resumeWhenIdle;
+    public boolean controls(int id) {
+        return session.results().controls(id);
+    }
+    String interruptReview() {
+        if ((!revisingReview && !ready) || version == null || approving || automatic || size() == 0)
+            return null;
+        confirmation = null;
+        session.cancelRecheck();
+        reviewingChanges = false;
+        needsReview = true;
+        reviseAfterPresent = false;
+        return version;
+    }
+    void resumeReview(String retained) {
+        if (!retained.equals(version))
+            return;
+        resumeWhenIdle = retained;
+        resumeIfIdle();
+    }
+    void resumeIfIdle() {
+        if (resumeWhenIdle == null || !resumeWhenIdle.equals(version) || locked() || session.team().working())
+            return;
+        resumeWhenIdle = null;
+        if (!ready)
+            present(false);
+    }
     void revise() {
         session.cancelRecheck();
         confirmation = null;
@@ -118,6 +146,7 @@ public final class Design {
             return;
         if (ready) {
             ready = false;
+            revisingReview = true;
             session.link().call("design_revise", request());
             session.results().phase("inspect");
         }
@@ -159,7 +188,8 @@ public final class Design {
         reviewingChanges = false;
         overrideStarted = false;
         version = null;
-        revealed = needsReview = false;
+        resumeWhenIdle = null;
+        revisingReview = revealed = needsReview = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
         pending = 0;
         actions.clear();
@@ -275,6 +305,7 @@ public final class Design {
                 return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
             }
             loaded.values().forEach(this::display);
+            revisingReview = false;
             ready = true;
             if (reviseAfterPresent || explicit && !session.queued().isEmpty()) {
                 revise();
@@ -355,8 +386,22 @@ public final class Design {
         var id = Values.text(event, "action", "");
         if (!event.has("projection")) {
             if (actions.containsKey(id) && "stopped".equals(Values.text(event, "phase", ""))) {
-                if (!approving)
-                    discard();
+                if (!approving) {
+                    actions.remove(id);
+                    pages.remove(id);
+                    loaded.remove(id);
+                    confirmation = null;
+                    reviewingChanges = false;
+                    session.cancelRecheck();
+                    if (actions.isEmpty() && pending == 0) {
+                        session.results().cancelDraft();
+                        reset();
+                    } else if (ready) {
+                        ready = false;
+                        needsReview = true;
+                        present(false);
+                    }
+                }
             }
             return true;
         }

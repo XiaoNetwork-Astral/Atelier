@@ -105,13 +105,15 @@ final class ConversationManager extends Window {
             addRenderableWidget(button.aligned().value(row.detail()).arrow().selected(session == book.active()));
         }
         if (!chat.hasSessionRail()) {
-            selected = book.active().anchors().hasSelection();
-            canCreate = selected && !book.opening() && book.active().ready();
-            addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 4,
-                    selected ? "atelier.conversation.new" : "atelier.need_selection", Panel.Icon.ADD, () -> {
-                        book.create();
-                        onClose();
-                    })).active = canCreate;
+            if (!pending) {
+                selected = book.active().anchors().hasSelection();
+                canCreate = selected && !book.opening() && book.active().ready();
+                addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 4,
+                        selected ? "atelier.conversation.new" : "atelier.need_selection", Panel.Icon.ADD, () -> {
+                            book.create();
+                            onClose();
+                        })).active = canCreate;
+            }
             addRenderableWidget(Panel.button(x + 9, y + h - 25, Math.min(w / 2 - 20, 110),
                     Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
                     () -> switchPage(!pending)).aligned());
@@ -124,7 +126,7 @@ final class ConversationManager extends Window {
         }
     }
     private void remove(AtelierSession target) {
-        if (confirming == target) {
+        if (confirming == target || net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
             book.remove(target);
             confirming = null;
         } else if (book.removable(target))
@@ -146,7 +148,7 @@ final class ConversationManager extends Window {
     }
     @Override
     protected void update() {
-        if (!entries.equals(filtered()) || !chat.hasSessionRail() &&
+        if (!entries.equals(filtered()) || !pending && !chat.hasSessionRail() &&
                 (selected != book.active().anchors().hasSelection()
                         || canCreate != (selected && !book.opening() && book.active().ready())))
             rebuildWidgets();
@@ -154,7 +156,8 @@ final class ConversationManager extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() ? 35 : 58)), x + 30,
+        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
+                x + 30,
                 y + 10,
                 Panel.alpha(Panel.AQUA, opacity), false);
         if (entries.isEmpty()) {

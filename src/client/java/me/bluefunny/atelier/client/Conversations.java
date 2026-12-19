@@ -21,12 +21,17 @@ public final class Conversations {
     private AtelierSession active;
     private int revision;
     private boolean opening, rootRemoved;
+    final me.bluefunny.atelier.protocol.CodexSocket.Service codex = new me.bluefunny.atelier.protocol.CodexSocket.Service();
     private final ConversationArchive archive = new ConversationArchive();
     private String provider;
     private AtelierSession pending;
 
     void enter(java.nio.file.Path directory, net.minecraft.client.Minecraft client) {
         var page = archive.open(directory, client);
+        root.workspace().enter(archive.key(), page == null ? null : page.provider());
+        if (page != null && root.workspace().selectedMode() != null
+                && !page.provider().split(":")[0].equals(root.workspace().selectedMode().name()))
+            page = archive.page(root.workspace().selectedMode().name());
         if (page != null && sessions.isEmpty() && !root.connected()) {
             provider = page.provider();
             root.workspace().restoreMode(provider);
@@ -34,7 +39,18 @@ public final class Conversations {
         }
     }
 
+    boolean available() {
+        return archive.available();
+    }
+    void restoreDimension() {
+        var page = archive.page(root.workspace().selectedMode() == null ? "" : root.workspace().selectedMode().name());
+        if (page != null && sessions.isEmpty()) {
+            provider = page.provider();
+            restore(page, page.selected(), false);
+        }
+    }
     void leave() {
+        codex.close();
         archive.close();
     }
 
@@ -86,8 +102,14 @@ public final class Conversations {
         return root.workspace().defaults(mode, model, effort);
     }
 
+    private AtelierSession sourceFor(AtelierSession target) {
+        if (root != target && root.ready())
+            return root;
+        return sessions.stream().filter(s -> s != target && s.ready()).findFirst().orElse(null);
+    }
     public boolean canResume(AtelierSession session) {
-        return session != root && sessions.contains(session) && root.ready() && !session.connected();
+        return sessions.contains(session) && !session.connected() && !session.connecting()
+                && sourceFor(session) != null;
     }
 
     public void resume(AtelierSession session) {
@@ -96,7 +118,7 @@ public final class Conversations {
         opening = true;
         revision++;
         try {
-            root.resume(session).whenComplete((ignored, error) -> {
+            sourceFor(session).resume(session).whenComplete((ignored, error) -> {
                 if (!sessions.contains(session))
                     return;
                 opening = false;
@@ -203,6 +225,7 @@ public final class Conversations {
         next.number = nextNumber();
         sessions.add(next);
         pending = next;
+        active = next;
         opening = true;
         revision++;
         try {
@@ -214,7 +237,7 @@ public final class Conversations {
                 else {
                     pending = null;
                     opening = false;
-                    select(next);
+                    revision++;
                 }
             });
         } catch (IOException | RuntimeException failure) {
@@ -222,6 +245,8 @@ public final class Conversations {
         }
     }
     private void failed(AtelierSession source, AtelierSession next) {
+        if (active == next)
+            active = source;
         sessions.remove(next);
         pending = null;
         next.retire();

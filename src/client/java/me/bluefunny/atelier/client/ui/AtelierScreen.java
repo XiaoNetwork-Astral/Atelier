@@ -158,7 +158,7 @@ public final class AtelierScreen extends Window {
         var line = hits.get(((int) y - top - 62) / 12);
         if (line == null)
             return false;
-        if (line.status().startsWith("tool:")) {
+        if (foldable.contains(line)) {
             expandedFailure = expandedFailure == line ? null : line;
             cachedLines = null;
             wrappedByLine = Map.of();
@@ -208,6 +208,8 @@ public final class AtelierScreen extends Window {
         return 1f - .55f * t * (2 - t);
     }
     private Line expandedFailure;
+    private boolean passiveRows;
+    private final java.util.Set<Line> foldable = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private List<Line> cachedLines;
     private int cachedWrapWidth = -1;
     private String cachedLive = "", cachedActivity = "", cachedSpeaker = "";
@@ -916,14 +918,22 @@ public final class AtelierScreen extends Window {
             String hint = Component.translatable(
                     empty
                             ? hasSelection ? "atelier.conversation.empty" : "atelier.need_selection"
-                            : session.connected() ? "atelier.wait_peer" : "atelier.setup_hint")
+                            : session.connecting()
+                                    ? "atelier.codex.connecting"
+                                    : session.connected() ? "atelier.wait_peer" : "atelier.setup_hint")
                     .getString();
             hint = Panel.fit(font, hint, right - body - 16);
             g.drawString(font, hint, cx - font.width(hint) / 2, cy - 8, ink, false);
         } else {
             var current = worker == null ? session.lines() : worker.lines();
             var partial = worker == null ? session.liveText() : worker.live();
-            var activity = worker == null ? session.activityLabel() : "";
+            var activity = worker == null
+                    ? session.activityLabel()
+                    : worker.waitingForPlayer() ? worker.runState().label() : "";
+            if (passiveRows != passive) {
+                passiveRows = passive;
+                cachedLines = null;
+            }
             var speaker = worker == null ? session.speaker() : worker.speaker();
             int wrapWidth = right - body - 42;
             hits.clear();
@@ -956,14 +966,19 @@ public final class AtelierScreen extends Window {
                 int y = startY + (i - first) * 12;
                 if (row.player() || row.event() != null) {
                     boolean link = row.event() != null
-                            && (row.event().status().startsWith("tool:") || row.event().worker() != 0
+                            && (foldable.contains(row.event()) || row.event().worker() != 0
                                     || anchors.find(row.event().region()) != null);
                     if (link && !passive)
                         hits.put(i - first, row.event());
                     boolean hover = link && row.event() == hovered;
-                    int boxTop = y - (row.player() && (i == 0 || !wrappedRows.get(i - 1).player()) ? 5 : 2);
-                    int boxBottom = y + (row.player() && (i + 1 == wrappedRows.size()
-                            || !wrappedRows.get(i + 1).player()) ? 13 : 10);
+                    boolean firstPart = i == 0 || (row.player()
+                            ? !wrappedRows.get(i - 1).player()
+                            : wrappedRows.get(i - 1).event() != row.event());
+                    boolean lastPart = i + 1 == wrappedRows.size() || (row.player()
+                            ? !wrappedRows.get(i + 1).player()
+                            : wrappedRows.get(i + 1).event() != row.event());
+                    int boxTop = y - (firstPart ? 5 : 2);
+                    int boxBottom = y + (lastPart ? 13 : 10);
                     g.fill(body + 10, boxTop, right - 11, boxBottom,
                             Panel.alpha(row.player() ? 0xd8254254 : hover ? 0xff294757 : 0xe41c3342, opacity));
                     if (row.player())
@@ -977,14 +992,16 @@ public final class AtelierScreen extends Window {
                             g.setTooltipForNextFrame(font, Component.translatable("atelier.rewind.title"), mx, my);
                     }
                     if (link && (i + 1 == wrappedRows.size() || wrappedRows.get(i + 1).event() != row.event()))
-                        Panel.Icon.NEXT.draw(g, right - 20, y + 4, muted);
+                        (foldable.contains(row.event())
+                                ? expandedFailure == row.event() ? Panel.Icon.FOLD : Panel.Icon.UNFOLD
+                                : Panel.Icon.NEXT).draw(g, right - 21, y + 4, muted);
                 }
                 int indent = row.player() ? 18 : 12;
                 int color = row.color();
                 if (row.event() != null) {
-                    indent = 29;
+                    indent = 33;
                     if (i == 0 || wrappedRows.get(i - 1).event() != row.event())
-                        eventIcon(row.event()).draw(g, body + 18, y + 4, Panel.alpha(color, opacity));
+                        eventIcon(row.event()).draw(g, body + 21, y + 4, Panel.alpha(color, opacity));
                 } else if (i == wrappedRows.size() - 1 && !activity.isBlank()) {
                     boolean stopped = activity.equals(Component.translatable("atelier.paused").getString());
                     if (stopped || session.busy()) {
@@ -1008,18 +1025,18 @@ public final class AtelierScreen extends Window {
     private Panel.Icon eventIcon(Line line) {
         if (line.worker() != 0)
             return Panel.Icon.ROBOT;
-        if (line.status().equals("permission"))
+        if (line.status().equals("permission") || line.status().equals("question") || line.status().equals("expired"))
             return Panel.Icon.QUESTION;
         if (line.status().equals("answered"))
-            return line.region() != 0 ? Panel.Icon.CHECK : Panel.Icon.SEND;
+            return Panel.Icon.CHECK;
         return line.region() != 0 ? Panel.Icon.BOX : Panel.Icon.SEND;
     }
 
     private boolean shownInFooter(Line line) {
-        if (worker != null || !line.event())
+        if (passiveRows || worker != null || !line.event())
             return false;
         if (prompt != null)
-            return prompt.text().equals(line.text());
+            return line.status().equals("question") && prompt.text().equals(line.text());
         return review && line.text()
                 .equals(Component.translatable("atelier.design.ready").getString());
     }
@@ -1027,7 +1044,7 @@ public final class AtelierScreen extends Window {
         boolean sameWidth = wrapWidth == cachedWrapWidth;
         List<Row> rows = new ArrayList<>();
         Map<Line, List<Row>> previous = sameWidth ? wrappedByLine : Map.of();
-        Map<Line, List<Row>> current = new HashMap<>();
+        Map<Line, List<Row>> current = new java.util.IdentityHashMap<>();
         playerRows.clear();
         for (Line line : lines) {
             if (line == lines.getLast() && shownInFooter(line))
@@ -1063,7 +1080,8 @@ public final class AtelierScreen extends Window {
         cachedSpeaker = speaker;
         cachedActivity = activity;
         wrappedRows = List.copyOf(rows);
-        wrappedByLine = Map.copyOf(current);
+        wrappedByLine = current;
+        foldable.retainAll(current.keySet());
     }
 
     private static boolean isPrefix(List<Line> prefix, List<Line> values) {
@@ -1081,11 +1099,29 @@ public final class AtelierScreen extends Window {
     private List<Row> wrapLine(Line line, int wrapWidth) {
         var rows = new ArrayList<Row>();
         if (line.event()) {
-            String value = line.text();
-            if (line.status().startsWith("tool:") && expandedFailure == line)
-                value += "\n" + Component.translatable("atelier.tool." + line.status().substring(5)).getString();
-            for (var part : font.split(Component.literal(value), wrapWidth - 21))
-                rows.add(new Row(part, line.worker() == 0 ? Panel.AQUA : Anchors.AI_COLOR, false, line));
+            boolean failure = line.status().startsWith("tool:");
+            int color = failure || line.status().equals("expired")
+                    ? Panel.RED
+                    : line.status().equals("question")
+                            ? Panel.WARN
+                            : line.status().equals("answered")
+                                    ? 0xff84d5ab
+                                    : line.worker() != 0
+                                            ? Anchors.AI_COLOR
+                                            : line.region() != 0 ? 0xff87bdf8 : Panel.AQUA;
+            int width = Math.max(8, wrapWidth - 26);
+            for (var part : font.split(line.styled() == null ? Component.literal(line.text()) : line.styled(), width))
+                rows.add(new Row(part, color, false, line));
+            if (!line.author().isEmpty())
+                for (var part : font.split(Component.literal(line.author()), width))
+                    rows.add(new Row(part, Panel.MUTED, false, line));
+            if (failure || rows.size() > 3)
+                foldable.add(line);
+            if (expandedFailure != line && rows.size() > 3)
+                rows.subList(3, rows.size()).clear();
+            if (failure && expandedFailure == line)
+                for (var part : font.split(Component.translatable("atelier.tool." + line.status().substring(5)), width))
+                    rows.add(new Row(part, Panel.MUTED, false, line));
             return List.copyOf(rows);
         }
         addText(rows, line.author(), wrapWidth, line.player() ? Panel.AQUA : Panel.MUTED, line.player());

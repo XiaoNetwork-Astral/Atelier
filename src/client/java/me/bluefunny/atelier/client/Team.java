@@ -79,7 +79,23 @@ public final class Team {
         for (var q : List.copyOf(questions))
             if (!q.valid())
                 q.cancel();
+            else if (!q.nativeRequest() && !q.reply.isDone() && System.nanoTime() - q.since > 180_000_000_000L) {
+                var pending = new JsonObject();
+                pending.addProperty("waitingForPlayer", true);
+                pending.addProperty("question", q.requestId);
+                pending.addProperty("next",
+                        "End this turn quietly. The answer will arrive as a new message. Do not ask again or assume permission.");
+                q.detached = true;
+                q.reply.complete(pending);
+            }
         for (var a : List.copyOf(agents)) {
+            if (a.active && a.client != null && !a.reply.isDone() && System.nanoTime() - a.since > 150_000_000_000L) {
+                a.detached = true;
+                var status = a.info();
+                status.addProperty("next",
+                        "The worker is still active. Do not repeat delegate. Work on other areas or end this turn quietly. The report will arrive in this conversation.");
+                a.reply.complete(status);
+            }
             if (a.success && !a.hidden && System.nanoTime() - a.finishedAt >= 2_000_000_000L) {
                 a.hidden = true;
                 revision++;
@@ -115,13 +131,29 @@ public final class Team {
         var q = new Question(worker, prompt);
         questions.add(q);
         revision++;
+        q.record("question", "");
         q.nativeReply.whenComplete((answer, error) -> {
-            if (questions.remove(q))
+            if (questions.remove(q)) {
+                q.record("expired", "");
                 revision++;
+            }
         });
         return q.nativeReply;
     }
     public final class Question {
+        private final long since = System.nanoTime();
+        private final String requestId = java.util.UUID.randomUUID().toString();
+        private boolean detached, requestedDuringTurn;
+        private Line entry;
+        private void record(String status, String response) {
+            if (nativeRequest())
+                return;
+            var next = new Line(response, text, status, false, 0, 0, true, label());
+            owner.questionLine(entry, next);
+            if (worker != null && worker.client != null)
+                worker.client.questionLine(entry, next);
+            entry = next;
+        }
         private CompletableFuture<CodexRequests.Answer> nativeReply;
         private boolean free = true;
         private boolean approval;
@@ -160,19 +192,18 @@ public final class Team {
         private final Anchors.Anchor stash;
         private final boolean update;
         private final List<String> choices = new ArrayList<>();
-        private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
+        private CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private String draft = "";
         Question(Agent worker, JsonObject args, String op) {
+            var targetSession = worker != null && worker.client != null ? worker.client : owner;
+            requestedDuringTurn = targetSession.busy();
             this.worker = worker;
             boolean resize = op.equals("resize");
             region = op.equals("ask") ? 0 : Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
             var target = anchors.find(region);
             revisionAtRequest = target == null ? 0 : anchors.revision(target);
             bounds = target == null ? null : target.bounds();
-            if (resize && (!args.has("area") || !args.get("area").isJsonObject()
-                    || !args.getAsJsonObject("area").has("to")))
-                throw new IllegalArgumentException("Pass the complete new area with from and to.");
-            proposed = resize ? Values.box(args.getAsJsonObject("area")) : null;
+            proposed = resize ? adjustedBounds(bounds, args) : null;
             stash = op.equals("stash") ? target : null;
             update = op.equals("update");
             if (update) {
@@ -194,7 +225,7 @@ public final class Team {
             if (resize) {
                 if (target == null || !valid())
                     throw new IllegalArgumentException(
-                            "Only enlarge or shrink a controlled parent within available space.");
+                            "Adjust only a controlled parent, keeping child areas and respecting other claims.");
                 text = label().getString();
                 choices.add(I18n.get("atelier.team.resize.accept"));
                 choices.add(I18n.get("atelier.team.resize.reject"));
@@ -274,6 +305,7 @@ public final class Team {
         void cancel() {
             if (!questions.remove(this))
                 return;
+            record("expired", I18n.get("atelier.question.expired"));
             revision++;
             if (nativeReply != null)
                 nativeReply.complete(null);
@@ -292,6 +324,23 @@ public final class Team {
             var text = index < 0 ? draft.strip() : choices.get(index);
             questions.remove(this);
             revision++;
+            record("answered", text);
+            if (!nativeRequest()) {
+                var target = worker != null && worker.client != null ? worker.client : owner;
+                boolean resume = detached || requestedDuringTurn && target.managedModel() && !target.busy();
+                if (detached)
+                    reply = new CompletableFuture<>();
+                reply.whenComplete((result, failure) -> {
+                    if (failure != null || result == null || result.has("error"))
+                        record("expired", text + " · " + I18n.get("atelier.question.failed"));
+                    if (resume) {
+                        String followup = "[Atelier] 继续原任务。问题 " + requestId + " " + this.text + "\n玩家回复 " + text
+                                + "\n执行回执 " + result;
+                        if (!target.continueQuestion(followup))
+                            record("expired", text + " · " + I18n.get("atelier.question.undelivered"));
+                    }
+                });
+            }
             if (nativeReply != null) {
                 nativeReply.complete(new CodexRequests.Answer(index, text));
                 return;
@@ -311,14 +360,12 @@ public final class Team {
             if (stash != null) {
                 if (index != 0) {
                     answer.addProperty("saved", false);
-                    owner.event(I18n.get("atelier.team.answer", text), region, 0, "answered");
+
                     reply.complete(answer);
                     return;
                 }
                 owner.link().call("selection_stash", anchors.stash(stash)).whenComplete((result, error) -> {
                     boolean saved = error == null && Values.flag(result, "saved", false);
-                    owner.event(I18n.get(saved ? "atelier.stash.saved" : "atelier.stash.failed", stash.title()),
-                            region, 0, "answered");
                     reply.complete(saved ? result : Values.error("Selection save was not confirmed."));
                 });
                 return;
@@ -331,10 +378,10 @@ public final class Team {
                         return owner.accessReady();
                     }).whenComplete((ignored, failure) -> {
                         if (failure == null) {
-                            owner.event(I18n.get("atelier.team.answer", text), region, 0, "answered");
+
                             reply.complete(answer);
                         } else {
-                            owner.event(I18n.get("atelier.resize.conflict"), region, 0, "answered");
+                            record("expired", text + " · " + I18n.get("atelier.resize.conflict"));
                             reply.complete(Values.error(AtelierSession.describe(failure)));
                         }
                     });
@@ -344,10 +391,6 @@ public final class Team {
                     anchors.permission(anchors.find(region), Anchors.Permission.WRITE);
                 answer.addProperty("allowed", index == 0);
             }
-            String event = I18n.get("atelier.team.answer", text);
-            owner.event(event, region, 0, "answered");
-            if (worker != null)
-                worker.event(event, region);
             if (region != 0 && index == 0)
                 owner.accessReady().whenComplete((ignored, failure) -> reply
                         .complete(failure == null ? answer : Values.error("Server did not confirm access.")));
@@ -355,15 +398,36 @@ public final class Team {
                 reply.complete(answer);
         }
     }
+    static BlockBox adjustedBounds(BlockBox old, JsonObject args) {
+        if (old == null || args.has("area") == args.has("faces"))
+            throw new IllegalArgumentException("Provide a valid region and exactly one of area or faces.");
+        if (args.has("area")) {
+            var area = args.getAsJsonObject("area");
+            if (!area.has("from") || !area.has("to"))
+                throw new IllegalArgumentException("Provide both from and to.");
+            return Values.box(area);
+        }
+        var faces = args.getAsJsonObject("faces");
+        if (faces.isEmpty()
+                || !java.util.Set.of("west", "east", "down", "up", "north", "south").containsAll(faces.keySet()))
+            throw new IllegalArgumentException("Use signed face offsets: west east down up north south.");
+        var min = old.min().offset(-amount(faces, "west"), -amount(faces, "down"), -amount(faces, "north"));
+        var max = old.max().offset(amount(faces, "east"), amount(faces, "up"), amount(faces, "south"));
+        if (min.getX() > max.getX() || min.getY() > max.getY() || min.getZ() > max.getZ())
+            throw new IllegalArgumentException("Opposite faces cannot cross.");
+        return BlockBox.of(min, max);
+    }
+    private static int amount(JsonObject faces, String key) {
+        return Values.integer(faces, key, 0, -60000000, 60000000);
+    }
+
     private CompletableFuture<JsonObject> ask(Agent worker, JsonObject args, String op) {
         if (questions.size() >= 16)
             throw new IllegalArgumentException("Resolve pending questions first");
         Question q = new Question(worker, args, op);
         questions.add(q);
         revision++;
-        owner.event(q.text(), q.region(), 0, q.region() != 0 ? "permission" : "question");
-        if (worker != null)
-            worker.event(q.text(), q.region());
+        q.record("question", "");
         return q.reply;
     }
 
@@ -371,6 +435,15 @@ public final class Team {
         if (worker != null && !worker.active)
             throw new IllegalStateException("Assignment expired");
         String op = Values.required(args, "op");
+        if (op.equals("title")) {
+            if (worker != null)
+                throw new IllegalStateException("Only the lead may name a conversation");
+            if (owner.usesDefaultTitle())
+                owner.title(shortText(Values.required(args, "name"), 24));
+            var result = new JsonObject();
+            result.addProperty("name", owner.title());
+            return CompletableFuture.completedFuture(result);
+        }
         switch (op) {
             case "outline", "update" -> {
                 if (worker != null || owner.design().hasDraft())
@@ -541,8 +614,12 @@ public final class Team {
         private AtelierSession client;
         private boolean started, active = true, success, hidden;
         private long finishedAt;
+        private final long since = System.nanoTime();
+        private boolean detached;
 
         public AtelierSession.RunState runState() {
+            if (waitingForPlayer())
+                return AtelierSession.RunState.QUESTION;
             return active
                     ? AtelierSession.RunState.WORKING
                     : success ? AtelierSession.RunState.COMPLETE : AtelierSession.RunState.INTERRUPTED;
@@ -646,7 +723,12 @@ public final class Team {
             }
             revision++;
             owner.event(I18n.get(ok ? "atelier.team.done" : "atelier.team.failed", name), 0, id);
-            reply.complete(info());
+            if (detached) {
+                var target = parent == null ? owner : parent.client;
+                if (target != null && (parent == null || parent.active))
+                    target.continueQuestion("[Atelier] 委托完成，检查结果并继续原任务。" + info());
+            } else
+                reply.complete(info());
         }
         void describe(JsonObject context) {
             owner.design().describe(context);

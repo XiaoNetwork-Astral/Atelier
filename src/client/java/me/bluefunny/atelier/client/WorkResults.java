@@ -74,7 +74,7 @@ public final class WorkResults {
         final List<AABB> areas = new ArrayList<>();
         String name = "", reason = "";
         Component reference;
-        final Set<BlockPos> missed = new HashSet<>();
+        final Set<BlockPos> missed = new HashSet<>(), inherited = new HashSet<>();
         final Map<String, Integer> reported = new HashMap<>();
         int unknown, quiet;
         int count() {
@@ -99,8 +99,10 @@ public final class WorkResults {
                     missed.add(BlockPos.of(item.getAsLong()));
             }
             if (!missed.isEmpty() && event.has("verifiedAt"))
-                for (var item : event.getAsJsonArray("verifiedAt"))
+                for (var item : event.getAsJsonArray("verifiedAt")) {
                     missed.remove(BlockPos.of(item.getAsLong()));
+                    inherited.remove(BlockPos.of(item.getAsLong()));
+                }
             if (end) {
                 // Retain a warning for older servers or missing deltas.
                 unknown += Math.max(0, event.get("skipped").getAsInt() - reported.getOrDefault(id, 0));
@@ -108,6 +110,9 @@ public final class WorkResults {
             }
         }
         boolean stopped, sealed, disconnected;
+        String verify, ticket;
+        int waitUntil, failedRepairs, checks;
+        boolean checking;
     }
     WorkResults(AtelierSession session) {
         this.session = session;
@@ -308,6 +313,12 @@ public final class WorkResults {
     }
 
     void stop() {
+        for (var job : jobs)
+            if (job.verify != null) {
+                job.stopped = true;
+                job.ticket = null;
+                job.verify = null;
+            }
         if (current != null) {
             current.stopped = true;
             if (current.disconnected)
@@ -346,6 +357,17 @@ public final class WorkResults {
             return;
         boolean end = Set.of("complete", "conflict", "stopped").contains(phase);
         var job = running.get(id);
+        if (event.has("verify") && job == null && !end) {
+            String approval = Values.required(event, "verify");
+            var previous = jobs.stream().filter(j -> approval.equals(j.verify)).findFirst().orElse(null);
+            if (previous != null) {
+                job = previous;
+                job.ticket = null;
+                job.pending.add(id);
+                job.areas.add(Values.box(event.getAsJsonObject("bounds")).aabb());
+                running.put(id, job);
+            }
+        }
         if (job == null) {
             if (end)
                 return;
@@ -361,11 +383,15 @@ public final class WorkResults {
                     visits.remove(a.id());
                     // Carry unresolved cells into follow-up repairs in this conversation only.
                     var prior = outstanding.remove(a.id());
-                    if (prior != null)
+                    if (prior != null) {
+                        job.inherited.addAll(prior);
                         job.missed.addAll(prior);
+                    }
                     acknowledge(a);
                 }
         }
+        if (event.has("verify"))
+            job.verify = Values.required(event, "verify");
         job.quiet = tick;
         job.outcomes(id, event, end);
         if (!end)
@@ -398,6 +424,70 @@ public final class WorkResults {
         }
     }
 
+    public Set<BlockPos> residuals() {
+        var result = new HashSet<BlockPos>();
+        for (var entry : outstanding.entrySet()) {
+            var anchor = anchors.find(entry.getKey());
+            if (anchor != null && anchors.here(anchor) && !anchors.blocked(anchor))
+                result.addAll(entry.getValue());
+        }
+        return result;
+    }
+    private JsonObject verification(Job job) {
+        var args = new JsonObject();
+        args.addProperty("design", job.verify);
+        args.addProperty("conversation", session.scope);
+        return args;
+    }
+    CompletableFuture<JsonObject> repair(JsonObject args) {
+        var ticket = Values.required(args, "ticket");
+        var job = jobs.stream().filter(j -> ticket.equals(j.ticket)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Expired ticket"));
+        var request = verification(job);
+        request.addProperty("ticket", ticket);
+        session.team().guard(null, request);
+        request.add("positions", args.getAsJsonArray("positions"));
+        job.ticket = null;
+        job.checking = true;
+        return session.link().call("repair_apply", request).whenComplete((receipt, error) -> {
+            job.checking = false;
+            job.quiet = tick;
+            if (error != null || receipt.has("error"))
+                job.failedRepairs++;
+        });
+    }
+    private void verify(Job job) {
+        job.checking = true;
+        session.link().call("repair_check", verification(job)).whenComplete((report, error) -> {
+            job.checking = false;
+            if (!jobs.contains(job) || job.stopped || job.disconnected)
+                return;
+            if (error != null || !report.has("differences")) {
+                if (++job.checks <= 2) {
+                    job.quiet = tick;
+                    return;
+                }
+                job.reason = I18n.get("atelier.repair.unknown");
+                job.verify = null;
+                return;
+            }
+            job.missed.clear();
+            job.missed.addAll(job.inherited);
+            for (var item : report.getAsJsonArray("differences"))
+                job.missed.add(Values.point(item.getAsJsonObject(), "at"));
+            job.unknown = report.get("remaining").getAsInt() - report.getAsJsonArray("differences").size();
+            if (report.has("ticket") && job.failedRepairs < 2 && session.managedModel()) {
+                job.ticket = Values.required(report, "ticket");
+                job.waitUntil = tick + 3600;
+                if (session.continueQuestion(
+                        "[Atelier 自动验收] 以下位置落地后仍有差异。先判断支撑与更新顺序，仅用 atelier_action op=repair ticket 和 positions 按原目标补修，原方案共最多三轮，之后自动回读。不可行时说明原因，不扩大任务。"
+                                + report))
+                    return;
+            }
+            job.verify = null;
+            job.ticket = null;
+        });
+    }
     private void finish(Job job) {
         release(job);
         if (job.areas.isEmpty())
@@ -446,6 +536,15 @@ public final class WorkResults {
             if (!job.pending.isEmpty()
                     || !job.sealed && (job.claimed || job.areas.isEmpty() || busy || tick - job.quiet < 45))
                 continue;
+            if (job.verify != null && !job.stopped && !job.disconnected && job.reason.isEmpty()) {
+                if (job.checking || tick - job.quiet < 20 || job.ticket != null && tick < job.waitUntil)
+                    continue;
+                if (job.ticket == null) {
+                    verify(job);
+                    continue;
+                }
+                job.ticket = null;
+            }
             finish(job);
             if (job == current)
                 current = null;

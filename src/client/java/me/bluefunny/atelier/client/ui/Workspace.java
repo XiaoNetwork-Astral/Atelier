@@ -82,6 +82,23 @@ public final class Workspace {
         return passive != null;
     }
     me.bluefunny.atelier.client.AtelierSession.Mode mode;
+    private String worldKey;
+    public void enter(String key, String previous) {
+        worldKey = key;
+        mode = null;
+        String fallback = previous == null ? settings.getProperty("connection", "") : previous;
+        restoreMode(key == null ? fallback : settings.getProperty("connection." + key, fallback));
+    }
+    public Mode selectedMode() {
+        return mode;
+    }
+    void selectMode(Mode selected) {
+        mode = selected;
+        settings.setProperty("connection", selected.name());
+        if (worldKey != null)
+            settings.setProperty("connection." + worldKey, selected.name());
+        save();
+    }
     public void restoreMode(String provider) {
         for (Mode candidate : Mode.values())
             if (provider.equals(candidate.name()) || provider.startsWith(candidate.name() + ":")) {
@@ -226,12 +243,13 @@ public final class Workspace {
         });
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenEvents.afterRender(screen).register((view, graphics, x, y, delta) -> {
-                if (client.screen == view && client.level != null)
+                if (!client.options.hideGui && client.screen == view && client.level != null)
                     me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                             .draw(graphics);
             });
             ScreenMouseEvents.allowMouseClick(screen)
-                    .register((view, x, y, button) -> button != 0 || client.screen != view || client.level == null
+                    .register((view, x, y, button) -> client.options.hideGui || button != 0 || client.screen != view
+                            || client.level == null
                             || !me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                                     .dismiss(view.width, x, y));
         });

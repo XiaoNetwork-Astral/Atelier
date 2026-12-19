@@ -20,6 +20,11 @@ public final class AtelierClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Atelier");
     private static final AtelierSession SESSION = new AtelierSession();
 
+    private static final ServerLink ADMIN = new ServerLink();
+    public static java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> scratch(
+            com.google.gson.JsonObject args) {
+        return ADMIN.call("scratch_settings", args);
+    }
     public static AtelierSession session() {
         return SESSION;
     }
@@ -31,7 +36,10 @@ public final class AtelierClient implements ClientModInitializer {
         SESSION.renderer(previews::receive);
         new AtelierControls(SESSION, SESSION.anchors()).register(previews);
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
-                (reply, context) -> SESSION.conversations().clients().forEach(s -> s.link().receive(reply)));
+                (reply, context) -> {
+                    ADMIN.receive(reply);
+                    SESSION.conversations().clients().forEach(s -> s.link().receive(reply));
+                });
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
             if (change.has("hidden")) {
@@ -51,14 +59,25 @@ public final class AtelierClient implements ClientModInitializer {
             previews.receive(change);
         });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
+            if (world.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+                SESSION.visiting();
+                return;
+            }
+            if (SESSION.returnFromVisit(world))
+                return;
             previews.clear();
             SESSION.join(world);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             previews.clear();
+            ADMIN.disconnect();
             SESSION.leave();
         });
-        ClientTickEvents.END_CLIENT_TICK.register(client -> SESSION.conversations().tick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ADMIN.tick();
+            if (client.level == null || client.level.dimension() != me.bluefunny.atelier.server.ScratchSpace.KEY)
+                SESSION.conversations().tick();
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());
         LOGGER.info("Atelier client initialized");
     }
