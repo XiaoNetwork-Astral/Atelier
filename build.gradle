@@ -141,6 +141,19 @@ tasks.named('runClientGameTest') {
     }
     systemProperty 'atelier.test.integrations', providers.gradleProperty('atelierIntegrations').getOrElse('false')
     systemProperty 'atelier.test.scratch', providers.gradleProperty('atelierScratch').getOrElse('false')
+    if (providers.gradleProperty('atelierScratch').getOrElse('false').toBoolean()) {
+        // Start in Chinese. Reloading the atlas mid-test can deadlock Axiom's native font loader.
+        def isolated = layout.buildDirectory.dir('run/clientGameTest')
+        def expected = layout.projectDirectory.asFile.canonicalFile.toPath().resolve('build/run/clientGameTest')
+        doFirst {
+            def game = isolated.get().asFile
+            if (game.canonicalFile.toPath() != expected) {
+                throw new GradleException('Scratch tests must use their isolated game directory')
+            }
+            game.mkdirs()
+            new File(game, 'options.txt').setText('version:4440\nlang:zh_cn\n', 'UTF-8')
+        }
+    }
     systemProperty 'atelier.test.materialize', providers.gradleProperty('atelierMaterialize').getOrElse('false')
     systemProperty 'atelier.test.regions', providers.gradleProperty('atelierRegions').getOrElse('false')
     systemProperty 'atelier.test.conversations', providers.gradleProperty('atelierConversations').getOrElse('false')

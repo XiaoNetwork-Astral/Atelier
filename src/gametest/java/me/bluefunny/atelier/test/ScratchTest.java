@@ -59,6 +59,79 @@ final class ScratchTest {
         require(done.get("elapsed").getAsInt() == 50, done);
         admin(context, "destroy", lease, null);
     }
+    private static JsonObject serverLimit(ClientGameTestContext context, int limit) {
+        var current = admin(context, "get", null, null);
+        var settings = current.getAsJsonObject("limits").deepCopy();
+        settings.add("revision", current.get("revision"));
+        settings.addProperty("maxAreas", limit);
+        var reply = admin(context, "save", null, settings);
+        require(reply.has("limits") && !reply.getAsJsonObject("limits").has("parallel"), reply);
+        return reply;
+    }
+    private static void simultaneous(ClientGameTestContext context) {
+        var leases = new java.util.ArrayList<String>();
+        var jobs = new java.util.ArrayList<java.util.concurrent.CompletableFuture<JsonObject>>();
+        for (int i = 0; i < 3; i++) {
+            String size = i == 2 ? "[2,2,1]" : "[1,1,1]";
+            var allocated = await(context, trial(context, "trial" + i, "{\"op\":\"allocate\",\"size\":" + size + "}"));
+            require("ready".equals(allocated.get("state").getAsString()), allocated);
+            String lease = allocated.get("lease").getAsString();
+            leases.add(lease);
+            String parts = switch (i) {
+                case 0 -> "[{\"from\":[0,0,0],\"block\":\"redstone_block\"}]";
+                case 1 -> "[{\"from\":[0,0,0],\"block\":\"redstone_lamp\"}]";
+                default -> """
+                        [{"from":[0,0,0],"block":"stone"},{"from":[1,0,0],"block":"redstone_lamp"},
+                        {"from":[0,1,0],"block":"stone_button[face=floor]"}]
+                        """;
+            };
+            var placed = await(context, trial(context, "trial" + i,
+                    "{\"op\":\"write\",\"lease\":\"" + lease + "\",\"parts\":" + parts + "}"));
+            require(!placed.has("error"), placed);
+        }
+        for (int i = 0; i < 3; i++) {
+            String presses = i == 2 ? ",\"presses\":[{\"at\":[0,1,0],\"tick\":0},{\"at\":[0,1,0],\"tick\":39}]" : "";
+            jobs.add(trial(context, "trial" + i,
+                    "{\"op\":\"run\",\"ticks\":70,\"lease\":\"" + leases.get(i) + "\"" + presses + "}"));
+        }
+        context.waitTicks(6);
+        var running = admin(context, "list", null, null);
+        require(running.getAsJsonArray("entries").asList().stream()
+                .filter(v -> "running".equals(v.getAsJsonObject().get("state").getAsString())).count() == 3, running);
+        admin(context, "freeze", leases.getFirst(), null);
+        serverLimit(context, 0);
+        var frozen = new int[3];
+        for (int i = 0; i < 3; i++) {
+            var stopped = await(context, jobs.get(i));
+            require((i == 0 ? "frozen" : "disabled").equals(stopped.get("state").getAsString()), stopped);
+            frozen[i] = stopped.get("elapsed").getAsInt();
+            require(frozen[i] > 0 && frozen[i] < 70, stopped);
+        }
+        require(await(context, trial(context, "new", "{\"op\":\"allocate\",\"size\":[1,1,1]}")).has("error"),
+                "disabled allocation");
+        require(admin(context, "resume", leases.get(1), null).has("error"), "disabled trial resumed");
+        context.waitTicks(24);
+        for (int i = 0; i < 3; i++) {
+            var paused = await(context, trial(context, "trial" + i, waitRequest(leases.get(i))));
+            if (i == 1)
+                require(paused.toString().contains("lit=false") && !paused.toString().contains("lit=true"), paused);
+            if (i == 2)
+                require(paused.toString().contains("lit=true"), paused);
+            require("disabled".equals(paused.get("state").getAsString())
+                    && paused.get("elapsed").getAsInt() == frozen[i], paused);
+        }
+        serverLimit(context, 128);
+        context.waitTicks(74);
+        for (int i = 0; i < 3; i++) {
+            var done = await(context, trial(context, "trial" + i, waitRequest(leases.get(i))));
+            require(done.get("elapsed").getAsInt() == (i == 0 ? frozen[0] : 70), done);
+            if (i == 2) {
+                require(done.getAsJsonArray("blocks").toString().contains("lit=false"), done);
+                require(done.getAsJsonArray("updates").toString().contains("lit=true"), done);
+            }
+            admin(context, "destroy", leases.get(i), null);
+        }
+    }
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         context.runOnClient(mc -> {
             var foot = Blocks.RED_BED.defaultBlockState().setValue(net.minecraft.world.level.block.BedBlock.PART,
@@ -69,12 +142,9 @@ final class ScratchTest {
                     java.util.Map.of(BlockPos.ZERO, foot, BlockPos.ZERO.north(), head));
             require(mesh.quadCount() > 12, "No bed geometry " + mesh.quadCount());
         });
-        var reload = context.computeOnClient(c -> {
-            c.getLanguageManager().setSelected("zh_cn");
-            return c.reloadResourcePacks();
-        });
-        context.waitFor(c -> reload.isDone() && c.getOverlay() == null, 400);
-        reload.join();
+        context.waitFor(c -> c.getOverlay() == null, 400);
+        context.runOnClient(
+                c -> require("zh_cn".equals(c.getLanguageManager().getSelected()), "Expected Chinese scratch UI"));
         var session = AtelierClient.session();
         var path = context.computeOnClient(c -> {
             try {
@@ -122,6 +192,20 @@ final class ScratchTest {
             context.waitFor(c -> c.getOverlay() == null, 400);
             context.waitTicks(6);
             context.takeScreenshot("atelier-scratch-settings");
+            context.runOnClient(c -> {
+                ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
+                ConnectionScreenTest.press(c, "5");
+            });
+            context.waitTicks(6);
+            var immediate = admin(context, "get", null, null);
+            require(immediate.getAsJsonObject("limits").get("perPlayer").getAsInt() == 5, immediate);
+            context.runOnClient(c -> {
+                ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
+                ConnectionScreenTest.press(c, "4");
+            });
+            context.waitTicks(5);
+            require(admin(context, "get", null, null).getAsJsonObject("limits").get("perPlayer").getAsInt() == 4,
+                    "Setting was not restored");
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-manage");
@@ -150,6 +234,7 @@ final class ScratchTest {
             admin(context, "destroy", waiting, null);
             require(mcp.raw("scratch", waitRequest(waiting)).has("isError"), "Destroyed lease remained");
             freezeRunning(context);
+            simultaneous(context);
             require(mcp.raw("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"tnt\",\"from\":[0,0,0]}]}")
                     .has("isError"), "TNT");
             context.waitTicks(2);
@@ -198,6 +283,12 @@ final class ScratchTest {
             require("preview".equals(receipt.get("phase").getAsString()), receipt);
             world.getServer().runOnServer(
                     server -> require(server.overworld().getBlockState(pos).is(Blocks.STONE), "Export went live"));
+            var neighbor = await(context, trial(context, "companion",
+                    "{\"op\":\"allocate\",\"size\":[4,4,4],\"conversationTitle\":\"测试电路\"}"));
+            var other = neighbor.get("lease").getAsString();
+            var placed = await(context, trial(context, "companion", "{\"op\":\"write\",\"lease\":\"" + other
+                    + "\",\"parts\":[{\"from\":[1,0,1],\"to\":[2,0,2],\"block\":\"iron_block\"}]}"));
+            require(!placed.has("error"), placed);
             var before = context.computeOnClient(c -> c.player.position());
             var mode = context.computeOnClient(c -> c.gameMode.getPlayerMode());
             context.runOnClient(c -> {
@@ -209,11 +300,36 @@ final class ScratchTest {
             context.waitFor(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY && c.player.isSpectator(),
                     150);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(-4094, 64, -4094)).is(Blocks.GLASS), 160);
-            context.waitTicks(10);
+            context.waitFor(c -> c.level.getBlockState(new BlockPos(-4085, 64, -4093)).is(Blocks.IRON_BLOCK), 160);
+            context.waitTicks(85);
+            context.runOnClient(c -> require(me.bluefunny.atelier.client.ui.SelectionTool.hintBounds() != null,
+                    "Visit hints expired"));
             context.takeScreenshot("atelier-scratch-visit");
+            var cards = ConnectionScreenTest.binding(context, "key.atelier.cards");
+            context.getInput().pressKey(cards);
+            context.waitFor(c -> !session.workspace().showCards(), 30);
+            context.getInput().pressKey(cards);
+            context.waitFor(c -> session.workspace().showCards(), 30);
+            context.runOnClient(c -> c.options.hideGui = true);
+            context.waitTicks(5);
+            context.runOnClient(
+                    c -> require(me.bluefunny.atelier.client.ui.SelectionTool.hintBounds() == null, "F1 hints"));
+            context.runOnClient(c -> c.options.hideGui = false);
+            context.waitTicks(4);
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-return");
+            context.runOnClient(c -> c.screen.children().stream()
+                    .filter(v -> v instanceof net.minecraft.client.gui.components.Button b
+                            && b.getMessage().getString().startsWith("草稿 ")
+                            && !b.getMessage().getString().startsWith("草稿 1 "))
+                    .map(net.minecraft.client.gui.components.Button.class::cast)
+                    .findFirst().orElseThrow().onPress());
+            context.waitFor(c -> c.screen == null && c.player.getX() > -4086, 80);
+            context.waitTicks(12);
+            context.takeScreenshot("atelier-scratch-companion");
+            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
+            context.waitTicks(12);
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.back"));
             context.waitFor(c -> c.level != null && c.level.dimension() != ScratchSpace.KEY
                     && c.gameMode.getPlayerMode() == mode && c.player.position().distanceTo(before) < 2, 160);
@@ -237,6 +353,12 @@ final class ScratchTest {
             require(!reviewed.has("error") && session.design().ready(), reviewed);
             mcp.call("scratch", token + "\"op\":\"release\"}");
             require(mcp.raw("scratch", token + "\"op\":\"read\"}").has("isError"), "Expired lease");
+            serverLimit(context, 0);
+            require(admin(context, "list", null, null).getAsJsonArray("entries").size() == 1,
+                    "Disabled draft disappeared");
+            serverLimit(context, 128);
+            world.getServer().runOnServer(server -> me.bluefunny.atelier.server.ScratchLeaseTest
+                    .run(server.getPlayerList().getPlayers().getFirst()));
         }
     }
 }
