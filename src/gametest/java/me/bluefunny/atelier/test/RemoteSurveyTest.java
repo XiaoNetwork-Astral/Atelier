@@ -170,7 +170,7 @@ final class RemoteSurveyTest {
                         throw new AssertionError("Expected different materials in the detached and current chunks");
                     }
                     try {
-                        fixture.plan().prepare(player, fixture.view(), pos -> false);
+                        fixture.plan().prepare(player, fixture.view());
                         throw new AssertionError("Preparation accepted a detached chunk as an already-matching target");
                     } catch (IllegalStateException expired) {
                         if (!expired.getMessage().contains("Chunk data expired at " + TARGET.toShortString())) {
@@ -178,7 +178,7 @@ final class RemoteSurveyTest {
                         }
                     }
                     return fixture.plan().survey(player).thenAccept(current -> {
-                        var edits = fixture.plan().prepare(player, current, pos -> false).edits();
+                        var edits = fixture.plan().prepare(player, current).edits();
                         if (edits.size() != 1 || !edits.getFirst().pos().equals(TARGET)
                                 || !edits.getFirst().before().image().state().is(Blocks.GOLD_BLOCK)) {
                             throw new AssertionError(

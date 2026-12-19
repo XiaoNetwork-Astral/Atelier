@@ -77,7 +77,8 @@ public final class RiverTest implements FabricClientGameTest {
             if (Boolean.getBoolean("atelier.test.integrations")) {
                 context.runOnClient(AnchorsTest::run);
                 world.getServer().runOnServer(server -> SurveyTest.run(server.overworld()));
-                ChannelTest.run(context);
+                ChannelTest.run(context, world.getServer());
+                me.bluefunny.atelier.client.ConversationTest.conflicts(context, world.getServer());
                 context.waitFor(client -> AtelierClient.session().link().idle(), 60);
                 LOGGER.info("Atelier isolated selections, surveys, Channel and ordinary MCP passed");
                 return;
@@ -155,7 +156,7 @@ public final class RiverTest implements FabricClientGameTest {
             CameraProfile.run(context, world.getServer());
         }
         WorkflowTest.run(context, world);
-        ChannelTest.run(context);
+        ChannelTest.run(context, world.getServer());
         context.runOnClient(client -> NativeShapeTest.run());
         BrushTest.run(context, world);
         LargeBuildTest.run(context, world);

@@ -265,7 +265,7 @@ public final class PeerTest {
             var report = peer.call("project", """
                     {"op":"resume","area":%s}
                     """.formatted(area));
-            require(report.has("protectedChanges") && report.get("protectedChanges").getAsInt() == 1
+            require(report.has("playerChanges") && report.get("playerChanges").getAsInt() == 1
                     && Values.point(handEdit).equals(report.getAsJsonArray("changedPositions").get(0))
                     && author.equals(report.getAsJsonArray("changedBy").get(0).getAsString())
                     && "minecraft:gold_block".equals(report.getAsJsonArray("changedStates").get(0).getAsString()),
@@ -273,20 +273,14 @@ public final class PeerTest {
 
             var part = area.deepCopy();
             part.addProperty("block", "diamond_block");
-            var receipt = peer.call("build", """
-                    {"parts":[%s]}
-                    """.formatted(part));
-            await(context, peer, receipt.get("action").getAsString(), 1, 0);
-            var excluded = receipt.getAsJsonArray("excluded");
-            require(receipt.get("planned").getAsInt() == 1 && excluded != null && excluded.size() == 1
-                    && Values.point(handEdit).equals(excluded.get(0).getAsJsonObject().get("at"))
-                    && "edited by a player".equals(excluded.get(0).getAsJsonObject().get("reason").getAsString()),
-                    "The peer's build did not exclude precisely the player's edit: " + receipt);
-            server.runOnServer(game -> require(game.overworld().getBlockState(handEdit).is(Blocks.GOLD_BLOCK)
+            String both = "{\"parts\":[" + part + "]}";
+            peer.expectChanged(both, handEdit);
+            peer.reread(handEdit, handEdit);
+            var receipt = peer.call("build", both);
+            await(context, peer, receipt.get("action").getAsString(), 2, 0);
+            server.runOnServer(game -> require(game.overworld().getBlockState(handEdit).is(Blocks.DIAMOND_BLOCK)
                     && game.overworld().getBlockState(neighbor).is(Blocks.DIAMOND_BLOCK),
-                    "Server readback did not retain the other player's gold beside the peer's diamond"));
-            LOGGER.info("Atelier peer verified the other player's edit and author at {} after removing protection. "
-                    + "Adjacent edit confirmed at {}", handEdit.toShortString(), neighbor.toShortString());
+                    "Peer could not revise both targets after reading the hand edit"));
         } finally {
             peer.call("project", """
                     {"op":"select","project":"%s"}
@@ -361,7 +355,7 @@ public final class PeerTest {
                         {"op":"resume","area":{"from":[6,112,34],"to":[15,112,43]}}
                         """);
                 String author = context.computeOnClient(client -> client.player.getUUID().toString());
-                require(report.get("protectedChanges").getAsInt() == 1
+                require(report.get("playerChanges").getAsInt() == 1
                         && Values.point(report.getAsJsonArray("changedPositions").get(0), "at").equals(handEdit)
                         && "minecraft:gold_block".equals(report.getAsJsonArray("changedStates").get(0).getAsString())
                         && author.equals(report.getAsJsonArray("changedBy").get(0).getAsString()),
@@ -501,7 +495,7 @@ public final class PeerTest {
         String wrongId = UUID.randomUUID().toString();
         newNumber.getAsJsonObject("options").addProperty("request", wrongId);
         var stale = toolError(peer.raw("build", newNumber.toString()));
-        require(stale.get("error").getAsString().contains("Read this position again"),
+        require("world_changed".equals(stale.get("code").getAsString()),
                 "A new request used an obsolete dependency: " + stale);
         toolError(peer.raw("action", operation("status", wrongId)));
 
@@ -537,7 +531,7 @@ public final class PeerTest {
         var changes = owner.call("project", """
                 {"op":"resume","area":{"from":[8,108,9],"to":[8,108,12]}}
                 """);
-        require(changes.get("protectedChanges").getAsInt() == 2,
+        require(changes.get("playerChanges").getAsInt() == 2,
                 "The project did not isolate the two manual edits: " + changes);
         for (var author : changes.getAsJsonArray("changedBy")) {
             require(ownerId.equals(author.getAsString()), "The project reported the wrong author for a native edit");

@@ -21,6 +21,96 @@ import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.ModelConnection;
 
 public final class ConversationTest {
+    private static JsonObject tool(ClientGameTestContext ctx, AtelierSession s, String name, String payload) {
+        var future = ctx.computeOnClient(c -> s.invoke("atelier_" + name, data(payload)));
+        ctx.waitFor(c -> future.isDone(), 100);
+        return future.join();
+    }
+    public static void conflicts(ClientGameTestContext ctx, TestServerContext server) {
+        var s = AtelierClient.session();
+        var model = new Local();
+        var pos = new BlockPos(7, 167, 4);
+        ctx.runOnClient(c -> {
+            s.connectApi(model);
+            s.anchors().clear();
+            s.anchors().add(pos);
+            s.anchors().extend(pos.east(2));
+            s.conversations().create();
+        });
+        ctx.waitFor(c -> s.link().idle(), 80);
+        claim(ctx, s, s.anchors().lastId());
+        String query = "{'from':[7,167,4],'mode':'section','options':{'source':'world'}}";
+        String write = "{'parts':[{'from':[7,167,4],'to':[8,167,4],'block':'stone'}]}";
+        require(tool(ctx, s, "survey", query).toString().contains("air"), "Read fixture");
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+        var rejected = tool(ctx, s, "build", write);
+        require(rejected.has("isError") && rejected.toString().contains("world_changed") && s.design().size() == 0,
+                "Partial stale draft " + rejected);
+        require(tool(ctx, s, "survey", query).toString().contains("gold_block"), "Read real change");
+        var dependent = write.replace("'parts'", "'options':{'depends':[[9,167,4]]},'parts'");
+        require(!tool(ctx, s, "build", dependent).has("isError"), "Dependency refused");
+        server.runOnServer(game -> game.overworld().setBlock(pos.east(2), Blocks.IRON_BLOCK.defaultBlockState(), 2));
+        require(tool(ctx, s, "action", "{'op':'present'}").toString().contains("world_changed"), "Stale dependency");
+        require(tool(ctx, s, "build", dependent).has("isError"), "Retry skipped dependency read");
+        require(tool(ctx, s, "survey", query.replace("[7,", "[9,")).toString().contains("iron_block"),
+                "Dependency read");
+        require(!tool(ctx, s, "build", dependent).has("isError"), "Reread dependency still blocked");
+        require(!tool(ctx, s, "build", write).has("isError") && s.design().size() == 2, "Re-read refused");
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GLASS.defaultBlockState(), 2));
+        require(tool(ctx, s, "action", "{'op':'present'}").toString().contains("world_changed"), "Stale presentation");
+        require(tool(ctx, s, "survey", "{'from':[7,167,4],'mode':'section'}").toString().contains("stone"),
+                "Lost projection");
+        require(tool(ctx, s, "build", write).has("isError"), "Projection accepted as a real read");
+        tool(ctx, s, "survey", query);
+        require(!tool(ctx, s, "build", write.replace("'parts'", "'protect':['gold_block'],'parts'")).has("isError"),
+                "Revision failed");
+        require(!tool(ctx, s, "action", "{'op':'present'}").has("isError"), "Presentation failed");
+        ctx.runOnClient(c -> {
+            s.anchors().add(pos);
+            s.anchors().extend(pos.south());
+        });
+        ctx.waitTicks(5);
+        ctx.runOnClient(c -> require(
+                s.anchors().activity(s.anchors().find(s.anchors().lastId()), System.nanoTime()).equals("idle"),
+                "Unclaimed overlapping region became busy"));
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.COPPER_BLOCK.defaultBlockState(), 2));
+        ctx.runOnClient(c -> s.design().approve());
+        ctx.waitFor(c -> s.design().canOverride() && model.history != null, 100);
+        require(model.history.toString().contains("siteChange"), "No automatic review in originating conversation");
+        require(tool(ctx, s, "build", write).has("isError") && ctx.computeOnClient(c -> s.design().canOverride()),
+                "Rejected stale retry disarmed the player");
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+        ctx.waitTicks(9);
+        ctx.runOnClient(c -> s.design().approve());
+        ctx.waitFor(c -> !s.design().ready() && s.link().idle(), 80);
+        ctx.waitTicks(8);
+        ctx.runOnClient(c -> s.design().approve());
+        require(!s.design().canOverride()
+                && server.computeOnServer(game -> game.overworld().getBlockState(pos).is(Blocks.GOLD_BLOCK)
+                        && game.overworld().getBlockState(pos.east()).isAir()),
+                "Confirmation bypassed protected material");
+        ctx.runOnClient(c -> model.turn.complete(data("{'role':'assistant','content':'已复核'}")));
+        ctx.waitFor(c -> !s.busy(), 100);
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GLASS.defaultBlockState(), 2));
+        tool(ctx, s, "survey", query);
+        require(!tool(ctx, s, "build", write).has("isError"), "Protected revision failed");
+        require(!tool(ctx, s, "action", "{'op':'present'}").has("isError"), "Revised design presentation failed");
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.COPPER_BLOCK.defaultBlockState(), 2));
+        ctx.runOnClient(c -> s.design().approve());
+        ctx.waitFor(c -> s.design().canOverride(), 100);
+        server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.IRON_BLOCK.defaultBlockState(), 2));
+        ctx.waitTicks(9);
+        ctx.runOnClient(c -> s.design().approve());
+        ctx.waitFor(c -> s.design().canOverride() && s.link().idle(), 80);
+        require(server.computeOnServer(game -> game.overworld().getBlockState(pos).is(Blocks.IRON_BLOCK)
+                && game.overworld().getBlockState(pos.east()).isAir()), "Expired override or partial dispatch");
+        ctx.waitTicks(9);
+        ctx.runOnClient(c -> s.design().approve());
+        ctx.waitFor(c -> c.level.getBlockState(pos.east()).is(Blocks.STONE), 100);
+        require(server.computeOnServer(game -> game.overworld().getBlockState(pos).is(Blocks.STONE)),
+                "Confirmed overwrite missing");
+        ctx.runOnClient(c -> s.disconnect());
+    }
     private static final class Local implements ModelConnection {
         private JsonArray history;
         private final CompletableFuture<JsonObject> turn = new CompletableFuture<>();

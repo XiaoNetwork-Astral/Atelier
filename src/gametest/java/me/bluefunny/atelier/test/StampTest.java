@@ -69,7 +69,7 @@ public final class StampTest {
             var plan = future.join();
             var view = WorldSurvey.read(player, plan.bounds(), false);
             require(view.isDone(), "Fixture target chunks must already be loaded");
-            var edits = plan.prepare(player, view.join(), pos -> false).edits();
+            var edits = plan.prepare(player, view.join()).edits();
             require(edits.size() == 4, "Expected four array targets");
             for (int x : new int[]{10, 14}) {
                 BlockPos stair = new BlockPos(x, 122, 7);
@@ -100,14 +100,14 @@ public final class StampTest {
             require(placements.size() == 2 && Values.point(placements.get(0).getAsJsonObject().get("actual"), "actual")
                     .equals(new BlockPos(10, 121, 6)), "Actual ground-aligned placement was not reported");
             var routeView = WorldSurvey.read(player, routePlan.bounds(), false).join();
-            var routeDraft = routePlan.prepare(player, routeView, pos -> false);
+            var routeDraft = routePlan.prepare(player, routeView);
             require(routeDraft.edits().size() == 4 && routeDraft.dependencies().isEmpty()
                     && routeDraft.edits().stream().map(edit -> edit.support().pos()).distinct().toList()
                             .equals(List.of(groundA, groundB)),
                     "Ground-aligned placements need anchor support dependencies");
             level.setBlock(groundA, Blocks.STONE_BRICKS.defaultBlockState(), 2);
             try {
-                routePlan.prepare(player, routeView, pos -> false);
+                routePlan.prepare(player, routeView);
                 throw new AssertionError("A changed anchor must reject the draft");
             } catch (IllegalStateException expected) {
                 require(expected.getMessage().startsWith("Support changed at " + groundA.toShortString()),
@@ -316,8 +316,8 @@ public final class StampTest {
         try {
             level.setBlock(matching, Blocks.STONE.defaultBlockState(), 2);
             var plan = Stamp.plan(player, args).join();
-            var draft = plan.prepare(player, plan.survey(player).join(), edited::equals);
-            requireOnlyA(draft, writable, Map.of(edited, "edited by a player"));
+            var draft = plan.prepare(player, plan.survey(player).join(), Map.of("site", BlockBox.of(edited)));
+            requireOnlyA(draft, writable, Map.of(edited, "project protection"));
             require(!hasRevision(revisions, matching) && !hasRevision(revisions, edited)
                     && hasRevision(revisions, writable) && hasRevision(revisions, reference),
                     "Only edits and true dependencies should allocate block revisions");
@@ -502,15 +502,15 @@ public final class StampTest {
             var spatialPlan = Stamp.plan(player, protectedPath).join();
             var spatialView = spatialPlan.survey(player).join();
             require(spatialView.chunk(b) == null, "A spatially protected target does not need a destination read");
-            requireOnlyA(spatialPlan.prepare(player, spatialView, pos -> false), a, Map.of(b, "protected"));
+            requireOnlyA(spatialPlan.prepare(player, spatialView), a, Map.of(b, "protected"));
             protections.set(0, new JsonPrimitive("minecraft:water"));
             requireOnlyA(prepare(player, Stamp.plan(player, protectedPath).join()), a, Map.of(b, "protected material"));
 
             var plan = Stamp.plan(player, args).join();
             var view = plan.survey(player).join();
-            requireOnlyA(plan.prepare(player, view, pos -> false, pos -> false, Map.of("pond", BlockBox.of(b))),
+            requireOnlyA(plan.prepare(player, view, Map.of("pond", BlockBox.of(b))),
                     a, Map.of(b, "project protection"));
-            rejectsSensitive(() -> plan.prepare(player, view, pos -> false), b);
+            rejectsSensitive(() -> plan.prepare(player, view), b);
         } finally {
             level.setBlock(b, oldB, 2);
         }
@@ -519,7 +519,7 @@ public final class StampTest {
     private static BuildPlan.Draft prepare(ServerPlayer player, BuildPlan plan) {
         var view = plan.survey(player);
         require(view.isDone(), "Fixture target chunks must already be loaded");
-        return plan.prepare(player, view.join(), pos -> false);
+        return plan.prepare(player, view.join());
     }
 
     private static void requireOnlyA(BuildPlan.Draft draft, BlockPos a, Map<BlockPos, String> excluded) {

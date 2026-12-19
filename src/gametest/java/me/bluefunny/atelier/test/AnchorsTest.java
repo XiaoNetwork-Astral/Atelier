@@ -54,7 +54,12 @@ public final class AnchorsTest {
         require(a.extend(new BlockPos(1, 70, 1)) && a.rename(0, "Glass"), "Selection setup");
         var box = a.entries().getFirst();
         var up = net.minecraft.core.Direction.UP;
-        require(!a.stretch(box, up, -1) && a.stretch(box, up, 2), "Single layer");
+        require(a.beginEdit(box, box.to(), false), "Resize grip");
+        a.scroll(up, -1);
+        require(a.find(box.id()).equals(box), "Single layer");
+        a.scroll(up, 2);
+        a.drag(box.to());
+        a.finishDrag();
         var current = a.find(box.id());
         require(current.from().equals(box.from()) && current.to().getY() == 72 && current.name().equals("Glass"),
                 "Thickness or identity");
@@ -69,11 +74,20 @@ public final class AnchorsTest {
         a.finishDrag();
         require(a.find(box.id()).from().equals(current.from().north(3))
                 && a.find(box.id()).to().equals(current.to().north(3)) && a.undo(), "Move");
-        a.building(box.id(), "building");
-        require(!a.beginEdit(current, current.from(), false) && !a.stretch(current, up, 1) && !a.undo(),
-                "Busy selection");
-        a.building(box.id(), null);
+        a.result(current, "building");
+        require(!a.beginEdit(current, current.from(), false) && !a.undo(), "Busy selection");
+        a.result(current, null);
         require(a.undo() && a.find(box.id()).equals(box), "Undo thickness");
+        a.begin(box.from());
+        a.drag(box.to());
+        a.scroll(up, 4);
+        a.scroll(net.minecraft.core.Direction.SOUTH, 1);
+        a.scroll(up, -6);
+        a.scroll(up, -1);
+        a.drag(box.to());
+        var drawn = a.find(a.lastId());
+        require(drawn.from().equals(box.from().south()) && drawn.to().equals(box.to()), "Wheel clamp and direction");
+        a.finishDrag();
     }
     private static void builderMode(Minecraft client) {
         int original = BuilderToolManager.getToolSlotSelected();

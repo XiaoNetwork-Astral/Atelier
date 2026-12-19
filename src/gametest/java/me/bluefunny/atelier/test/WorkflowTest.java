@@ -212,9 +212,7 @@ final class WorkflowTest {
             FirstBuildTest.run(context, world, mcp);
             stopTest(context, mcp);
             SelectiveTest.run(context, world.getServer(), mcp);
-            mcp.call("action", """
-                    {"op":"release","area":{"from":[10,64,-3],"to":[21,82,19]}}
-                    """);
+            mcp.reread(new net.minecraft.core.BlockPos(10, 64, -3), new net.minecraft.core.BlockPos(21, 82, 19));
             TerrainTest.exercise(context, mcp);
             SteerTest.run(context, world.getServer(), mcp);
             PreviewTest.run(context, world.getServer(), mcp);

@@ -493,6 +493,7 @@ final class DesignTest {
                 {"parts":[{"from":[1,112,1],"to":[7,112,7],"block":"tall_grass[half=upper]"},
                           {"from":[9,112,1],"block":"stone"}],"options":{"pace":11}}
                 """;
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + damaged.id() + "," + intact.id() + "]}");
         var broken = mcp.call("build", fields);
         approve(context, mcp);
         context.waitFor(c -> !a.hasLocks(), 100);
@@ -502,6 +503,7 @@ final class DesignTest {
             require(a.activity(intact, 0).equals("complete") && session.results().problem(intact).isEmpty(),
                     "Conflict leaked to the unaffected selection");
         });
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + damaged.id() + "]}");
         mcp.call("build", """
                 {"parts":[{"from":[1,112,1],"to":[7,112,6],"block":"stone"}]}
                 """);
@@ -513,6 +515,7 @@ final class DesignTest {
                 && session.results().problem(damaged)
                         .equals(net.minecraft.client.resources.language.I18n.get("atelier.conflicts", 7)),
                 "Partial repair miscounted: " + session.results().problem(damaged)));
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + damaged.id() + "]}");
         mcp.call("build", """
                 {"parts":[{"from":[1,112,7],"to":[7,112,7],"block":"moss_block"}]}
                 """);

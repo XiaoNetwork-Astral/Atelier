@@ -103,6 +103,7 @@ public final class ConnectionScreenTest {
                     Path.of(System.getProperty("atelier.test.jar"))));
             press(client, "atelier.modes");
             press(client, "atelier.harness");
+            session.workspace().set("codex.manual", true);
             press(client, "atelier.codex.mode");
             field(client, "atelier.codex.port").setValue(Integer.toString(port));
             field(client, "atelier.codex.thread").setValue("invalid-test-id");
@@ -435,7 +436,14 @@ public final class ConnectionScreenTest {
             resize(client);
             press(client, "atelier.modes");
             press(client, "atelier.harness");
+            AtelierClient.session().workspace().set("codex.manual", false);
             press(client, "atelier.codex.mode");
+            require(!visibleButton(client, "atelier.codex.terminal"), "Default view should launch Codex automatically");
+            client.screen.onClose();
+            press(client, "atelier.advanced");
+            press(client, "atelier.codex.manual");
+            client.screen.onClose();
+            press(client, "atelier.configure");
             require(client.screen instanceof ConnectionScreen settings && settings.form instanceof CodexScreen,
                     "Codex screen did not open");
         });
@@ -516,6 +524,8 @@ public final class ConnectionScreenTest {
             press(client, "atelier.rename");
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
             press(client, "atelier.remove");
+            reveal(client, "atelier.remove_confirm").onPress();
+            require(session.anchors().size() == 2, "Rapid second click removed selection");
             press(client, "atelier.remove_confirm");
             require(session.anchors().size() == 1 && session.anchors().lastId() == savedId,
                     "Manage selection renumbered a saved reference");
@@ -805,6 +815,10 @@ public final class ConnectionScreenTest {
         context.waitFor(client -> client.options.hideGui, 40);
         context.waitTicks(5);
         context.takeScreenshot("atelier-pinned-f1");
+        context.runOnClient(client -> session.workspace().set("chatInF1", true));
+        context.waitTicks(5);
+        context.takeScreenshot("atelier-pinned-f1-chat");
+        context.runOnClient(client -> session.workspace().set("chatInF1", false));
         context.getInput().pressKey(GLFW.GLFW_KEY_F1);
         context.waitFor(client -> !client.options.hideGui, 40);
         context.runOnClient(client -> {
@@ -1065,6 +1079,8 @@ public final class ConnectionScreenTest {
     public static void press(Minecraft client, String label) {
         Button button = reveal(client, label);
         require(button.active, "Button was not active: " + label);
+        if (label.contains("confirm"))
+            java.util.concurrent.locks.LockSupport.parkNanos(340_000_000L);
         button.onPress();
     }
 

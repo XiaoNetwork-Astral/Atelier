@@ -16,6 +16,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.core.BlockPos;
+
+import me.bluefunny.atelier.protocol.Values;
 
 /** Drives the published Java entry point just like an external MCP host. */
 final class StdioClient implements AutoCloseable {
@@ -69,6 +72,24 @@ final class StdioClient implements AutoCloseable {
             throw new AssertionError("Tool failed: " + name + " " + result);
         }
         return read(result, 0);
+    }
+
+    void expectChanged(String build, BlockPos... expected) {
+        var result = raw("build", build);
+        var error = read(result, 0);
+        if (!result.has("isError") || !result.get("isError").getAsBoolean() || !error.has("code")
+                || !"world_changed".equals(error.get("code").getAsString()) || error.has("action")
+                || error.get("total").getAsInt() != expected.length)
+            throw new AssertionError("Expected rejection of the whole build: " + result);
+        for (var pos : expected)
+            if (!error.getAsJsonArray("changes").contains(Values.point(pos)))
+                throw new AssertionError("Missing conflict at " + pos + " in " + error);
+    }
+
+    void reread(BlockPos from, BlockPos to) {
+        call("survey", """
+                {"mode":"section","from":%s,"to":%s,"options":{"source":"world"}}
+                """.formatted(Values.point(from), Values.point(to)));
     }
 
     static JsonObject read(JsonObject result, int index) {

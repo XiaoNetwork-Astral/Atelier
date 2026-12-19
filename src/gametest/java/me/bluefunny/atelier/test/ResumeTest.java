@@ -416,7 +416,7 @@ final class ResumeTest {
         var local = mcp.call("project", """
                 {"op":"resume","area":{"from":[0,305,8],"to":[8,309,17]}}
                 """);
-        require(!local.has("protectedChanges"), "Review-only positions became protected edits: " + local);
+        require(!local.has("playerChanges"), "Review-only positions became protected edits: " + local);
 
         putReviewCamera(mcp, "reopened-view", 0, 309, 11);
         SiteAuditTest.manualEdit(context, REOPENED_VIEW_EDIT, Blocks.STONE);
@@ -461,15 +461,9 @@ final class ResumeTest {
             StdioClient mcp, UUID owner) {
         var component = getProjectEntry(mcp, "component", "chest-record");
         require(component.has("review"), "An entity change did not flag its component: " + component);
-        var blocked = mcp.call("build", """
+        mcp.expectChanged("""
                 {"parts":[{"from":%s,"block":"stone"}]}
-                """.formatted(Values.point(REVIEW_CHEST)));
-        require(exclusions(blocked).equals(Map.of(REVIEW_CHEST, "changed since survey; survey again")),
-                "An anonymous entity change did not require a new survey: " + blocked);
-        requireZeroWritable(blocked, "changed since survey; survey again");
-        require(!blocked.get("reason").getAsString().contains("project protection"),
-                "An unrelated protection was blamed for the stale survey: " + blocked);
-        await(context, mcp, blocked.get("action").getAsString());
+                """.formatted(Values.point(REVIEW_CHEST)), REVIEW_CHEST);
         requirePlotSurvey(mcp, BlockBox.of(REVIEW_CHEST), CHEST_STATE);
         changeReviewContents(server, true);
         requirePlotOwner(mcp, BlockBox.of(REVIEW_CHEST), owner, CHEST_STATE);
@@ -495,6 +489,7 @@ final class ResumeTest {
     private static void verifyProtectedContinuation(ClientGameTestContext context, TestServerContext server,
             StdioClient mcp, UUID owner) {
         requirePlotOwner(mcp, BlockBox.of(PROTECTED_MANUAL), owner, "minecraft:gold_block");
+        mcp.reread(PROTECTED_MANUAL, PROTECTED_MANUAL);
         var blocked = mcp.call("build", """
                 {"protect":[{"from":[0,190,0],"to":[10,190,2]},{"from":[18,110,2]}],
                  "parts":[{"from":[0,190,0],"to":[10,190,2],"block":"diamond_block"},
@@ -536,13 +531,13 @@ final class ResumeTest {
                 "The earlier preview changed after revising the project record: " + oldResult);
 
         var continuation = mcp.call("build", """
-                {"protect":[{"from":[18,110,2]}],
+                {"protect":[{"from":[17,110,2]},{"from":[18,110,2]}],
                  "parts":[{"from":[14,110,2],"to":[18,110,2],"block":"diamond_block"}]}
                 """);
         require(continuation.get("planned").getAsInt() == 1 && !continuation.has("reason")
                 && exclusions(continuation).equals(Map.of(
                         remaining.min(), "project protection", PROTECTED_MARKER, "project protection",
-                        PROTECTED_MANUAL, "edited by a player", PROTECTED_AREA.max(), "protected")),
+                        PROTECTED_MANUAL, "protected", PROTECTED_AREA.max(), "protected")),
                 "A new action did not separate the released cell from the remaining protections: " + continuation);
         require(await(context, mcp, continuation.get("action").getAsString()).get("changed").getAsInt() == 1,
                 "The newly commissioned cell was not built");
@@ -585,7 +580,7 @@ final class ResumeTest {
                     """).getAsJsonObject());
             var view = plan.survey(player).getNow(null);
             require(view != null, "The surveyed marker area must already be loaded");
-            var draft = plan.prepare(player, view, pos -> false);
+            var draft = plan.prepare(player, view);
             require(draft.edits().size() == 1 && draft.edits().getFirst().pos().equals(PROTECTED_MARKER.west())
                     && draft.excluded().equals(Map.of(PROTECTED_MARKER, "filtered by only",
                             PROTECTED_MANUAL, "filtered by only")),
@@ -725,47 +720,24 @@ final class ResumeTest {
         }
         var build = new JsonObject();
         build.add("parts", parts);
-        var first = mcp.call("build", build.toString());
-        require(first.get("planned").getAsInt() == 3 && exclusions(first).equals(Map.of(
-                SURVEYED_PLOT.min(), "edited by a player",
-                SURVEYED_PLOT.min().east(), "changed since survey; survey again",
-                TASK_PLOT.min(), "edited by a player")),
-                "Only the read baseline or a player's edit should block first construction: " + first);
-        require(await(context, mcp, first.get("action").getAsString()).get("changed").getAsInt() == 3,
-                "First construction missed the unsurveyed world change or an unaffected neighbor");
-        requirePlotSurvey(mcp, SURVEYED_PLOT, "minecraft:gold_block", "minecraft:stone", "minecraft:smooth_stone");
-        var reread = mcp.call("build", build.toString());
-        require(reread.get("planned").getAsInt() == 1 && exclusions(reread).equals(Map.of(
-                SURVEYED_PLOT.min(), "edited by a player", TASK_PLOT.min(), "edited by a player")),
-                "Rereading should release the changed baseline and retain both manual positions: " + reread);
-        require(await(context, mcp, reread.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "The reread position was not built");
-        server.runOnServer(game -> {
-            var level = game.overworld();
-            require(level.getBlockState(SURVEYED_PLOT.min()).is(Blocks.GOLD_BLOCK)
-                    && level.getBlockState(TASK_PLOT.min()).isAir(),
-                    "Construction overwrote a hand edit made before the new session");
-            for (var area : List.of(SURVEYED_PLOT, TASK_PLOT)) {
-                require(level.getBlockState(area.min().east()).is(Blocks.SMOOTH_STONE)
-                        && level.getBlockState(area.max()).is(Blocks.SMOOTH_STONE),
-                        "Unrelated cells did not remain editable in " + area);
-            }
-        });
-
-        var release = new JsonObject();
-        release.addProperty("op", "release");
-        release.add("area", Values.box(SURVEYED_PLOT));
-        require(mcp.call("action", release.toString()).get("released").getAsInt() == 1,
-                "Returning the surveyed plot should release only its manual block");
-        var second = mcp.call("build", build.toString());
-        require(second.get("planned").getAsInt() == 1 && second.get("excludedTotal").getAsInt() == 1,
-                "Only the explicitly released hand edit should become editable: " + second);
-        require(await(context, mcp, second.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "The released hand edit was not built");
+        var request = build.toString();
+        mcp.expectChanged(request, SURVEYED_PLOT.min(), SURVEYED_PLOT.min().east(), TASK_PLOT.min());
+        mcp.reread(SURVEYED_PLOT.min(), SURVEYED_PLOT.max());
+        mcp.expectChanged(request, TASK_PLOT.min());
         requirePlotOwner(mcp, TASK_PLOT, owner, "minecraft:air");
-        server.runOnServer(game -> require(game.overworld().getBlockState(SURVEYED_PLOT.min()).is(Blocks.SMOOTH_STONE)
-                && game.overworld().getBlockState(TASK_PLOT.min()).isAir(),
-                "Local release changed the wrong plot"));
+        server.runOnServer(game -> require(game.overworld().getBlockState(SURVEYED_PLOT.min()).is(Blocks.GOLD_BLOCK)
+                && game.overworld().getBlockState(TASK_PLOT.min()).isAir()
+                && game.overworld().getBlockState(SURVEYED_PLOT.max()).isAir(), "Stale request was partly accepted"));
+        mcp.reread(TASK_PLOT.min(), TASK_PLOT.min());
+        var accepted = mcp.call("build", request);
+        require(accepted.get("planned").getAsInt() == 6 &&
+                await(context, mcp, accepted.get("action").getAsString()).get("changed").getAsInt() == 6,
+                "Fresh reads did not allow both plots");
+        server.runOnServer(game -> {
+            for (var area : List.of(SURVEYED_PLOT, TASK_PLOT))
+                for (var pos : area)
+                    require(game.overworld().getBlockState(pos).is(Blocks.SMOOTH_STONE), "Missing edit at " + pos);
+        });
     }
 
     private static Map<BlockPos, String> exclusions(JsonObject receipt) {
@@ -782,7 +754,7 @@ final class ResumeTest {
         args.addProperty("op", "resume");
         args.add("area", Values.box(area));
         var resume = mcp.call("project", args.toString());
-        require(resume.has("protectedChanges") && resume.get("protectedChanges").getAsInt() == 1
+        require(resume.has("playerChanges") && resume.get("playerChanges").getAsInt() == 1
                 && Values.point(resume.getAsJsonArray("changedPositions").get(0), "changedPositions")
                         .equals(area.min())
                 && owner.toString().equals(resume.getAsJsonArray("changedBy").get(0).getAsString())
@@ -1041,19 +1013,14 @@ final class ResumeTest {
         String edit = """
                 {"parts":[{"from":[13,109,0],"to":[17,109,0],"block":"smooth_stone"}]}
                 """;
-        var proposed = mcp.call("build", edit);
-        require(proposed.get("planned").getAsInt() == 2 && proposed.get("excludedTotal").getAsInt() == 3,
-                "Reopened work must preserve hand edits including cleared and restored cells: " + proposed);
-        require(await(context, mcp, proposed.get("action").getAsString()).get("changed").getAsInt() == 2,
-                "Unaffected cells were not editable");
-        mcp.call("action", """
-                {"op":"release","area":{"from":[16,109,0],"to":[16,109,0]}}
-                """);
-        var released = mcp.call("build", edit);
-        require(released.get("planned").getAsInt() == 1 && released.get("excludedTotal").getAsInt() == 2,
-                "Release must remain local: " + released);
-        require(await(context, mcp, released.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "Released position was not usable");
+        mcp.expectChanged(edit, MANUAL_POSITION, MANUAL_POSITION.east(), MANUAL_POSITION.west());
+        mcp.reread(MANUAL_POSITION.east(), MANUAL_POSITION.east());
+        mcp.expectChanged(edit, MANUAL_POSITION, MANUAL_POSITION.west());
+        mcp.reread(MANUAL_POSITION.west(), MANUAL_POSITION);
+        var fresh = mcp.call("build", edit);
+        require(fresh.get("planned").getAsInt() == 5 &&
+                await(context, mcp, fresh.get("action").getAsString()).get("changed").getAsInt() == 5,
+                "Reopened targets should be writable after rereading all changes");
     }
 
     private static void prepareNamedProtection(ClientGameTestContext context, TestServerContext server,
@@ -1119,42 +1086,23 @@ final class ResumeTest {
             var parts = new JsonArray();
             parts.add(part);
             build.add("parts", parts);
+            mcp.expectChanged(build.toString(), placed, cleared);
+            mcp.reread(placed, cleared);
             var afterShrink = mcp.call("build", build.toString());
-            require(afterShrink.get("planned").getAsInt() == 2 && exclusions(afterShrink).equals(Map.of(
-                    placed, "edited by a player", cleared, "edited by a player", kept, "project protection")),
-                    "Shrinking the named protection lost ownership or rejected the natural change: " + afterShrink);
-            require(await(context, mcp, afterShrink.get("action").getAsString()).get("changed").getAsInt() == 2,
-                    "The two unclaimed positions were not built");
-
+            require(afterShrink.get("planned").getAsInt() == 4
+                    && exclusions(afterShrink).equals(Map.of(kept, "project protection")),
+                    "Fresh read must retain the explicit protection: " + afterShrink);
+            require(await(context, mcp, afterShrink.get("action").getAsString()).get("changed").getAsInt() == 4,
+                    "Unprotected targets were not built");
             mcp.call("project", "{\"op\":\"remove\",\"kind\":\"protect\",\"name\":\"" + OWNERSHIP_PROTECTION + "\"}");
             var afterRemoval = mcp.call("build", build.toString());
-            require(afterRemoval.get("planned").getAsInt() == 1 && exclusions(afterRemoval).equals(Map.of(
-                    placed, "edited by a player", cleared, "edited by a player")),
-                    "Removing the named protection lost a player edit: " + afterRemoval);
-            require(await(context, mcp, afterRemoval.get("action").getAsString()).get("changed").getAsInt() == 1,
-                    "Removing the remaining protection did not allow construction");
+            require(afterRemoval.get("planned").getAsInt() == 1 &&
+                    await(context, mcp, afterRemoval.get("action").getAsString()).get("changed").getAsInt() == 1,
+                    "Removing the explicit protection did not allow construction");
             server.runOnServer(game -> {
-                var level = game.overworld();
-                require(level.getBlockState(placed).is(Blocks.GOLD_BLOCK) && level.getBlockState(cleared).isAir(),
-                        "The placed block or the manual opening was lost");
-                for (var cell : BlockBox.of(placed.east(2), kept)) {
-                    require(level.getBlockState(cell).is(Blocks.DIAMOND_BLOCK), "Construction missed " + cell);
-                }
+                for (var pos : OWNERSHIP_PLOT)
+                    require(game.overworld().getBlockState(pos).is(Blocks.DIAMOND_BLOCK), "Missing edit at " + pos);
             });
-
-            var release = new JsonObject();
-            release.addProperty("op", "release");
-            release.add("area", Values.box(BlockBox.of(cleared)));
-            require(mcp.call("action", release.toString()).get("released").getAsInt() == 1,
-                    "The player could not explicitly return the cleared cell");
-            var returned = mcp.call("build", build.toString());
-            require(returned.get("planned").getAsInt() == 1
-                    && exclusions(returned).equals(Map.of(placed, "edited by a player"))
-                    && await(context, mcp, returned.get("action").getAsString()).get("changed").getAsInt() == 1,
-                    "Returning one position did not preserve ownership of the other: " + returned);
-            server.runOnServer(game -> require(game.overworld().getBlockState(placed).is(Blocks.GOLD_BLOCK)
-                    && game.overworld().getBlockState(cleared).is(Blocks.DIAMOND_BLOCK),
-                    "The explicit release changed the wrong block"));
             require(!namedProtectionChunkLoaded(server), "Local work loaded the untouched remote protection");
         } finally {
             mcp.call("project", "{\"op\":\"select\",\"project\":\"default\"}");

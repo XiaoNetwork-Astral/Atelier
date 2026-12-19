@@ -23,12 +23,77 @@ final class ChannelTest {
     private ChannelTest() {
     }
 
-    static void run(ClientGameTestContext context) {
+    static void run(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
         channelDelivery(context);
         switchWithoutRecipient(context);
         ordinaryIsolation(context);
         ordinaryReconnectAfterStop(context);
         scenarios(context);
+        int x = 1;
+        for (String op : java.util.List.of("discard", "start", "hide", "stop", "read"))
+            pendingReview(context, server, op, new BlockPos(x++, 166, 3));
+    }
+
+    private static void pendingReview(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String op, BlockPos pos) {
+        var session = AtelierClient.session();
+        var a = session.anchors();
+        var descriptor = connect(context, false);
+        try (var mcp = new StdioClient(context, descriptor)) {
+            mcp.call("context", "{}");
+            int region = context.computeOnClient(c -> {
+                a.clear();
+                a.add(pos);
+                session.send("Review fixture");
+                return a.lastId();
+            });
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
+            String build = "{\"parts\":[{\"from\":" + Values.point(pos) + ",\"block\":\"stone\"}]}";
+            mcp.call("build", build);
+            mcp.call("action", "{\"op\":\"present\"}");
+            server.runOnServer(game -> game.overworld().setBlock(pos,
+                    net.minecraft.world.level.block.Blocks.GLASS.defaultBlockState(), 2));
+            context.runOnClient(c -> session.design().approve());
+            context.waitFor(c -> session.design().canOverride(), 100);
+            if (op.equals("read")) {
+                require(mcp.raw("context", "{}").toString().contains("siteChange"), "Lost pending review");
+                mcp.expectChanged(build, pos);
+                mcp.reread(pos, pos);
+                require(mcp.call("build", build).get("planned").getAsInt() == 1, "Revised target rejected");
+                return;
+            }
+            context.waitTicks(9);
+            context.runOnClient(c -> {
+                switch (op) {
+                    case "stop" -> session.interrupt();
+                    case "start" -> session.design().approve();
+                    case "hide" -> {
+                        a.add(pos);
+                        var mask = a.find(a.lastId());
+                        a.permission(mask, me.bluefunny.atelier.client.Anchors.Permission.DENY);
+                        require(a.hidden(mask.bounds()), "Missing mask");
+                    }
+                    default -> session.design().discard();
+                }
+            });
+            context.waitFor(c -> session.link().idle(), 100);
+            if (op.equals("start"))
+                context.waitFor(c -> c.level.getBlockState(pos).is(net.minecraft.world.level.block.Blocks.STONE), 100);
+            var response = mcp.raw("context", "{}");
+            require(response.getAsJsonArray("content").size() == 1 && !response.toString().contains("siteChange"),
+                    "Obsolete review after " + op + " " + response);
+            if (op.equals("stop"))
+                require(StdioClient.read(response, 0).get("constructionPaused").getAsBoolean(),
+                        "Review resumed a stop");
+        } finally {
+            context.runOnClient(c -> {
+                session.design().discard();
+                session.disconnect();
+                a.clear();
+            });
+            context.waitFor(c -> session.link().idle(), 100);
+        }
     }
 
     private static void channelDelivery(ClientGameTestContext context) {

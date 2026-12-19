@@ -6,8 +6,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.moulberry.axiom.render.regions.ChunkedBlockRegion;
 import com.moulberry.axiom.utils.RegionHelper;
@@ -51,7 +49,7 @@ final class SiteAuditTest {
                             " project isolation");
             checkBucketEdits(context, server, mcp);
             org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
-                    "Atelier verified bucket edit attribution, natural water flow and local release");
+                    "Atelier verified bucket edit attribution, natural water flow and local rereads");
             checkFencePlacement(server, mcp);
             checkPairedAndInPlacePlacement(server, mcp);
             org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
@@ -94,11 +92,9 @@ final class SiteAuditTest {
         manualEdit(context, new BlockPos(5, 182, 1), Blocks.GOLD_BLOCK);
         manualEdit(context, new BlockPos(7, 182, 1), Blocks.GOLD_BLOCK);
         manualUndo(context, new BlockPos(7, 182, 1), Blocks.AIR);
-        var unobserved = mcp.call("build", """
+        mcp.expectChanged("""
                 {"parts":[{"from":[5,183,1],"block":"stone_bricks"}]}
-                """);
-        require(unobserved.get("planned").getAsInt() == 0 && unobserved.toString().contains("changed since survey"),
-                "An unobserved change must be read before overwriting it");
+                """, new BlockPos(5, 183, 1));
         requireStaleConnection(mcp, 5, 180);
         var heightmap = mcp.call("survey", """
                 {"from":[5,180,1],"to":[7,184,1],"mode":"heightmap","step":2,"load":false}
@@ -143,39 +139,31 @@ final class SiteAuditTest {
                 {"options":{"depends":[[5,180,1],[7,180,1]]},"parts":[{"from":[6,183,1],"block":"stone_bricks"}]}
                 """);
         var latest = mcp.call("project", "{\"op\":\"resume\"}");
-        require(latest.get("protectedChanges").getAsInt() == 3, "World update treated as a hand edit: " + latest);
+        require(latest.get("playerChanges").getAsInt() == 3, "World update treated as a hand edit: " + latest);
         var playerId = context.computeOnClient(client -> client.player.getUUID().toString());
         for (var author : latest.getAsJsonArray("changedBy")) {
             require(author.getAsString().equals(playerId), "Manual edit attributed to the wrong player");
         }
-        var protectedEdit = mcp.call("build", """
-                {"parts":[{"from":[5,182,1],"to":[7,182,1],"block":"stone_bricks"},
-                          {"from":[5,183,1],"block":"stone_bricks"}]}
+        mcp.reread(new BlockPos(5, 182, 1), new BlockPos(7, 183, 1));
+        finish(context, mcp, "build", """
+                {"parts":[{"from":[5,183,1],"block":"stone_bricks"}]}
                 """);
-        require(protectedEdit.get("excludedTotal").getAsInt() == 3 && protectedEdit.get("planned").getAsInt() == 1,
-                "Manual edit, hole or ABA was not protected: " + protectedEdit);
-        require(await(context, mcp, protectedEdit.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "Unchanged cell was not built");
         mcp.call("project", """
                 {"op":"put","kind":"protect","name":"hole","area":{"from":[6,182,1],"to":[6,182,1]}}
                 """);
-        var release = mcp.call("action", """
-                {"op":"release","area":{"from":[5,182,1],"to":[7,182,1]},
-                 "options":{"keep":[{"from":[7,182,1],"to":[7,182,1]}]}}
-                """);
-        require(release.get("released").getAsInt() == 1, "Release ignored retained cells: " + release);
-        var afterRelease = mcp.call("build", """
-                {"parts":[{"from":[5,182,1],"to":[7,182,1],"block":"stone_bricks"}]}
-                """);
-        require(afterRelease.get("planned").getAsInt() == 1 && afterRelease.get("excludedTotal").getAsInt() == 2,
-                "Release did not preserve keep and project protection: " + afterRelease);
-        require(await(context, mcp, afterRelease.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "Released cell was not built");
+        var fresh = mcp.call("build",
+                """
+                        {"parts":[{"from":[5,182,1],"to":[7,182,1],"block":"stone_bricks"}],"protect":[{"from":[7,182,1],"to":[7,182,1]}]}
+                        """);
+        require(fresh.get("planned").getAsInt() == 1 && fresh.get("excludedTotal").getAsInt() == 2,
+                "Reread did not preserve explicit protections: " + fresh);
+        require(await(context, mcp, fresh.get("action").getAsString()).get("changed").getAsInt() == 1,
+                "Reread target was not built");
         server.runOnServer(game -> {
             require(game.overworld().getBlockState(new BlockPos(6, 182, 1)).isAir()
                     && game.overworld().getBlockState(new BlockPos(7, 182, 1)).isAir(), "Retained cells changed");
         });
-        checkReleaseAfterWorldChange(context, server, mcp);
+        checkRereadAfterWorldChange(context, server, mcp);
         checkRedstonePropagation(context, server, mcp);
         checkWalkSurvey(server, mcp);
 
@@ -266,37 +254,30 @@ final class SiteAuditTest {
     }
 
     private static void requireStaleConnection(StdioClient mcp, int x, int y) {
-        var reply = mcp.raw("build", """
+        mcp.expectChanged("""
                 {"options":{"depends":[[%d,%d,1]]},"parts":[{"from":[6,184,1],"block":"stone_bricks"}]}
-                """.formatted(x, y));
-        require(reply.has("isError") && reply.get("isError").getAsBoolean()
-                && reply.toString().contains("Connection changed since survey"),
-                "Stale dependency accepted at " + x + "," + y + ",1: " + reply);
+                """.formatted(x, y), new BlockPos(x, y, 1));
     }
 
-    private static void checkReleaseAfterWorldChange(ClientGameTestContext context, TestServerContext server,
+    private static void checkRereadAfterWorldChange(ClientGameTestContext context, TestServerContext server,
             StdioClient mcp) {
         var manual = new BlockPos(5, 185, 1);
         var later = new BlockPos(6, 185, 1);
         manualEdit(context, manual, Blocks.GOLD_BLOCK);
         manualEdit(context, later, Blocks.GOLD_BLOCK);
+        mcp.reread(manual, later);
         server.runOnServer(game -> game.overworld().setBlock(later, Blocks.COPPER_BLOCK.defaultBlockState(), 2));
-        var released = mcp.call("action", """
-                {"op":"release","area":{"from":[5,185,1],"to":[6,185,1]}}
-                """);
-        require(released.get("released").getAsInt() == 2, "The two manual edits were not released: " + released);
-        var build = mcp.call("build", """
+        mcp.expectChanged("""
                 {"parts":[{"from":[5,185,1],"to":[6,185,1],"block":"stone_bricks"}]}
+                """, later);
+        finish(context, mcp, "build", """
+                {"parts":[{"from":[5,185,1],"block":"stone_bricks"}]}
                 """);
-        require(build.get("planned").getAsInt() == 1 && build.toString().contains("changed since survey"),
-                "Release swallowed the later world change or blocked the released hand edit: " + build);
-        require(await(context, mcp, build.get("action").getAsString()).get("changed").getAsInt() == 1,
-                "The released hand edit was not built");
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(manual).is(Blocks.STONE_BRICKS)
                     && level.getBlockState(later).is(Blocks.COPPER_BLOCK),
-                    "The new world change was overwritten or the released cell was not built");
+                    "The new world change was overwritten or the reread cell was not built");
         });
         mcp.call("survey", """
                 {"from":[6,185,1],"mode":"section","load":false}
@@ -331,11 +312,9 @@ final class SiteAuditTest {
                     && level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) > 0,
                     "Player use did not synchronously power the wire");
         });
-        var stale = mcp.call("build", """
+        mcp.expectChanged("""
                 {"parts":[{"from":[6,189,12],"block":"stone_bricks"}]}
-                """);
-        require(stale.get("planned").getAsInt() == 0 && stale.toString().contains("changed since survey"),
-                "The redstone update was not treated as an unread world change: " + stale);
+                """, new BlockPos(6, 189, 12));
         mcp.call("survey", section);
         var refreshed = mcp.call("build", """
                 {"parts":[{"from":[5,189,12],"to":[6,189,12],"block":"stone_bricks"}]}
@@ -449,7 +428,7 @@ final class SiteAuditTest {
 
     private static void requireProtectedPlacement(StdioClient mcp, String author, Set<BlockPos> targets) {
         var resume = mcp.call("project", "{\"op\":\"resume\"}");
-        require(resume.has("protectedChanges") && resume.get("protectedChanges").getAsInt() == targets.size()
+        require(resume.has("playerChanges") && resume.get("playerChanges").getAsInt() == targets.size()
                 && resume.getAsJsonArray("changedPositions").size() == targets.size()
                 && resume.getAsJsonArray("changedPositions").asList().stream()
                         .map(entry -> Values.point(entry, "changedPositions"))
@@ -461,25 +440,19 @@ final class SiteAuditTest {
     }
 
     private static void requireFencePreview(StdioClient mcp, BlockPos oldFence, BlockPos newFence, boolean reread) {
-        var receipt = mcp.call("build", """
+        var request = """
                 {"parts":[{"from":%s,"to":%s,"block":"stone_bricks"}]}
-                """.formatted(Values.point(oldFence), Values.point(newFence)));
+                """.formatted(Values.point(oldFence), Values.point(newFence));
+        if (!reread) {
+            mcp.expectChanged(request, oldFence, newFence);
+            return;
+        }
+        var receipt = mcp.call("build", request);
         try {
-            var excluded = receipt.getAsJsonArray("excluded");
-            require(excluded != null && hasExclusion(excluded, newFence, "edited by a player")
-                    && receipt.get("planned").getAsInt() == (reread ? 1 : 0)
-                    && excluded.size() == (reread ? 1 : 2)
-                    && (reread || hasExclusion(excluded, oldFence, "changed since survey; survey again")),
-                    "Fence preview has incorrect exclusions (reread=" + reread + "): " + receipt);
+            require(receipt.get("planned").getAsInt() == 2, "Reread must include both fence cells: " + receipt);
         } finally {
             mcp.call("action", "{\"op\":\"stop\",\"action\":\"" + receipt.get("action").getAsString() + "\"}");
         }
-    }
-
-    private static boolean hasExclusion(JsonArray excluded, BlockPos pos, String reason) {
-        return excluded.asList().stream().map(JsonElement::getAsJsonObject)
-                .anyMatch(entry -> Values.point(pos).equals(entry.get("at"))
-                        && reason.equals(entry.get("reason").getAsString()));
     }
 
     private static boolean placeBlock(ServerPlayer player, Item item, BlockHitResult hit) {
@@ -575,10 +548,10 @@ final class SiteAuditTest {
             var bucketTargets = """
                     {"from":%s,"block":"stone_bricks"},{"from":%s,"block":"stone_bricks"}
                     """.formatted(Values.point(pickup), Values.point(pour));
-            var build = mcp.call("build", """
-                    {"parts":[%s,{"from":%s,"block":"stone_bricks"}]}
-                    """.formatted(bucketTargets, Values.point(flow)));
-            var built = await(context, mcp, build.get("action").getAsString());
+            var receipt = mcp.call("build", """
+                    {"parts":[{"from":%s,"block":"stone_bricks"}]}
+                    """.formatted(Values.point(flow)));
+            var built = await(context, mcp, receipt.get("action").getAsString());
             require(built.get("phase").getAsString().equals("complete") && built.get("changed").getAsInt() == 1,
                     "Construction should change only the flowing neighbor: " + built);
             server.runOnServer(game -> {
@@ -587,14 +560,12 @@ final class SiteAuditTest {
                         && level.getBlockState(flow).is(Blocks.STONE_BRICKS), "The bucket edits were not preserved");
             });
 
-            var released = mcp.call("action", """
-                    {"op":"release","area":{"from":%s,"to":%s}}
-                    """.formatted(Values.point(pickup), Values.point(pour)));
-            require(released.get("released").getAsInt() == 2, "The two bucket edits were not released: " + released);
+            mcp.reread(pickup, pickup);
+            mcp.reread(pour, pour);
             finish(context, mcp, "build", "{\"parts\":[" + bucketTargets + "]}");
             server.runOnServer(game -> require(game.overworld().getBlockState(pickup).is(Blocks.STONE_BRICKS)
                     && game.overworld().getBlockState(pour).is(Blocks.STONE_BRICKS),
-                    "Released bucket edits were not built"));
+                    "Reread bucket edits were not built"));
         } finally {
             server.runOnServer(game -> {
                 for (var pos : fixture) {

@@ -226,6 +226,8 @@ final class RegionTest {
                     require(server.overworld().getBlockState(new BlockPos(x, 80, 4)).isAir(),
                             "Partial write without approval");
             });
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":"
+                    + context.computeOnClient(c -> a.managed().stream().map(item -> item.id()).toList()) + "}");
             var accepted = mcp.call("build", staged);
             DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(14, 80, 4)).is(Blocks.BIRCH_PLANKS), 60);
@@ -301,14 +303,15 @@ final class RegionTest {
                 a.add(new BlockPos(13, 88, 7));
                 a.extend(new BlockPos(15, 88, 7));
             });
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + context.computeOnClient(c -> a.lastId()) + "]}");
             mcp.call("build", """
                     {"parts":[{"from":[13,88,7],"to":[15,88,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
             DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 88, 7)).is(Blocks.STONE), 60);
             mcp.closeInputAndWait();
-            context.waitFor(c -> a.activity(a.entries().getFirst(), System.nanoTime()).equals("failed"), 80);
-            context.runOnClient(c -> require(!session.results().problem(a.entries().getFirst()).isBlank(),
+            context.waitFor(c -> a.activity(a.entries().getLast(), System.nanoTime()).equals("failed"), 80);
+            context.runOnClient(c -> require(!session.results().problem(a.entries().getLast()).isBlank(),
                     "No disconnection reason"));
         } finally {
             context.runOnClient(c -> {
@@ -461,6 +464,8 @@ final class RegionTest {
                 var tool = new SelectionTool();
                 var air = SelectionTool.airPreview(c);
                 require(air != null && c.level.isEmptyBlock(air), "Alt did not show air preview");
+                require(tool.scroll(40) && SelectionTool.airPreview(c).distSqr(air) > 32 * 32 && tool.scroll(-40),
+                        "Air target capped or not reversible");
                 require(tool.scroll(3), "Scroll ignored in air");
                 var next = SelectionTool.airPreview(c);
                 require(!air.equals(next), "Scroll did not move the air target");
@@ -504,6 +509,20 @@ final class RegionTest {
         }
         context.runOnClient(c -> {
             require(a.dragHints(), "Drag did not switch hints");
+            var wheel = (me.bluefunny.atelier.test.mixin.TestScrollInvoker) (Object) c.mouseHandler;
+            int slot = c.player.getInventory().getSelectedSlot();
+            var original = a.entries().getFirst().bounds();
+            var window = c.getWindow().getWindow();
+            wheel.atelier$scroll(window, 0, 1);
+            var larger = a.entries().getFirst().bounds();
+            require(larger.sizeX() + larger.sizeY() + larger.sizeZ() == original.sizeX() + original.sizeY()
+                    + original.sizeZ() + 1
+                    && c.player.getInventory().getSelectedSlot() == slot && SelectionTool.active(c),
+                    "Scroll escaped into hotbar or changed multiple axes");
+            wheel.atelier$scroll(window, 0, -1);
+            require(a.entries().getFirst().bounds().equals(original)
+                    && c.player.getInventory().getSelectedSlot() == slot, "Reverse scroll failed");
+
         });
         context.getInput().holdKey(alt);
         try {

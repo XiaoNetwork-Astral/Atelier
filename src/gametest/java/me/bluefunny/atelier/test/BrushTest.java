@@ -405,7 +405,7 @@ public final class BrushTest {
     private static BuildPlan.Draft prepare(ServerPlayer player, BuildPlan plan) {
         var survey = plan.survey(player);
         require(survey.isDone(), "Patch fixture chunks must already be available");
-        return plan.prepare(player, survey.join(), pos -> false);
+        return plan.prepare(player, survey.join());
     }
 
     private static Map<BlockPos, BlockState> targets(List<NativeBatch.Edit> edits) {

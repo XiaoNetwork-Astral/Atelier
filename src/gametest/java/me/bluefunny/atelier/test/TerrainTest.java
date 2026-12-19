@@ -328,7 +328,7 @@ public final class TerrainTest {
     private static BuildPlan.Draft draft(ServerPlayer player, BuildPlan plan) {
         var view = WorldSurvey.read(player, plan.bounds(), false);
         require(view.isDone(), "Plan chunks must already be loaded");
-        return plan.prepare(player, view.join(), pos -> false);
+        return plan.prepare(player, view.join());
     }
 
     private static JsonObject match(StdioClient mcp, String from, String to, String block) {

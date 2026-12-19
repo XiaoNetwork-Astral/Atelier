@@ -70,7 +70,7 @@ public final class StructuresTest {
             importArgs.add("at", Values.point(target));
             var plan = Structures.importPlan(player, importArgs);
             var view = completed(WorldSurvey.read(player, plan.bounds(), false));
-            var edits = plan.prepare(player, view, pos -> false).edits();
+            var edits = plan.prepare(player, view).edits();
             require(edits.stream().anyMatch(edit -> edit.pos().equals(target)
                     && edit.target().state().getValue(StairBlock.FACING) == Direction.EAST), "Stair facing lost");
             require(edits.stream().anyMatch(edit -> edit.pos().equals(target.east())
@@ -86,7 +86,7 @@ public final class StructuresTest {
             importArgs.addProperty("contents", true);
             var withPlan = Structures.importPlan(player, importArgs);
             var withView = completed(WorldSurvey.read(player, withPlan.bounds(), false));
-            require(withPlan.prepare(player, withView, pos -> false).edits().stream()
+            require(withPlan.prepare(player, withView).edits().stream()
                     .anyMatch(edit -> edit.pos().equals(target.east()) && edit.target().data() != null
                             && edit.target().data().contains("Items")),
                     "Chest items lost");
