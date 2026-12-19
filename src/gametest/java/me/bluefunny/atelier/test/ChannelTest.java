@@ -28,6 +28,7 @@ final class ChannelTest {
         switchWithoutRecipient(context);
         ordinaryIsolation(context);
         ordinaryReconnectAfterStop(context);
+        scenarios(context);
     }
 
     private static void channelDelivery(ClientGameTestContext context) {
@@ -225,9 +226,123 @@ final class ChannelTest {
         }
     }
 
+    private static void scenarios(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        var descriptor = connect(context, false);
+        var a = session.anchors();
+        try (var mcp = new StdioClient(context, descriptor)) {
+            mcp.call("context", "{}");
+            int parent = context.computeOnClient(c -> {
+                a.clear();
+                a.add(new BlockPos(0, 97, 0));
+                require(a.extend(new BlockPos(15, 110, 15)), "Scenario bounds");
+                session.send("Synthetic preview only");
+                return a.lastId();
+            });
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + parent + "]}");
+            var worker = mcp.call("team",
+                    "{\"op\":\"delegate\",\"name\":\"Review\",\"task\":\"Check dimensions\",\"readOnly\":true,\"region\":"
+                            + parent + "}")
+                    .get("worker").getAsInt();
+            var refused = mcp.raw("capture",
+                    "{\"worker\":" + worker + ",\"save\":\"Leak\",\"from\":[1,100,1],\"to\":[5,102,5]}");
+            require(refused.get("isError").getAsBoolean() && refused.toString().contains("Read-only assignment"),
+                    "Read-only camera write " + refused);
+            mcp.call("team", "{\"op\":\"report\",\"worker\":" + worker + ",\"text\":\"Done\"}");
+            LOGGER.info("Read-only camera write rejected");
+            mcp.call("build", """
+                    {"parts":[{"block":"stone","from":[2,101,2],"to":[4,103,4]}]}
+                    """);
+            mcp.beginCounts();
+            mcp.call("build", """
+                    {"parts":[{"block":"air","from":[1,100,1],"to":[5,104,5]},
+                    {"block":"glass","from":[1,100,1],"to":[5,104,5],"shell":1}]}
+                    """);
+            var slice = mcp.call("survey", """
+                    {"mode":"map","from":[1,102,1],"to":[5,102,5]}
+                    """);
+            require(slice.get("occupied").getAsInt() == 16 && slice.get("air").getAsInt() == 9, "Glass shell " + slice);
+            LOGGER.info("Scenario glass {}", mcp.endCounts());
+            mcp.beginCounts();
+            mcp.call("build", """
+                    {"parts":[{"block":"grass_block","from":[7,100,2],"to":[12,100,7]},
+                    {"block":"moss_block","from":[8,101,3],"to":[11,101,6]},
+                    {"block":"grass_block","from":[9,102,3],"to":[11,102,5]},
+                    {"block":"water","from":[7,100,4],"to":[7,100,6]},
+                    {"block":"water","from":[7,100,6],"to":[9,100,7]},
+                    {"block":"oak_log","from":[10,103,4],"to":[10,105,4]},
+                    {"block":"oak_leaves","from":[9,105,3],"to":[11,106,5]}]}
+                    """);
+            var hill = mcp.call("survey", """
+                    {"mode":"map","from":[7,99,2],"to":[12,107,7]}
+                    """);
+            require(hill.get("relief").getAsInt() == 6 && hill.get("surfaceWaterSamples").getAsInt() > 0,
+                    "Hill relief " + hill);
+            var diagram = mcp.raw("survey",
+                    "{\"mode\":\"map\",\"options\":{\"area\":" + hill.get("bounds") + ",\"image\":true}}");
+            require(diagram.getAsJsonArray("content").size() == 2 && !StdioClient.read(diagram, 0).has("rows")
+                    && StdioClient.read(diagram, 0).get("high").equals(hill.get("high")), "Map round trip");
+            LOGGER.info("Scenario terrain {}", mcp.endCounts());
+            mcp.beginCounts();
+            mcp.call("build",
+                    """
+                            {"parts":[{"block":"oak_planks","from":[1,100,9],"to":[8,100,9]},{"block":"oak_planks","from":[1,100,8],"to":[2,100,10]},{"block":"oak_planks","from":[7,100,8],"to":[8,100,10]}]}
+                            """);
+            var route = mcp.call("survey",
+                    """
+                            {"mode":"walk","from":[1,100,9],"to":[8,100,9],"options":{"area":{"from":[1,100,8],"to":[8,104,10]}}}
+                            """);
+            require(route.get("connected").getAsBoolean() && route.get("extraSteps").getAsInt() == 0
+                    && route.get("pinchedSteps").getAsInt() > 0, "Bridge route " + route);
+            LOGGER.info("Scenario bridge {}", mcp.endCounts());
+            mcp.beginCounts();
+            mcp.call("build", """
+                    {"parts":[{"block":"stone","from":[1,100,11],"to":[12,100,15]},
+                    {"block":"quartz_block","from":[6,101,11],"to":[6,103,13]},
+                    {"block":"bookshelf","from":[9,101,14],"to":[10,103,15]},
+                    {"block":"oak_planks","from":[1,104,11],"to":[12,104,15]},
+                    {"block":"spruce_planks","from":[4,105,11],"to":[4,107,13]},
+                    {"block":"spruce_planks","from":[8,105,13],"to":[8,107,15]},
+                    {"block":"bookshelf","from":[11,105,11],"to":[12,106,11]},
+                    {"block":"barrel","from":[2,105,15]},
+                    {"block":"oak_planks","from":[1,108,11],"to":[12,108,15]}]}
+                    """);
+            var room = mcp.call("survey", """
+                    {"mode":"map","from":[1,101,11],"to":[12,101,15]}
+                    """);
+            require(room.get("air").getAsInt() == 53 && room.has("largestAirRectangle"), "Room " + room);
+            var open = mcp.call("survey",
+                    "{\"mode\":\"clearance\",\"options\":{\"area\":" + room.get("largestAirRectangle") + "}}");
+            require(open.get("blocked").getAsInt() == 0, "Reused rectangle");
+            var detour = mcp.call("survey",
+                    """
+                            {"mode":"walk","from":[2,100,12],"to":[11,100,12],"options":{"area":{"from":[1,100,11],"to":[12,104,15]}}}
+                            """);
+            require(detour.get("extraSteps").getAsInt() == 4, "Indoor path " + detour);
+            var upstairs = mcp.call("survey",
+                    """
+                            {"mode":"walk","from":[2,104,12],"to":[11,104,12],"options":{"area":{"from":[1,104,11],"to":[12,108,15]}}}
+                            """);
+            require(upstairs.get("extraSteps").getAsInt() == 4, "Upstairs route " + upstairs);
+            var section = mcp.call("survey", """
+                    {"mode":"map","from":[1,100,12],"to":[12,108,12]}
+                    """);
+            require(section.get("airHeight").getAsInt() == 3 && section.getAsJsonArray("rows").size() == 9,
+                    "Interior section " + section);
+            LOGGER.info("Scenario interior {}", mcp.endCounts());
+            mcp.call("action", "{\"op\":\"present\"}");
+            context.waitFor(c -> session.design().ready(), 100);
+        } finally {
+            context.runOnClient(c -> {
+                session.design().discard();
+                session.disconnect();
+            });
+        }
+    }
+
     static void external(ClientGameTestContext context) {
         var session = AtelierClient.session();
-        connect(context, false);
+        connect(context, Boolean.getBoolean("atelier.test.channelProbe"));
         try {
             LOGGER.info("Atelier external probe ready");
             context.waitFor(client -> session.ready(), 3600);

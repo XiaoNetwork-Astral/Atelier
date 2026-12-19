@@ -83,6 +83,14 @@ final class CodexFixture implements AutoCloseable {
                     [mcp_servers.unrelated]
                     url = "http://127.0.0.1:%d/unrelated"
                     """.formatted(catalog.toString().replace('\\', '/'), modelPort, modelPort), StandardCharsets.UTF_8);
+            if (Boolean.getBoolean("atelier.test.promptRead"))
+                Files.writeString(codex.resolve("config.toml"), """
+                        [mcp_servers.atelier]
+                        enabled=false
+                        command="disabled-placeholder"
+                        [mcp_servers.atelier.tools.atelier_context]
+                        approval_mode="prompt"
+                        """, java.nio.file.StandardOpenOption.APPEND);
             int port;
             try (var reservation = new ServerSocket(0, 1, loopback)) {
                 port = reservation.getLocalPort();
@@ -152,6 +160,34 @@ final class CodexFixture implements AutoCloseable {
         return lastUserText.get();
     }
 
+    private final AtomicReference<String> tool = new AtomicReference<>();
+    volatile String probeOutput = "";
+    volatile boolean roleReceived;
+    void callNext(String name) {
+        probeOutput = "";
+        tool.set(name);
+    }
+    private void toolCall(HttpExchange exchange, String name) throws IOException {
+        var item = new com.google.gson.JsonObject();
+        item.addProperty("id", "fc_" + UUID.randomUUID());
+        item.addProperty("call_id", "call_" + UUID.randomUUID());
+        item.addProperty("type", "function_call");
+        item.addProperty("namespace", "mcp__atelier");
+        item.addProperty("name", "atelier_" + name);
+        item.addProperty("arguments",
+                name.equals("mark")
+                        ? "{\"name\":\"Local probe\",\"from\":[1,72,2]}"
+                        : name.equals("survey") ? "{\"from\":[15,65,0],\"to\":[16,66,1]}" : "{}");
+        String id = "resp_" + UUID.randomUUID();
+        String s = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"" + id
+                + "\"}}\n\n"
+                + "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":" + item
+                + "}\n\n"
+                + "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"" + id
+                + "\"}}\n\n";
+        send(exchange, "text/event-stream", s);
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
             String path = exchange.getRequestURI().getPath();
@@ -174,6 +210,8 @@ final class CodexFixture implements AutoCloseable {
                     exchange.sendResponseHeaders(400, -1);
                     return;
                 }
+                if (tool.get() != null)
+                    roleReceived = request.toString().contains("你通过 Atelier 为当前 Minecraft 世界的玩家工作");
                 lastModel = request.get("model").getAsString();
                 lastEffort = request.has("reasoning") && request.getAsJsonObject("reasoning").has("effort")
                         ? request.getAsJsonObject("reasoning").get("effort").getAsString()
@@ -185,6 +223,8 @@ final class CodexFixture implements AutoCloseable {
                             continue;
                         }
                         var item = element.getAsJsonObject();
+                        if (item.has("output") && item.has("call_id"))
+                            probeOutput = item.get("output").toString();
                         if (!item.has("role") || !"user".equals(item.get("role").getAsString())
                                 || !item.has("content") || !item.get("content").isJsonArray()) {
                             continue;
@@ -201,6 +241,11 @@ final class CodexFixture implements AutoCloseable {
                 return;
             }
             requests.incrementAndGet();
+            String next = tool.getAndSet(null);
+            if (next != null) {
+                toolCall(exchange, next);
+                return;
+            }
             String id = "resp_" + UUID.randomUUID().toString().replace("-", "");
             String message = "msg_" + UUID.randomUUID().toString().replace("-", "");
             String bodyText = """

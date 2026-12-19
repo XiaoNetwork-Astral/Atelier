@@ -197,6 +197,50 @@ final class CodexGameTest {
                                 + session.codexModels().effort() + " draft " + session.draft().length() + " busy "
                                 + session.busy() + " requests " + (fixture.requests() - beforeReopen)));
                 LOGGER.info("Codex thread and MCP restored after clearing the client session");
+                boolean strict = Boolean.getBoolean("atelier.test.promptRead");
+                for (String action : strict
+                        ? List.of("rejectRead", "context", "survey", "deny", "allow")
+                        : List.of("context", "survey", "deny", "allow")) {
+                    boolean write = action.equals("deny") || action.equals("allow");
+                    String operation = write ? "mark" : action.equals("rejectRead") ? "context" : action;
+                    fixture.callNext(operation);
+                    int count = fixture.requests();
+                    context.runOnClient(
+                            c -> require(session.send("Synthetic tool " + operation), "Cannot send synthetic tool"));
+                    context.waitFor(c -> session.team().question() != null || fixture.requests() >= count + 2
+                            || !session.busy(), 600);
+                    boolean prompt = context.computeOnClient(c -> session.team().question() != null);
+                    require(fixture.roleReceived, "Missing developer instructions for Atelier");
+                    require(prompt == (write || strict && operation.equals("context")),
+                            "Unexpected prompt policy for " + action);
+                    if (prompt)
+                        context.runOnClient(c -> {
+                            var q = session.team().question();
+                            require(q.nativeRequest(), "Expected Codex prompt");
+                            if (action.equals("allow") || action.equals("context")) {
+                                q.answer(0);
+                                return;
+                            }
+                            for (int i = 0; i < q.choices().size(); i++) {
+                                String label = q.choices().get(i).toLowerCase(java.util.Locale.ROOT);
+                                if (label.contains("decline") || label.contains("deny") || label.contains("拒绝")) {
+                                    q.answer(i);
+                                    return;
+                                }
+                            }
+                            throw new AssertionError("Missing refusal action " + q.choices());
+                        });
+                    context.waitFor(c -> !session.busy(), 600);
+                    String expected = switch (action) {
+                        case "context" -> "points";
+                        case "survey" -> "sampledColumns";
+                        case "allow" -> "Local probe";
+                        default -> "user rejected";
+                    };
+                    require(fixture.probeOutput.contains(expected),
+                            "Unexpected " + action + " result " + fixture.probeOutput);
+                    LOGGER.info("Synthetic {} prompt={} verified {}", action, prompt, expected);
+                }
                 LOGGER.info("Atelier E Codex two-way chat, exact user text, MCP snapshot and reconnect passed");
                 context.runOnClient(client -> session.disconnect());
                 context.waitFor(client -> session.link().idle(), 60);

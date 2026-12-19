@@ -74,6 +74,14 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (Boolean.getBoolean("atelier.test.integrations")) {
+                context.runOnClient(AnchorsTest::run);
+                world.getServer().runOnServer(server -> SurveyTest.run(server.overworld()));
+                ChannelTest.run(context);
+                context.waitFor(client -> AtelierClient.session().link().idle(), 60);
+                LOGGER.info("Atelier isolated selections, surveys, Channel and ordinary MCP passed");
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.probe")) {
                 ChannelTest.external(context);
                 context.waitFor(client -> AtelierClient.session().link().idle(), 60);
