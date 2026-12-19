@@ -173,7 +173,12 @@ final class CodexGameTest {
                 var messages = context.computeOnClient(client -> {
                     session.title("Codex test");
                     session.draft("Do not send");
-                    var total = session.lines();
+                    // Draft review notifications are transient and must not reappear as chat messages.
+                    var lines = session.lines();
+                    for (String key : java.util.List.of("atelier.design.ready", "atelier.design.started"))
+                        require(lines.stream().anyMatch(line -> line.event() && line.text().equals(I18n.get(key))),
+                                "Missing design notification " + key);
+                    var total = lines.stream().filter(line -> !line.event()).toList();
                     session.leave();
                     session.join(client.level);
                     return total;
@@ -321,13 +326,19 @@ final class CodexGameTest {
                 {"parts":[{"from":[11,110,4],"block":"polished_andesite"}]}
                 """));
         var accepted = StdioClient.read(await(context, client.request("mcpServer/tool/call", tool)), 0);
-        context.waitFor(game -> game.level.getBlockState(pos).is(Blocks.POLISHED_ANDESITE), 200);
+        require("preview".equals(accepted.get("phase").getAsString()), "Codex edit bypassed design");
         tool.addProperty("tool", "atelier_action");
-        var undo = new JsonObject();
-        undo.addProperty("op", "undo");
-        undo.add("action", accepted.get("action"));
-        tool.add("arguments", undo);
-        await(context, client.request("mcpServer/tool/call", tool));
+        tool.add("arguments", JsonParser.parseString("{\"op\":\"present\"}"));
+        var review = StdioClient.read(await(context, client.request("mcpServer/tool/call", tool)), 0);
+        require(review.get("awaitingPlayer").getAsBoolean(), "No player confirmation for Codex");
+        var session = AtelierClient.session();
+        context.runOnClient(game -> {
+            require(game.level.getBlockState(pos).isAir(), "Codex wrote before approval");
+            session.design().approve();
+        });
+        context.waitFor(game -> game.level.getBlockState(pos).is(Blocks.POLISHED_ANDESITE)
+                && !session.design().hasDraft(), 200);
+        context.runOnClient(game -> session.history(false));
         context.waitFor(game -> game.level.getBlockState(pos).isAir(), 200);
         tool.addProperty("tool", "atelier_context");
         tool.add("arguments", new JsonObject());
