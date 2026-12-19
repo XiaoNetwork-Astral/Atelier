@@ -21,6 +21,7 @@ public final class AnchorsTest {
     }
 
     public static void run(Minecraft client) {
+        checkEditing();
         var single = new Anchors();
         single.begin(BlockPos.ZERO);
         single.begin(BlockPos.ZERO.above());
@@ -47,6 +48,33 @@ public final class AnchorsTest {
         builderMode(client);
     }
 
+    private static void checkEditing() {
+        var a = new Anchors();
+        a.add(new BlockPos(5, 70, 6));
+        require(a.extend(new BlockPos(1, 70, 1)) && a.rename(0, "Glass"), "Selection setup");
+        var box = a.entries().getFirst();
+        var up = net.minecraft.core.Direction.UP;
+        require(!a.stretch(box, up, -1) && a.stretch(box, up, 2), "Single layer");
+        var current = a.find(box.id());
+        require(current.from().equals(box.from()) && current.to().getY() == 72 && current.name().equals("Glass"),
+                "Thickness or identity");
+        require(a.beginEdit(current, current.from(), false), "First corner");
+        a.drag(current.from().east());
+        a.drag(current.from().east(2));
+        a.finishDrag();
+        require(a.find(box.id()).from().equals(current.from().east(2)) && a.undo() && a.find(box.id()).equals(current),
+                "Handle undo");
+        require(a.beginEdit(current, current.to(), true), "Move grip");
+        a.drag(current.to().north(3));
+        a.finishDrag();
+        require(a.find(box.id()).from().equals(current.from().north(3))
+                && a.find(box.id()).to().equals(current.to().north(3)) && a.undo(), "Move");
+        a.building(box.id(), "building");
+        require(!a.beginEdit(current, current.from(), false) && !a.stretch(current, up, 1) && !a.undo(),
+                "Busy selection");
+        a.building(box.id(), null);
+        require(a.undo() && a.find(box.id()).equals(box), "Undo thickness");
+    }
     private static void builderMode(Minecraft client) {
         int original = BuilderToolManager.getToolSlotSelected();
         var player = client.player;

@@ -80,7 +80,7 @@ public final class AtelierControls {
                         || !BuilderToolManager.selectedToolIs(SelectionTool.class)) {
                     anchors.finishDrag();
                 } else {
-                    anchors.drag(aim(client, Screen.hasAltDown()));
+                    anchors.drag(SelectionTool.target(client));
                 }
             }
             while (regions.consumeClick())
@@ -181,6 +181,8 @@ public final class AtelierControls {
             manage(client, anchors);
             return;
         }
+        if (!second && client.options.keyAttack.isDown() && SelectionTool.grab(client))
+            return;
         target(client, anchors, second, true, hit);
     }
 

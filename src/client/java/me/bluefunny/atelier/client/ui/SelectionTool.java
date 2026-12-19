@@ -24,6 +24,73 @@ import me.bluefunny.atelier.client.AtelierClient;
 /** Axiom owns input dispatch. Atelier's references survive switching tools. */
 public final class SelectionTool implements BuilderTool {
     private static int airDistance = 5;
+    private static net.minecraft.world.phys.Vec3 dragOrigin;
+    private static BlockPos dragGrip;
+    private static double distanceAtGrab;
+
+    private record Handle(me.bluefunny.atelier.client.Anchors.Anchor anchor, BlockPos cell,
+            net.minecraft.core.Direction face, boolean move, boolean onGrip, double distance) {
+    }
+    private static Handle handle(Minecraft mc) {
+        if (mc.player == null || mc.level == null || mc.screen != null || Screen.hasAltDown()
+                || !AtelierClient.session().workspace().showRegions())
+            return null;
+        var anchors = AtelierClient.session().anchors();
+        if (anchors.dragging())
+            return null;
+        var eye = mc.player.getEyePosition();
+        var view = mc.player.getViewVector(1f);
+        var end = eye.add(view.scale(Math.max(128, mc.options.getEffectiveRenderDistance() * 16)));
+        for (var a : anchors.pointedRegions(eye, end)) {
+            if (!anchors.editable(a))
+                continue;
+            var box = a.bounds().aabb();
+            boolean inside = box.contains(eye);
+            var point = (inside ? box.clip(end, eye) : box.clip(eye, end)).orElse(null);
+            if (point == null)
+                continue;
+            var cell = BlockPos.containing(point.add(view.scale(inside ? -.001 : .001)));
+            if (!a.bounds().contains(cell))
+                continue;
+            double[] gaps = {Math.abs(point.x - box.minX), Math.abs(point.x - box.maxX), Math.abs(point.y - box.minY),
+                    Math.abs(point.y - box.maxY), Math.abs(point.z - box.minZ), Math.abs(point.z - box.maxZ)};
+            int nearest = 0, edges = 0;
+            for (int j = 0; j < 6; j++) {
+                if (gaps[j] < gaps[nearest])
+                    nearest = j;
+                if (gaps[j] < .20)
+                    edges++;
+            }
+            var face = switch (nearest) {
+                case 0 -> net.minecraft.core.Direction.WEST;
+                case 1 -> net.minecraft.core.Direction.EAST;
+                case 2 -> net.minecraft.core.Direction.DOWN;
+                case 3 -> net.minecraft.core.Direction.UP;
+                case 4 -> net.minecraft.core.Direction.NORTH;
+                default -> net.minecraft.core.Direction.SOUTH;
+            };
+            boolean endpoint = cell.equals(a.from()) || cell.equals(a.to());
+            return new Handle(a, cell, face, !endpoint, endpoint || edges > 1, eye.distanceTo(point));
+        }
+        return null;
+    }
+    static boolean grab(Minecraft mc) {
+        dragOrigin = null;
+        var h = handle(mc);
+        if (h == null || !h.onGrip() || !AtelierClient.session().anchors().beginEdit(h.anchor(), h.cell(), h.move()))
+            return false;
+        distanceAtGrab = h.distance();
+        dragOrigin = mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(distanceAtGrab));
+        dragGrip = h.cell();
+        return true;
+    }
+    static BlockPos target(Minecraft mc) {
+        if (dragOrigin == null || !AtelierClient.session().anchors().editing() || Screen.hasAltDown())
+            return AtelierControls.aim(mc, Screen.hasAltDown());
+        var delta = mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(distanceAtGrab))
+                .subtract(dragOrigin);
+        return dragGrip.offset((int) Math.round(delta.x), (int) Math.round(delta.y), (int) Math.round(delta.z));
+    }
     private static ScreenRectangle hints;
 
     public static ScreenRectangle hintBounds() {
@@ -78,8 +145,14 @@ public final class SelectionTool implements BuilderTool {
     }
     @Override
     public boolean scroll(int amount) {
-        if (airPreview(Minecraft.getInstance()) == null)
-            return false;
+        var mc = Minecraft.getInstance();
+        if (airPreview(mc) == null) {
+            var h = handle(mc);
+            if (h == null)
+                return false;
+            AtelierClient.session().anchors().stretch(h.anchor(), h.face(), amount);
+            return true;
+        }
         airDistance = Math.clamp(airDistance + amount, 1, 32);
         return true;
     }
@@ -131,7 +204,14 @@ public final class SelectionTool implements BuilderTool {
             hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.ctrl",
                     net.minecraft.network.chat.Component.keybind("key.axiom_atelier.select").getString()));
         } else {
-            inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.select"), mc.options.keyAttack);
+            var h = handle(mc);
+            if (h != null)
+                hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.stretch"));
+            inline(graphics, width, hintHeight, row++,
+                    I18n.get(h != null && h.onGrip()
+                            ? (h.move() ? "atelier.hint.move" : "atelier.hint.endpoint")
+                            : "atelier.hint.select"),
+                    mc.options.keyAttack);
             if (point != null)
                 inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.extend"), mc.options.keyUse);
             inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.drag"), mc.options.keyAttack);

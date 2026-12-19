@@ -366,7 +366,74 @@ public final class Anchors {
         return dragging == anchor.id();
     }
 
+    private Anchor editStart;
+    private BlockPos grip;
+    private boolean shiftBox, recorded;
     private int dragging;
+
+    public boolean editing() {
+        return editStart != null;
+    }
+    public boolean editable(Anchor a) {
+        return a != null && !a.ai() && !a.isPoint() && here(a) && parent(a) == 0 && !locked(a)
+                && "idle".equals(activity(a, System.nanoTime()))
+                && AtelierClient.session().conversations().linked(a.id()) == null
+                && anchors.contains(a);
+    }
+    public boolean beginEdit(Anchor a, BlockPos point, boolean move) {
+        if (dragging() || !editable(a) || !a.bounds().contains(point)
+                || !move && !point.equals(a.from()) && !point.equals(a.to()))
+            return false;
+        editStart = a;
+        dragging = a.id();
+        grip = point;
+        shiftBox = move;
+        recorded = false;
+        dragStart = System.nanoTime();
+        return true;
+    }
+
+    private boolean fitsEdit(Anchor current, BlockBox box) {
+        var world = Minecraft.getInstance().level;
+        if (world == null || !editable(current))
+            return false;
+        for (var p : List.of(box.min(), box.max()))
+            if (!world.isInWorldBounds(p) || !world.getWorldBorder().isWithinBounds(p))
+                return false;
+        for (var other : entries())
+            if (other.id() != current.id() && (locked(other) || building.containsKey(other.id())
+                    || AtelierClient.session().conversations().linked(other.id()) != null)
+                    && box.aabb().intersects(other.bounds().aabb()))
+                return false;
+        return true;
+    }
+    private boolean replaceGeometry(Anchor current, Anchor next, boolean remember) {
+        if (current.equals(next) || !fitsEdit(current, next.bounds()))
+            return false;
+        int i = anchors.indexOf(current);
+        if (remember)
+            edits.add(new Edit(i, current));
+        anchors.set(i, next);
+        revisions.merge(current.id(), 1L, Long::sum);
+        if (permission(current) != Permission.WRITE)
+            changed.run();
+        return true;
+    }
+    public boolean stretch(Anchor a, net.minecraft.core.Direction face, int steps) {
+        if (dragging() || !editable(a) || steps == 0)
+            return false;
+        var box = a.bounds();
+        var min = box.min();
+        var max = box.max();
+        boolean positive = face.getAxisDirection() == net.minecraft.core.Direction.AxisDirection.POSITIVE;
+        if (positive)
+            max = max.relative(face, steps);
+        else
+            min = min.relative(face, steps);
+        if (min.getX() > max.getX() || min.getY() > max.getY() || min.getZ() > max.getZ())
+            return false;
+        return replaceGeometry(a, a.resized(BlockBox.of(min, max)), true);
+    }
     private long dragStart;
 
     private int freeNumber() {
@@ -381,7 +448,7 @@ public final class Anchors {
         anchors.add(new Anchor(nextId++, fixed, fixed, false, "", freeNumber(), false, dimension));
         edits.add(new Edit(anchors.size() - 1, null));
         initialize(anchors.getLast());
-        dragging = 0;
+        finishDrag();
     }
 
     public void begin(BlockPos point) {
@@ -399,10 +466,29 @@ public final class Anchors {
     }
 
     public void finishDrag() {
+        editStart = null;
+        grip = null;
         dragging = 0;
     }
 
     public void drag(BlockPos end) {
+        if (editStart != null) {
+            var current = find(dragging);
+            if (!editable(current)) {
+                finishDrag();
+                return;
+            }
+            if (end == null)
+                return;
+            var delta = end.subtract(grip);
+            var a = editStart;
+            var next = new Anchor(a.id(), shiftBox ? a.from().offset(delta) : grip.equals(a.from()) ? end : a.from(),
+                    shiftBox ? a.to().offset(delta) : grip.equals(a.from()) ? a.to() : end, true, a.name(), a.number(),
+                    false, a.dimension());
+            if (replaceGeometry(current, next, !recorded))
+                recorded = true;
+            return;
+        }
         if (!dragging())
             return;
         int index = lastPlayer();
@@ -453,6 +539,11 @@ public final class Anchors {
     public boolean undo() {
         if (edits.isEmpty() || locked(anchors.get(edits.getLast().index())))
             return false;
+        var last = edits.getLast();
+        var anchor = anchors.get(last.index());
+        if (last.previous() != null && !last.previous().isPoint() && !anchor.bounds().equals(last.previous().bounds())
+                && !fitsEdit(anchor, last.previous().bounds()))
+            return false;
         var edit = edits.removeLast();
         var current = anchors.get(edit.index());
         if (edit.previous() == null) {
@@ -460,8 +551,10 @@ public final class Anchors {
             results.remove(id);
             building.remove(id);
             removed.accept(id);
-        } else
+        } else {
             anchors.set(edit.index(), edit.previous());
+            revisions.merge(current.id(), 1L, Long::sum);
+        }
         if (permission(current) != Permission.WRITE) {
             if (edit.previous() == null)
                 permissions.remove(current.id());
@@ -700,6 +793,8 @@ public final class Anchors {
         span.addProperty("horizontalDirection", dx == 0 && dz == 0 ? "none" : northSouth + eastWest);
         span.addProperty("horizontalDistance", Math.hypot(dx, dz));
         span.addProperty("verticalDelta", dy);
+        span.addProperty("distance", Math.hypot(Math.hypot(dx, dz), dy));
+        span.addProperty("manhattan", Math.abs(dx) + Math.abs(dy) + Math.abs(dz));
         if ((dx == 0) != (dz == 0)) {
             span.addProperty("lengthAxis", dx == 0 ? "z" : "x");
             span.addProperty("widthAxis", dx == 0 ? "x" : "z");
