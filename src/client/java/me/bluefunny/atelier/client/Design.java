@@ -27,6 +27,44 @@ public final class Design {
     private String version;
     private boolean presenting, ready, approving, failed, reviseAfterPresent;
     private int pending;
+    private String confirmation;
+    private long armed;
+    private boolean reviewingChanges, overrideStarted;
+    public boolean canOverride() {
+        return ready() && pending == 0 && confirmation != null;
+    }
+    public boolean canApprove() {
+        return ready() && (canOverride() || !locked());
+    }
+    void playerInput() {
+        overrideStarted = false;
+    }
+    boolean superseded() {
+        return overrideStarted;
+    }
+    boolean canReview() {
+        return reviewingChanges && ready();
+    }
+    private void conflict(JsonObject answer, boolean forward) {
+        session.cancelRecheck();
+        confirmation = Values.text(answer, "confirm", "");
+        if (confirmation.isEmpty())
+            confirmation = null;
+        armed = System.nanoTime();
+        reviewingChanges = true;
+        needsReview = true;
+        failed = true;
+        var feedback = answer.deepCopy();
+        feedback.remove("confirm");
+        if (confirmation == null)
+            ready = false;
+        boolean sent = forward && session.recheck(feedback);
+        if (confirmation != null)
+            session.results().notify("blocked",
+                    I18n.get(sent ? "atelier.design.override" : "atelier.design.override_offline"));
+        else if (forward && !sent)
+            session.results().notify("blocked", I18n.get("atelier.design.stale"));
+    }
     private boolean automatic, revealed, needsReview;
 
     Design(AtelierSession session) {
@@ -69,6 +107,9 @@ public final class Design {
             session.workspace().projectionVisible(visible);
     }
     void revise() {
+        session.cancelRecheck();
+        confirmation = null;
+        reviewingChanges = false;
         if (presenting) {
             reviseAfterPresent = true;
             return;
@@ -112,7 +153,11 @@ public final class Design {
         session.link().call("design_discard", args);
     }
     void reset() {
+        session.cancelRecheck();
         session.results().clearReview();
+        confirmation = null;
+        reviewingChanges = false;
+        overrideStarted = false;
         version = null;
         revealed = needsReview = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
@@ -132,11 +177,16 @@ public final class Design {
     void describe(JsonObject context) {
         context.addProperty("constructionMode", automatic ? "build" : "design");
         context.addProperty("review",
-                ready ? "awaiting_player" : automatic && !needsReview ? "auto_on_present" : "player_on_present");
+                reviewingChanges
+                        ? "recheck_world"
+                        : ready
+                                ? "awaiting_player"
+                                : automatic && !needsReview ? "auto_on_present" : "player_on_present");
     }
 
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
-        if (ready || presenting || approving)
+        boolean repairing = canReview() && !presenting && !approving;
+        if (ready && !repairing || presenting || approving)
             throw new IllegalStateException("Wait for the player's review. Do not start or change this design.");
         if (version == null)
             version = UUID.randomUUID().toString();
@@ -161,10 +211,17 @@ public final class Design {
                 failed = true;
                 return;
             }
+            if (reviewingChanges) {
+                session.cancelRecheck();
+                confirmation = null;
+                reviewingChanges = false;
+                ready = false;
+                failed = false;
+                session.results().phase("inspect");
+            }
             if (receipt.has("excludedTotal"))
                 needsReview = true;
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
-            session.results().proposal(receipt);
             receipt.remove("design");
             receipt.addProperty("next",
                     "Design only. Call action present after the complete proposal. No start or wait.");
@@ -187,6 +244,9 @@ public final class Design {
     }
 
     private CompletableFuture<JsonObject> present(boolean explicit) {
+        if (canReview())
+            return CompletableFuture.completedFuture(
+                    Values.error("Read changed world positions and resubmit affected parts before presenting."));
         if (ready) {
             var answer = new JsonObject();
             answer.addProperty("presented", true);
@@ -204,6 +264,10 @@ public final class Design {
             if (!current.equals(version))
                 return Values.error("Design superseded");
             presenting = false;
+            if (error == null && "world_changed".equals(Values.text(answer, "code", ""))) {
+                conflict(answer, !explicit);
+                return answer;
+            }
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
                     .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
                 needsReview = true;
@@ -249,15 +313,20 @@ public final class Design {
         }
     }
     public void approve() {
-        if (ready && !locked())
+        if (canApprove() && (!canOverride() || System.nanoTime() - armed >= 300_000_000L))
             start();
     }
 
     private CompletableFuture<Boolean> start() {
         String current = version;
+        var args = request();
+        boolean force = confirmation != null;
+        if (force)
+            args.addProperty("confirm", confirmation);
+        confirmation = null;
         approving = true;
         session.results().phase("building");
-        return session.link().call("design_approve", request()).handle((answer, error) -> {
+        return session.link().call("design_approve", args).handle((answer, error) -> {
             if (!current.equals(version))
                 return false;
             approving = false;
@@ -265,9 +334,14 @@ public final class Design {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
                 session.results().seal();
                 reset();
+                overrideStarted = force;
                 return true;
             } else {
                 session.results().phase("planning");
+                if (error == null && "world_changed".equals(Values.text(answer, "code", ""))) {
+                    conflict(answer, true);
+                    return false;
+                }
                 session.results().notify("blocked",
                         I18n.get(error == null && Values.text(answer, "error", "").contains("read-only")
                                 ? "atelier.design.read_only"

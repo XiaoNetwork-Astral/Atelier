@@ -92,8 +92,9 @@ final class ConversationManager extends Window {
                         : confirm ? "atelier.conversation.confirm_delete" : "atelier.conversation.delete");
                 int size = Math.min(w / 3, Math.max(54, font.width(label) + 18));
                 addRenderableWidget(
-                        Panel.button(end - size, top, size, label, () -> remove(session)).danger(confirm)).active = row
-                                .removable();
+                        Panel.button(end - size, top, size, label, () -> remove(session)).danger(confirm)
+                                .confirm(confirm)).active = row
+                                        .removable();
                 edge -= size + 4;
             }
             var button = Panel.button(x + 9, top, edge - x - 9, Component.literal(row.title()), () -> {

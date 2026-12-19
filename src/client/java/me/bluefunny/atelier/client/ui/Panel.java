@@ -42,98 +42,112 @@ final class Panel {
     }
 
     enum Icon {
-        REWIND(0, 0x80, 0x100, 0x3fc, 0x102, 0x81, 1, 1, 2, 0xfc, 0), ROBOT(0x20, 0x20, 0x1fc, 0x104, 0x555, 0x505,
-                0x104, 0x174, 0x104, 0x1fc, 0), CHECK(0, 0, 1, 2, 4, 0x408, 0x210,
-                        0x120, 0xc0, 0,
-                        0), SEARCH(0xf0, 0x108, 0x204, 0x204, 0x204, 0x108, 0xf8, 0x04, 0x02, 0x01, 0), REFRESH(
-                                0x70, 0x18c, 0x202, 0x401,
-                                0x407, 0, 0x701, 0x401, 0x202, 0x18c,
-                                0x70), QUESTION(0x0f8, 0x104, 0x104, 0x008, 0x010, 0x020, 0x020, 0, 0x020, 0x020,
-                                        0), SLIDERS(0x180, 0x7ff, 0x180, 0, 0x0c, 0x7ff, 0x0c, 0, 0x60, 0x7ff,
-                                                0x60), LOCK(
-                                                        0x70,
-                                                        0x88, 0x88,
-                                                        0x88, 0x1fc,
-                                                        0x104, 0x124, 0x124, 0x104, 0x1fc, 0), LEFT(0, 0x7ff, 0x481,
-                                                                0x481, 0x481,
-                                                                0x481, 0x481, 0x481, 0x481, 0x7ff, 0), RIGHT(0, 0x7ff,
-                                                                        0x409, 0x409,
-                                                                        0x409,
-                                                                        0x409,
-                                                                        0x409, 0x409,
-                                                                        0x409,
-                                                                        0x7ff,
-                                                                        0), ADD(0, 0x20, 0x20, 0x20, 0x20, 0x3fe, 0x20,
-                                                                                0x20, 0x20,
-                                                                                0x20,
-                                                                                0), CLOSE(0,
-                                                                                        0x101,
-                                                                                        0x82, 0x44, 0x28, 0x10, 0x28,
-                                                                                        0x44, 0x82, 0x101,
-                                                                                        0), GEAR(0x70, 0x272, 0x78f,
-                                                                                                0x104, 0x272,
-                                                                                                0x252, 0x272, 0x104,
-                                                                                                0x78f, 0x272,
-                                                                                                0x70), SEND(0, 0x002,
-                                                                                                        0x002, 0x082,
-                                                                                                        0x102,
-                                                                                                        0x3fe, 0x100,
-                                                                                                        0x80,
-                                                                                                        0, 0,
-                                                                                                        0), STOP(0,
-                                                                                                                0,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0x1fc,
-                                                                                                                0,
-                                                                                                                0), BOX(0x71c,
-                                                                                                                        0x404,
-                                                                                                                        0x404,
-                                                                                                                        0x0,
-                                                                                                                        0x0,
-                                                                                                                        0x20,
-                                                                                                                        0x0,
-                                                                                                                        0x0,
-                                                                                                                        0x404,
-                                                                                                                        0x404,
-                                                                                                                        0x71c), LINK(
-                                                                                                                                0x3e,
-                                                                                                                                0x41,
-                                                                                                                                0x81,
-                                                                                                                                0x92,
-                                                                                                                                0x24,
-                                                                                                                                0x48,
-                                                                                                                                0x120,
-                                                                                                                                0x248,
-                                                                                                                                0x408,
-                                                                                                                                0x410,
-                                                                                                                                0x3e0), NEXT(
-                                                                                                                                        0,
-                                                                                                                                        0x80,
-                                                                                                                                        0x40,
-                                                                                                                                        0x20,
-                                                                                                                                        0x10,
-                                                                                                                                        0x08,
-                                                                                                                                        0x10,
-                                                                                                                                        0x20,
-                                                                                                                                        0x40,
-                                                                                                                                        0x80,
-                                                                                                                                        0), BACK(
+        BUILD(0x70, 0xf8, 0x1fc, 0x38e, 0x707, 0x6e2, 0x1c0, 0x380, 0x700, 0x600, 0), BIN(0x70, 0x7ff, 0, 0x202, 0x252,
+                0x252, 0x252, 0x252, 0x202, 0x1fc,
+                0), REWIND(0, 0x80, 0x100, 0x3fc, 0x102, 0x81, 1, 1, 2, 0xfc, 0), ROBOT(0x20, 0x20, 0x1fc, 0x104, 0x555,
+                        0x505,
+                        0x104, 0x174, 0x104, 0x1fc, 0), CHECK(0, 0, 1, 2, 4, 0x408, 0x210,
+                                0x120, 0xc0, 0,
+                                0), SEARCH(0xf0, 0x108, 0x204, 0x204, 0x204, 0x108, 0xf8, 0x04, 0x02, 0x01, 0), REFRESH(
+                                        0x70, 0x18c, 0x202, 0x401,
+                                        0x407, 0, 0x701, 0x401, 0x202, 0x18c,
+                                        0x70), QUESTION(0x0f8, 0x104, 0x104, 0x008, 0x010, 0x020, 0x020, 0, 0x020,
+                                                0x020,
+                                                0), SLIDERS(0x180, 0x7ff, 0x180, 0, 0x0c, 0x7ff, 0x0c, 0, 0x60, 0x7ff,
+                                                        0x60), LOCK(
+                                                                0x70,
+                                                                0x88, 0x88,
+                                                                0x88, 0x1fc,
+                                                                0x104, 0x124, 0x124, 0x104, 0x1fc, 0), LEFT(0, 0x7ff,
+                                                                        0x481,
+                                                                        0x481, 0x481,
+                                                                        0x481, 0x481, 0x481, 0x481, 0x7ff, 0), RIGHT(0,
+                                                                                0x7ff,
+                                                                                0x409, 0x409,
+                                                                                0x409,
+                                                                                0x409,
+                                                                                0x409, 0x409,
+                                                                                0x409,
+                                                                                0x7ff,
+                                                                                0), ADD(0, 0x20, 0x20, 0x20, 0x20,
+                                                                                        0x3fe, 0x20,
+                                                                                        0x20, 0x20,
+                                                                                        0x20,
+                                                                                        0), CLOSE(0,
+                                                                                                0x101,
+                                                                                                0x82, 0x44, 0x28, 0x10,
+                                                                                                0x28,
+                                                                                                0x44, 0x82, 0x101,
+                                                                                                0), GEAR(0x70, 0x272,
+                                                                                                        0x78f,
+                                                                                                        0x104, 0x272,
+                                                                                                        0x252, 0x272,
+                                                                                                        0x104,
+                                                                                                        0x78f, 0x272,
+                                                                                                        0x70), SEND(0,
+                                                                                                                0x002,
+                                                                                                                0x002,
+                                                                                                                0x082,
+                                                                                                                0x102,
+                                                                                                                0x3fe,
+                                                                                                                0x100,
+                                                                                                                0x80,
+                                                                                                                0, 0,
+                                                                                                                0), STOP(
+                                                                                                                        0,
+                                                                                                                        0,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0x1fc,
+                                                                                                                        0,
+                                                                                                                        0), BOX(0x71c,
+                                                                                                                                0x404,
+                                                                                                                                0x404,
+                                                                                                                                0x0,
+                                                                                                                                0x0,
+                                                                                                                                0x20,
+                                                                                                                                0x0,
+                                                                                                                                0x0,
+                                                                                                                                0x404,
+                                                                                                                                0x404,
+                                                                                                                                0x71c), LINK(
+                                                                                                                                        0x3e,
+                                                                                                                                        0x41,
+                                                                                                                                        0x81,
+                                                                                                                                        0x92,
+                                                                                                                                        0x24,
+                                                                                                                                        0x48,
+                                                                                                                                        0x120,
+                                                                                                                                        0x248,
+                                                                                                                                        0x408,
+                                                                                                                                        0x410,
+                                                                                                                                        0x3e0), NEXT(
                                                                                                                                                 0,
-                                                                                                                                                0x8,
-                                                                                                                                                0x10,
-                                                                                                                                                0x20,
-                                                                                                                                                0x40,
                                                                                                                                                 0x80,
                                                                                                                                                 0x40,
                                                                                                                                                 0x20,
                                                                                                                                                 0x10,
-                                                                                                                                                0x8,
-                                                                                                                                                0);
+                                                                                                                                                0x08,
+                                                                                                                                                0x10,
+                                                                                                                                                0x20,
+                                                                                                                                                0x40,
+                                                                                                                                                0x80,
+                                                                                                                                                0), BACK(
+                                                                                                                                                        0,
+                                                                                                                                                        0x8,
+                                                                                                                                                        0x10,
+                                                                                                                                                        0x20,
+                                                                                                                                                        0x40,
+                                                                                                                                                        0x80,
+                                                                                                                                                        0x40,
+                                                                                                                                                        0x20,
+                                                                                                                                                        0x10,
+                                                                                                                                                        0x8,
+                                                                                                                                                        0);
 
         private final int[] rows;
         Icon(int... rows) {
@@ -174,6 +188,27 @@ final class Panel {
             return this;
         }
         private Icon icon;
+        private Icon leading;
+        private boolean warning;
+        private long guard;
+        Action leading(Icon image) {
+            leading = image;
+            return this;
+        }
+        Action warning(boolean value) {
+            warning = value;
+            return this;
+        }
+        Action confirm(boolean value) {
+            if (value)
+                guard = System.nanoTime() + 300_000_000L;
+            return this;
+        }
+        @Override
+        public void onPress() {
+            if (guard == 0 || System.nanoTime() >= guard)
+                super.onPress();
+        }
         void icon(String key, Icon image) {
             icon = image;
             setMessage(Component.translatable(key));
@@ -240,7 +275,9 @@ final class Panel {
         protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
             boolean over = active && isHoveredOrFocused();
-            int ink = !active ? 0xff73909e : danger ? RED : icon == Icon.STOP ? WARN : over || selected ? AQUA : INK;
+            int ink = !active
+                    ? 0xff73909e
+                    : warning ? 0xffffda56 : danger ? RED : icon == Icon.STOP ? WARN : over || selected ? AQUA : INK;
             if (alpha <= .01f)
                 return;
             ink = Panel.alpha(ink, alpha);
@@ -256,6 +293,11 @@ final class Panel {
                 icon.draw(g, x + w / 2 - (icon == Icon.CLOSE ? 1 : 0), y + h / 2, ink);
             } else {
                 Font font = Minecraft.getInstance().font;
+                if (leading != null) {
+                    leading.draw(g, x + 12, y + h / 2, ink);
+                    x += 17;
+                    w -= 17;
+                }
                 boolean question = waiting != null && waiting.getAsBoolean();
                 int right = arrow ? 23 : 9;
                 String suffix = fit(font, value,

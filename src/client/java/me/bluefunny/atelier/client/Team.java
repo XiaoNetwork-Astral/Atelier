@@ -178,7 +178,7 @@ public final class Team {
             if (update) {
                 if (!valid())
                     throw new IllegalStateException("Live update area changed");
-                text = I18n.get("atelier.update.confirm", target.title(), range(bounds));
+                text = label().getString();
                 choices.add(I18n.get("atelier.update.allow"));
                 choices.add(I18n.get("gui.cancel"));
                 return;
@@ -195,7 +195,7 @@ public final class Team {
                 if (target == null || !valid())
                     throw new IllegalArgumentException(
                             "Only enlarge or shrink a controlled parent within available space.");
-                text = I18n.get("atelier.team.resize", range(bounds), range(proposed));
+                text = label().getString();
                 choices.add(I18n.get("atelier.team.resize.accept"));
                 choices.add(I18n.get("atelier.team.resize.reject"));
                 return;
@@ -214,8 +214,19 @@ public final class Team {
                     choices.add(shortText(choice.getAsString(), 40));
             }
         }
-        private static String range(BlockBox box) {
-            return "[" + box.min().toShortString() + "] – [" + box.max().toShortString() + "]";
+        private static net.minecraft.network.chat.Component range(BlockBox box) {
+            return net.minecraft.network.chat.Component.empty()
+                    .append(me.bluefunny.atelier.client.ui.RegionCoordinates.point(box.min())).append(" → ")
+                    .append(me.bluefunny.atelier.client.ui.RegionCoordinates.point(box.max()));
+        }
+        public net.minecraft.network.chat.Component label() {
+            if (update)
+                return net.minecraft.network.chat.Component.translatable("atelier.update.confirm",
+                        anchors.find(region) == null ? "" : anchors.find(region).title(), range(bounds));
+            if (proposed != null)
+                return net.minecraft.network.chat.Component.translatable("atelier.team.resize", range(bounds),
+                        range(proposed));
+            return net.minecraft.network.chat.Component.literal(text);
         }
         public int region() {
             return region;

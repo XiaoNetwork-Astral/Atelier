@@ -116,7 +116,7 @@ public final class Anchors {
                 return "building";
             return owners.containsValue("planning") ? "planning" : "inspect";
         }
-        return building.getOrDefault(anchor.id(), results.getOrDefault(anchor.id(), "idle"));
+        return results.getOrDefault(anchor.id(), "idle");
     }
 
     private String dimension = "minecraft:overworld";
@@ -166,13 +166,6 @@ public final class Anchors {
         removed = listener;
     }
     private int nextId = 1;
-    private final Map<Integer, String> building = new HashMap<>();
-    public void building(int id, String phase) {
-        if (phase == null)
-            building.remove(id);
-        else
-            building.put(id, phase);
-    }
 
     void enter(String key, Runnable listener) {
         dimension = key;
@@ -180,7 +173,6 @@ public final class Anchors {
         changed = listener;
         edits.clear();
         locks.clear();
-        building.clear();
         finishDrag();
     }
     private final Map<Integer, java.util.UUID> stashKeys = new HashMap<>();
@@ -307,15 +299,22 @@ public final class Anchors {
         return hits.isEmpty() ? null : hits.getFirst();
     }
 
-    public List<Anchor> pointedRegions(Vec3 eye, Vec3 end) {
+    public Vec3 visibleEnd(Vec3 eye, Vec3 end) {
         var client = Minecraft.getInstance();
-        if (anchors.isEmpty() || client.player == null)
-            return List.of();
-        if (!AtelierClient.session().workspace().throughBlocks()) {
+        if (client.player != null && !AtelierClient.session().workspace().throughBlocks()) {
             var hit = client.player.pick(eye.distanceTo(end), 1f, false);
             if (hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK)
-                end = hit.getLocation();
+                return hit.getLocation().add(end.subtract(eye).normalize().scale(.001));
         }
+        return end;
+    }
+
+    public List<Anchor> pointedRegions(Vec3 eye, Vec3 end) {
+        if (anchors.isEmpty() || Minecraft.getInstance().player == null)
+            return List.of();
+        return regionsAlong(eye, visibleEnd(eye, end));
+    }
+    public List<Anchor> regionsAlong(Vec3 eye, Vec3 end) {
         double length = eye.distanceToSqr(end);
         var distances = new HashMap<Integer, Double>();
         var hits = new ArrayList<Anchor>();
@@ -401,7 +400,7 @@ public final class Anchors {
             if (!world.isInWorldBounds(p) || !world.getWorldBorder().isWithinBounds(p))
                 return false;
         for (var other : entries())
-            if (other.id() != current.id() && (locked(other) || building.containsKey(other.id())
+            if (other.id() != current.id() && (locked(other)
                     || AtelierClient.session().conversations().linked(other.id()) != null)
                     && box.aabb().intersects(other.bounds().aabb()))
                 return false;
@@ -419,20 +418,42 @@ public final class Anchors {
             changed.run();
         return true;
     }
-    public boolean stretch(Anchor a, net.minecraft.core.Direction face, int steps) {
-        if (dragging() || !editable(a) || steps == 0)
-            return false;
-        var box = a.bounds();
-        var min = box.min();
-        var max = box.max();
-        boolean positive = face.getAxisDirection() == net.minecraft.core.Direction.AxisDirection.POSITIVE;
-        if (positive)
-            max = max.relative(face, steps);
-        else
-            min = min.relative(face, steps);
-        if (min.getX() > max.getX() || min.getY() > max.getY() || min.getZ() > max.getZ())
-            return false;
-        return replaceGeometry(a, a.resized(BlockBox.of(min, max)), true);
+    private BlockPos offset = BlockPos.ZERO;
+    public boolean sizing() {
+        return dragging() && (editStart == null || !shiftBox);
+    }
+
+    public void scroll(net.minecraft.core.Direction direction, int steps) {
+        if (!sizing() || steps == 0)
+            return;
+        var a = find(dragging);
+        if (a == null)
+            return;
+        boolean first = editStart != null && grip.equals(editStart.from());
+        var fixed = first ? a.to() : a.from();
+        var end = first ? a.from() : a.to();
+        var delta = end.subtract(fixed);
+        int signed = delta.getX() * direction.getStepX() + delta.getY() * direction.getStepY()
+                + delta.getZ() * direction.getStepZ();
+        int amount = Math.max(steps, -Math.abs(signed));
+        boolean front = signed < 0 && editStart == null;
+        var next = (front ? fixed : end).relative(direction, signed < 0 && !front ? -amount : amount);
+        var world = Minecraft.getInstance().level;
+        if (amount == 0 || world == null || !world.isInWorldBounds(next)
+                || !world.getWorldBorder().isWithinBounds(next))
+            return;
+        if (front) {
+            anchors.set(anchors.indexOf(a),
+                    new Anchor(a.id(), next, end, !next.equals(end), a.name(), a.number(), false, a.dimension()));
+            if (permission(a) != Permission.WRITE)
+                changed.run();
+            return;
+        }
+        var oldOffset = offset;
+        offset = offset.offset(next.subtract(end));
+        drag(next.subtract(offset));
+        if (find(a.id()) == a)
+            offset = oldOffset;
     }
     private long dragStart;
 
@@ -466,12 +487,19 @@ public final class Anchors {
     }
 
     public void finishDrag() {
+        offset = BlockPos.ZERO;
         editStart = null;
         grip = null;
         dragging = 0;
     }
 
     public void drag(BlockPos end) {
+        if (end != null && !offset.equals(BlockPos.ZERO)) {
+            end = end.offset(offset);
+            var world = Minecraft.getInstance().level;
+            if (world == null || !world.isInWorldBounds(end) || !world.getWorldBorder().isWithinBounds(end))
+                return;
+        }
         if (editStart != null) {
             var current = find(dragging);
             if (!editable(current)) {
@@ -549,7 +577,6 @@ public final class Anchors {
         if (edit.previous() == null) {
             int id = anchors.remove(edit.index()).id();
             results.remove(id);
-            building.remove(id);
             removed.accept(id);
         } else {
             anchors.set(edit.index(), edit.previous());
@@ -679,7 +706,6 @@ public final class Anchors {
         boolean child = parents.remove(removed.id()) != null;
         stashKeys.remove(removed.id());
         revisions.remove(removed.id());
-        building.remove(removed.id());
         results.remove(removed.id());
         this.removed.accept(removed.id());
         if (permissions.remove(removed.id()) != null && !child)
@@ -702,7 +728,6 @@ public final class Anchors {
         parents.clear();
         revisions.clear();
         results.clear();
-        building.clear();
         anchors.forEach(a -> removed.accept(a.id()));
         anchors.clear();
         if (notify)

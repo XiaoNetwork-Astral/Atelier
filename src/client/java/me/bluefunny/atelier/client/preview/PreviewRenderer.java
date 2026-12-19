@@ -51,7 +51,7 @@ public final class PreviewRenderer {
             RenderPipelines.ENTITY_SNIPPET).withLocation("atelier/preview_model")
             .withFragmentShader(ResourceLocation.fromNamespaceAndPath("atelier", "core/preview_model"))
             .withSampler("Sampler1")
-            .withBlend(BlendFunction.TRANSLUCENT).withCull(true).withDepthWrite(true).build());
+            .withBlend(BlendFunction.TRANSLUCENT).withCull(true).withDepthWrite(false).build());
     private static final RenderPipeline COLOR_PIPELINE = RenderPipelines.register(RenderPipeline.builder(
             RenderPipelines.DEBUG_FILLED_SNIPPET).withLocation("atelier/preview_color")
             .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS)
@@ -100,6 +100,21 @@ public final class PreviewRenderer {
     }
 
     private int topLayer = Integer.MAX_VALUE;
+    private double ceiling = Double.POSITIVE_INFINITY, targetHeight = Double.POSITIVE_INFINITY;
+    private long layerFrame;
+    private AABB focus;
+
+    private void advanceLayer(long now) {
+        if (Double.isFinite(ceiling)) {
+            ceiling += (targetHeight - ceiling) * (1 - Math.pow(.5, Math.max(0, now - layerFrame) / 50_000_000d));
+            if (Math.abs(ceiling - targetHeight) < .01)
+                ceiling = topLayer == Integer.MAX_VALUE ? Double.POSITIVE_INFINITY : targetHeight;
+        }
+        layerFrame = now;
+    }
+    private float thickness(Preview p, Preview.Cell c) {
+        return p.projection ? (float) Math.clamp(ceiling - c.pos.getY(), 0d, 1d) : 1f;
+    }
 
     public void layer(int direction, me.bluefunny.atelier.client.Design design) {
         int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
@@ -110,11 +125,16 @@ public final class PreviewRenderer {
             }
         if (max < min)
             return;
+        advanceLayer(System.nanoTime());
+        if (!Double.isFinite(ceiling))
+            ceiling = max + 1d;
         topLayer = direction == 0
                 ? Integer.MAX_VALUE
                 : Math.clamp((long) Math.min(topLayer, max) + direction, min, max);
         if (topLayer == max)
             topLayer = Integer.MAX_VALUE;
+        targetHeight = Math.min(topLayer, max) + 1d;
+        focus = null;
         design.projectionVisible(true);
         hoverTitle = null;
     }
@@ -137,7 +157,7 @@ public final class PreviewRenderer {
         });
         Workspace.hud(VanillaHudElements.SUBTITLES, HOVER_HUD,
                 (graphics, tick) -> {
-                    if (Minecraft.getInstance().screen != null)
+                    if (Minecraft.getInstance().screen != null || !workspace.showCards())
                         return;
                     if (projectedCell && hoverSource != null && hoverTitle != null && hoverSource.projectionVisible()
                             && !projectionCard.expired(renderedAt)) {
@@ -202,6 +222,8 @@ public final class PreviewRenderer {
         Minecraft.getInstance().execute(() -> {
             previews.clear();
             topLayer = Integer.MAX_VALUE;
+            ceiling = Double.POSITIVE_INFINITY;
+            focus = null;
             models.clear();
             hoverTitle = null;
             hoverSource = null;
@@ -267,8 +289,11 @@ public final class PreviewRenderer {
         }
         long now = System.nanoTime();
         previews.values().removeIf(preview -> preview.expired(now));
-        if (topLayer != Integer.MAX_VALUE && previews.values().stream().noneMatch(p -> p.projection))
+        if (previews.values().stream().noneMatch(p -> p.projection)) {
             topLayer = Integer.MAX_VALUE;
+            ceiling = Double.POSITIVE_INFINITY;
+        }
+        advanceLayer(now);
         Vec3 camera = context.camera().getPosition();
         Vec3 eye = client.player.getEyePosition();
         Vec3 end = eye.add(client.player.getViewVector(1).scale(Anchors.HOVER_DISTANCE));
@@ -298,11 +323,6 @@ public final class PreviewRenderer {
                 drawEstimate(poses, lines, preview, camera, estimate);
             }
         }
-        if (precise.cell != null && precise.preview.projection) {
-            ShapeRenderer.renderLineBox(poses, lines, precise.cell.box.inflate(.024), .12f, .07f, .02f, 1f);
-            ShapeRenderer.renderLineBox(poses, lines, precise.cell.box.inflate(.012), 1f, .83f, .16f, 1f);
-            ShapeRenderer.renderLineBox(poses, lines, precise.cell.box.inflate(.006), 1f, 1f, .85f, 1f);
-        }
         renderedAt = now;
         showHover(context, client, precise.preview == null ? estimate : precise, now);
 
@@ -310,10 +330,12 @@ public final class PreviewRenderer {
         for (Preview preview : previews.values()) {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
-                if (!cell.removal() && (cell.hiddenFaces != 63 || cell.pos.getY() == topLayer)
+                float height = thickness(preview, cell);
+                boolean cut = preview.projection && cell.pos.getY() + 1 >= ceiling;
+                if (!cell.removal() && (cell.hiddenFaces != 63 || cut)
                         && cell.distance + 1 <= reveal
                         && (preview.projection || cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED)) {
-                    drawModel(client, poses, tint, cell);
+                    drawModel(client, poses, tint, cell, height, cut);
                 }
             }
         }
@@ -325,7 +347,15 @@ public final class PreviewRenderer {
             for (Preview.Cell cell : preview.drawn) {
                 double fraction = Math.min(1, reveal - cell.distance);
                 if (cell.removal() || fraction < 1) {
+                    float height = thickness(preview, cell);
+                    if (height < 1) {
+                        poses.pushPose();
+                        poses.translate(0, cell.pos.getY() * (1 - height), 0);
+                        poses.scale(1, height, 1);
+                    }
                     drawFill(poses, color, cell, fraction);
+                    if (height < 1)
+                        poses.popPose();
                 }
             }
             preview.advanceTrail(now);
@@ -358,7 +388,8 @@ public final class PreviewRenderer {
             }
             boolean tryHover = hover.near(section.bounds);
             for (Preview.Cell cell : section.cells) {
-                if (preview.projection && cell.pos.getY() > topLayer)
+                float height = thickness(preview, cell);
+                if (height <= 0)
                     continue;
                 double fraction = reveal - cell.distance;
                 if (fraction <= 0 || !preview.pending(cell) || cell.box.distanceToSqr(camera) > MAX_DISTANCE_SQUARED) {
@@ -373,7 +404,9 @@ public final class PreviewRenderer {
                         second = PreviewGeometry.slice(cell.box, cell.exit, 0.5, fraction);
                     }
                 }
-                if (tryHover) {
+                if (height < 1)
+                    first = first.setMaxY(first.minY + height);
+                if (tryHover && (!preview.projection || cell.pos.getY() <= topLayer)) {
                     hover.test(preview, first, cell, false, cell.removal());
                     if (second != null) {
                         hover.test(preview, second, cell, false, cell.removal());
@@ -384,7 +417,7 @@ public final class PreviewRenderer {
                     continue;
                 }
                 preview.drawn.add(cell);
-                if (fraction >= 1) {
+                if (fraction >= 1 && height >= 1) {
                     drawEdges(poses, lines, cell);
                 } else {
                     float r = cell.removal() ? 1f : 0.46f;
@@ -430,21 +463,6 @@ public final class PreviewRenderer {
         }
     }
 
-    private Preview overlapping(Anchors.Anchor region) {
-        AABB area = region.bounds().aabb();
-        Preview match = null;
-        for (Preview p : previews.values()) {
-            if (!p.projectionVisible() || p.bounds == null || !p.bounds.intersects(area)
-                    || p.phase.equals("preview") && !p.projection)
-                continue;
-            if (p.ended == 0 && !"preview".equals(p.phase))
-                return p;
-            if (match == null || p.ended == 0)
-                match = p;
-        }
-        return match;
-    }
-
     // Draw overlays after translucent terrain has been composited.
     private void renderRegions(WorldRenderContext context) {
         var client = Minecraft.getInstance();
@@ -453,17 +471,13 @@ public final class PreviewRenderer {
             return;
         }
         var entries = anchors.entries();
-        for (var a : entries) {
-            var action = overlapping(a);
-            anchors.building(a.id(),
-                    action == null || action.ended != 0
-                            ? null
-                            : action.phase.equals("preview") ? "planning" : "building");
-        }
         Vec3 eye = client.player.getEyePosition();
         var hits = anchors.pointedRegions(eye, eye.add(client.player.getViewVector(1).scale(Anchors.HOVER_DISTANCE)));
         overlay.prepare(context, entries, hits, System.nanoTime());
         overlay.render(context, COLOR_TYPE);
+        if (focus != null && projectedCell && hoverSource != null && hoverTitle != null
+                && hoverSource.projectionVisible() && !projectionCard.expired(renderedAt) && !client.options.hideGui)
+            overlay.focus(focus, context.camera().getPosition());
     }
 
     private void showHover(WorldRenderContext context, Minecraft client, Hover hit, long now) {
@@ -492,14 +506,21 @@ public final class PreviewRenderer {
             }
         }
         projectedCell = preview.projection && hit.cell != null && hit.cell.before != null;
-        if (projectedCell)
+        if (projectedCell) {
+            focus = hit.cell.box.setMaxY(hit.cell.box.minY + thickness(preview, hit.cell));
             projectionCard.projection(context, hit.cell, now);
+        }
         hoverTime = now;
     }
 
+    private static <T extends Comparable<T>> String serialized(
+            net.minecraft.world.level.block.state.properties.Property<T> property,
+            net.minecraft.world.level.block.state.BlockState state) {
+        return property.getName(state.getValue(property));
+    }
     static List<Component> projectionLines(Preview.Cell cell) {
         var lines = new java.util.ArrayList<Component>();
-        lines.add(RegionCoordinates.point(cell.pos));
+        lines.add(Component.translatable("atelier.preview.coords").append(RegionCoordinates.point(cell.pos)));
         var state = cell.state;
         if (state.isAir())
             return lines;
@@ -509,23 +530,17 @@ public final class PreviewRenderer {
             if (entry.getValue().equals(baseline.getValue(property)))
                 continue;
             String key = property.getName();
-            String value = entry.getValue().toString();
-            String tag = "atelier.diff." + switch (key) {
-                case "persistent" -> value.equals("true") ? "persistent" : "decay";
-                case "waterlogged" -> value.equals("true") ? "water" : "dry";
-                case "north", "east", "south", "west" -> value.equals("true") ? key : "";
-                case "axis", "half", "facing" -> value;
-                default -> "";
-            };
-            String label = "atelier.diff.property." + key;
-            var line = Component.literal((I18n.exists(label) ? I18n.get(label) : key) + "  ");
-            line.append(Component.literal(I18n.exists(tag) ? I18n.get(tag) : value).withColor(0x86edae));
+            if (lines.size() == 1)
+                lines.add(Component.translatable("atelier.preview.states"));
+            var line = Component.translatable("atelier.preview.field", key);
+            line.append(Component.literal(serialized(property, state)).withColor(0x86edae));
             lines.add(line);
         }
         return List.copyOf(lines);
     }
 
-    private void drawModel(Minecraft client, PoseStack poses, TintConsumer tint, Preview.Cell cell) {
+    private void drawModel(Minecraft client, PoseStack poses, TintConsumer tint, Preview.Cell cell, float height,
+            boolean cut) {
         BlockStateModel model = client.getBlockRenderer().getBlockModel(cell.state);
         ModelParts cached = models.get(cell.state);
         if (cached == null || cached.model != model) {
@@ -534,6 +549,8 @@ public final class PreviewRenderer {
         }
         poses.pushPose();
         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
+        if (height < 1)
+            poses.scale(1, height, 1);
         if (cell.before != null && !cell.before.isAir()) {
             poses.translate(-.005, -.005, -.005);
             poses.scale(1.01f, 1.01f, 1.01f);
@@ -541,7 +558,7 @@ public final class PreviewRenderer {
         for (BlockModelPart part : cached.parts) {
             for (Direction direction : DIRECTIONS) {
                 if ((cell.hiddenFaces & (1 << direction.ordinal())) == 0
-                        || direction == Direction.UP && cell.pos.getY() == topLayer)
+                        || direction == Direction.UP && cut)
                     putQuads(poses, tint, part.getQuads(direction));
             }
             putQuads(poses, tint, part.getQuads(null));

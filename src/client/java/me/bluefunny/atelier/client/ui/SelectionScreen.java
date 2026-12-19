@@ -88,7 +88,7 @@ public final class SelectionScreen extends Window {
                             ? "atelier.locked"
                             : pending ? "atelier.remove_confirm" : "atelier.remove"),
                     () -> remove(a)))
-                    .danger(pending).active = !anchors.locked(a);
+                    .danger(pending).confirm(pending).active = !anchors.locked(a);
             if (canInsert)
                 addRenderableWidget(
                         Panel.button(buttons, actionY, step - 3, Component.translatable("atelier.insert"), () -> {
@@ -230,12 +230,17 @@ public final class SelectionScreen extends Window {
             int end = right - 20;
             Panel.Icon.NEXT.draw(g, right - 10, top + 14, isHoveredOrFocused() ? tint(Panel.AQUA) : tint(Panel.MUTED));
             String tag = Anchors.state(activity);
-            end -= font.width(tag);
-            g.drawString(font, tag, end, top + 10, accent, false);
-            String name = a.title();
             var linked = AtelierClient.session().conversations().linked(a.id());
-            if (linked != null)
-                name += "  /  " + linked.title();
+            int limit = Math.max(0, (end - left) / 3);
+            var title = linked == null ? "" : Panel.fit(font, linked.title(), Math.max(0, limit - 14));
+            g.drawString(font, tag, end - font.width(tag), top + (linked == null ? 10 : 4), accent, false);
+            if (!title.isEmpty()) {
+                int pos = end - font.width(title);
+                Panel.Icon.LINK.draw(g, pos - 9, top + 20, tint(Panel.MUTED));
+                g.drawString(font, title, pos, top + 16, tint(Panel.MUTED), false);
+            }
+            end -= Math.max(font.width(tag), title.isEmpty() ? 0 : font.width(title) + 16);
+            String name = a.title();
             if (!anchors.here(a))
                 name += "  [" + a.worldName() + "]";
             g.drawString(font, Panel.fit(font, name, end - left - 15), left + 7, top + 4, tint(Panel.INK), false);

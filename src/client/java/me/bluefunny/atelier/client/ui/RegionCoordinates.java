@@ -11,12 +11,11 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.client.Anchors;
 
 public final class RegionCoordinates {
-    private static final String[] LABELS = {"X:", "Y:", "Z:"};
     private static final int[] COLORS = {0xffff9292, 0xff86edae, 0xff82c5ff};
     public static Component point(BlockPos pos) {
-        return Component.empty().append(Component.literal(LABELS[0] + pos.getX()).withColor(COLORS[0] & 0xffffff))
-                .append(Component.literal("  " + LABELS[1] + pos.getY()).withColor(COLORS[1] & 0xffffff))
-                .append(Component.literal("  " + LABELS[2] + pos.getZ()).withColor(COLORS[2] & 0xffffff));
+        return Component.empty().append(Component.literal("" + pos.getX()).withColor(COLORS[0] & 0xffffff))
+                .append(Component.literal(" " + pos.getY()).withColor(COLORS[1] & 0xffffff))
+                .append(Component.literal(" " + pos.getZ()).withColor(COLORS[2] & 0xffffff));
     }
 
     private final int[] columns = new int[6];
@@ -37,8 +36,7 @@ public final class RegionCoordinates {
 
     void draw(GuiGraphics g, Font font, Anchors.Anchor a, int left, int top, int width, float opacity) {
         int gap = 5, arrow = font.width("→") + 10;
-        int label = Arrays.stream(LABELS).mapToInt(font::width).max().orElseThrow() + 2;
-        int size = Arrays.stream(columns).sum() + gap * 4 + arrow + 6 * label;
+        int size = Arrays.stream(columns).sum() + gap * 4 + arrow;
         float scale = Math.min(1f, width / (float) size);
         g.pose().pushMatrix();
         g.pose().translate(left, top).scale(scale);
@@ -50,8 +48,7 @@ public final class RegionCoordinates {
                 pos += arrow;
             } else if (i != 0)
                 pos += gap;
-            g.drawString(font, LABELS[i % 3], pos, 0, Panel.alpha(COLORS[i % 3], opacity), false);
-            pos += label + columns[i];
+            pos += columns[i];
             g.drawString(font, values[i], pos - font.width(values[i]), 0, Panel.alpha(COLORS[i % 3], opacity), false);
         }
         g.pose().popMatrix();

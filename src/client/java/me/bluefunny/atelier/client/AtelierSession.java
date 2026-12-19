@@ -308,6 +308,7 @@ public final class AtelierSession {
     }
     private final PictureTools pictures = new PictureTools(link);
     private final Mailbox mailbox = new Mailbox();
+    private long pendingRecheck;
     private final List<Line> lines = new ArrayList<>();
     private List<Line> visible;
     private final Map<Long, Line> outbox = new LinkedHashMap<>();
@@ -481,6 +482,7 @@ public final class AtelierSession {
     private void redactAll() {
         for (var item : conversations.clients()) {
             item.pictures.clear();
+            item.cancelRecheck();
             item.mailbox.redact(anchors::redact);
         }
     }
@@ -832,7 +834,7 @@ public final class AtelierSession {
             if (existing.isBlank() && assignment == null) {
                 var models = codex.models();
                 var defaults = workspace.defaults(Mode.CODEX, models.model(), models.effort());
-                models.prefer(defaults.model(), defaults.effort());
+                models.prefer(defaults.model(), defaults.effort(), workspace.codexTier());
             }
             refreshModels();
             early.forEach(codex::event);
@@ -1202,6 +1204,8 @@ public final class AtelierSession {
     }
 
     private static String codexDestination(URI endpoint, String thread) {
+        if (CodexSocket.LOCAL.equals(endpoint))
+            return "stdio/" + thread;
         return endpoint.getHost() + ":" + endpoint.getPort() + "/" + thread;
     }
 
@@ -1382,10 +1386,41 @@ public final class AtelierSession {
                 });
     }
 
+    void cancelRecheck() {
+        if (pendingRecheck == 0)
+            return;
+        boolean waiting = mailbox.withdraw(pendingRecheck) || loop != null && loop.withdraw(pendingRecheck);
+        resumeMessages.remove(pendingRecheck);
+        pendingRecheck = 0;
+        if (waiting && outcome == RunState.WORKING && outbox.isEmpty() && !busy())
+            outcome = RunState.IDLE;
+    }
+
+    boolean recheck(JsonObject issue) {
+        if (restoring || constructionPaused || conversations.removed(this) || !ready() || !root.access.isDone()
+                || root.access.isCompletedExceptionally())
+            return false;
+        if (issue.has("from") && anchors.hidden(Values.box(issue)))
+            return false;
+        for (var point : issue.getAsJsonArray("changes"))
+            if (anchors.hidden(net.minecraft.core.BlockBox.of(Values.point(point, "changes"))))
+                return false;
+        var snapshot = anchors.snapshot(Minecraft.getInstance());
+        design.describe(snapshot);
+        snapshot.add("siteChange", issue);
+        pendingRecheck = mailbox.submit(
+                "[Atelier 自动复核] 原方案尚未开工。请用 survey 的 options.source=world 重读 siteChange 中的变化位置，按原委托重新提交涉及的部分和完整投影。不要向玩家索要额外授权。",
+                snapshot, destination).id();
+        outcome = RunState.WORKING;
+        link.wake();
+        deliver();
+        return true;
+    }
     public boolean send(String text) {
         if (restoring || conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
+        design.playerInput();
         if (design.reviewing() || design.failed())
             design.revise();
         var snapshot = anchors.snapshot(Minecraft.getInstance());
@@ -1411,6 +1446,7 @@ public final class AtelierSession {
     public void interrupt() {
         finishRun(false);
         constructionPaused = true;
+        cancelRecheck();
         resumeMessages.clear();
         resumeMessages.addAll(mailbox.pendingIds());
         var interrupted = loop;
@@ -1445,7 +1481,8 @@ public final class AtelierSession {
                 var queued = mailbox
                         .takeReadyIf(message -> bridge.offerNotification(channel, McpServer.channelEvent(message)));
                 if (!queued.isEmpty()) {
-                    constructionPaused = false;
+                    if (queued.stream().anyMatch(message -> outbox.containsKey(message.id())))
+                        constructionPaused = false;
                     queued.forEach(message -> mark(message.id(), "atelier.channel_queued"));
                 }
             }
@@ -1517,7 +1554,7 @@ public final class AtelierSession {
         int changed = 0;
         int outstanding = 0;
         boolean settling = false;
-        var positions = new ArrayList<String>();
+        var positions = net.minecraft.network.chat.Component.empty();
         var receipts = new JsonArray();
         for (var action : actions) {
             changed += action.get("changed").getAsInt();
@@ -1532,7 +1569,10 @@ public final class AtelierSession {
             receipts.add(receipt);
             if (action.has("lastChanged")) {
                 String label = Values.text(action, "label", action.get("action").getAsString());
-                positions.add(label + " " + action.get("lastChanged"));
+                if (!positions.getSiblings().isEmpty())
+                    positions.append("  ");
+                positions.append(label + " ").append(
+                        me.bluefunny.atelier.client.ui.RegionCoordinates.point(Values.point(action, "lastChanged")));
             }
         }
         lastStop = new JsonObject();
@@ -1541,9 +1581,11 @@ public final class AtelierSession {
         lastStop.add("actions", receipts);
         stopNotice = I18n.get("atelier.stopped", changed, outstanding);
         if (showStopInChat && !actions.isEmpty()) {
-            var report = new Line("Atelier", positions.isEmpty()
-                    ? stopNotice
-                    : I18n.get("atelier.stopped_at", changed, outstanding, String.join("  ", positions)), "");
+            var report = new Line("Atelier",
+                    positions.getSiblings().isEmpty()
+                            ? net.minecraft.network.chat.Component.literal(stopNotice)
+                            : net.minecraft.network.chat.Component.translatable("atelier.stopped_at", changed,
+                                    outstanding, positions));
             if (stopLine == -1) {
                 stopLine = lines.size();
                 append(report);
@@ -1716,10 +1758,13 @@ public final class AtelierSession {
         args.remove("assignment");
         args.remove("reserved");
         args.remove("agent");
+        if (design.superseded() && (changesWorld(tool, args) || tool.equals("atelier_team")
+                || tool.equals("atelier_action") && "claim".equals(Values.text(args, "op", ""))))
+            return CompletableFuture.completedFuture(error("Player started original design. End this review."));
         if (worker != null)
             worker.check(tool, args);
         if (tool.equals("atelier_team")) {
-            if ((constructionPaused || design.reviewing())
+            if ((constructionPaused || design.reviewing() && !design.canReview())
                     && !Set.of("resize", "stash").contains(Values.text(args, "op", "")))
                 throw new IllegalStateException("Wait for the player.");
             return team.call(worker, args).thenApply(AtelierSession::content);
@@ -1727,7 +1772,7 @@ public final class AtelierSession {
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
             if (op.equals("claim")) {
-                if (constructionPaused || design.reviewing())
+                if (constructionPaused || design.reviewing() && !design.canReview())
                     return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
                 return results.claim(args).thenApply(receipt -> {
                     for (var id : receipt.getAsJsonArray("regions"))
@@ -1871,6 +1916,7 @@ public final class AtelierSession {
                 }
             }
             case "atelier_survey" -> {
+                args.addProperty("conversation", scope);
                 if ("distance".equals(Values.text(args, "mode", ""))) {
                     var span = Anchors.pointSpan(Values.point(args, "from"), Values.point(args, "to"));
                     span.remove("survey");
@@ -1935,7 +1981,7 @@ public final class AtelierSession {
             case "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;
             case "atelier_structure" -> "import".equals(op);
             case "atelier_action" -> switch (op) {
-                case "start", "replace_remaining", "undo", "redo", "release" -> true;
+                case "start", "replace_remaining", "undo", "redo" -> true;
                 default -> false;
             };
             default -> false;
@@ -1967,7 +2013,8 @@ public final class AtelierSession {
         if (ready.isEmpty()) {
             return null;
         }
-        constructionPaused = false;
+        if (ready.stream().anyMatch(message -> outbox.containsKey(message.id())))
+            constructionPaused = false;
         outcome = RunState.WORKING;
         var envelope = new JsonObject();
         var messages = new JsonArray();

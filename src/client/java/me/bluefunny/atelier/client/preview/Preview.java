@@ -152,7 +152,11 @@ final class Preview {
             if (projection)
                 for (var direction : DIRECTIONS) {
                     var neighbor = positions.get(cell.pos.relative(direction));
-                    if (neighbor != null && neighbor.state.canOcclude() && cell.state.canOcclude())
+                    if (neighbor != null && neighbor.state.canOcclude() && cell.state.canOcclude()
+                            && neighbor.state.isCollisionShapeFullBlock(
+                                    net.minecraft.world.level.EmptyBlockGetter.INSTANCE, neighbor.pos)
+                            && cell.state.isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
+                                    cell.pos))
                         cell.hiddenFaces |= 1 << direction.ordinal();
                 }
             buckets.computeIfAbsent(SectionPos.asLong(cell.pos), ignored -> new Section()).add(cell);

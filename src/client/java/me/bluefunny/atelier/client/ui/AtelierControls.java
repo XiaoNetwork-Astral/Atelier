@@ -221,8 +221,8 @@ public final class AtelierControls {
         if (second) {
             if (anchors.extend(point)) {
                 if (!builder)
-                    feedback(client, "message.atelier.extended_numbered", anchors.lastTitle(), point.getX(),
-                            point.getY(), point.getZ());
+                    feedback(client, "message.atelier.extended_numbered", anchors.lastTitle(),
+                            RegionCoordinates.point(point));
             } else {
                 feedback(client, "message.atelier.no_point");
             }
@@ -232,8 +232,8 @@ public final class AtelierControls {
             else
                 anchors.add(point);
             if (!builder)
-                feedback(client, "message.atelier.selected_numbered", anchors.lastTitle(), point.getX(),
-                        point.getY(), point.getZ());
+                feedback(client, "message.atelier.selected_numbered", anchors.lastTitle(),
+                        RegionCoordinates.point(point));
         }
     }
 

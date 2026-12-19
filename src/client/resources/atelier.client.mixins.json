@@ -5,7 +5,8 @@
   "client": [
     "SpriteContentsAccessor",
     "BuilderToolsMixin",
-    "BuilderIconMixin"
+    "BuilderIconMixin",
+    "SelectionScrollMixin"
   ],
   "injectors": {
     "defaultRequire": 1

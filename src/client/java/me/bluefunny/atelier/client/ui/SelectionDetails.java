@@ -152,7 +152,7 @@ final class SelectionDetails extends Window {
                         if (i >= 0)
                             anchors.remove(i);
                         onClose();
-                    }).danger(confirming).active = !locked;
+                    }).danger(confirming).confirm(confirming).active = !locked;
         }
     }
     private int actionsTop() {
@@ -282,11 +282,14 @@ final class SelectionDetails extends Window {
                     Component.translatable("atelier.conversation.linked", linked.title()).getString(), x + w - 10 - sx),
                     sx, compact ? statusY : statusY + step, tint(Panel.MUTED), false);
         }
-        String problem = (linked == null ? AtelierClient.session() : linked).results().problem(a);
-        if (error.isEmpty() && !problem.isEmpty()) {
-            g.drawString(font, Panel.fit(font, "! " + problem, w - 74), begin, y + h - 16, tint(0xffffed58), false);
-            if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(problem) > w - 74)
-                g.setTooltipForNextFrame(font, Component.literal(problem), mx, my);
+        var problem = (linked == null ? AtelierClient.session() : linked).results().problemLabel(a);
+        if (error.isEmpty() && !problem.getString().isEmpty()) {
+            var text = Component.literal("! ").append(problem);
+            var clipped = font.substrByWidth(text, w - 74);
+            g.drawString(font, net.minecraft.locale.Language.getInstance().getVisualOrder(clipped), begin, y + h - 16,
+                    tint(0xffffed58), false);
+            if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(text) > w - 74)
+                g.setTooltipForNextFrame(font, problem, mx, my);
         }
         if (!error.isEmpty())
             g.drawString(font, Component.translatable(error), x + 11, y + h - 16, tint(Panel.RED), false);

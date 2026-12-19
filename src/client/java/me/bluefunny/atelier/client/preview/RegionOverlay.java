@@ -28,6 +28,16 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.ui.SelectionTool;
 
 final class RegionOverlay {
+    private static final RenderType CONTRAST = outline("projection_contrast", 7, true);
+    void focus(AABB cell, net.minecraft.world.phys.Vec3 camera) {
+        var buffers = Minecraft.getInstance().renderBuffers().bufferSource();
+        var box = cell.inflate(.017).move(-camera.x, -camera.y, -camera.z);
+        var poses = new PoseStack();
+        ShapeRenderer.renderLineBox(poses, buffers.getBuffer(CONTRAST), box, .09f, .06f, .01f, 1);
+        buffers.endBatch(CONTRAST);
+        ShapeRenderer.renderLineBox(poses, buffers.getBuffer(THROUGH_FOCUS), box, 1, .85f, .2f, 1);
+        buffers.endBatch(THROUGH_FOCUS);
+    }
     private static final RenderType EDGE = outline("region", 2.0, false);
     private static final RenderType GRID = outline("grid", 1.4, false);
     private static final RenderType FOCUS = outline("focus", 3.5, false);
@@ -124,6 +134,12 @@ final class RegionOverlay {
                     (hover || inside || anchors.dragging(a)) && target.distanceToSqr(camera) <= 196
                             ? target.move(-camera.x, -camera.y, -camera.z)
                             : null));
+            if (anchors.editable(a) && SelectionTool.active(client)) {
+                visible.add(new Outline(new AABB(a.from()).inflate(.032).move(-camera.x, -camera.y, -camera.z),
+                        0xffff5362, true, null));
+                visible.add(new Outline(new AABB(a.to()).inflate(.032).move(-camera.x, -camera.y, -camera.z),
+                        0xff428aff, true, null));
+            }
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get(a.ai() ? "atelier.ai.creator" : "atelier.owner",
                         client.player.getName().getString());
@@ -160,7 +176,10 @@ final class RegionOverlay {
     }
 
     void projection(GuiGraphics g, RegionCallout card, long now) {
-        hud(g, 0, 0, List.of(card), now);
+        var all = new ArrayList<RegionCallout>();
+        all.add(card);
+        all.addAll(order);
+        hud(g, 0, 0, all, now);
     }
 
     private boolean hud(GuiGraphics g, int tipWidth, int tipHeight, List<RegionCallout> visibleCards, long now) {

@@ -19,8 +19,10 @@ import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.AABB;
 
+import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class WorkResults {
@@ -28,7 +30,7 @@ public final class WorkResults {
     private final List<Job> jobs = new ArrayList<>();
     private final Map<String, Job> running = new HashMap<>();
     private final Map<Integer, Visit> visits = new HashMap<>();
-    private final Map<Integer, String> problems = new HashMap<>();
+    private final Map<Integer, Component> problems = new HashMap<>();
     private final Map<Integer, Set<BlockPos>> outstanding = new HashMap<>();
     private final ArrayDeque<Toast> notices = new ArrayDeque<>();
     private Job current;
@@ -38,10 +40,12 @@ public final class WorkResults {
     private static final long LIFETIME = 5_000_000_000L;
     private static final long SLIDE = 160_000_000L;
     private static final class Toast {
-        final String state, message;
+        final String state;
+        final Component message;
         final long start;
-        long end;
-        Toast(String state, String message, long now) {
+        long end, frame;
+        double y = 7;
+        Toast(String state, Component message, long now) {
             this.state = state;
             this.message = message;
             start = now;
@@ -69,6 +73,7 @@ public final class WorkResults {
         final Set<String> pending = new HashSet<>();
         final List<AABB> areas = new ArrayList<>();
         String name = "", reason = "";
+        Component reference;
         final Set<BlockPos> missed = new HashSet<>();
         final Map<String, Integer> reported = new HashMap<>();
         int unknown, quiet;
@@ -78,10 +83,13 @@ public final class WorkResults {
         String state(int count) {
             return !reason.isEmpty() ? "failed" : count > 0 ? "conflict" : stopped ? "stopped" : "complete";
         }
-        String detail(int count) {
-            if (count == 0)
-                return reason;
-            return reason + (reason.isEmpty() ? "" : "  ") + I18n.get("atelier.conflicts", count);
+        Component detail(int count) {
+            var text = reference != null && reference.getString().equals(reason)
+                    ? reference.copy()
+                    : Component.literal(reason);
+            if (count > 0)
+                text.append(reason.isEmpty() ? "" : "  ").append(Component.translatable("atelier.conflicts", count));
+            return text;
         }
         void outcomes(String id, JsonObject event, boolean end) {
             if (event.has("missedAt")) {
@@ -130,7 +138,10 @@ public final class WorkResults {
         return building() ? "building" : current == null ? "idle" : current.phase;
     }
     public String problem(Anchors.Anchor a) {
-        return problems.getOrDefault(a.id(), "");
+        return problemLabel(a).getString();
+    }
+    public Component problemLabel(Anchors.Anchor a) {
+        return problems.getOrDefault(a.id(), Component.empty());
     }
     public void acknowledge(Anchors.Anchor a) {
         problems.remove(a.id());
@@ -271,15 +282,6 @@ public final class WorkResults {
         anchors.lock(job.owner, id, job.phase);
     }
 
-    void proposal(JsonObject receipt) {
-        if (!receipt.has("bounds"))
-            return;
-        var area = Values.box(receipt.getAsJsonObject("bounds")).aabb();
-        for (var a : anchors.entries())
-            if (area.intersects(a.bounds().aabb()) && !anchors.hidden(a.bounds()))
-                lock(job("inspect"), a.id());
-    }
-
     void phase(String phase) {
         if (current != null) {
             current.phase = phase;
@@ -355,8 +357,7 @@ public final class WorkResults {
             var area = Values.box(event.getAsJsonObject("bounds")).aabb();
             job.areas.add(area);
             for (var a : anchors.entries())
-                if (a.bounds().aabb().intersects(area)) {
-                    lock(job, a.id());
+                if (job.regions.contains(a.id()) && a.bounds().aabb().intersects(area)) {
                     visits.remove(a.id());
                     // Carry unresolved cells into follow-up repairs in this conversation only.
                     var prior = outstanding.remove(a.id());
@@ -373,12 +374,14 @@ public final class WorkResults {
         job.pending.remove(id);
         if (phase.equals("stopped")) {
             String reason = Values.text(event, "reason", "");
-            if (event.has("referencePoint"))
-                job.reason = I18n.get(Values.flag(event, "referenceUnloaded", false)
-                        ? "atelier.reason.unloaded"
-                        : "atelier.reason.reference",
-                        Values.point(event, "referencePoint").toShortString());
-            else if (job.disconnected && reason.equals("Stopped by player"))
+            if (event.has("referencePoint")) {
+                job.reference = Component.translatable(
+                        Values.flag(event, "referenceUnloaded", false)
+                                ? "atelier.reason.unloaded"
+                                : "atelier.reason.reference",
+                        RegionCoordinates.point(Values.point(event, "referencePoint")));
+                job.reason = job.reference.getString();
+            } else if (job.disconnected && reason.equals("Stopped by player"))
                 job.reason = I18n.get("atelier.reason.connection");
             else if (reason.equals("Stopped by player"))
                 job.stopped = true;
@@ -400,7 +403,7 @@ public final class WorkResults {
         if (job.areas.isEmpty())
             return;
         String state = job.state(job.count());
-        String detail = job.detail(job.count());
+        var detail = job.detail(job.count());
         String label = null;
         for (var a : anchors.entries()) {
             if (!job.regions.contains(a.id()))
@@ -425,11 +428,12 @@ public final class WorkResults {
                 for (var area : areas)
                     visit.areas.add(bounds.intersect(area));
                 visits.put(a.id(), visit);
-            } else if (!job.detail(count).isEmpty())
+            } else if (!job.detail(count).getString().isEmpty())
                 problems.put(a.id(), job.detail(count));
         }
         if (!state.equals("stopped"))
-            notify(state, (label == null ? job.name : label) + (detail.isEmpty() ? "" : "  " + detail));
+            notify(state, Component.literal(label == null ? job.name : label)
+                    .append(detail.getString().isEmpty() ? "" : "  ").append(detail));
     }
 
     void tick(boolean busy) {
@@ -473,28 +477,30 @@ public final class WorkResults {
         notices.removeIf(t -> t.state.equals("planning") || t.state.equals("blocked"));
     }
     public void notify(String state, String message) {
+        notify(state, Component.literal(message));
+    }
+    private void notify(String state, Component message) {
         long now = System.nanoTime();
         expire(now);
-        if (state.equals("planning") || state.equals("blocked"))
-            clearReview();
-        notices.removeIf(t -> t.message.equals(message));
-        // Keep at most one outgoing card. The replacement enters after it slides away.
-        if (notices.size() > 3)
+        int limit = session.workspace().toastLimit();
+        while (notices.size() >= 2 * limit)
             notices.removeFirst();
-        if (notices.size() == 3)
-            notices.getFirst().dismiss(now);
         notices.addLast(new Toast(state, message, now));
+        trim(now);
+    }
+    private void trim(long now) {
+        int remaining = session.workspace().toastLimit();
+        for (var t : notices.reversed())
+            if (t.end - now > SLIDE && --remaining < 0)
+                t.dismiss(now);
     }
 
     public ScreenRectangle noticeBounds(int width) {
         expire(System.nanoTime());
-        if (notices.isEmpty())
+        if (notices.isEmpty() || Minecraft.getInstance().options.hideGui)
             return null;
         int height = 0;
-        int count = 0;
         for (var toast : notices) {
-            if (++count > 3)
-                break;
             height += 25 + 11 * lines(toast, width).size();
         }
         int w = Math.min(width - 12, 222);
@@ -512,10 +518,20 @@ public final class WorkResults {
     private boolean layout(GuiGraphics g, int screenWidth, double mouseX, double mouseY) {
         long now = System.nanoTime();
         expire(now);
-        int y = 7, count = notices.size();
+        if (Minecraft.getInstance().options.hideGui)
+            return false;
+        trim(now);
+        int target = 7;
         for (var toast : notices.reversed()) {
-            if (count-- > 3)
-                continue;
+            if (toast.frame == 0)
+                toast.y = target;
+            else
+                toast.y += (target - toast.y) * (1 - Math.pow(.5, (now - toast.frame) / 38_000_000d));
+            toast.frame = now;
+            target += 25 + 11 * lines(toast, screenWidth).size();
+        }
+        for (var toast : g == null ? notices.reversed() : notices) {
+            int y = (int) Math.round(toast.y);
             var rows = lines(toast, screenWidth);
             int w = width(toast, screenWidth), height = 21 + rows.size() * 11;
             double slide = Math.max(0, 1 - Math.min(now - toast.start, toast.end - now) / (double) SLIDE);
@@ -526,7 +542,6 @@ public final class WorkResults {
                 toast.dismiss(now);
                 return true;
             }
-            y += height + 4;
         }
         return false;
     }
@@ -534,7 +549,7 @@ public final class WorkResults {
         return Math.min(screenWidth - 12, Math.clamp(Minecraft.getInstance().font.width(toast.message) + 20, 128, 222));
     }
     private static List<net.minecraft.util.FormattedCharSequence> lines(Toast toast, int screenWidth) {
-        return Minecraft.getInstance().font.split(net.minecraft.network.chat.Component.literal(toast.message),
+        return Minecraft.getInstance().font.split(toast.message,
                 width(toast, screenWidth) - 17);
     }
     private void drawToast(GuiGraphics g, Toast toast, int x, int y, int w, int height,

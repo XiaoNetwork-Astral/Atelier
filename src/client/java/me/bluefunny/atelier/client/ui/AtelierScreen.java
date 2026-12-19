@@ -20,7 +20,13 @@ import me.bluefunny.atelier.client.Team;
 
 public final class AtelierScreen extends Window {
     public record Line(String author, String text, String status, boolean player, int region, int worker,
-            boolean event) {
+            boolean event, Component styled) {
+        public Line(String author, String text, String status, boolean player, int region, int worker, boolean event) {
+            this(author, text, status, player, region, worker, event, null);
+        }
+        public Line(String author, Component body) {
+            this(author, body.getString(), "", false, 0, 0, false, body);
+        }
         public Line(String author, String text, String status, boolean player) {
             this(author, text, status, player, 0, 0, false);
         }
@@ -187,7 +193,7 @@ public final class AtelierScreen extends Window {
     private int controls() {
         var plan = session.design();
         return (plan.ready() ? 1 : 0) | (plan.hasDraft() ? 2 : 0) | (plan.automatic() ? 4 : 0) | (plan.locked() ? 8 : 0)
-                | (session.stoppable() ? 16 : 0);
+                | (session.stoppable() ? 16 : 0) | (plan.canOverride() ? 32 : 0) | (plan.canApprove() ? 64 : 0);
     }
     private long resumed;
     private float fromOpacity;
@@ -399,17 +405,18 @@ public final class AtelierScreen extends Window {
         boolean auth = q != null && q.region() != 0;
         List<Component> options = q == null
                 ? confirmingDiscard
-                        ? List.of(Component.translatable("atelier.design.confirm_discard"),
-                                Component.translatable("gui.cancel"))
-                        : List.of(Component.translatable("atelier.design.build"),
+                        ? List.of(Component.translatable("gui.cancel"),
+                                Component.translatable("atelier.design.confirm_discard"))
+                        : List.of(
+                                Component.translatable(
+                                        plan.canOverride() ? "atelier.design.confirm_build" : "atelier.design.build"),
                                 Component.translatable("atelier.design.discard"))
                 : q.choices().stream().map(s -> (Component) Component.literal(s)).toList();
         int row = panelHeight < 202 ? 18 : 23;
         boolean resize = auth && q.proposedBounds() != null;
-        String title = q == null
-                ? Component.translatable("atelier.design.ready").getString()
-                : resize ? Component.translatable("atelier.team.resize.title").getString() : q.text();
-        var label = Component.literal(title);
+        Component label = q == null
+                ? Component.translatable("atelier.design.ready")
+                : resize ? Component.translatable("atelier.team.resize.title") : q.label();
         int lines = font.split(label, w - 30).size();
         int rest = (auth ? 23 : 28) + (resize ? 28 : 0) + options.size() * row + (panelHeight < 184 ? 7 : 13);
         int titleHeight = Math.clamp(11 * lines + 7, 20, Math.max(20, panelHeight - 61 - rest));
@@ -472,10 +479,10 @@ public final class AtelierScreen extends Window {
             var button = addRenderableWidget(Panel.action(options.get(i), b -> {
                 if (q != null)
                     q.answer(index);
-                else if (!plan.locked()) {
+                else if (!plan.locked() || index == 0 && plan.canApprove()) {
                     if (confirmingDiscard) {
                         confirmingDiscard = false;
-                        if (index == 0)
+                        if (index == 1)
                             plan.discard();
                     } else if (index == 0)
                         plan.approve();
@@ -485,8 +492,19 @@ public final class AtelierScreen extends Window {
                         confirmingDiscard = true;
                 }
                 rebuildWidgets();
-            }).aligned().danger(q == null && confirmingDiscard && index == 0).bounds(x, y, w, row - 2));
-            button.active = q == null ? !plan.locked() : !q.approval() || index != 0 || promptSeen;
+            }).aligned().danger(q == null && confirmingDiscard && index == 1)
+                    .warning(q == null && !confirmingDiscard && plan.canOverride() && index == 0)
+                    .leading(q != null
+                            ? null
+                            : index == 1
+                                    ? Panel.Icon.BIN
+                                    : confirmingDiscard
+                                            ? Panel.Icon.CLOSE
+                                            : plan.canOverride() ? Panel.Icon.CHECK : Panel.Icon.BUILD)
+                    .confirm(q == null && confirmingDiscard && index == 1).bounds(x, y, w, row - 2));
+            button.active = q == null
+                    ? index == 0 && !confirmingDiscard ? plan.canApprove() : !plan.locked()
+                    : !q.approval() || index != 0 || promptSeen;
             y += row;
         }
         if (!auth && (q == null || q.free())) {
@@ -1071,7 +1089,11 @@ public final class AtelierScreen extends Window {
             return List.copyOf(rows);
         }
         addText(rows, line.author(), wrapWidth, line.player() ? Panel.AQUA : Panel.MUTED, line.player());
-        addText(rows, line.text(), wrapWidth, Panel.INK, line.player());
+        if (line.styled() != null) {
+            for (var part : font.split(line.styled(), wrapWidth))
+                rows.add(new Row(part, Panel.INK, line.player()));
+        } else
+            addText(rows, line.text(), wrapWidth, Panel.INK, line.player());
         String status = line.status();
         if (!status.isBlank() && !status.equals(Component.translatable("atelier.attached").getString())
                 && !status.equals(Component.translatable("atelier.channel_queued").getString()))

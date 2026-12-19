@@ -133,6 +133,13 @@ public final class Workspace {
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));
     }
 
+    public String codexTier() {
+        return settings.getProperty("codex.tier", "");
+    }
+    void codexTier(String tier) {
+        settings.setProperty("codex.tier", tier);
+        save();
+    }
     String terminal() {
         String selected = settings.getProperty("codex.terminal", "");
         return switch (selected) {
@@ -168,6 +175,17 @@ public final class Workspace {
         settings.setProperty(mode + ".effort", effort);
         save();
     }
+    public int toastLimit() {
+        try {
+            return Math.clamp(Integer.parseInt(settings.getProperty("toastLimit", "3")), 1, 8);
+        } catch (NumberFormatException invalid) {
+            return 3;
+        }
+    }
+    void toastLimit(int count) {
+        settings.setProperty("toastLimit", Integer.toString(count));
+        save();
+    }
     public int limit(boolean depth) {
         try {
             return Math.clamp(
@@ -195,12 +213,10 @@ public final class Workspace {
     // In 1.21.8 even addLast runs inside the subtitles branch, which F1 skips.
     public static void hud(ResourceLocation after, ResourceLocation id,
             HudElement element) {
-        HudElementRegistry.attachElementAfter(after, id, element);
-        HudElementRegistry.attachElementAfter(VanillaHudElements.SLEEP,
-                id.withSuffix("_hidden"), (graphics, tick) -> {
-                    if (Minecraft.getInstance().options.hideGui)
-                        element.render(graphics, tick);
-                });
+        HudElementRegistry.attachElementAfter(after, id, (graphics, tick) -> {
+            if (!Minecraft.getInstance().options.hideGui)
+                element.render(graphics, tick);
+        });
     }
 
     void register() {
@@ -219,13 +235,18 @@ public final class Workspace {
                             || !me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
                                     .dismiss(view.width, x, y));
         });
+        HudElementRegistry.attachElementAfter(VanillaHudElements.SLEEP,
+                ResourceLocation.fromNamespaceAndPath("atelier", "chat_hidden"), (graphics, tick) -> {
+                    var mc = Minecraft.getInstance();
+                    if (mc.options.hideGui && flag("chatInF1") && mc.screen == null && mc.level != null
+                            && mc.player != null && passive != null && passive.find(AtelierScreen.class) != null)
+                        passive.hud(graphics);
+                });
         hud(VanillaHudElements.CHAT,
                 ResourceLocation.fromNamespaceAndPath("atelier", "chat"),
                 (graphics, tick) -> {
                     var mc = Minecraft.getInstance();
                     if (mc.screen == null && mc.level != null) {
-                        if (mc.options.hideGui)
-                            SelectionTool.hiddenHud(graphics);
                         renderExit(graphics);
                     }
                     if (passive != null

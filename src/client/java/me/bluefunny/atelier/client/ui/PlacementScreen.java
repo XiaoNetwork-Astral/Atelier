@@ -185,7 +185,7 @@ final class PlacementScreen extends Window {
                         confirming = b;
                         rebuildWidgets();
                     }
-                }).danger(confirm));
+                }).danger(confirm).confirm(confirm));
     }
     private void save(Block b, JsonObject value) {
         if (!presets.save(b, value)) {

@@ -143,6 +143,14 @@ public final class ConnectionScreen extends Window {
             option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
             toggle("hideRegions", "atelier.display", true);
             toggle("hideCards", "atelier.display.cards", true);
+            toggle("chatInF1", "atelier.display.f1", false);
+            var counts = java.util.stream.IntStream.rangeClosed(1, 8)
+                    .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
+            int count = session.workspace().toastLimit();
+            addRow(Panel
+                    .action(Component.translatable("atelier.display.toasts"),
+                            source -> choices(source, counts, count - 1, i -> session.workspace().toastLimit(i + 1)))
+                    .value(Integer.toString(count)).aligned().dropdown());
             toggle("throughBlocks", "atelier.through", false);
             var design = session.conversations().active().design();
             option("atelier.display.projection", () -> {
@@ -167,7 +175,7 @@ public final class ConnectionScreen extends Window {
                 }
                 resetRules = !resetRules;
                 rebuildWidgets();
-            }).danger(resetRules);
+            }).danger(resetRules).confirm(resetRules);
         } else {
             toggle("closeOnEscape", "atelier.close_on_escape", false);
             option("atelier.reset_panel", () -> {
@@ -266,6 +274,7 @@ public final class ConnectionScreen extends Window {
                 switch (mode) {
                     case SUBSCRIPTION -> toggle("subscription.vision", "atelier.vision_default", false);
                     case CODEX -> {
+                        toggle("codex.manual", "atelier.codex.manual", false);
                         toggle("codex.fresh", "atelier.codex.prefill", true);
                         String thread = session.connectedThread();
                         if (thread != null)
@@ -294,8 +303,10 @@ public final class ConnectionScreen extends Window {
                         items.stream().map(choice -> (Component) Component.literal(choice.display())).toList(),
                         current == null ? -1 : items.indexOf(current), i -> {
                             var target = items.get(i);
-                            if (target != current)
+                            if (target != current) {
                                 session.workspace().remember(Mode.CODEX, target.id(), target.defaultEffort());
+                                session.workspace().codexTier("");
+                            }
                         }))
                 .aligned().dropdown()
                 .value(current != null
@@ -311,14 +322,33 @@ public final class ConnectionScreen extends Window {
                 .aligned().dropdown()
                 .value(Panel.level(defaults.effort()).getString()));
         level.active &= !efforts.isEmpty() && !settings.loading();
-        var refresh = option("atelier.subscription.reload_models", session::refreshModels);
-        refresh.active &= !settings.loading();
+        var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
+        tiers.add(new me.bluefunny.atelier.protocol.ModelChoice.Tier("", auto));
+        if (current != null)
+            tiers.addAll(current.tiers());
+        int selected = java.util.stream.IntStream.range(0, tiers.size())
+                .filter(i -> tiers.get(i).id().equals(session.workspace().codexTier())).findFirst().orElse(0);
+        var service = addRow(Panel.action(Component.translatable("atelier.service_tier"),
+                b -> choices(b, tiers.stream().map(t -> (Component) Component.literal(t.display())).toList(), selected,
+                        i -> session.workspace().codexTier(tiers.get(i).id())))
+                .aligned().dropdown().value(tiers.get(selected).display()));
+        service.active &= current != null && !settings.loading();
+        reload(model, "atelier.subscription.reload_models", settings.loading());
+        reload(level, "atelier.reload_effort", settings.loading());
+        reload(service, "atelier.reload_tier", settings.loading());
         notice = settings.loading()
                 ? Component.translatable("atelier.subscription.loading_models")
                 : items.isEmpty() ? Component.translatable("atelier.subscription.models_failed") : Component.empty();
         messageColor = items.isEmpty() && !settings.loading() ? Panel.RED : Panel.MUTED;
     }
 
+    private void reload(Panel.Action row, String label, boolean loading) {
+        row.setWidth(row.getWidth() - 26);
+        var icon = addRenderableWidget(Panel.icon(row.getX() + row.getWidth() + 5, row.getY(), label,
+                Panel.Icon.REFRESH, session::refreshModels));
+        icon.visible = row.visible;
+        icon.active = row.visible && !loading;
+    }
     private void serverSettings() {
         if (active != Mode.MCP) {
             option("atelier.mcp.start", () -> openChannel(false));
@@ -366,7 +396,7 @@ public final class ConnectionScreen extends Window {
             session.workspace().mode = mode;
             show(View.HOME);
             configure(mode);
-        }).selected(mode == session.workspace().mode).danger(confirming);
+        }).selected(mode == session.workspace().mode).danger(confirming).confirm(confirming);
     }
 
     private void configure(Mode mode) {

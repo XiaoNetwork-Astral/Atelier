@@ -313,7 +313,6 @@ public final class ServerLink {
                 case "atelier_action" -> switch (text(args, "op")) {
                     case "undo", "redo" -> newAction(args);
                     case "start", "stop", "replace_remaining" -> new ReceiptCheck(id(args, "action"), null, false);
-                    case "release" -> new ReceiptCheck(null, null, false);
                     default -> new ReceiptCheck(null, null, true);
                 };
                 case "atelier_project" -> new ReceiptCheck(null, null, switch (text(args, "op")) {
