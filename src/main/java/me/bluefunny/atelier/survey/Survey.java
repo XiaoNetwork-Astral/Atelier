@@ -84,7 +84,8 @@ public final class Survey {
             case "summary" -> summarize(bounds, known, sampling, volume);
             case "heightmap" -> heightmap(bounds, read, sampling, volume, observed,
                     Values.flag(options, "detail", false));
-            case "section" -> section(bounds, known, volume);
+            case "section" ->
+                section(bounds, read, volume, observed, Values.integer(options, "offset", 0, 0, (int) volume - 1));
             case "clearance" -> clearance(bounds, known, volume);
             case "corridor", "connectivity", "cavities" -> SpatialMeasure.measure(bounds, mode, known, options, null);
             case "terrain" -> SpatialMeasure.measure(bounds, mode, read, options, observed);
@@ -526,66 +527,58 @@ public final class Survey {
         }
     }
 
-    private static JsonObject section(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
+    private static JsonObject section(BlockBox bounds, Function<BlockPos, BlockState> read, long volume,
+            Consumer<BlockPos> observed, int offset) {
+        // Buffer one run at a time. A lookahead read must never grant authority for the next page.
         JsonArray runs = new JsonArray();
-        BlockState previousState = null;
-        long runLength = 0;
-        int runX = 0;
-        int runY = 0;
-        int runZ = 0;
-        long known = 0;
-        long unknown = 0;
-        for (long y = bounds.min().getY(); y <= bounds.max().getY(); y++) {
-            for (long z = bounds.min().getZ(); z <= bounds.max().getZ(); z++) {
-                for (long x = bounds.min().getX(); x <= bounds.max().getX(); x++) {
-                    BlockState state = read.apply(new BlockPos((int) x, (int) y, (int) z));
-                    boolean isUnknown = state == null;
-                    if (isUnknown) {
-                        unknown++;
-                    } else {
-                        known++;
-                    }
-                    if (runLength == 0) {
-                        runX = (int) x;
-                        runY = (int) y;
-                        runZ = (int) z;
-                        previousState = state;
-                        runLength = 1;
-                    } else if (Objects.equals(previousState, state)) {
-                        runLength++;
-                    } else {
-                        runs.add(sectionRun(runX, runY, runZ, runLength, previousState));
-                        if (runs.size() == MAX_SECTION_RUNS) {
-                            var result = error("section_limit", "Section exceeds " + MAX_SECTION_RUNS
-                                    + " runs; split the bounds.");
-                            result.addProperty("maximumSectionRuns", MAX_SECTION_RUNS);
-                            result.add("suggestedFirstPart", Values.box(firstPart(bounds.min(),
-                                    new WorldSurvey.Dimensions(bounds), MAX_SECTION_RUNS, "section", 1)));
-                            return result;
-                        }
-                        runX = (int) x;
-                        runY = (int) y;
-                        runZ = (int) z;
-                        previousState = state;
-                        runLength = 1;
-                    }
-                }
+        int cursor = offset, known = 0, bytes = 0;
+        int width = bounds.sizeX(), depth = bounds.sizeZ();
+        BlockState state = null;
+        while (cursor < volume && runs.size() < MAX_SECTION_RUNS) {
+            BlockPos start = at(bounds, width, depth, cursor);
+            if (cursor == offset)
+                state = read.apply(start);
+            int end = cursor + 1;
+            BlockState next = null;
+            while (end < volume) {
+                next = read.apply(at(bounds, width, depth, end));
+                if (!Objects.equals(next, state))
+                    break;
+                end++;
             }
+            var run = sectionRun(start.getX(), start.getY(), start.getZ(), end - cursor, state);
+            bytes += run.toString().length() + 1;
+            if (bytes > MAX_RESPONSE_CHARS - 1800)
+                break;
+            runs.add(run);
+            if (state != null) {
+                known += end - cursor;
+                if (observed != null)
+                    for (int i = cursor; i < end; i++)
+                        observed.accept(at(bounds, width, depth, i));
+            }
+            cursor = end;
+            state = next;
         }
-        if (runLength > 0) {
-            runs.add(sectionRun(runX, runY, runZ, runLength, previousState));
-        }
-
-        JsonObject result = new JsonObject();
+        var result = new JsonObject();
         result.addProperty("ok", true);
         result.addProperty("mode", "section");
-        result.addProperty("traversal", "y,z,x (x fastest); each run continues across rows in this order");
-        result.addProperty("runFields", "[x,y,z,length,state]; x,y,z are absolute; ? means unreadable");
-        addVolume(result, volume, known, unknown);
+        result.addProperty("traversal", "y,z,x (x fastest); runs continue across rows");
+        result.addProperty("runFields", "[x,y,z,length,state]; absolute coordinates; ? means unreadable");
+        result.addProperty("offset", offset);
+        result.addProperty("totalCells", volume);
+        if (cursor < volume) {
+            result.addProperty("nextOffset", cursor);
+            result.addProperty("next",
+                    "Call atelier_section with identical bounds and source, offset=nextOffset. Only this page has been read.");
+        }
+        addVolume(result, cursor - offset, known, cursor - offset - known);
         result.add("runs", runs);
         return result;
     }
-
+    private static BlockPos at(BlockBox bounds, int width, int depth, int i) {
+        return bounds.min().offset(i % width, i / width / depth, i / width % depth);
+    }
     private static JsonObject clearance(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
         JsonArray blockerSamples = new JsonArray();
         long known = 0;

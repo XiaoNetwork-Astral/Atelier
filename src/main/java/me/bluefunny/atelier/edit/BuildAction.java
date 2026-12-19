@@ -112,6 +112,15 @@ public final class BuildAction {
 
     private java.util.function.BiPredicate<BlockPos, net.minecraft.world.level.block.state.BlockState> protectedTarget = (
             pos, state) -> false;
+    public void collectValidationPositions(java.util.Set<BlockPos> positions) {
+        positions.addAll(dependencies.keySet());
+        for (var edit : edits) {
+            positions.add(edit.pos());
+            if (edit.support() != null)
+                positions.add(edit.support().pos());
+        }
+    }
+
     public void validateDesign(ServerLevel level, ServerPlayer player, Map<BlockPos, ObservedBlock> changes,
             java.util.Set<BlockPos> dependenciesChanged) {
         if (!staged() || phase != Phase.PREVIEW)

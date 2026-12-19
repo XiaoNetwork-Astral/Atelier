@@ -26,7 +26,7 @@ final class SelectionVisit {
             throw new IllegalStateException("permission");
         var key = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(Values.required(args, "dimension")));
         var level = player.level().getServer().getLevel(key);
-        if (level == null || !player.canTeleport(player.level(), level))
+        if (key == ScratchSpace.KEY || level == null || !player.canTeleport(player.level(), level))
             throw new IllegalStateException("dimension");
         var box = Values.box(args);
         if (!level.isInWorldBounds(box.min()) || !level.isInWorldBounds(box.max()))
