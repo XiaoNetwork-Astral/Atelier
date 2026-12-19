@@ -859,7 +859,7 @@ final class Worksite {
             history.tick(level, player);
             if (processed != action.processed() || phase != action.phase()) {
                 record(action, changes);
-                publish(action, ActionReport.needsWindow(processed, action.processed()));
+                publish(action, ActionReport.needsWindow(processed, action.processed()), processed, changes);
             }
             break;
         }
@@ -912,9 +912,10 @@ final class Worksite {
         if (action.design() != null)
             reviews.remove(action.design());
         int previous = action.changes().size();
+        int processed = action.processed();
         action.stop(reason);
         record(action, previous);
-        publish(action, false);
+        publish(action, false, processed, previous);
     }
 
     private record Joined(BuildHistory project, String agent, NativeBatch.Change change) {
@@ -959,6 +960,10 @@ final class Worksite {
     }
 
     private void publish(BuildAction action, boolean includeCells) {
+        publish(action, includeCells, action.processed(), action.changes().size());
+    }
+
+    private void publish(BuildAction action, boolean includeCells, int processed, int changes) {
         if (action.staged() && !action.finished())
             return;
         if (action.edits().isEmpty() && action.design() == null) {
@@ -970,8 +975,13 @@ final class Worksite {
                 && ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
             event.addProperty("personal", true);
             event.addProperty("agent", action.agent());
+            if (action.processed() > processed)
+                ActionReport.outcomes(event, action, processed, changes,
+                        !history.isInverse(action.id()) && !action.agent().startsWith("Player@"));
             ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
             event.remove("agent");
+            event.remove("missedAt");
+            event.remove("verifiedAt");
             event.remove("personal");
         }
         if (action.staged())

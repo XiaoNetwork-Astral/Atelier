@@ -122,6 +122,32 @@ public final class ActionReport {
         }
     }
 
+    // Only the owner gets these deltas. A changed cell with a failed readback is still unresolved.
+    public static void outcomes(JsonObject event, BuildAction action, int processed, int changes, boolean repairs) {
+        var rejected = action.skipped();
+        if (!rejected.isEmpty()) {
+            var missed = new JsonArray();
+            for (int i = processed; i < action.processed(); i++) {
+                var pos = action.edits().get(i).pos();
+                if (rejected.containsKey(pos))
+                    missed.add(pos.asLong());
+            }
+            if (!missed.isEmpty())
+                event.add("missedAt", missed);
+        }
+        if (repairs) {
+            var confirmed = new JsonArray();
+            var written = action.changes();
+            for (int i = changes; i < written.size(); i++) {
+                var pos = written.get(i).pos();
+                if (!rejected.containsKey(pos))
+                    confirmed.add(pos.asLong());
+            }
+            if (!confirmed.isEmpty())
+                event.add("verifiedAt", confirmed);
+        }
+    }
+
     public static JsonObject display(BuildAction action, String ownerName, boolean includeCells) {
         var result = summary(action);
         var edits = action.edits();

@@ -440,5 +440,56 @@ final class DesignTest {
             });
         }
         context.runOnClient(c -> a.clear());
+        repairs(context, mcp);
+    }
+
+    private static void repairs(ClientGameTestContext context, StdioClient mcp) {
+        var session = AtelierClient.session();
+        var a = session.anchors();
+        context.runOnClient(c -> {
+            a.add(new BlockPos(1, 112, 1));
+            a.extend(new BlockPos(7, 112, 7));
+            a.add(new BlockPos(9, 112, 1));
+        });
+        var damaged = context.computeOnClient(c -> a.entries().getFirst());
+        var intact = context.computeOnClient(c -> a.entries().getLast());
+        String fields = """
+                {"parts":[{"from":[1,112,1],"to":[7,112,7],"block":"tall_grass[half=upper]"},
+                          {"from":[9,112,1],"block":"stone"}],"options":{"pace":11}}
+                """;
+        var broken = mcp.call("build", fields);
+        approve(context, mcp);
+        context.waitFor(c -> !a.hasLocks(), 100);
+        context.runOnClient(c -> {
+            require(a.activity(damaged, 0).equals("conflict") && session.results().problem(damaged).contains("49"),
+                    "Missing 49 linked-block conflicts: " + session.results().problem(damaged));
+            require(a.activity(intact, 0).equals("complete") && session.results().problem(intact).isEmpty(),
+                    "Conflict leaked to the unaffected selection");
+        });
+        mcp.call("build", """
+                {"parts":[{"from":[1,112,1],"to":[7,112,6],"block":"stone"}]}
+                """);
+        context.runOnClient(
+                c -> require(session.results().problem(damaged).contains("49"), "Draft falsely resolved conflicts"));
+        approve(context, mcp);
+        context.waitFor(c -> !a.hasLocks(), 100);
+        context.runOnClient(c -> require(a.activity(damaged, 0).equals("conflict")
+                && session.results().problem(damaged)
+                        .equals(net.minecraft.client.resources.language.I18n.get("atelier.conflicts", 7)),
+                "Partial repair miscounted: " + session.results().problem(damaged)));
+        mcp.call("build", """
+                {"parts":[{"from":[1,112,7],"to":[7,112,7],"block":"moss_block"}]}
+                """);
+        approve(context, mcp);
+        context.waitFor(c -> !a.hasLocks(), 100);
+        var receipt = mcp.call("action",
+                "{\"op\":\"status\",\"action\":\"" + broken.get("action").getAsString() + "\"}");
+        require(receipt.get("skipped").getAsInt() == 49 && "conflict".equals(Values.required(receipt, "phase")),
+                "Repair rewrote the original receipt");
+        context.runOnClient(c -> {
+            require(a.activity(damaged, 0).equals("complete") && session.results().problem(damaged).isEmpty(),
+                    "Successful repair still showed a conflict");
+            a.clear();
+        });
     }
 }

@@ -18,6 +18,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
 
 import me.bluefunny.atelier.protocol.Values;
@@ -28,6 +29,7 @@ public final class WorkResults {
     private final Map<String, Job> running = new HashMap<>();
     private final Map<Integer, Visit> visits = new HashMap<>();
     private final Map<Integer, String> problems = new HashMap<>();
+    private final Map<Integer, Set<BlockPos>> outstanding = new HashMap<>();
     private final ArrayDeque<Toast> notices = new ArrayDeque<>();
     private Job current;
     private long nextTask;
@@ -67,7 +69,36 @@ public final class WorkResults {
         final Set<String> pending = new HashSet<>();
         final List<AABB> areas = new ArrayList<>();
         String name = "", reason = "";
-        int skipped, quiet;
+        final Set<BlockPos> missed = new HashSet<>();
+        final Map<String, Integer> reported = new HashMap<>();
+        int unknown, quiet;
+        int count() {
+            return unknown + missed.size();
+        }
+        String state(int count) {
+            return !reason.isEmpty() ? "failed" : count > 0 ? "conflict" : stopped ? "stopped" : "complete";
+        }
+        String detail(int count) {
+            if (count == 0)
+                return reason;
+            return reason + (reason.isEmpty() ? "" : "  ") + I18n.get("atelier.conflicts", count);
+        }
+        void outcomes(String id, JsonObject event, boolean end) {
+            if (event.has("missedAt")) {
+                var items = event.getAsJsonArray("missedAt");
+                reported.merge(id, items.size(), Integer::sum);
+                for (var item : items)
+                    missed.add(BlockPos.of(item.getAsLong()));
+            }
+            if (!missed.isEmpty() && event.has("verifiedAt"))
+                for (var item : event.getAsJsonArray("verifiedAt"))
+                    missed.remove(BlockPos.of(item.getAsLong()));
+            if (end) {
+                // Retain a warning for older servers or missing deltas.
+                unknown += Math.max(0, event.get("skipped").getAsInt() - reported.getOrDefault(id, 0));
+                reported.remove(id);
+            }
+        }
         boolean stopped, sealed, disconnected;
     }
     WorkResults(AtelierSession session) {
@@ -77,6 +108,7 @@ public final class WorkResults {
     void removed(int id) {
         visits.remove(id);
         problems.remove(id);
+        outstanding.remove(id);
         for (var job : jobs)
             job.regions.remove(id);
     }
@@ -102,6 +134,7 @@ public final class WorkResults {
     }
     public void acknowledge(Anchors.Anchor a) {
         problems.remove(a.id());
+        outstanding.remove(a.id());
         anchors.result(a, null);
     }
     private Job job(String phase) {
@@ -293,6 +326,7 @@ public final class WorkResults {
         reset();
         visits.clear();
         problems.clear();
+        outstanding.clear();
     }
     void reset() {
         current = null;
@@ -324,15 +358,19 @@ public final class WorkResults {
                 if (a.bounds().aabb().intersects(area)) {
                     lock(job, a.id());
                     visits.remove(a.id());
+                    // Carry unresolved cells into follow-up repairs in this conversation only.
+                    var prior = outstanding.remove(a.id());
+                    if (prior != null)
+                        job.missed.addAll(prior);
                     acknowledge(a);
                 }
         }
         job.quiet = tick;
+        job.outcomes(id, event, end);
         if (!end)
             return;
         running.remove(id);
         job.pending.remove(id);
-        job.skipped += event.get("skipped").getAsInt();
         if (phase.equals("stopped")) {
             String reason = Values.text(event, "reason", "");
             if (event.has("referencePoint"))
@@ -361,12 +399,8 @@ public final class WorkResults {
         release(job);
         if (job.areas.isEmpty())
             return;
-        String state = !job.reason.isEmpty()
-                ? "failed"
-                : job.skipped > 0 ? "conflict" : job.stopped ? "stopped" : "complete";
-        String detail = job.reason;
-        if (job.skipped > 0)
-            detail += (detail.isEmpty() ? "" : "  ") + I18n.get("atelier.conflicts", job.skipped);
+        String state = job.state(job.count());
+        String detail = job.detail(job.count());
         String label = null;
         for (var a : anchors.entries()) {
             if (!job.regions.contains(a.id()))
@@ -375,16 +409,24 @@ public final class WorkResults {
             var areas = job.areas.stream().filter(bounds::intersects).toList();
             if (areas.isEmpty())
                 continue;
-            if (label == null)
+            var remaining = new HashSet<BlockPos>();
+            for (var pos : job.missed)
+                if (a.bounds().contains(pos))
+                    remaining.add(pos);
+            if (!remaining.isEmpty())
+                outstanding.put(a.id(), remaining);
+            int count = job.unknown + remaining.size();
+            var local = job.state(count);
+            if (label == null && local.equals(state))
                 label = a.title();
-            anchors.result(a, state);
-            if (state.equals("complete")) {
+            anchors.result(a, local);
+            if (local.equals("complete")) {
                 var visit = new Visit();
                 for (var area : areas)
                     visit.areas.add(bounds.intersect(area));
                 visits.put(a.id(), visit);
-            } else if (!detail.isEmpty())
-                problems.put(a.id(), detail);
+            } else if (!job.detail(count).isEmpty())
+                problems.put(a.id(), job.detail(count));
         }
         if (!state.equals("stopped"))
             notify(state, (label == null ? job.name : label) + (detail.isEmpty() ? "" : "  " + detail));
