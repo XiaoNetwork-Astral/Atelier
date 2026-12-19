@@ -138,7 +138,7 @@ final class LargeBuildTest {
     private static void checkLargePreviewCapture(TestSingleplayerContext world, StdioClient mcp, BlockBox bounds) {
         var far = bounds.min().offset(16 * 65, 0, 0);
         var preview = mcp.call("build", """
-                {"label":"Large sparse capture","preview":true,"parts":[
+                {"label":"Large sparse capture","parts":[
                  {"block":"minecraft:blue_terracotta","from":%s,"to":%s},
                  {"block":"minecraft:blue_terracotta","from":%s}]}
                 """.formatted(Values.point(bounds.min()), Values.point(bounds.min().offset(31, 63, 15)),

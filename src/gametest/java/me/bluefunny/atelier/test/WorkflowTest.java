@@ -143,7 +143,7 @@ final class WorkflowTest {
                     """);
             require(denied.get("isError").getAsBoolean(), "Explicit boundary ignored");
             String plan = """
-                    {"label":"Bridge deck","preview":true,"options":{"request":"%s","pace":4},
+                    {"label":"Bridge deck","options":{"request":"%s","pace":4},
                      "protect":["gold_block"],
                      "parts":[{"block":"birch_planks","from":[15,80,0],"to":[15,80,16],"width":5}]}
                     """.formatted(UUID.randomUUID());
@@ -242,7 +242,7 @@ final class WorkflowTest {
         });
         try {
             var preview = mcp.call("build", """
-                    {"preview":true,"options":{"pace":1,"interval":2},"parts":[
+                    {"options":{"pace":1,"interval":2},"parts":[
                       {"block":"soul_lantern[hanging=true]","from":[2,284,4]},
                       {"block":"lantern","from":[4,284,4]},
                       {"block":"cyan_carpet","from":[6,284,4]},

@@ -208,7 +208,7 @@ final class SiteAuditTest {
         }
 
         var plan = mcp.call("build", """
-                {"label":"Audit palette","preview":true,"parts":[{"from":[5,188,1],"to":[7,188,1],"block":"stone"}]}
+                {"label":"Audit palette","parts":[{"from":[5,188,1],"to":[7,188,1],"block":"stone"}]}
                 """);
         String id = plan.get("action").getAsString();
         var changed = mcp.call("action", """
@@ -462,7 +462,7 @@ final class SiteAuditTest {
 
     private static void requireFencePreview(StdioClient mcp, BlockPos oldFence, BlockPos newFence, boolean reread) {
         var receipt = mcp.call("build", """
-                {"preview":true,"parts":[{"from":%s,"to":%s,"block":"stone_bricks"}]}
+                {"parts":[{"from":%s,"to":%s,"block":"stone_bricks"}]}
                 """.formatted(Values.point(oldFence), Values.point(newFence)));
         try {
             var excluded = receipt.getAsJsonArray("excluded");

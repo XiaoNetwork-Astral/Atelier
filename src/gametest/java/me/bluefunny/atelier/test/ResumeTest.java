@@ -496,7 +496,7 @@ final class ResumeTest {
             StdioClient mcp, UUID owner) {
         requirePlotOwner(mcp, BlockBox.of(PROTECTED_MANUAL), owner, "minecraft:gold_block");
         var blocked = mcp.call("build", """
-                {"preview":true,"protect":[{"from":[0,190,0],"to":[10,190,2]},{"from":[18,110,2]}],
+                {"protect":[{"from":[0,190,0],"to":[10,190,2]},{"from":[18,110,2]}],
                  "parts":[{"from":[0,190,0],"to":[10,190,2],"block":"diamond_block"},
                           {"from":[14,110,2],"to":[18,110,2],"block":"diamond_block"}]}
                 """);
@@ -810,7 +810,6 @@ final class ResumeTest {
         requireRemoteBlocks(server, Blocks.SMOOTH_STONE, Blocks.SMOOTH_STONE);
 
         part.addProperty("block", "stone_bricks");
-        build.addProperty("preview", true);
         var preview = mcp.call("build", build.toString());
         require(preview.get("phase").getAsString().equals("preview") && preview.get("planned").getAsInt() == 2,
                 "Remote preview did not retain both editable neighbors: " + preview);

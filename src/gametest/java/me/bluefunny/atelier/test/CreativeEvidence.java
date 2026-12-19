@@ -429,7 +429,7 @@ public final class CreativeEvidence implements AutoCloseable {
     }
 
     private static SurveyRange survey(JsonObject args) {
-        ToolCatalog.expandOptions(args);
+        ToolCatalog.expandOptions("atelier_survey", args);
         String mode = Values.text(args, "mode", "summary");
         var from = Values.point(args, "from");
         var to = args.has("to") ? Values.point(args, "to") : from;

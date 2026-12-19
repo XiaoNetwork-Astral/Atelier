@@ -167,7 +167,7 @@ final class SteerTest {
         var tail = new BlockPos(17, 137, -5);
         require(readBlocks(server, area).isEmpty(), "Late material change fixture must start empty");
         var receipt = mcp.call("build", """
-                {"preview":true,"parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"birch_planks"}],
+                {"parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"birch_planks"}],
                  "options":{"pace":1,"interval":%d}}
                 """.formatted(STOP_TEST_INTERVAL));
         String id = receipt.get("action").getAsString();

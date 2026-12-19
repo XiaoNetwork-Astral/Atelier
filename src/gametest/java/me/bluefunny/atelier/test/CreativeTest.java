@@ -1143,7 +1143,7 @@ final class CreativeTest {
 
         private void checkExceptionPaging() {
             var preview = tool("build", """
-                    {"preview":true,"protect":[
+                    {"protect":[
                       {"from":[0,90,0],"to":[12,90,8]},
                       {"from":[0,90,9],"to":[11,90,9]}],
                      "parts":[{"block":"stone_bricks","from":[0,90,0],"to":[12,90,9]}]}

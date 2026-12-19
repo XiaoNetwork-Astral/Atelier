@@ -88,18 +88,17 @@ final class StdioClient implements AutoCloseable {
         return request("tools/call", params);
     }
 
-    // A legacy caller may still send preview=false. The server must keep the full design pending.
-    JsonObject legacyPreview(String args) {
-        var legacy = JsonParser.parseString(args).getAsJsonObject();
-        if (legacy.remove("preview").getAsBoolean()
-                || schemas.get("build").getAsJsonObject("properties").has("preview"))
-            throw new AssertionError("Expected a retired preview override");
-        validateArguments("build", legacy);
-        legacy.addProperty("preview", false);
+    // Send the retired override without client validation to exercise the game-side check.
+    JsonObject retiredPreview(String args) {
+        var build = JsonParser.parseString(args).getAsJsonObject();
+        if (schemas.get("build").getAsJsonObject("properties").has("preview"))
+            throw new AssertionError("Retired preview override is advertised");
+        validateArguments("build", build);
+        build.addProperty("preview", false);
         var params = new JsonObject();
         params.addProperty("name", "atelier_build");
-        params.add("arguments", legacy);
-        return read(request("tools/call", params), 0);
+        params.add("arguments", build);
+        return request("tools/call", params);
     }
 
     JsonObject raw(String name, String args) {

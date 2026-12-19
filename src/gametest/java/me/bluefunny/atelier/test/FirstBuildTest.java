@@ -42,7 +42,7 @@ final class FirstBuildTest {
         GameMeasurements.begin("bridge-preview-build-undo");
         try {
             var preview = mcp.call("build", """
-                    {"label":"Five-wide bridge with approaches","preview":true,
+                    {"label":"Five-wide bridge with approaches",
                      "inside":{"from":[30,117,0],"to":[34,120,10]},"protect":["gold_block"],
                      "parts":[
                        {"block":"birch_planks","from":[30,120,1],"to":[34,120,9]},
@@ -82,7 +82,7 @@ final class FirstBuildTest {
                 require(border.isWithinBounds(new BlockPos(34, 118, 5)), "Test requires an initially writable column");
             });
             var preview = mcp.call("build", """
-                    {"label":"Server border check","preview":true,
+                    {"label":"Server border check",
                      "parts":[{"block":"birch_planks","from":[30,118,5],"to":[34,118,5]}]}
                     """);
             require(preview.get("planned").getAsInt() == 5,

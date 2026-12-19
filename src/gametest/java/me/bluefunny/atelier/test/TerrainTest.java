@@ -248,7 +248,7 @@ public final class TerrainTest {
                     """
                             {"from":[24,120,24],"to":[26,124,26],
                              "op":"level","y":122,"block":"minecraft:stone",
-                             "options":{"label":"Terrain support conflict","preview":true,"pace":2048,"request":"%s","surface":"minecraft:moss_block",
+                             "options":{"label":"Terrain support conflict","pace":2048,"request":"%s","surface":"minecraft:moss_block",
                                "protect":[{"from":[24,122,24],"to":[24,122,24]}]}}
                             """
                             .formatted(UUID.randomUUID()));

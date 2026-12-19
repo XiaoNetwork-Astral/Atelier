@@ -55,7 +55,7 @@ final class TownTest {
         require(before.equals(snapshot(server, area)), "Comparing candidates changed the world");
 
         var stale = mcp.call("build", """
-                {"preview":true,"options":{"depends":[[0,94,0]]},
+                {"options":{"depends":[[0,94,0]]},
                  "parts":[{"from":[0,93,-2],"to":[0,93,-1],"block":"stone_bricks"}]}
                 """);
         server.runOnServer(game -> {

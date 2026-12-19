@@ -142,7 +142,7 @@ public final class PeerTest {
                 require(peer.call("action", "{\"op\":\"list\"}").get("total").getAsInt() == 1,
                         "The peer's action was counted twice");
                 String draft = """
-                        {"preview":true,"parts":[{"from":[15,108,3],"to":[16,108,3],"block":"copper_block"}]}
+                        {"parts":[{"from":[15,108,3],"to":[16,108,3],"block":"copper_block"}]}
                         """;
                 String second = peer.call("build", draft).get("action").getAsString();
                 String first = owner.call("build", """
@@ -662,7 +662,7 @@ public final class PeerTest {
 
     private static String previewAt(StdioClient peer, String label, int z) {
         return peer.call("build", """
-                {"label":"%s","preview":true,"parts":[{"from":[18,108,%d],"block":"quartz_block"}]}
+                {"label":"%s","parts":[{"from":[18,108,%d],"block":"quartz_block"}]}
                 """.formatted(label, z)).get("action").getAsString();
     }
 

@@ -70,7 +70,7 @@ final class PreviewTest {
             server.runOnServer(game -> reviseOutline());
             look(context, new Vec3(0.5, 159, 4.5));
             var draft = mcp.call("build", """
-                    {"label":"Preview column","preview":true,
+                    {"label":"Preview column",
                      "parts":[{"from":[0,153,4],"to":[0,166,4],"block":"quartz_block"}],
                      "options":{"pace":1,"interval":3}}
                     """);
@@ -177,7 +177,7 @@ final class PreviewTest {
         context.waitTicks(10);
         context.takeScreenshot("atelier-hover");
         var plan = mcp.call("build", """
-                {"label":"Pavilion","preview":true,"options":{"pace":12,"interval":2},
+                {"label":"Pavilion","options":{"pace":12,"interval":2},
                 "parts":[
                     {"from":[2,153,5],"to":[10,153,11],"block":"polished_andesite"},
                     {"from":[3,154,6],"to":[3,157,6],"block":"stripped_spruce_log"},
@@ -223,7 +223,7 @@ final class PreviewTest {
             List<String> actions) {
         look(context, new Vec3(-1.5, 159.5, 4.5));
         var reverse = mcp.call("build", """
-                {"label":"Default-speed reverse column","preview":true,
+                {"label":"Default-speed reverse column",
                  "parts":[{"shape":"line","from":[-2,166,4],"to":[-2,153,4],"block":"quartz_block"}]}
                 """);
         String id = track(actions, reverse);
@@ -250,9 +250,9 @@ final class PreviewTest {
         });
         look(context, new Vec3(2.5, 157.5, 4.5));
         var receipt = mcp.call("build", """
-                {"label":"Remove scaffold, keep gold","preview":true,
+                {"label":"Remove scaffold, keep gold",
                  "parts":[{"from":[2,154,4],"to":[4,160,4],"block":"air"}],
-                 "options":{"pace":8,"protect":[{"from":[3,157,4]}]}}
+                 "options":{"pace":8},"protect":[{"from":[3,157,4]}]}
                 """);
         String id = track(actions, receipt);
         require(receipt.get("planned").getAsInt() == 20 && receipt.get("excludedTotal").getAsInt() == 1,
@@ -295,7 +295,7 @@ final class PreviewTest {
         stopLamps(context, server, mcp, actions);
 
         var paving = mcp.call("build", """
-                {"label":"Paving","preview":true,
+                {"label":"Paving",
                  "parts":[{"from":[-10,152,8],"to":[10,152,23],"block":"stone_bricks"}],
                  "options":{"pace":128,"interval":3}}
                 """);
@@ -415,7 +415,6 @@ final class PreviewTest {
         var args = new JsonObject();
         args.add("parts", parts);
         args.addProperty("label", label);
-        args.addProperty("preview", true);
         var options = new JsonObject();
         options.addProperty("pace", pace);
         options.addProperty("interval", interval);
@@ -525,12 +524,12 @@ final class PreviewTest {
             List<String> actions) {
         look(context, new Vec3(0.5, 161.5, 15.5));
         var large = mcp.call("build", """
-                {"label":"Large estimate","preview":true,
+                {"label":"Large estimate",
                  "parts":[{"from":[-10,160,8],"to":[10,169,21],"block":"quartz_block"}]}
                 """);
         String largeId = track(actions, large);
         var parallel = mcp.call("build", """
-                {"label":"Concurrent marker","preview":true,
+                {"label":"Concurrent marker",
                  "parts":[{"from":[-2,154,7],"to":[-2,156,7],"block":"sea_lantern"}]}
                 """);
         String parallelId = track(actions, parallel);

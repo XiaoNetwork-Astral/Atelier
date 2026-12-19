@@ -343,7 +343,7 @@ final class SkylineTest {
         require(help.contains("axisDirection") && help.contains("tolerance") && help.contains("shell")
                 && help.contains("feedback.profiles"), "Build help omitted the exact revolution parameters");
         var request = JsonParser.parseString("""
-                {"preview":true,"parts":[{"shape":"revolve","block":"quartz_block","center":[0,183,0],
+                {"parts":[{"shape":"revolve","block":"quartz_block","center":[0,183,0],
                  "axisDirection":[1,1,0],"points":[[0,183,8],[4,187,8],[8,191,0]]}],"options":{"pace":2048}}
                 """).getAsJsonObject();
         var profile = request.getAsJsonArray("parts").get(0).getAsJsonObject();
@@ -351,7 +351,6 @@ final class SkylineTest {
         profile.addProperty("tolerance", DOME_TOLERANCE);
 
         var impossible = request.deepCopy();
-        impossible.addProperty("preview", false);
         var parts = impossible.getAsJsonArray("parts");
         var strict = parts.remove(0).getAsJsonObject();
         strict.addProperty("tolerance", 0.05);

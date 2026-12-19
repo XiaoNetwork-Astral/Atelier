@@ -1703,7 +1703,7 @@ public final class AtelierSession {
     }
 
     CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
-        ToolCatalog.expandOptions(args);
+        ToolCatalog.expandOptions(tool, args);
         if (tool.equals("atelier_build"))
             ToolCatalog.checkBuildParts(args);
         if (assignment != null)

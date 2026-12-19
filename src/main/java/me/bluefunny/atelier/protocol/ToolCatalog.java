@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.protocol;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -196,12 +199,14 @@ public final class ToolCatalog {
         String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
         if (!vision && name.equals("capture"))
             throw new IllegalArgumentException("Images disabled. Use survey map or section.");
-        String edit = """
-                label、inside、protect 在 build 顶层传递，其余造型工具放 options，勿重复。options 可含 pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
-                inside（强制边界）、protect（方块名或范围的数组）、
-                depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
-                from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
-                """;
+        String edit = (name.equals("build")
+                ? "label、inside、protect 只在 build 顶层传递。"
+                : "在 options 内传 label、inside、protect。")
+                + """
+                        inside 限定边界，protect 为方块名或范围的数组。options 可含 pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                        depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
+                        from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
+                        """;
         String detail = switch (name) {
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
             case "message" -> "text 为给玩家的简短回复。";
@@ -350,25 +355,54 @@ public final class ToolCatalog {
                 if (part.has(key) || nested) {
                     String target = key.equals("protect") || key.equals("inside") ? key : "options." + key;
                     throw new IllegalArgumentException("parts[" + i + "]." + (part.has(key) ? "" : "options.") + key
-                            + " is ignored here. Use build." + target + " for the entire batch.");
+                            + " is invalid here. Use build." + target + " for the entire batch.");
                 }
             }
         }
     }
 
-    public static void expandOptions(JsonObject args) {
-        var options = args.remove("options");
-        if (options == null) {
-            return;
+    // Use the published schema as the single source for parameter placement.
+    private static final Map<String, Set<String>> TOP_LEVEL = topLevelFields();
+
+    private static Map<String, Set<String>> topLevelFields() {
+        var fields = new HashMap<String, Set<String>>();
+        for (var entry : tools(true)) {
+            var tool = entry.getAsJsonObject();
+            var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            fields.put(tool.get("name").getAsString(), Set.copyOf(properties.keySet()));
         }
-        if (!options.isJsonObject()) {
+        return Map.copyOf(fields);
+    }
+
+    public static void expandOptions(String tool, JsonObject args) {
+        var fields = TOP_LEVEL.get(tool);
+        if (fields == null)
+            throw new IllegalArgumentException("Unknown Atelier tool");
+        var options = args.get("options");
+        if (options != null && !options.isJsonObject())
             throw new IllegalArgumentException("options must be an object");
+        String name = tool.substring(8);
+        for (var key : args.keySet()) {
+            if (key.equals("preview") && name.equals("build"))
+                throw new IllegalArgumentException("Remove build.preview. The session controls design review.");
+            if (!fields.contains(key))
+                throw new IllegalArgumentException("Unknown " + name + " field " + key + ". Check help=" + name
+                        + " for supported fields and options.");
         }
-        for (var entry : options.getAsJsonObject().entrySet()) {
-            if (args.has(entry.getKey())) {
-                throw new IllegalArgumentException("Duplicate option: " + entry.getKey());
+        if (options != null) {
+            var nested = options.getAsJsonObject();
+            for (var key : nested.keySet()) {
+                if (fields.contains(key))
+                    throw new IllegalArgumentException("Move options." + key + " to the top level of " + name + ".");
+                if (key.equals("preview")
+                        && !(name.equals("structure") && "export".equals(Values.text(args, "op", ""))))
+                    throw new IllegalArgumentException(
+                            "Remove options.preview. Only structure export supports file previews.");
+                if (name.equals("action") && (key.equals("area") || key.equals("block")))
+                    throw new IllegalArgumentException("Remove options." + key + ". Check help=action.");
             }
-            args.add(entry.getKey(), entry.getValue());
+            args.remove("options");
+            nested.entrySet().forEach(e -> args.add(e.getKey(), e.getValue()));
         }
     }
 

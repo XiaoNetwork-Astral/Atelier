@@ -245,7 +245,7 @@ final class DesignTest {
             design.discard();
         });
         String facade = """
-                {"preview":false,"options":{"depends":[[17,81,5]],"pace":1},"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
+                {"options":{"depends":[[17,81,5]],"pace":1},"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
                  {"from":[14,83,5],"to":[16,83,5],"block":"oak_stairs[facing=west]"}]}
                 """;
         String side = """
@@ -261,7 +261,15 @@ final class DesignTest {
             var region = a.entries().getFirst();
             require(!a.undo() && a.locked(region) && a.activity(region, 0).equals("inspect"), "Lost survey lock");
         });
-        var receipt = mcp.legacyPreview(facade);
+        var retired = mcp.retiredPreview(facade);
+        require(retired.has("isError") && retired.get("isError").getAsBoolean()
+                && retired.toString().contains("build.preview"), "Retired override accepted " + retired);
+        var misplaced = mcp.raw("build", facade.replace("\"pace\":1", "\"pace\":1,\"protect\":[\"stone\"]"));
+        require(misplaced.has("isError") && misplaced.get("isError").getAsBoolean()
+                && misplaced.toString().contains("options.protect"), "Misplaced protection accepted " + misplaced);
+        context.runOnClient(c -> require(design.size() == 0 && c.level.getBlockState(target).isAir(),
+                "An invalid build changed the design or world"));
+        var receipt = mcp.call("build", facade);
         require("preview".equals(Values.required(receipt, "phase")) && !design.ready(), "Premature review");
         context.runOnClient(c -> {
             int before = design.size();

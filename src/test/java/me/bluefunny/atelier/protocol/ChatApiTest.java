@@ -374,6 +374,50 @@ final class ChatApiTest {
     }
 
     @Test
+    void optionsFollowPublishedFieldPlacement() {
+        for (var tool : ToolCatalog.tools(true)) {
+            var entry = tool.getAsJsonObject();
+            String name = entry.get("name").getAsString();
+            var fields = entry.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            for (String key : fields.keySet()) {
+                var args = new JsonObject();
+                var options = new JsonObject();
+                options.addProperty(key, true);
+                args.add("options", options);
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                        () -> ToolCatalog.expandOptions(name, args), name + "." + key);
+            }
+        }
+        for (String retired : java.util.List.of("{\"preview\":true}", "{\"preview\":false}",
+                "{\"options\":{\"preview\":false}}", "{\"pace\":8}", "{\"protect\":[],\"options\":{\"protect\":[]}}")) {
+            var args = com.google.gson.JsonParser.parseString(retired).getAsJsonObject();
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_build", args));
+        }
+        for (String retired : java.util.List.of("area", "block")) {
+            var args = new JsonObject();
+            var options = new JsonObject();
+            options.addProperty(retired, "stone");
+            args.add("options", options);
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_action", args));
+        }
+        var valid = com.google.gson.JsonParser.parseString(
+                "{\"label\":\"one\",\"inside\":{},\"protect\":[],\"options\":{\"pace\":8}}").getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_build", valid);
+        assertEquals(8, valid.get("pace").getAsInt());
+        assertTrue(valid.has("protect") && valid.has("inside") && valid.has("label") && !valid.has("options"));
+        var export = com.google.gson.JsonParser.parseString(
+                "{\"op\":\"export\",\"options\":{\"preview\":true}}").getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_structure", export);
+        assertTrue(export.get("preview").getAsBoolean());
+        var shape = com.google.gson.JsonParser.parseString(
+                "{\"options\":{\"label\":\"two\",\"inside\":{},\"protect\":[]}}").getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_shape", shape);
+        assertTrue(shape.has("protect") && shape.has("inside") && shape.has("label"));
+    }
+
+    @Test
     void misplacedBatchConstraintsNeverDisappearSilently() {
         var args = com.google.gson.JsonParser.parseString(
                 "{\"protect\":[],\"parts\":[{\"only\":\"stone\"},{}]}").getAsJsonObject();
