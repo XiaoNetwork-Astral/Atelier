@@ -241,7 +241,7 @@ public final class ToolCatalog {
                         allocate size=[x,y,z]，最多 12×24×12 且不超过 1024 格，6000 游戏刻到期（正常约 5 分钟），玩家专属区域内按规格紧凑分配，服主可调配额。之后传 lease。waiting_space 等空间，running 运行中，用 read 查进展，别重复申请。frozen 为管理员冻结，disabled 为全服停用，租期照常计算。
                         write parts=[{from,to?,block}] 修改局部静态设计。支持基础石材、玻璃、红石线、火把、按钮、活塞、黏液、蜂蜜、中继器与观察者等，禁止爆炸物、流体、实体和容器。
                         import 从现场或投影 from/to 复制到局部最小角 target，可指定 source=world。run 继续试跑 ticks=1..100，可传 press 按一次按钮，或 presses=[{at,tick}] 按时间顺序多次按，tick 从零开始，最多16次。
-                        空闲自动暂停，reset 回到修改后的初始设计。read 查局部试跑结果或设计，省略空气，halted 时缩小问题范围再试。export 将局部设计 from/to 送回真实坐标最小角 target，source=result 可复制已试跑的结果，原位仅改动格，includeAir=true 才删除，最多128格。按当前建造模式走正常审核，不能导出试跑中的运动状态。结束用 release。
+                        空闲自动暂停，reset 回到修改后的初始设计。read 查局部试跑结果或设计，省略空气，halted 时缩小问题范围再试。export 将局部设计 from/to 送回真实坐标最小角 target，source=result 可复制已试跑的结果，原位仅改动格，includeAir=true 才删除，最多128格。按当前权限模式走正常审核，不能导出试跑中的运动状态。结束用 release。
                         """;
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
             case "message" -> "text 为给玩家的简短回复。";

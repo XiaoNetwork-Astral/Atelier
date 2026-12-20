@@ -1338,7 +1338,10 @@ final class Worksite {
         else
             loadingRewinds.remove(group);
         repairs.values().removeIf(r -> group.isEmpty() || r.conversation.equals(group));
-        reviews.values().removeIf(actions -> actions.stream().anyMatch(a -> matches.test(a.agent())));
+        reviews.entrySet().removeIf(entry -> !entry.getKey().toString().equals(keepDesign)
+                && entry.getValue().stream().anyMatch(a -> matches.test(a.agent())));
+        if (!keepDesign.isEmpty())
+            confirmations.keySet().removeIf(id -> id.toString().equals(keepDesign));
         var cancelled = new HashMap<>(planning);
         cancelled.values().removeIf(p -> !matches.test(p.agent()));
         for (var action : List.copyOf(history.pending())) {

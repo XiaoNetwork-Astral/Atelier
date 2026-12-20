@@ -173,7 +173,7 @@ final class DesignTest {
             design.automatic(false);
             c.screen.onClose();
         });
-        require("design".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing design mode");
+        require("manual".equals(Values.text(mcp.call("context", "{}"), "permissionMode", "")), "Missing design mode");
         String large = """
                 {"parts":[{"from":[0,100,0],"to":[15,108,15],"block":"stone"}]}
                 """;
@@ -400,7 +400,7 @@ final class DesignTest {
         context.waitTicks(10);
         context.runOnClient(c -> require(c.level.isEmptyBlock(target.above(3)) && design.projected()
                 && !design.projectionVisible(), "Build mode exposed or wrote an incomplete proposal"));
-        require("build".equals(Values.text(mcp.call("context", "{}"), "constructionMode", "")), "Missing build mode");
+        require("automatic".equals(Values.text(mcp.call("context", "{}"), "permissionMode", "")), "Missing build mode");
         require(mcp.call("section", "{\"from\":[15,84,5],\"to\":[15,84,5]}")
                 .toString().contains("minecraft:stone"), "Hidden projection missing from survey");
         String hiddenShot = """
@@ -411,8 +411,10 @@ final class DesignTest {
                 .getAsJsonArray("content").get(1);
         require(!projectedImage.equals(worldImage), "Hidden projection missing from camera");
         context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier.projection"));
-        context.waitFor(c -> design.projectionVisible() && c.level.isEmptyBlock(target.above(3)), 30);
-        context.takeScreenshot("atelier-build-preview");
+        context.waitTicks(4);
+        context.runOnClient(c -> require(!design.projectionVisible() && c.level.isEmptyBlock(target.above(3)),
+                "A projection shortcut exposed automatic work"));
+        context.takeScreenshot("atelier-automatic-hidden");
         require(mcp.call("action", present).get("started").getAsBoolean(), "Explicit presentation was not started");
         context.waitFor(c -> c.level.getBlockState(target.above(3)).is(Blocks.STONE)
                 && c.level.isEmptyBlock(target.above().west())

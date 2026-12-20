@@ -246,7 +246,7 @@
   "atelier.guide.reference": "在对话里引用选区",
   "atelier.guide.reference.body": "在输入框按 Ctrl + I 引用选区，或按 %s 选点。\n例如，照着选区 1 的屋顶，在选区 2 建一间小屋。",
   "atelier.guide.send": "发送委托与停工",
-  "atelier.guide.send.body": "设计模式显示投影，确认后施工。建造模式默认隐藏投影，完整设计交付后自动开工，直到切换模式。\n回车发送，执行中也能追加指令。Esc 离开对话。\n空输入框中 Ctrl+Z 撤销，Ctrl+Y 重做。",
+  "atelier.guide.send.body": "手动确认时先看投影再开工。自动确认时直接施工。随时切换，选区授权单独确认。\n回车发送，执行中也能追加指令。Esc 离开对话。",
   "atelier.guide.focus": "在对话和游戏间切换",
   "atelier.guide.focus.body": "按 Esc 回到游戏，对话默认会淡化并保留。\n按 %s 继续对话。点右上角的 × 关闭窗口。\n可以在对话窗口设置中更改 Esc 的行为。",
   "atelier.guide.finish": "准备好建造了",
@@ -303,8 +303,8 @@
   "atelier.region.stopped": "已停工",
   "atelier.hint.cancel_drag": "单击 | 取消本次拖动",
   "atelier.locked": "已锁定",
-  "atelier.design.automatic": "建造模式",
-  "atelier.design.manual": "设计模式",
+  "atelier.design.automatic": "自动确认",
+  "atelier.design.manual": "手动确认",
   "atelier.design.discard": "放弃方案",
   "atelier.design.build": "开始建造",
   "atelier.design.revise": "输入修改意见…",
@@ -468,5 +468,6 @@
   "atelier.quota.minutes": "%s 分钟",
   "atelier.quota.remaining": "%s额度 · 剩余 %s%%",
   "atelier.hook.claude": "复制复工钩子（用 @Atelier 开头发指令）",
-  "atelier.hook.copy": "复制外接客户端复工钩子"
+  "atelier.hook.copy": "复制外接客户端复工钩子",
+  "atelier.permission_mode": "权限模式，仅控制施工确认。选区授权另行询问。"
 }

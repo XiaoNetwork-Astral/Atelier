@@ -14,7 +14,7 @@ import net.minecraft.client.resources.language.I18n;
 
 import me.bluefunny.atelier.protocol.Values;
 
-/** Both modes stage edits. Only an explicit presentation may start construction in build mode. */
+/** Publishing a stage, showing the review and granting construction are separate transitions. */
 public final class Design {
     private final AtelierSession session;
     private final Map<String, Integer> actions = new LinkedHashMap<>();
@@ -28,10 +28,10 @@ public final class Design {
     private boolean presenting, ready, approving, failed, reviseAfterPresent;
     private int pending;
     private String confirmation;
-    private long armed;
+    private boolean announced, delivered, reminded;
     private boolean reviewingChanges, overrideStarted;
     public boolean canOverride() {
-        return ready() && pending == 0 && confirmation != null;
+        return ready() && confirmation != null && !session.constructionPaused();
     }
     public boolean canApprove() {
         return !session.constructionPaused() && ready() && (canOverride() || !locked());
@@ -44,28 +44,29 @@ public final class Design {
         return overrideStarted;
     }
     boolean canReview() {
-        return reviewingChanges && ready();
+        return reviewingChanges && ready && !approving;
     }
     private void conflict(JsonObject answer, boolean forward) {
         session.cancelRecheck();
         confirmation = Values.text(answer, "confirm", "");
         if (confirmation.isEmpty())
             confirmation = null;
-        armed = System.nanoTime();
+        announced = true;
         reviewingChanges = true;
-        needsReview = true;
         failed = true;
         var feedback = answer.deepCopy();
         feedback.remove("confirm");
-        if (confirmation == null)
+        if (confirmation == null) {
             ready = false;
+            delivered = false;
+        }
         boolean sent = forward && session.recheck(feedback);
-        if (confirmation != null && !sent)
+        if (confirmation != null && !automatic && !sent)
             session.results().notify("blocked", I18n.get("atelier.design.override_offline"));
         else if (forward && !sent)
             session.results().notify("blocked", I18n.get("atelier.design.stale"));
     }
-    private boolean automatic, revealed, needsReview;
+    private boolean automatic;
 
     Design(AtelierSession session) {
         this.session = session;
@@ -74,7 +75,8 @@ public final class Design {
         return automatic;
     }
     public boolean ready() {
-        return ready && !approving;
+        return ready && !automatic && !approving && !presenting && pending == 0 && !restoring
+                && (confirmation != null || !session.busy() && !session.team().working() && session.queued().isEmpty());
     }
     boolean reviewing() {
         return ready || presenting;
@@ -92,19 +94,35 @@ public final class Design {
         return version != null;
     }
     public void automatic(boolean enabled) {
-        if (enabled == automatic || enabled && (hasDraft() || locked()))
+        if (enabled == automatic)
             return;
         automatic = enabled;
-        revealed = false;
+        if (automatic) {
+            session.results().clearReview();
+            announced = false;
+            if (ready && !approving) {
+                session.results().phase("inspect");
+                if (delivered && !reviewingChanges && !session.constructionPaused())
+                    start();
+            }
+        } else {
+            announce();
+        }
     }
     public boolean projectionVisible() {
-        return automatic ? revealed : session.workspace().showProjection();
+        return !automatic && session.workspace().showProjection();
     }
     public void projectionVisible(boolean visible) {
-        if (automatic)
-            revealed = visible;
-        else
+        if (!automatic)
             session.workspace().projectionVisible(visible);
+    }
+    private void announce() {
+        if (announced || !ready() || session.constructionPaused())
+            return;
+        announced = true;
+        session.event(I18n.get("atelier.design.ready"), 0, 0);
+        session.results().phase("planning");
+        session.results().notify("planning", I18n.get("atelier.design.ready"));
     }
     private boolean revisingReview;
     private String resumeWhenIdle;
@@ -117,7 +135,7 @@ public final class Design {
         confirmation = null;
         session.cancelRecheck();
         reviewingChanges = false;
-        needsReview = true;
+        delivered = false;
         reviseAfterPresent = false;
         return version;
     }
@@ -128,6 +146,7 @@ public final class Design {
         resumeIfIdle();
     }
     void resumeIfIdle() {
+        announce();
         if (resumeWhenIdle == null || !resumeWhenIdle.equals(version) || locked() || session.team().working())
             return;
         resumeWhenIdle = null;
@@ -136,6 +155,8 @@ public final class Design {
     }
     void revise() {
         session.cancelRecheck();
+        session.results().clearReview();
+        announced = delivered = reminded = false;
         confirmation = null;
         reviewingChanges = false;
         if (presenting) {
@@ -189,7 +210,7 @@ public final class Design {
         overrideStarted = false;
         version = null;
         resumeWhenIdle = null;
-        revisingReview = revealed = needsReview = false;
+        revisingReview = announced = delivered = reminded = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
         pending = 0;
         actions.clear();
@@ -205,13 +226,16 @@ public final class Design {
     }
 
     void describe(JsonObject context) {
-        context.addProperty("constructionMode", automatic ? "build" : "design");
-        context.addProperty("review",
-                reviewingChanges
-                        ? "recheck_world"
-                        : ready
-                                ? "awaiting_player"
-                                : automatic && !needsReview ? "auto_on_present" : "player_on_present");
+        context.addProperty("permissionMode", automatic ? "automatic" : "manual");
+        context.addProperty("review", reviewingChanges
+                ? "recheck_world"
+                : approving
+                        ? "starting"
+                        : failed
+                                ? "revise"
+                                : ready && !automatic
+                                        ? "awaiting_player"
+                                        : automatic ? "auto_on_present" : "player_on_present");
     }
 
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
@@ -249,8 +273,8 @@ public final class Design {
                 failed = false;
                 session.results().phase("inspect");
             }
-            if (receipt.has("excludedTotal"))
-                needsReview = true;
+            failed = false;
+            delivered = announced = false;
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
             receipt.remove("design");
             receipt.addProperty("next",
@@ -279,6 +303,10 @@ public final class Design {
             return CompletableFuture.completedFuture(
                     Values.error("Read changed world positions and resubmit affected parts before presenting."));
         if (ready) {
+            if (approving)
+                return CompletableFuture.completedFuture(Values.error("Already starting this stage."));
+            if (automatic && explicit && !session.constructionPaused())
+                return start();
             var answer = new JsonObject();
             answer.addProperty("presented", true);
             return CompletableFuture.completedFuture(answer);
@@ -297,18 +325,21 @@ public final class Design {
             presenting = false;
             if (error == null && "world_changed".equals(Values.text(answer, "code", ""))) {
                 conflict(answer, !explicit);
+                answer.remove("confirm");
                 return answer;
             }
             if (error == null && "selection_required".equals(Values.text(answer, "code", "")))
                 return answer;
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
                     .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
-                needsReview = true;
-                session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
+                failed = true;
+                if (!explicit && !automatic)
+                    session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
                 return error == null && answer.has("error") ? answer : Values.error("Incomplete projection");
             }
             loaded.values().forEach(this::display);
-            revisingReview = false;
+            revisingReview = failed = false;
+            delivered = explicit;
             ready = true;
             if (reviseAfterPresent || explicit && !session.queued().isEmpty()) {
                 revise();
@@ -318,18 +349,15 @@ public final class Design {
         }).thenCompose(answer -> {
             if (!current.equals(version) || !ready)
                 return CompletableFuture.completedFuture(answer);
-            boolean allowed = automatic && explicit && !needsReview && !failed;
-            if (allowed)
-                return start().thenApply(started -> {
-                    if (started)
-                        answer.addProperty("started", true);
-                    else
-                        answer.addProperty("awaitingPlayer", true);
-                    return answer;
-                });
-            session.event(I18n.get("atelier.design.ready"), 0, 0);
-            session.results().phase("planning");
-            session.results().notify("planning", I18n.get("atelier.design.ready"));
+            if (automatic) {
+                if (!explicit || session.constructionPaused()) {
+                    revise();
+                    return CompletableFuture
+                            .completedFuture(Values.error("Design restored. Check and present explicitly."));
+                }
+                return start();
+            }
+            announce();
             answer.addProperty("awaitingPlayer", true);
             return CompletableFuture.completedFuture(answer);
         });
@@ -337,23 +365,30 @@ public final class Design {
     void finishTurn() {
         if (session.team().working())
             return;
-        if (version == null)
+        if (version == null) {
             session.results().seal();
-        if (version != null && !ready && !presenting && pending == 0 && !approving && !failed) {
-            if (size() == 0)
-                discard();
-            else
-                present();
+            return;
+        }
+        announce();
+        if (ready || presenting || pending > 0 || approving || restoring || session.constructionPaused())
+            return;
+        if (size() == 0 && !failed)
+            discard();
+        else if (size() > 0 && !reminded && !revisingReview && !reviewingChanges) {
+            reminded = true;
+            session.continueQuestion("[Atelier] 本阶段仍有未交稿的设计，请核对失败或遗漏的步骤。仅在符合玩家要求且设计完整时调用 atelier_action op=present。");
         }
     }
     public void approve() {
-        if (canApprove() && (!canOverride() || System.nanoTime() - armed >= 300_000_000L))
+        if (canApprove())
             start();
     }
 
-    private CompletableFuture<Boolean> start() {
-        if (session.constructionPaused())
-            return CompletableFuture.completedFuture(false);
+    private CompletableFuture<JsonObject> start() {
+        if (session.constructionPaused() || !ready || approving || restoring || pending > 0
+                || automatic && (confirmation != null || !delivered || reviewingChanges))
+            return CompletableFuture
+                    .completedFuture(Values.error("Stage cannot start until it is current and authorized."));
         String current = version;
         var args = request();
         boolean force = confirmation != null;
@@ -361,31 +396,43 @@ public final class Design {
             args.addProperty("confirm", confirmation);
         confirmation = null;
         approving = true;
+        session.results().clearReview();
         session.results().phase("building");
         return session.link().call("design_approve", args).handle((answer, error) -> {
             if (!current.equals(version))
-                return false;
+                return Values.error("Design superseded");
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
                 session.results().seal();
                 reset();
                 overrideStarted = force;
-                return true;
-            } else {
-                session.results().phase("planning");
-                if (error == null && "world_changed".equals(Values.text(answer, "code", ""))) {
-                    conflict(answer, true);
-                    return false;
+                return answer;
+            }
+            session.results().phase(automatic ? "inspect" : "planning");
+            if (error == null && "world_changed".equals(Values.text(answer, "code", ""))) {
+                conflict(answer, true);
+                answer.remove("confirm");
+                return answer;
+            }
+            failed = true;
+            if (automatic) {
+                if (error == null && !answer.has("uncertain")) {
+                    revise();
+                    failed = true;
                 }
+            } else {
                 session.results().notify("blocked",
                         I18n.get(error == null && Values.text(answer, "error", "").contains("read-only")
                                 ? "atelier.design.read_only"
                                 : "atelier.design.stale"));
-                return false;
             }
+            return error == null
+                    ? answer
+                    : Values.error("Construction receipt missing. Check action status before retrying.");
         });
     }
+
     // Only fully assembled projections reach the renderer. A missing page blocks approval.
     boolean receive(JsonObject event) {
         var id = Values.text(event, "action", "");
@@ -402,9 +449,9 @@ public final class Design {
                         session.results().cancelDraft();
                         reset();
                     } else if (ready) {
-                        ready = false;
-                        needsReview = true;
-                        present(false);
+                        ready = delivered = announced = false;
+                        session.results().clearReview();
+                        session.results().phase("inspect");
                     }
                 }
             }

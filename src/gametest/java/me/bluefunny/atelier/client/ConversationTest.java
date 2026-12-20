@@ -31,7 +31,7 @@ public final class ConversationTest {
         s.usage(true, serial);
     }
 
-    private static JsonObject tool(ClientGameTestContext ctx, AtelierSession s, String name, String payload) {
+    static JsonObject tool(ClientGameTestContext ctx, AtelierSession s, String name, String payload) {
         var future = ctx.computeOnClient(c -> s.invoke("atelier_" + name, data(payload)));
         ctx.waitFor(c -> future.isDone(), 100);
         return future.join();
@@ -156,7 +156,7 @@ public final class ConversationTest {
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-session-" + id);
     }
-    private static void claim(ClientGameTestContext context, AtelierSession s, int region) {
+    static void claim(ClientGameTestContext context, AtelierSession s, int region) {
         var claim = context
                 .computeOnClient(c -> s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")));
         context.waitFor(c -> claim.isDone(), 100);

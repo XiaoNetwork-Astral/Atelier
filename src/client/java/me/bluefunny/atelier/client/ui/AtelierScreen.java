@@ -623,8 +623,9 @@ public final class AtelierScreen extends Window {
                             src -> choices(src, modes, plan.automatic() ? 1 : 0, i -> {
                                 plan.automatic(i == 1);
                             }))
-                    .dropdown().bounds(end - w - 74, y, w, 21)).active = plan.automatic()
-                            || !plan.hasDraft() && !plan.locked();
+                    .dropdown().bounds(end - w - 74, y, w, 21)).setTooltip(
+                            net.minecraft.client.gui.components.Tooltip
+                                    .create(Component.translatable("atelier.permission_mode")));
             addRenderableWidget(Panel.icon(end - 72, y, "atelier.conversation.settings", Panel.Icon.SLIDERS,
                     () -> open(new ConversationSettings(this, session)))).active = ready || session.localMcp();
         }

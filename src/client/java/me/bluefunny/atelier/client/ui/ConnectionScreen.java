@@ -232,7 +232,7 @@ public final class ConnectionScreen extends Window {
             option("atelier.display.projection", () -> {
                 design.projectionVisible(!design.projectionVisible());
                 rebuildWidgets();
-            }).toggle(design.projectionVisible());
+            }).toggle(design.projectionVisible()).active = !design.automatic();
             defaultAccess(false);
             defaultAccess(true);
         } else if (page == 4 && scratch != null) {
