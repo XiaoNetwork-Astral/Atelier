@@ -30,7 +30,11 @@ final class ToolArguments {
             }
             case "capture" -> {
                 if (args.has("camera"))
-                    fields("capture.camera", args, "camera", "options");
+                    fields("capture.camera", args, "camera", "region", "cameraSource", "options");
+                if (args.has("region"))
+                    Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+                if (!args.has("camera") && !args.has("save") && (args.has("region") || args.has("cameraSource")))
+                    throw new IllegalArgumentException("Use region and cameraSource only with camera or save.");
                 if (args.has("action") && (args.has("from") || args.has("to")))
                     throw new IllegalArgumentException("Specify capture.action or capture.from/to separately.");
             }

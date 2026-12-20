@@ -84,6 +84,8 @@ final class WorkflowTest {
         try (var mcp = new StdioClient(context, descriptor)) {
             mcp.call("context", "{}");
             ConnectionScreenTest.startTour(context);
+            var original = context.computeOnClient(c -> List.copyOf(session.lines()));
+            int base = original.size();
             context.getInput().typeChars("Build a five-wide bridge");
             context.getInput().pressKey(GLFW.GLFW_KEY_ENTER);
             context.getInput().typeChars("unsubmitted");
@@ -92,7 +94,7 @@ final class WorkflowTest {
             context.getInput().pressKey(GLFW.GLFW_KEY_ESCAPE);
             context.waitTicks(3);
             context.runOnClient(client -> {
-                require(client.screen == null && session.ready() && session.lines().isEmpty()
+                require(client.screen == null && session.ready() && session.lines().equals(original)
                         && session.queued().size() == 1,
                         "Esc did not leave chat cleanly");
                 require(session.draft().equals("unsubmitted"), "Esc lost the draft: " + session.draft());
@@ -117,16 +119,17 @@ final class WorkflowTest {
                     "MCP did not receive the submitted point span after reselection");
             require(mcp.raw("context", "{}").getAsJsonArray("content").size() == 1, "Duplicate delivery");
             mcp.call("message", "{\"text\":\"Surveying the banks.\"}");
-            context.runOnClient(client -> require(session.lines().size() == 2, "Missing assistant reply"));
+            context.runOnClient(client -> require(session.lines().size() == base + 2, "Missing assistant reply"));
             context.runOnClient(client -> {
                 require(session.send("First follow-up") && session.send("Second follow-up"),
                         "Could not queue messages");
-                require(session.queued().size() == 2 && session.lines().size() == 2, "Queued text leaked into chat");
+                require(session.queued().size() == 2 && session.lines().size() == base + 2,
+                        "Queued text leaked into chat");
             });
             var delivered = mcp.raw("message", "{\"text\":\"Previous work complete\"}");
             require(StdioClient.read(delivered, 1).getAsJsonArray("playerMessages").size() == 2, "Missing queue");
             context.runOnClient(client -> {
-                var lines = session.lines();
+                var lines = session.lines().subList(base, session.lines().size());
                 require(session.queued().isEmpty() && lines.size() == 5
                         && lines.get(2).text().equals("Previous work complete")
                         && lines.get(3).text().equals("First follow-up")
@@ -136,7 +139,11 @@ final class WorkflowTest {
                     {"from":[10,65,-3],"to":[21,82,19],"mode":"summary"}
                     """);
             require(survey.get("ok").getAsBoolean(), "Survey failed");
-            compareBridgeSites(world, mcp);
+            context.runOnClient(c -> session.anchors().clear());
+            DesignTest.claimArea(context, mcp, new BlockPos(10, 64, -3), new BlockPos(21, 92, 19));
+            int region = context.computeOnClient(c -> session.anchors().lastId());
+            compareBridgeSites(world, mcp, region);
+            var marker = new me.bluefunny.atelier.client.HistoryProbe(context);
             var denied = mcp.raw("build", """
                     {"inside":{"from":[15,80,0],"to":[15,80,16]},
                      "parts":[{"shape":"line","block":"birch_planks","from":[15,80,0],"to":[15,80,16],"width":5}]}
@@ -152,21 +159,28 @@ final class WorkflowTest {
             require(draft.get("planned").getAsInt() == 84 && draft.get("excludedTotal").getAsInt() == 1,
                     "Bad draft: " + draft);
             require(mcp.call("build", plan).get("action").getAsString().equals(id), "Retry duplicated action");
+            for (String deniedOp : List.of("start", "replace_remaining")) {
+                var refusal = mcp.rejectedAction("{\"op\":\"" + deniedOp + "\",\"action\":\"" + id + "\"}");
+                require(refusal.has("isError"), "Retired instruction accepted: " + deniedOp);
+            }
+            var revision = mcp.call("build", """
+                    {"label":"Darker southern edge","protect":["gold_block"],
+                     "parts":[{"block":"dark_oak_planks","from":[15,80,10],"to":[15,80,16],"width":5}]}
+                    """);
+            int first = 84 - 35;
+            var review = mcp.call("action", "{\"op\":\"present\"}");
+            require(review.has("awaitingPlayer") && session.design().ready(), "No bridge review " + review);
             context.waitTicks(12);
             context.takeScreenshot("atelier-preview");
-            world.getServer()
-                    .runOnServer(server -> require(
-                            server.overworld().getBlockState(RiverFixture.WEST) == RiverFixture.TARGET,
-                            "Read or preview changed the world"));
-            action(mcp, "start", id);
-            context.waitTicks(5);
-            var swapped = mcp.call("action", """
-                    {"op":"replace_remaining","action":"%s","block":"dark_oak_planks"}
-                    """.formatted(id));
-            int first = swapped.get("processed").getAsInt() + swapped.get("unconfirmed").getAsInt();
-            require(first > 0 && first < 84, "Unable to steer in flight");
+            world.getServer().runOnServer(server -> require(
+                    server.overworld().getBlockState(RiverFixture.WEST) == RiverFixture.TARGET,
+                    "Read or preview changed the world"));
+            context.runOnClient(c -> session.design().approve());
+            context.waitFor(c -> !session.design().hasDraft(), 120);
             var done = await(context, mcp, id);
-            require(done.get("changed").getAsInt() == 84, "Bridge did not finish: " + done);
+            var revised = await(context, mcp, revision.get("action").getAsString());
+            require(done.get("changed").getAsInt() + revised.get("changed").getAsInt() == 84,
+                    "Bridge did not finish: " + done + revised);
             world.getServer().runOnServer(server -> {
                 int birch = 0;
                 int dark = 0;
@@ -181,7 +195,7 @@ final class WorkflowTest {
                     }
                 }
                 require(birch == first && dark == 84 - first,
-                        "Steer missed dispatch boundary: " + first + " vs " + birch + "/" + dark);
+                        "Approved deck differed from the revision: " + first + " vs " + birch + "/" + dark);
             });
             var clear = mcp.call("survey", """
                     {"from":[11,73,3],"to":[19,78,13],"mode":"clearance"}
@@ -201,14 +215,19 @@ final class WorkflowTest {
             });
             LOGGER.info("Atelier B deck {} birch, {} dark, clearance {}", first, 84 - first, clear);
             capture(mcp, id, world);
-            var inverse = action(mcp, "undo", id);
-            require(await(context, mcp, inverse.get("action").getAsString()).get("changed").getAsInt() == 84,
-                    "Could not undo bridge");
+            require(mcp.rejectedAction("{\"op\":\"undo\",\"action\":\"" + id + "\"}").has("isError"),
+                    "Model undid the bridge");
+            marker.rewind(84);
             world.getServer()
                     .runOnServer(server -> require(
                             server.overworld().getBlockState(RiverFixture.WEST) == RiverFixture.TARGET,
                             "Undo did not restore the original block"));
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
             shortcutHistory(context, world, mcp);
+            mcp.call("action", "{\"op\":\"finish\"}");
+            cameraProjects(context, mcp, region);
+            if (System.getProperty("atelier.test.workflow", "").equals("bridge"))
+                return;
             FirstBuildTest.run(context, world, mcp);
             stopTest(context, mcp);
             SelectiveTest.run(context, world.getServer(), mcp);
@@ -416,7 +435,7 @@ final class WorkflowTest {
                 "Could not restore decoration sampling fixture: " + undone);
     }
 
-    private static void compareBridgeSites(TestSingleplayerContext world, StdioClient mcp) {
+    private static void compareBridgeSites(TestSingleplayerContext world, StdioClient mcp, int region) {
         var area = BlockBox.of(new BlockPos(10, 64, -3), new BlockPos(21, 82, 19));
         var before = world.getServer().computeOnServer(server -> {
             var states = new ArrayList<BlockState>();
@@ -425,7 +444,8 @@ final class WorkflowTest {
             }
             return states;
         });
-        int actions = mcp.call("project", "{\"op\":\"resume\"}").get("actionCount").getAsInt();
+        int actions = mcp.call("project", "{\"op\":\"resume\",\"region\":" + region + "}").get("actionCount")
+                .getAsInt();
         for (int x : new int[]{13, 16}) {
             for (String block : List.of("gold_block", "oak_planks")) {
                 var result = mcp.call("survey", """
@@ -437,7 +457,8 @@ final class WorkflowTest {
                         "Bridge site comparison mismatch: " + result);
             }
         }
-        require(mcp.call("project", "{\"op\":\"resume\"}").get("actionCount").getAsInt() == actions,
+        require(mcp.call("project", "{\"op\":\"resume\",\"region\":" + region + "}").get("actionCount")
+                .getAsInt() == actions,
                 "Bridge site comparison created an action");
         world.getServer().runOnServer(server -> {
             int i = 0;
@@ -545,11 +566,52 @@ final class WorkflowTest {
         }
     }
 
+    private static void cameraProjects(ClientGameTestContext context, StdioClient mcp, int first) {
+        var anchors = AtelierClient.session().anchors();
+        int other = context.computeOnClient(c -> {
+            anchors.add(new BlockPos(26, 80, 7));
+            return anchors.lastId();
+        });
+        var next = mcp.raw("capture", """
+                {"from":[26,80,7],"to":[26,80,7],"region":%d,"save":"river",
+                 "options":{"eye":[27,85,1],"target":[26,80,7]}}
+                """.formatted(other));
+        require(!next.has("isError") && StdioClient.read(next, 0).has("saved"), "Second camera lost " + next.keySet());
+        String choose = "{\"camera\":\"river\",\"region\":" + other + "}";
+        var repeated = mcp.raw("capture", choose);
+        require(repeated.getAsJsonArray("content").size() >= 2
+                && next.getAsJsonArray("content").get(1).equals(repeated.getAsJsonArray("content").get(1)),
+                "Reshoot used the wrong project");
+        int join = context.computeOnClient(c -> {
+            anchors.add(new BlockPos(21, 80, 7));
+            require(anchors.extend(new BlockPos(26, 80, 7)), "Could not join camera projects");
+            return anchors.lastId();
+        });
+        var ambiguous = mcp.raw("capture", choose);
+        require(ambiguous.has("isError") && ambiguous.toString().contains("cameraSource"), "Ambiguous camera selected");
+        var merged = mcp.call("project", "{\"op\":\"list\",\"kind\":\"camera\",\"region\":" + first + "}");
+        int count = 0;
+        for (var item : merged.getAsJsonArray("entries")) {
+            var entry = item.getAsJsonObject();
+            if (!entry.get("name").getAsString().equals("river"))
+                continue;
+            var shot = mcp.raw("capture", "{\"camera\":\"river\",\"cameraSource\":" + entry.get("source") + "}");
+            require(!shot.has("isError") && StdioClient.read(shot, 0).get("from")
+                    .equals(entry.getAsJsonObject("area").get("from")), "Camera source ignored");
+            count++;
+        }
+        require(count == 2, "Missing camera records after merging");
+        context.runOnClient(c -> anchors.remove(anchors.managed().indexOf(anchors.find(join))));
+        require(!mcp.raw("capture", choose).has("isError"), "Camera not separated after splitting");
+    }
+
     private static void shortcutHistory(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
         var session = AtelierClient.session();
+        var point = new me.bluefunny.atelier.client.HistoryProbe(context);
         var start = mcp.call("build", """
                 {"label":"Keyboard history","parts":[{"block":"stone_bricks","from":[12,89,-2],"to":[13,89,-2]}]}
                 """);
+        DesignTest.approve(context, mcp);
         require(await(context, mcp, start.get("action").getAsString()).get("changed").getAsInt() == 2,
                 "Could not prepare the shortcut test");
         var clear = new BlockPos(12, 89, -2);
@@ -560,36 +622,31 @@ final class WorkflowTest {
         context.getInput().pressKey(GLFW.GLFW_KEY_Y);
         context.waitForScreen(AtelierScreen.class);
         try {
-            shortcut(context, GLFW.GLFW_KEY_Z, 1, "conflict");
-            world.getServer().runOnServer(server -> require(
-                    server.overworld().getBlockState(clear).isAir()
-                            && server.overworld().getBlockState(conflict).is(Blocks.GOLD_BLOCK),
-                    "Ctrl+Z did not restore the eligible block and preserve the conflict"));
-            shortcut(context, GLFW.GLFW_KEY_Y, 0, "complete");
-            world.getServer().runOnServer(server -> require(
-                    server.overworld().getBlockState(clear).is(Blocks.STONE_BRICKS)
-                            && server.overworld().getBlockState(conflict).is(Blocks.GOLD_BLOCK),
-                    "Ctrl+Y changed a block outside the eligible redo"));
+            for (int key : new int[]{GLFW.GLFW_KEY_Z, GLFW.GLFW_KEY_Y}) {
+                var input = context.getInput();
+                input.holdControl();
+                try {
+                    input.pressKey(key);
+                } finally {
+                    input.releaseControl();
+                }
+                context.waitTicks(6);
+                world.getServer().runOnServer(server -> require(
+                        server.overworld().getBlockState(clear).is(Blocks.STONE_BRICKS)
+                                && server.overworld().getBlockState(conflict).is(Blocks.GOLD_BLOCK),
+                        "An empty text shortcut edited the world"));
+            }
         } finally {
             context.runOnClient(client -> client.screen.onClose());
-            world.getServer().runOnServer(server -> {
-                server.overworld().setBlock(clear, Blocks.AIR.defaultBlockState(), 2);
-                server.overworld().setBlock(conflict, Blocks.AIR.defaultBlockState(), 2);
-            });
         }
-    }
-
-    private static void shortcut(ClientGameTestContext context, int key, int skipped, String phase) {
-        var session = AtelierClient.session();
-        var input = context.getInput();
-        input.holdControl();
-        try {
-            input.pressKey(key);
-        } finally {
-            input.releaseControl();
-        }
-        context.waitFor(client -> session.status().contains(
-                I18n.get("atelier.history_done", 1, skipped, I18n.get("atelier.preview." + phase))), 80);
+        point.rejected(1);
+        world.getServer().runOnServer(server -> {
+            require(server.overworld().getBlockState(clear).is(Blocks.STONE_BRICKS)
+                    && server.overworld().getBlockState(conflict).is(Blocks.GOLD_BLOCK),
+                    "A conflicting rewind partially applied");
+            server.overworld().setBlock(clear, Blocks.AIR.defaultBlockState(), 2);
+            server.overworld().setBlock(conflict, Blocks.AIR.defaultBlockState(), 2);
+        });
     }
 
     private static void stopTest(ClientGameTestContext context, StdioClient mcp) {

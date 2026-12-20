@@ -197,7 +197,10 @@ public final class ProjectBook extends SavedData {
             if (!source.isEmpty() && !namespace(key).equals(source))
                 continue;
             if (found != null)
-                throw new IllegalArgumentException("Several matching records. Use list then pass source.");
+                throw new IllegalArgumentException("Several matching records. Use atelier_project list then pass source"
+                        + ("camera".equals(Values.text(args, "kind", ""))
+                                ? " (cameraSource for atelier_capture)."
+                                : "."));
             found = namespace(key);
         }
         if (found != null)

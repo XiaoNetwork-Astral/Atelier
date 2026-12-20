@@ -109,9 +109,9 @@ public final class ToolCatalog {
                         "data", type("object"), "offset", integer));
         add(tools, "capture",
                 "默认含当前设计，options.source=world 只拍现场。传 action 或 from/to 自动取景。view 可选 side、plan、overview、detail。"
-                        + "save 命名，camera 复拍。手动构图见 help=capture。",
+                        + "save 命名，camera 复拍。跨工程用 region 选父区。手动构图见 help=capture。",
                 object("", "action", text, "from", point, "to", point, "view", text, "camera", text, "save", text,
-                        "options", options));
+                        "region", integer, "cameraSource", text, "options", options));
         add(tools, "terrain", "框内地形。整平和噪声需指定 y。详见 help=terrain。",
                 object("op from to block", "op", choices("level", "smooth", "noise", "slope"), "from", point, "to",
                         point,
@@ -282,7 +282,7 @@ public final class ToolCatalog {
                         """;
             case "capture" ->
                 """
-                        示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。复拍不可同时 save 或改变构图，允许 options.source 切换现场或设计。
+                        示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。复拍不可同时 save 或改变构图，允许 options.source 切换现场或设计。保存与复拍可传 region 指定父选区，工程合并后有同名机位时，先用 project list 查 source，再通过 cameraSource 指定。
                         view 为 auto、overview、side、plan、detail 或 north/east/south/west（从该方向看）。
                         options 可指定 focus:{from,to}、quality:auto/draft/detail、width、height。
                         手动用 options.eye:[x,y,z] 配 target 或 rotation:[偏航,俯仰,横滚]，角度单位为度。

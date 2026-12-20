@@ -61,7 +61,9 @@ public final class PictureTools {
             query.addProperty("kind", "camera");
             query.addProperty("op", "get");
             query.addProperty("name", Values.required(args, "camera"));
+            identifyCamera(args, query);
             return link.call("atelier_project", query).thenCompose(entry -> {
+                checkCamera(entry);
                 if (!entry.has("data")) {
                     throw new IllegalArgumentException("The named camera is not available in this project");
                 }
@@ -93,15 +95,26 @@ public final class PictureTools {
             record.addProperty("name", name);
             record.add("data", view);
             record.add("area", Values.box(Values.box(info)));
+            identifyCamera(args, record);
             return link.call("atelier_project", record).thenApply(saved -> {
-                if (saved.has("error")) {
-                    throw new IllegalStateException("Could not save this camera");
-                }
+                checkCamera(saved);
                 info.addProperty("saved", name);
                 text.addProperty("text", info.toString());
                 return result;
             });
         }, client);
+    }
+
+    private static void identifyCamera(JsonObject args, JsonObject query) {
+        if (args.has("region"))
+            query.add("region", args.get("region"));
+        if (args.has("cameraSource"))
+            query.addProperty("source", Values.required(args, "cameraSource"));
+    }
+
+    private static void checkCamera(JsonObject result) {
+        if (result.has("error"))
+            throw new IllegalStateException("Camera request failed: " + Values.required(result, "error"));
     }
 
     private CompletableFuture<JsonObject> captureNew(JsonObject args, String version) {

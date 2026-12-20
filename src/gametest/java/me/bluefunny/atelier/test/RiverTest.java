@@ -74,6 +74,14 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (!System.getProperty("atelier.test.workflow", "").isEmpty()) {
+                context.runOnClient(AnchorsTest::run);
+                ConnectionScreenTest.run(context);
+                checkRiver(context, world);
+                WorkflowTest.run(context, world);
+                LOGGER.info("Atelier workflow test passed");
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.native")) {
                 me.bluefunny.atelier.client.NativeToolTest.run(context, world.getServer());
                 LOGGER.info("Atelier native tool isolation passed");

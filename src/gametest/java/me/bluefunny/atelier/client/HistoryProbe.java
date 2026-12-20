@@ -21,11 +21,21 @@ public final class HistoryProbe {
             throw new AssertionError("Cannot create marker " + saved.join());
     }
 
-    public void rewind(int expected) {
+    private JsonObject apply() {
         point.addProperty("request", UUID.randomUUID().toString());
         var prepared = ctx.computeOnClient(c -> session.link().call("rewind_apply", point));
         ctx.waitFor(c -> prepared.isDone(), 3600);
-        JsonObject report = prepared.join();
+        return prepared.join();
+    }
+
+    public void rejected(int conflicts) {
+        var report = apply();
+        if (report.has("action") || !report.has("conflict") || report.get("conflict").getAsInt() != conflicts)
+            throw new AssertionError("Unexpected rejected rewind " + report);
+    }
+
+    public void rewind(int expected) {
+        JsonObject report = apply();
         if (!report.has("planned") || report.get("planned").getAsInt() != expected)
             throw new AssertionError("Unexpected rewind receipt " + report);
         for (int n = 0; n < 12 && !report.get("phase").getAsString().equals("complete"); n++) {

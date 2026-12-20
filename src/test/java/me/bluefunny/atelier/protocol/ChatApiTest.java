@@ -422,6 +422,7 @@ final class ChatApiTest {
         for (String call : java.util.List.of(
                 "survey {'mode':'section'}", "survey {'mode':'terrain','options':{'image':true}}",
                 "survey {'mode':'summary','options':{'offset':1}}",
+                "capture {'region':1}", "capture {'camera':'A','region':0}",
                 "capture {'camera':'A','save':'B'}", "capture {'camera':'A','options':{'fov':10}}",
                 "build {'options':{'onyl':'air'}}", "action {'op':'claim','options':{'offset':0}}",
                 "action {'op':'start'}", "structure {'op':'import','options':{'version':'1.12'}}",
@@ -434,7 +435,8 @@ final class ChatApiTest {
         var approval = com.google.gson.JsonParser.parseString("{'op':'native_allow','request':'one'}")
                 .getAsJsonObject();
         ToolCatalog.expandOptions("atelier_team", approval);
-        var photo = com.google.gson.JsonParser.parseString("{'camera':'A','options':{'source':'world'}}")
+        var photo = com.google.gson.JsonParser
+                .parseString("{'camera':'A','region':2,'cameraSource':'group','options':{'source':'world'}}")
                 .getAsJsonObject();
         ToolCatalog.expandOptions("atelier_capture", photo);
         assertEquals("world", photo.get("source").getAsString());

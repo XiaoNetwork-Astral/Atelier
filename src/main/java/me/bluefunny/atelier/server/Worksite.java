@@ -1117,7 +1117,7 @@ final class Worksite {
                     .filter(root -> !access().privateArea(root.area())).toList());
             if (op.equals("projects"))
                 return projectList(groups);
-            int region = Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+            int region = args.has("region") ? Values.integer(args, "region", 0, 1, Integer.MAX_VALUE) : 0;
             var controlled = controlled(Values.text(args, "conversation", ""));
             BlockBox area = args.has("area") ? Values.box(args.getAsJsonObject("area")) : null;
             var matching = groups.stream().filter(item -> region == 0 || item.has(region))
@@ -1128,7 +1128,7 @@ final class Worksite {
                 if (op.equals("resume") && region == 0)
                     return projectList(groups);
                 throw new IllegalArgumentException(
-                        "Use projects then specify one visible parent region touching the requested area.");
+                        "Use atelier_project projects and pass region for one visible parent touching the requested area.");
             }
             group = matching.getFirst();
         }

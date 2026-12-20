@@ -153,6 +153,7 @@ tasks.named('runClientGameTest') {
         new File(game, 'options.txt').setText('version:4440\nlang:zh_cn\n', 'UTF-8')
     }
     systemProperty 'atelier.test.materialize', providers.gradleProperty('atelierMaterialize').getOrElse('false')
+    systemProperty 'atelier.test.workflow', providers.gradleProperty('atelierWorkflow').getOrElse('')
     systemProperty 'atelier.test.native', providers.gradleProperty('atelierNative').getOrElse('false')
     systemProperty 'atelier.test.archive', providers.gradleProperty('atelierArchive').getOrElse('false')
     systemProperty 'atelier.test.mega', providers.gradleProperty('atelierMega').getOrElse('false')
