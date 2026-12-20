@@ -36,6 +36,10 @@ public final class BuildAction {
     private final int interval;
     private final List<Edit> edits;
     private BlockBox bounds;
+    private boolean hasShapes;
+    public boolean hasShapes() {
+        return hasShapes;
+    }
     private final List<Change> changes = new ArrayList<>();
     private final SupportCheck support = new SupportCheck();
     private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
@@ -78,6 +82,22 @@ public final class BuildAction {
         edits.addAll(previous);
         refreshBounds();
     }
+    public boolean reconnect(Map<BlockPos, Edit> updates) {
+        if (updates.isEmpty() || !staged() || phase != Phase.PREVIEW)
+            return false;
+        boolean changed = false;
+        for (int i = 0; i < edits.size(); i++) {
+            var next = updates.get(edits.get(i).pos());
+            if (next != null) {
+                edits.set(i, next);
+                changed = true;
+            }
+        }
+        if (changed)
+            snapshot = null;
+        return changed;
+    }
+
     public boolean supersede(java.util.Set<BlockPos> positions) {
         if (!staged() || phase != Phase.PREVIEW || !edits.removeIf(e -> positions.contains(e.pos())))
             return false;
@@ -87,8 +107,10 @@ public final class BuildAction {
     private void refreshBounds() {
         snapshot = null;
         bounds = null;
+        hasShapes = false;
         undispatchedPlacements = 0;
         for (var edit : edits) {
+            hasShapes |= Connections.shaped(edit);
             bounds = bounds == null ? BlockBox.of(edit.pos()) : bounds.include(edit.pos());
             if (!edit.target().state().isAir())
                 undispatchedPlacements++;
@@ -219,6 +241,7 @@ public final class BuildAction {
         this.edits = new ArrayList<>(edits);
         BlockBox area = null;
         for (var edit : edits) {
+            hasShapes |= Connections.shaped(edit);
             area = area == null ? BlockBox.of(edit.pos()) : area.include(edit.pos());
             if (!edit.target().state().isAir()) {
                 undispatchedPlacements++;

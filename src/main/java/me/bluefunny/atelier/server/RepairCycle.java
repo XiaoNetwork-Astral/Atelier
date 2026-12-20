@@ -83,7 +83,9 @@ final class RepairCycle {
         checking = true;
         clear();
     }
-    JsonObject inspect(WorldSurvey view, SelectionAccess access, Predicate<BlockPos> protectedArea) {
+    JsonObject inspect(net.minecraft.server.level.ServerLevel level, WorldSurvey view, SelectionAccess access,
+            Predicate<BlockPos> protectedArea) {
+        var reshaped = me.bluefunny.atelier.edit.Connections.changed(level, goals, pos -> !access.hiddenCell(pos));
         boolean changedReference = references.entrySet().stream()
                 .anyMatch(e -> !e.getValue().equals(ObservedBlock.read(view.chunk(e.getKey()), e.getKey())));
         for (var goal : goals) {
@@ -92,14 +94,16 @@ final class RepairCycle {
                 var chunk = view.chunk(pos);
                 if (chunk == null)
                     throw new IllegalStateException("Verification unavailable");
-                if (e.target().state() == chunk.getBlockState(pos) && e.target().data() == null)
+                if (!reshaped.contains(pos) && e.target().state() == chunk.getBlockState(pos)
+                        && e.target().data() == null)
                     continue;
                 var current = ObservedBlock.read(chunk, pos);
-                if (e.target().matches(current.image()))
+                if (!reshaped.contains(pos) && e.target().matches(current.image()))
                     continue;
                 var retry = new Edit(pos, current, e.target(), e.support(), e.pinned());
                 differences.add(retry);
-                if (changedReference || current.image().data() != null || e.target().data() != null
+                if (changedReference || reshaped.contains(pos) || current.image().data() != null
+                        || e.target().data() != null
                         || goal.protectedAt(pos, current.image().state()) || protectedArea.test(pos)
                         || access.restricted(List.of(retry))
                         || e.support() != null && !ObservedBlock.read(view.chunk(e.support().pos()), e.support().pos())

@@ -25,6 +25,7 @@ import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.Connections;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.network.AtelierPackets;
@@ -289,6 +290,8 @@ final class Worksite {
             checkConstruction(Values.id(args, "conversation").toString(), a.edits());
             a.collectValidationPositions(positions);
         }
+        var selections = access();
+        Connections.fringe(positions, actions, pos -> !selections.hiddenCell(pos) && level.isInWorldBounds(pos));
         var token = new Object();
         if (preparing.putIfAbsent(id, token) != null)
             throw new IllegalStateException("Review in progress");
@@ -375,6 +378,8 @@ final class Worksite {
                     throw new IllegalStateException("Project protection");
             a.validateDesign(level, player, changes, dependencies);
         }
+        var selections = access();
+        dependencies.addAll(Connections.changed(level, actions, pos -> !selections.hiddenCell(pos)));
         if (!dependencies.isEmpty()) {
             dependencies.addAll(changes.keySet());
             reviews.remove(id);
@@ -670,6 +675,8 @@ final class Worksite {
         r.begin();
         try {
             var positions = r.positions();
+            var selections = access();
+            Connections.fringe(positions, r.goals, pos -> !selections.hiddenCell(pos) && level.isInWorldBounds(pos));
             if (positions.isEmpty()) {
                 r.checking = false;
                 repairs.remove(id, r);
@@ -683,7 +690,7 @@ final class Worksite {
                             throw new IllegalStateException("Stopped during verification");
                         activeRepair(player, args);
                         var protections = book.protections().values();
-                        var result = r.inspect(view, access(),
+                        var result = r.inspect(level, view, access(),
                                 pos -> protections.stream().anyMatch(b -> b.contains(pos)));
                         if (r.clean())
                             repairs.remove(id, r);
@@ -796,13 +803,15 @@ final class Worksite {
                         return reread(changes);
                     var draft = plan.prepare(player, view.withProjection(projection(args)), book.protections());
                     var replaced = plan.proposedPositions(draft);
-                    if (args.has("parts")) {
-                        var rules = access();
-                        me.bluefunny.atelier.edit.PlacementRules.connect(level, draft.edits(), history.pending(),
-                                design, replaced,
-                                pos -> adjacent(player, args, plan, pos),
-                                pos -> rules.hidden().stream().noneMatch(mask -> mask.contains(pos)));
-                    }
+                    var rules = access();
+                    var neighbors = args.has("parts")
+                            ? Connections.resolve(level, draft.edits(), history.pending(),
+                                    design, replaced,
+                                    neighbors(player, args, plan), pos -> !rules.hiddenCell(pos))
+                            : Map.<BlockPos, NativeBatch.Edit>of();
+                    for (var pos : neighbors.keySet())
+                        if (marks.stale(scope, reader, pos))
+                            changes.add(pos);
                     for (var edit : draft.edits())
                         if (marks.stale(scope, reader, edit.pos()))
                             changes.add(edit.pos());
@@ -844,7 +853,8 @@ final class Worksite {
                         if (confirmations.remove(design) != null)
                             reviews.remove(design);
                         for (var old : previous) {
-                            if (old.supersede(replaced))
+                            boolean revised = old.supersede(replaced);
+                            if (old.reconnect(neighbors) || revised)
                                 project(player, old);
                         }
                     }
@@ -1348,28 +1358,35 @@ final class Worksite {
         publish(action, false, processed, previous);
     }
 
-    private record Joined(BuildHistory project, String agent, NativeBatch.Change change) {
-    }
-    private final Map<BlockPos, Joined> joined = new HashMap<>();
+    private final Map<BlockPos, NativeBatch.Change> joined = new HashMap<>();
 
-    private NativeBatch.Edit adjacent(ServerPlayer player, JsonObject args, BuildPlan plan, BlockPos pos) {
-        var old = joined.get(pos);
-        var group = Values.text(args, "conversation", "");
-        if (old == null || old.project() != history || group.isEmpty() || !old.agent().endsWith("@" + group))
-            return null;
-        if (!covers(controlled(group), pos))
-            return null;
-        var observed = old.change().after();
-        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-        if (chunk == null || !NativeBatch.mayEdit(player, pos)
-                || !plan.allowsNeighbor(level, pos, observed.image().state())
-                || book.protections().values().stream().anyMatch(box -> box.contains(pos))
-                || !observed.equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos)))
-            return null;
-        var update = new NativeBatch.Edit(pos, observed, observed.image(), null, old.change().pinned());
-        if (access().restricted(List.of(update)))
-            return null;
-        return update;
+    private java.util.function.BiFunction<BlockPos, BlockState, NativeBatch.Edit> neighbors(
+            ServerPlayer player, JsonObject args, BuildPlan plan) {
+        var regions = controlled(Values.text(args, "conversation", ""));
+        var masks = access();
+        var protectedAreas = book.protections().values();
+        var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
+        var reserved = args.has("reserved")
+                ? args.getAsJsonArray("reserved").asList().stream()
+                        .map(e -> Values.box(e.getAsJsonObject())).toList()
+                : List.<BlockBox>of();
+        return (pos, state) -> {
+            if (!covers(regions, pos) || !NativeBatch.mayEdit(player, pos)
+                    || allowed != null && !allowed.contains(pos)
+                    || reserved.stream().anyMatch(b -> b.contains(pos))
+                    || protectedAreas.stream().anyMatch(b -> b.contains(pos))
+                    || !plan.allowsNeighbor(level, pos, state))
+                return null;
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null)
+                return null;
+            var observed = ObservedBlock.read(chunk, pos);
+            var old = joined.get(pos);
+            // Preserve explicit properties only while this is still the same placed block.
+            var pins = old != null && old.after().equals(observed) ? old.pinned() : Set.<String>of();
+            var update = new NativeBatch.Edit(pos, observed, observed.image(), null, pins);
+            return masks.restricted(List.of(update)) ? null : update;
+        };
     }
 
     private void record(BuildAction action, int previous) {
@@ -1377,8 +1394,8 @@ final class Worksite {
         String writer = action.conversation();
         for (int i = previous; i < changes.size(); i++) {
             var change = changes.get(i);
-            if (change.pinned() != null)
-                joined.put(change.pos(), new Joined(history, action.agent(), change));
+            if (change.pinned() != null && !change.pinned().isEmpty())
+                joined.put(change.pos(), change);
             else
                 joined.remove(change.pos());
             marks.confirm(scope, writer, level, change);

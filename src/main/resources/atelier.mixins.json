@@ -10,6 +10,7 @@
     "PlayerEditMixin",
     "BlockEntityRevisionMixin",
     "SectionRevisionMixin",
+    "WallShape",
     "ScratchBlocksMixin",
     "ScratchEventsMixin",
     "ScratchNeighborsMixin",

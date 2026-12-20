@@ -1596,7 +1596,8 @@ public final class AtelierSession {
     private boolean restoring;
     public boolean canRewind(Line line) {
         var p = points.get(line);
-        return p != null && !restoring && !busy() && !design.locked() && !results.building() && !team.working()
+        return p != null && !restoring && !busy() && !design.locked() && !results.building() && !results.verifying()
+                && !team.working()
                 && outbox.isEmpty() && !mailbox.executing()
                 && (codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
     }

@@ -382,7 +382,30 @@ public final class BuildPlan {
                 ? targets.keySet().stream().filter(pos -> !protectedAreas.contains(pos)).toList()
                 : targets.keySet();
         var anchors = stampAnchors.values().stream().map(NativeBatch.Support::pos).distinct().toList();
-        return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
+        if (checkStampTargets || cells.isEmpty())
+            return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
+        var fringe = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BlockPos>();
+        var mask = me.bluefunny.atelier.server.SelectionAccess.current(player);
+        // A connection on a boundary can also depend on the cell behind that neighbor.
+        for (var pos : cells) {
+            if ((pos.getX() & 15) <= 1)
+                addMargin(fringe, mask, player, pos.west(2));
+            if ((pos.getX() & 15) >= 14)
+                addMargin(fringe, mask, player, pos.east(2));
+            if ((pos.getZ() & 15) <= 1)
+                addMargin(fringe, mask, player, pos.north(2));
+            if ((pos.getZ() & 15) >= 14)
+                addMargin(fringe, mask, player, pos.south(2));
+        }
+        return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors, fringe.values());
+    }
+
+    private static void addMargin(it.unimi.dsi.fastutil.longs.Long2ObjectMap<BlockPos> fringe,
+            me.bluefunny.atelier.server.SelectionAccess mask, ServerPlayer player, BlockPos pos) {
+        long key = net.minecraft.world.level.ChunkPos.asLong(pos);
+        if (!fringe.containsKey(key) && !mask.hiddenCell(pos) && player.level().isInWorldBounds(pos)
+                && player.level().getWorldBorder().isWithinBounds(pos))
+            fringe.put(key, pos);
     }
 
     public Draft prepare(ServerPlayer player, WorldSurvey view) {
@@ -422,7 +445,7 @@ public final class BuildPlan {
             }
             var target = part.material.apply(pos, visible);
             if (target.matches(before) && part.mask.test(pos, visible)
-                    && BlockLinks.partner(pos, target.state()) == null) {
+                    && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)) {
                 continue;
             }
             if (!part.mask.test(pos, visible)) {

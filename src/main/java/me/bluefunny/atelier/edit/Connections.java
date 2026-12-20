@@ -1,0 +1,255 @@
+package me.bluefunny.atelier.edit;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BiFunction;
+import java.util.function.Predicate;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.material.FluidState;
+
+import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.mixin.WallShape;
+
+/** Resolve local shapes against the assembled design without notifying neighbors. */
+public final class Connections implements BlockGetter {
+    private static final Direction[] SIDES = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
+    private static final Direction[] AFFECTED = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST,
+            Direction.DOWN};
+    private final ServerLevel level;
+    private final Predicate<BlockPos> readable;
+    private final Map<BlockPos, Edit> cells = new HashMap<>();
+
+    private Connections(ServerLevel level, Predicate<BlockPos> readable) {
+        this.level = level;
+        this.readable = readable;
+    }
+
+    /** Return updates for older parts separately. They retain their original writer and guards. */
+    public static Map<BlockPos, Edit> resolve(ServerLevel level, List<Edit> added, Collection<BuildAction> pending,
+            UUID version, Set<BlockPos> replaced, BiFunction<BlockPos, BlockState, Edit> neighbor,
+            Predicate<BlockPos> readable) {
+        var view = new Connections(level, readable);
+        var prior = new HashMap<BlockPos, Edit>();
+        if (version != null)
+            for (var part : pending)
+                if (part.staged() && !part.finished() && version.equals(part.design()))
+                    for (var edit : part.edits())
+                        if (!replaced.contains(edit.pos())) {
+                            view.cells.put(edit.pos(), edit);
+                            if (shaped(edit))
+                                prior.put(edit.pos(), edit);
+                        }
+
+        var shapes = new ArrayList<Edit>();
+        var surface = new HashMap<BlockPos, Edit>();
+        for (var edit : added) {
+            view.cells.put(edit.pos(), edit);
+            if (shaped(edit))
+                shapes.add(edit);
+        }
+        // Look up boundary cells only. Do not read an inaccessible neighbor, even for culling.
+        for (var pos : replaced) {
+            for (var dir : AFFECTED) {
+                var other = pos.relative(dir);
+                if (view.cells.containsKey(other) || replaced.contains(other))
+                    continue;
+                var state = view.visible(other);
+                if (state == null || !PlacementRules.connected(state.getBlock())
+                        || dir == Direction.DOWN && !(state.getBlock() instanceof WallBlock))
+                    continue;
+                var edit = neighbor.apply(other, state);
+                if (edit != null) {
+                    view.cells.put(other, edit);
+                    surface.put(other, edit);
+                }
+            }
+        }
+        shapes.addAll(prior.values());
+        shapes.addAll(surface.values());
+        var updates = new HashMap<BlockPos, Edit>();
+        // The wall below depends on the finalized shape of the block above.
+        shapes.sort(Comparator.comparingInt((Edit e) -> e.pos().getY()).reversed());
+        for (var edit : shapes) {
+            var state = view.resolveAt(edit);
+            if (state == edit.target().state())
+                continue;
+            var pos = edit.pos();
+            var next = new Edit(pos, edit.before(), new BlockImage(state, edit.target().data()), edit.support(),
+                    edit.pinned());
+            view.cells.put(pos, next);
+            if (prior.containsKey(pos))
+                updates.put(pos, next);
+            else if (surface.containsKey(pos)) {
+                added.add(next);
+                replaced.add(pos);
+            }
+        }
+        if (!shapes.isEmpty())
+            added.replaceAll(e -> view.cells.get(e.pos()));
+        return updates;
+    }
+
+    /** Load a one-cell margin for rechecks. A hidden side is never added to the read set. */
+    public static void fringe(Set<BlockPos> positions, Collection<BuildAction> actions, Predicate<BlockPos> readable) {
+        for (var action : actions)
+            if (action.hasShapes())
+                for (var edit : action.edits())
+                    if (shaped(edit))
+                        for (var side : Direction.values()) {
+                            var pos = edit.pos().relative(side);
+                            if (readable.test(pos))
+                                positions.add(pos);
+                        }
+    }
+
+    /** Check both the projected connections and the actual external supports of this design. */
+    public static Set<BlockPos> changed(ServerLevel level, Collection<BuildAction> actions,
+            Predicate<BlockPos> readable) {
+        if (actions.stream().noneMatch(BuildAction::hasShapes))
+            return Set.of();
+        var view = new Connections(level, readable);
+        var shapes = new ArrayList<Edit>();
+        var nearby = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        for (var action : actions)
+            if (action.hasShapes())
+                for (var edit : action.edits())
+                    if (shaped(edit)) {
+                        shapes.add(edit);
+                        view.cells.put(edit.pos(), edit);
+                        for (var side : Direction.values())
+                            nearby.add(edit.pos().relative(side).asLong());
+                    }
+        for (var action : actions)
+            for (var edit : action.edits())
+                if (nearby.contains(edit.pos().asLong()))
+                    view.cells.put(edit.pos(), edit);
+        var changed = new java.util.LinkedHashSet<BlockPos>();
+        for (var edit : shapes)
+            if (view.resolveAt(edit) != edit.target().state())
+                changed.add(edit.pos());
+        return changed;
+    }
+
+    public static boolean shaped(Edit edit) {
+        return edit.pinned() != null && PlacementRules.connected(edit.target().state().getBlock());
+    }
+
+    private BlockState visible(BlockPos pos) {
+        if (!readable.test(pos))
+            return null;
+        var edit = cells.get(pos);
+        if (edit != null)
+            return edit.target().state();
+        if (level.isOutsideBuildHeight(pos))
+            return Blocks.AIR.defaultBlockState();
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        return chunk == null ? null : chunk.getBlockState(pos);
+    }
+
+    private BlockState resolveAt(Edit edit) {
+        var pos = edit.pos();
+        var initial = edit.target().state();
+        var state = initial;
+        var block = state.getBlock();
+        if (block instanceof FenceGateBlock) {
+            if (edit.pinned().contains(FenceGateBlock.IN_WALL.getName()))
+                return state;
+            var side = state.getValue(FenceGateBlock.FACING).getClockWise();
+            var a = visible(pos.relative(side));
+            var b = visible(pos.relative(side.getOpposite()));
+            return a == null || b == null
+                    ? state
+                    : state.setValue(FenceGateBlock.IN_WALL, a.is(BlockTags.WALLS) || b.is(BlockTags.WALLS));
+        }
+        var wall = block instanceof WallBlock ? (WallShape) block : null;
+        var sides = wall == null ? null : new boolean[4];
+        for (int i = 0; i < SIDES.length; i++) {
+            var dir = SIDES[i];
+            var neighbor = pos.relative(dir);
+            var other = visible(neighbor);
+            var name = dir.getName();
+            var property = block.getStateDefinition().getProperty(name);
+            if (property == null)
+                continue;
+            if (other == null || edit.pinned().contains(name)) {
+                if (wall != null) {
+                    if (other == null)
+                        return initial;
+                    sides[i] = state
+                            .getValue(property) != net.minecraft.world.level.block.state.properties.WallSide.NONE;
+                }
+                continue;
+            }
+            var face = dir.getOpposite();
+            boolean solid = other.isFaceSturdy(this, neighbor, face);
+            if (wall != null) {
+                sides[i] = wall.atelier$connects(other, solid, face);
+                continue;
+            }
+            boolean joins = block instanceof FenceBlock fence
+                    ? fence.connectsTo(other, solid, face)
+                    : ((IronBarsBlock) block).attachsTo(other, solid);
+            if (property instanceof net.minecraft.world.level.block.state.properties.BooleanProperty prop)
+                state = state.setValue(prop, joins);
+        }
+        if (wall != null) {
+            var above = visible(pos.above());
+            if (above == null)
+                return initial;
+            var cap = above.getCollisionShape(this, pos.above()).getFaceShape(Direction.DOWN);
+            state = wall.atelier$sides(initial, sides[0], sides[1], sides[2], sides[3], cap);
+            for (var key : state.getProperties())
+                if (edit.pinned().contains(key.getName()))
+                    state = restore(state, initial, key);
+            if (!edit.pinned().contains("up"))
+                state = state.setValue(WallBlock.UP, wall.atelier$post(state, above, cap));
+        }
+        return state;
+    }
+
+    private static <T extends Comparable<T>> BlockState restore(BlockState state, BlockState original,
+            Property<T> property) {
+        return state.setValue(property, original.getValue(property));
+    }
+
+    @Override
+    public BlockState getBlockState(BlockPos pos) {
+        var state = visible(pos);
+        return state == null ? Blocks.AIR.defaultBlockState() : state;
+    }
+    @Override
+    public FluidState getFluidState(BlockPos pos) {
+        return getBlockState(pos).getFluidState();
+    }
+    @Override
+    public BlockEntity getBlockEntity(BlockPos pos) {
+        return null;
+    }
+    @Override
+    public int getHeight() {
+        return level.getHeight();
+    }
+    @Override
+    public int getMinY() {
+        return level.getMinY();
+    }
+}

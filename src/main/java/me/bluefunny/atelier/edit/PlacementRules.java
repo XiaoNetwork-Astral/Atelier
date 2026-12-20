@@ -1,17 +1,10 @@
 package me.bluefunny.atelier.edit;
 
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 
 import com.google.gson.JsonObject;
 
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.HoneycombItem;
@@ -46,7 +39,8 @@ public final class PlacementRules {
                 || HoneycombItem.WAX_OFF_BY_BLOCK.get().containsKey(block);
     }
     public static boolean connected(Block block) {
-        return block instanceof FenceBlock || block instanceof IronBarsBlock || block instanceof WallBlock;
+        return block instanceof FenceBlock || block instanceof IronBarsBlock || block instanceof WallBlock
+                || block instanceof FenceGateBlock;
     }
     private static <T extends Comparable<T>> BlockState set(BlockState state, Property<T> key, String value) {
         return key.getValue(value).map(v -> state.setValue(key, v)).orElse(state);
@@ -86,85 +80,5 @@ public final class PlacementRules {
         return new BuildMaterials.Material(BlockImage.of(state),
                 block instanceof LeavesBlock ? parsed.properties().keySet() : null,
                 connected(block) ? Set.copyOf(pinned) : null);
-    }
-
-    public static void connect(ServerLevel level, List<NativeBatch.Edit> edits, Collection<BuildAction> pending,
-            UUID version,
-            Set<BlockPos> replaced, java.util.function.Function<BlockPos, NativeBatch.Edit> previous,
-            java.util.function.Predicate<BlockPos> readable) {
-        var cells = new HashMap<BlockPos, NativeBatch.Edit>();
-        if (version != null)
-            for (var action : pending)
-                if (action.staged() && version.equals(action.design()))
-                    for (var edit : action.edits())
-                        if (!replaced.contains(edit.pos()))
-                            cells.put(edit.pos(), edit);
-        for (var edit : edits)
-            cells.put(edit.pos(), edit);
-        for (var edit : edits)
-            for (var direction : Direction.Plane.HORIZONTAL) {
-                var neighbor = edit.pos().relative(direction);
-                if (!cells.containsKey(neighbor) && !replaced.contains(neighbor) && readable.test(neighbor)) {
-                    var prior = previous.apply(neighbor);
-                    if (prior != null)
-                        cells.put(neighbor, prior);
-                }
-            }
-        var updated = new LinkedHashMap<BlockPos, NativeBatch.Edit>();
-        for (var edit : edits)
-            updated.put(edit.pos(), edit);
-        for (var edit : cells.values()) {
-            if (edit.pinned() == null)
-                continue;
-            var pos = edit.pos();
-            var state = edit.target().state();
-            boolean wall = state.getBlock() instanceof WallBlock;
-            boolean ns = false, ew = false;
-            int count = 0;
-            for (var dir : Direction.Plane.HORIZONTAL) {
-                var neighbor = pos.relative(dir);
-                if (!readable.test(neighbor))
-                    continue;
-                var next = cells.get(neighbor);
-                var chunk = level.getChunkSource().getChunkNow(neighbor.getX() >> 4, neighbor.getZ() >> 4);
-                if (chunk == null && next == null)
-                    continue;
-                var other = next != null ? next.target().state() : chunk.getBlockState(neighbor);
-                var face = dir.getOpposite();
-                boolean solid = other.isFaceSturdy(level, neighbor, face);
-                boolean joins = state.getBlock() instanceof FenceBlock fence
-                        ? fence.connectsTo(other, solid, face)
-                        : state.getBlock() instanceof IronBarsBlock bars
-                                ? bars.attachsTo(other, solid)
-                                : other.is(net.minecraft.tags.BlockTags.WALLS)
-                                        || other.getBlock() instanceof IronBarsBlock ||
-                                        other.getBlock() instanceof FenceGateBlock
-                                                && FenceGateBlock.connectsToDirection(other, face)
-                                        || solid && !Block.isExceptionForConnection(other);
-                String name = dir.getName();
-                var property = state.getBlock().getStateDefinition().getProperty(name);
-                if (property == null)
-                    continue;
-                if (!edit.pinned().contains(name))
-                    state = set(state, property, wall ? (joins ? "low" : "none") : Boolean.toString(joins));
-                var value = state.getValue(property).toString();
-                if (!value.equals("none") && !value.equals("false")) {
-                    count++;
-                    if (dir.getAxis() == Direction.Axis.X)
-                        ew = true;
-                    else
-                        ns = true;
-                }
-            }
-            if (wall && !edit.pinned().contains("up"))
-                state = state.setValue(WallBlock.UP, count != 2 || ns && ew);
-            if (state != edit.target().state()) {
-                replaced.add(pos);
-                updated.put(pos, new NativeBatch.Edit(pos, edit.before(), new BlockImage(state, edit.target().data()),
-                        edit.support(), edit.pinned()));
-            }
-        }
-        edits.clear();
-        edits.addAll(updated.values());
     }
 }
