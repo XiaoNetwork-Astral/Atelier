@@ -16,6 +16,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -418,7 +419,7 @@ public final class PreviewRenderer {
         }
         effects.visit((cell, time) -> {
             if (shell(cell) && inView(context, cell, camera) && client.level.getBlockState(cell.pos) == cell.state)
-                drawShell(poses, color, cell, time, strength);
+                drawShell(poses, color, cell, time, strength, context.camera());
         });
         VertexConsumer veil = context.consumers().getBuffer(DISSOLVE_TYPE);
         effects.visit((cell, time) -> {
@@ -660,26 +661,27 @@ public final class PreviewRenderer {
     }
 
     private static void drawShell(PoseStack poses, VertexConsumer buffer, Preview.Cell cell, double time,
-            float strength) {
+            float strength, Camera camera) {
         double progress = cell.removal() ? 1 - time : time;
         float alpha = (float) (Math.sin(time * Math.PI) * strength);
-        double radius = .045 + .46 * progress;
+        float radius = (float) (.045 + .46 * progress);
         poses.pushPose();
         poses.translate(cell.pos.getX() + .5, cell.pos.getY() + .5, cell.pos.getZ() + .5);
-        // Two thin rings contract to the center on removal. No secondary particles.
-        ring(poses, buffer, radius + .025, .012, .28f, .72f, 1, alpha * .56f);
-        ring(poses, buffer, radius, .024, 1, .985f, .91f, alpha * .91f);
+        // Face the viewer so an eye-level removal never collapses to an edge-on line.
+        poses.mulPose(camera.rotation());
+        ring(poses, buffer, radius + .019f, .016f, .28f, .72f, 1, alpha * .56f);
+        ring(poses, buffer, radius, .034f, 1, .985f, .91f, alpha * .96f);
         poses.popPose();
     }
 
-    private static void ring(PoseStack poses, VertexConsumer out, double r, double width,
+    private static void ring(PoseStack poses, VertexConsumer out, float r, float width,
             float red, float green, float blue, float alpha) {
+        float inner = r - width;
         for (int sign = -1; sign <= 1; sign += 2) {
-            double side = sign * (r - width * .5);
-            var x = new AABB(-r, -width, side - width * .5, r, width, side + width * .5);
-            var z = new AABB(side - width * .5, -width, -r + width, side + width * .5, width, r - width);
-            PreviewGeometry.boxFaces(poses, out, x, red, green, blue, alpha);
-            PreviewGeometry.boxFaces(poses, out, z, red, green, blue, alpha);
+            float a = sign * inner, b = sign * r;
+            PreviewGeometry.face(poses, out, -r, a, 0, r, a, 0, r, b, 0, -r, b, 0, red, green, blue, alpha);
+            PreviewGeometry.face(poses, out, a, -inner, 0, b, -inner, 0, b, inner, 0, a, inner, 0, red, green, blue,
+                    alpha);
         }
     }
 
