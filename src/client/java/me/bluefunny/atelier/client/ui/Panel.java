@@ -213,7 +213,33 @@ final class Panel {
         return new Action(0, 0, 0, 0, label, handler, null);
     }
 
+    static Action copy(String key, java.util.function.Supplier<String> text) {
+        return action(Component.translatable(key), button -> {
+            var control = (Action) button;
+            try {
+                Minecraft.getInstance().keyboardHandler.setClipboard(text.get());
+                control.feedback = Component
+                        .translatable(key.equals("atelier.http.copy") ? "atelier.copy.http_done" : "atelier.copy.done");
+                control.feedbackColor = GREEN;
+            } catch (RuntimeException failure) {
+                control.feedback = Component.translatable("atelier.copy.failed");
+                control.feedbackColor = RED;
+            }
+            control.until = System.nanoTime() + 2_000_000_000L;
+        });
+    }
+    static int connectionColor(me.bluefunny.atelier.client.AtelierSession session) {
+        return switch (session.connectionKey()) {
+            case "atelier.online" -> GREEN;
+            case "atelier.wait_peer", "atelier.codex.connecting" -> AQUA;
+            default -> RED;
+        };
+    }
+
     static final class Action extends Button {
+        private Component feedback;
+        private int feedbackColor;
+        private long until;
         Action bounds(int x, int y, int w, int h) {
             setWidth(w);
             setHeight(h);
@@ -321,6 +347,13 @@ final class Panel {
                         .alpha(over ? 0xff294757 : selected ? 0xff214656 : popup ? 0xff1c3342 : 0xe41c3342, alpha));
                 if (icon == null && (over || selected))
                     g.fill(x, y, x + 2, y + h, Panel.alpha(danger ? RED : AQUA, alpha));
+            }
+            if (feedback != null && System.nanoTime() < until) {
+                var font = Minecraft.getInstance().font;
+                var message = fit(font, feedback.getString(), w - 12);
+                g.drawString(font, message, x + (w - font.width(message)) / 2, y + (h - 8) / 2,
+                        Panel.alpha(feedbackColor, alpha), false);
+                return;
             }
             if (icon != null) {
                 icon.draw(g, x + w / 2 - (icon == Icon.CLOSE ? 1 : 0), y + h / 2, ink);

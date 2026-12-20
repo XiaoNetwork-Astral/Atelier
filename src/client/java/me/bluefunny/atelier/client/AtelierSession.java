@@ -550,13 +550,18 @@ public final class AtelierSession {
                 (activePeer != null && activePeer.isOpen() || claudeChannel && bridge.firstChannel() != null));
     }
 
+    public String connectionKey() {
+        if (ready())
+            return "atelier.online";
+        if (connecting)
+            return "atelier.codex.connecting";
+        if (localMcp())
+            return "atelier.wait_peer";
+        return recovery.failure() != null ? "atelier.connection.failed" : "atelier.offline";
+    }
     public String badge() {
         if (!ready())
-            return I18n.get(connecting
-                    ? "atelier.codex.connecting"
-                    : recovery.failure() != null
-                            ? "atelier.connect_failed"
-                            : localMcp() ? "atelier.wait_peer" : "atelier.offline");
+            return I18n.get(connectionKey());
         String source = switch (activeMode()) {
             case CODEX -> "Codex";
             case SUBSCRIPTION -> "ChatGPT";

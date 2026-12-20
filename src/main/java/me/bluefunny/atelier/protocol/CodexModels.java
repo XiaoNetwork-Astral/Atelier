@@ -11,7 +11,8 @@ import com.google.gson.JsonObject;
 public final class CodexModels {
     private List<ModelChoice> catalog = List.of();
     private String model = "", effort = "";
-    private boolean override, submitted, loading;
+    private boolean override, submitted;
+    private CompletableFuture<Void> refreshing;
     private int revision;
 
     private String tier = "";
@@ -47,7 +48,7 @@ public final class CodexModels {
         return revision;
     }
     public boolean loading() {
-        return loading;
+        return refreshing != null;
     }
     void attached(JsonObject thread) {
         tier = ModelChoice.text(thread, "serviceTier");
@@ -129,36 +130,42 @@ public final class CodexModels {
     }
 
     boolean resolvingDefault() {
-        return loading && preferred != null && !override;
+        return loading() && preferred != null && !override;
     }
 
     public CompletableFuture<Void> refresh(BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
             java.util.concurrent.Executor main) {
-        if (loading)
-            return CompletableFuture.completedFuture(null);
-        loading = true;
+        if (refreshing != null)
+            return refreshing;
+        var result = new CompletableFuture<Void>();
+        refreshing = result;
         revision++;
-        return load(rpc, new ArrayList<>(), "").handleAsync((entries, failure) -> {
-            if (failure == null) {
-                catalog = entries;
-                if (preferred != null && !override) {
-                    entries.stream().filter(item -> item.id().equals(preferred)).findFirst().ifPresent(item -> {
-                        if (!model.equals(preferred) || !effort.equals(preferredEffort))
-                            select(item, preferredEffort.isEmpty() || item.efforts().contains(preferredEffort)
-                                    ? preferredEffort
-                                    : item.defaultEffort());
-                        tier(item.tiers().stream().anyMatch(t -> t.id().equals(preferredTier)) ? preferredTier : "");
-                    });
-                }
-            }
-            if (failure == null && current() != null && !tier.isBlank() &&
-                    current().tiers().stream().noneMatch(t -> t.id().equals(tier)))
-                tier("");
-            preferred = preferredEffort = preferredTier = null;
-            loading = false;
-            revision++;
-            return null;
-        }, main);
+        CompletableFuture.completedFuture("").thenCompose(cursor -> load(rpc, new ArrayList<>(), cursor))
+                .whenCompleteAsync((entries, failure) -> {
+                    if (failure == null) {
+                        catalog = entries;
+                        if (preferred != null && !override) {
+                            entries.stream().filter(item -> item.id().equals(preferred)).findFirst().ifPresent(item -> {
+                                if (!model.equals(preferred) || !effort.equals(preferredEffort))
+                                    select(item, preferredEffort.isEmpty() || item.efforts().contains(preferredEffort)
+                                            ? preferredEffort
+                                            : item.defaultEffort());
+                                tier(item.tiers().stream().anyMatch(t -> t.id().equals(preferredTier))
+                                        ? preferredTier
+                                        : "");
+                            });
+                        }
+                    }
+                    if (failure == null && current() != null && !tier.isBlank() &&
+                            current().tiers().stream().noneMatch(t -> t.id().equals(tier)))
+                        tier("");
+                    preferred = preferredEffort = preferredTier = null;
+                }, main).whenComplete((ignored, failure) -> {
+                    refreshing = null;
+                    revision++;
+                    result.complete(null);
+                });
+        return result;
     }
 
     private static CompletableFuture<List<ModelChoice>> load(

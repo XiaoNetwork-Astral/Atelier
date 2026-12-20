@@ -16,6 +16,28 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
 final class CodexChatTest {
+    @Test
+    void modelEffortAndTierShareOneRefresh() {
+        var models = new CodexModels();
+        var directory = new CompletableFuture<JsonObject>();
+        var calls = new ArrayList<String>();
+        java.util.function.BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc = (name, args) -> {
+            calls.add(name);
+            return directory;
+        };
+        var one = models.refresh(rpc, Runnable::run);
+        var two = models.refresh(rpc, Runnable::run);
+        var three = models.refresh(rpc, Runnable::run);
+        assertEquals(List.of("model/list"), calls);
+        assertTrue(models.loading() && !one.isDone() && !two.isDone() && !three.isDone());
+        directory.complete(object("{\"data\":[]}"));
+        assertTrue(!models.loading() && one.isDone() && two.isDone() && three.isDone());
+        models.refresh((name, args) -> {
+            throw new IllegalStateException();
+        }, Runnable::run).join();
+        assertFalse(models.loading());
+    }
+
     private static final String THREAD = "thread-selected";
 
     @Test

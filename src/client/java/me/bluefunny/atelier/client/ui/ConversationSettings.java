@@ -3,13 +3,10 @@ package me.bluefunny.atelier.client.ui;
 import java.util.List;
 import java.util.function.Consumer;
 
-import com.google.gson.JsonObject;
-
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
-import me.bluefunny.atelier.protocol.CodexThreads;
 
 final class ConversationSettings extends Window {
     private final AtelierSession session;
@@ -124,11 +121,13 @@ final class ConversationSettings extends Window {
             addRenderableWidget(menu.bounds(x + 10, y + 80, w - (remote ? 46 : 20), 20)).active = !levels.isEmpty();
         } else if (session.localMcp()) {
             addRenderableWidget(
-                    Panel.button(x + 10, y + 54, w - 20, Component.translatable("atelier.copy"), this::copy));
+                    ConnectionScreen.copyConfig(session, session.http() != null, ConnectionScreen::installedJar)
+                            .bounds(x + 10, y + 54, w - 20, 20));
             String hook = session.activeMode() == AtelierSession.Mode.CLAUDE
                     ? "atelier.hook.claude"
                     : "atelier.hook.copy";
-            addRenderableWidget(Panel.button(x + 10, y + 80, w - 20, Component.translatable(hook), this::copyHook));
+            addRenderableWidget(
+                    Panel.copy(hook, () -> ConnectionScreen.promptHook(session)).bounds(x + 10, y + 80, w - 20, 20));
             doneRow += 26;
         }
         if (remote) {
@@ -166,28 +165,6 @@ final class ConversationSettings extends Window {
                         notice = "atelier.subscription.models_failed";
                     rebuildWidgets();
                 }, minecraft);
-    }
-    private void copyHook() {
-        try {
-            minecraft.keyboardHandler.setClipboard(ConnectionScreen.promptHook(session));
-            notice = "atelier.copied";
-        } catch (RuntimeException unavailable) {
-            notice = "atelier.no_jar";
-        }
-    }
-    private void copy() {
-        var jar = ConnectionScreen.installedJar();
-        var http = session.http();
-        if (http == null && jar == null) {
-            notice = "atelier.no_jar";
-            return;
-        }
-        var servers = new JsonObject();
-        servers.add("atelier", http == null ? CodexThreads.launcher(jar, session.descriptor()) : http.configuration());
-        var config = new JsonObject();
-        config.add("mcpServers", servers);
-        minecraft.keyboardHandler.setClipboard(config.toString());
-        notice = http == null ? "atelier.copied" : "atelier.http.copied";
     }
     private void edit(int row, String key, String value, int max, Consumer<String> changed) {
         var field = addRenderableWidget(
@@ -251,9 +228,7 @@ final class ConversationSettings extends Window {
         if (!notice.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
                     y + Math.min(h - 10, doneRow + 25),
-                    notice.equals("atelier.copied") || notice.equals("atelier.http.copied")
-                            ? tint(Panel.GREEN)
-                            : tint(Panel.RED),
+                    tint(Panel.RED),
                     false);
         widgets(g, mx, my, delta);
     }

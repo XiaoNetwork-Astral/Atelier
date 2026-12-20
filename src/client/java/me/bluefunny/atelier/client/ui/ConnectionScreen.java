@@ -356,7 +356,7 @@ public final class ConnectionScreen extends Window {
                 }
                 if (mode == Mode.MCP) {
                     if (active == Mode.MCP)
-                        option("atelier.copy", this::copy);
+                        addRow(copyConfig(session, false, this::jar).aligned());
                     option("atelier.mcp.manage", () -> show(View.SERVER)).arrow();
                     option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
                     return;
@@ -384,8 +384,8 @@ public final class ConnectionScreen extends Window {
                     if (mode == Mode.CODEX && session.codexModels() != null)
                         option("atelier.model.settings", () -> show(View.MODELS)).arrow();
                     if (mode == Mode.CLAUDE) {
-                        option("atelier.copy", this::copy);
-                        option("atelier.hook.claude", this::copyPromptHook);
+                        addRow(copyConfig(session, false, this::jar).aligned());
+                        addRow(Panel.copy("atelier.hook.claude", () -> promptHook(session)).aligned());
                     }
                     option("atelier.disconnect", () -> {
                         session.disconnect();
@@ -505,8 +505,8 @@ public final class ConnectionScreen extends Window {
             session.disconnect();
             show(View.SERVER);
         }).danger(true);
-        option("atelier.copy", this::copy).value("stdio");
-        option("atelier.hook.copy", this::copyPromptHook);
+        addRow(copyConfig(session, false, this::jar).aligned()).value("stdio");
+        addRow(Panel.copy("atelier.hook.copy", () -> promptHook(session)).aligned());
         var http = session.http();
         option(http == null ? "atelier.http.start" : "atelier.http.stop", () -> {
             try {
@@ -522,7 +522,7 @@ public final class ConnectionScreen extends Window {
             rebuildWidgets();
         }).value(http == null ? "" : http.url());
         if (http != null) {
-            option("atelier.http.copy", () -> copy(http.configuration()));
+            addRow(copyConfig(session, true, this::jar).aligned());
         }
     }
 
@@ -665,40 +665,22 @@ public final class ConnectionScreen extends Window {
         return jar.orElse(null);
     }
 
-    private void copy() {
-        var path = jar();
-        if (path == null) {
-            return;
-        }
-        copy(CodexThreads.launcher(path, session.descriptor()));
+    static Panel.Action copyConfig(AtelierSession session, boolean http, java.util.function.Supplier<Path> path) {
+        return Panel.copy(http ? "atelier.http.copy" : "atelier.copy", () -> {
+            var servers = new JsonObject();
+            servers.add("atelier", http
+                    ? session.http().configuration()
+                    : CodexThreads.launcher(java.util.Objects.requireNonNull(path.get()), session.descriptor()));
+            var config = new JsonObject();
+            config.add("mcpServers", servers);
+            return config.toString();
+        });
     }
 
     static String promptHook(AtelierSession session) {
         return me.bluefunny.atelier.bridge.PromptHook.configuration(
                 java.util.Objects.requireNonNull(installedJar()), session.hookDescriptor()).toString();
     }
-    private void copyPromptHook() {
-        try {
-            minecraft.keyboardHandler.setClipboard(promptHook(session));
-            notice = Component.translatable("atelier.copied");
-            messageColor = Panel.GREEN;
-        } catch (RuntimeException unavailable) {
-            notice = Component.translatable("atelier.no_jar");
-            messageColor = Panel.RED;
-        }
-        rebuildWidgets();
-    }
-    private void copy(JsonObject server) {
-        var servers = new JsonObject();
-        servers.add("atelier", server);
-        var config = new JsonObject();
-        config.add("mcpServers", servers);
-        minecraft.keyboardHandler.setClipboard(config.toString());
-        notice = Component.translatable(server.has("headers") ? "atelier.http.copied" : "atelier.copied");
-        messageColor = Panel.GREEN;
-        rebuildWidgets();
-    }
-
     @Override
     protected void update() {
         permission();
@@ -736,27 +718,14 @@ public final class ConnectionScreen extends Window {
         };
         int start = x + rail
                 + (view == View.HOME && (form == null || form instanceof ApiScreen api && api.home()) ? 12 : 28);
-        boolean ready = session.ready();
-        String badge = page == 0
-                ? Component.translatable(
-                        ready
-                                ? "atelier.online"
-                                : active == Mode.MCP || active == Mode.CLAUDE
-                                        ? "atelier.mcp.listening"
-                                        : "atelier.offline")
-                        .getString()
-                : "";
+        String badge = page == 0 ? Component.translatable(session.connectionKey()).getString() : "";
         int end = x + w - 34 - font.width(badge);
         g.drawString(font,
                 Panel.fit(font, (form == null ? Component.translatable(heading) : form.title).getString(),
                         end - start - 6),
                 start, y + 12,
                 tint(Panel.INK), false);
-        g.drawString(font, badge, end, y + 12,
-                ready
-                        ? tint(Panel.GREEN)
-                        : active == Mode.MCP || active == Mode.CLAUDE ? tint(Panel.AQUA) : tint(Panel.RED),
-                false);
+        g.drawString(font, badge, end, y + 12, tint(Panel.connectionColor(session)), false);
         g.fill(x + rail + 12, y + 29, x + w - 14, y + 30, tint(0x55568396));
         if (form != null)
             form.paint(g, mx, my, delta);

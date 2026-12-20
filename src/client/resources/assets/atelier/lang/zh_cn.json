@@ -160,7 +160,6 @@
   "atelier.disconnect": "断开并停止施工",
   "atelier.connect": "为这个世界开启本地 MCP",
   "atelier.copy": "复制 MCP 配置",
-  "atelier.copied": "已复制，粘贴到支持 stdio 的客户端",
   "atelier.connect_failed": "连接失败，请检查本地桥接文件",
   "atelier.no_jar": "开发环境请使用构建产物",
   "key.categories.atelier": "Atelier",
@@ -317,11 +316,9 @@
   "atelier.mcp.manage": "MCP 服务端管理",
   "atelier.mcp.start": "启动 MCP 服务端",
   "atelier.mcp.stop": "停止服务并停工",
-  "atelier.mcp.listening": "运行中，等待客户端",
   "atelier.http.start": "启动本机 HTTP",
   "atelier.http.stop": "停止 HTTP",
   "atelier.http.copy": "复制 HTTP 配置（含临时密钥）",
-  "atelier.http.copied": "已复制，仅供本机使用。重启 HTTP 后请重新复制。",
   "atelier.api.send": "发送内容",
   "atelier.subscription.settings": "模型与思考",
   "atelier.subscription.account": "当前用户",
@@ -490,5 +487,9 @@
   "atelier.conversation.branch": "分支到新聊天",
   "atelier.conversation.rename": "重命名",
   "atelier.conversation.copy": "复制消息",
-  "atelier.conversation.copied": "已复制消息"
+  "atelier.conversation.copied": "已复制消息",
+  "atelier.connection.failed": "连接失败",
+  "atelier.copy.done": "已复制",
+  "atelier.copy.http_done": "已复制，重启服务后需重新复制",
+  "atelier.copy.failed": "复制失败，请检查桥接文件"
 }
