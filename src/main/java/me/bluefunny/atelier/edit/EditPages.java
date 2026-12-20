@@ -1,0 +1,286 @@
+package me.bluefunny.atelier.edit;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.RandomAccess;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
+
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+
+import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.edit.NativeBatch.Support;
+
+/**
+ * Immutable section pages. While a proposal is live only the spatial index, palettes and a small read cache reside in
+ * memory. The server owns the channel, including in single player. This is a scratch format; it never reads or writes a
+ * player blueprint.
+ */
+public final class EditPages extends AbstractList<Edit> implements RandomAccess, AutoCloseable {
+    public static final int THRESHOLD = 8192;
+    private static final int STRIDE = Short.BYTES + Integer.BYTES + Long.BYTES;
+
+    private record Material(BlockImage before, BlockImage after, Support support, Set<String> pins) {
+        Material(Edit edit) {
+            this(edit.before().image(), edit.target(), edit.support(), edit.pinned());
+        }
+    }
+    public record Page(long section, int start, int count, BlockBox bounds, BitSet cells) {
+        public boolean contains(BlockPos pos) {
+            return SectionPos.asLong(pos) == section && cells.get(SectionPos.sectionRelativePos(pos));
+        }
+    }
+
+    private final List<Material> palette = new ArrayList<>();
+    private final Map<Long, Page> bySection = new LinkedHashMap<>();
+    private final List<Page> pages = new ArrayList<>();
+    private final LinkedHashMap<Integer, ByteBuffer> cached = new LinkedHashMap<>(16, 0.75f, true);
+    private FileChannel file;
+    private int length;
+    private int placements;
+    private BlockBox bounds;
+    private boolean shaped;
+    private final List<Edit> linked = new ArrayList<>();
+    private final Set<BlockPos> supports = new java.util.HashSet<>();
+    private Page recent;
+    private ByteBuffer buffer;
+    private Page indexed;
+    private final short[] positions = new short[4096];
+
+    public static final class Writer implements AutoCloseable {
+        private EditPages result = new EditPages();
+        private final Map<Material, Integer> indices = new HashMap<>();
+        public Writer() {
+            try {
+                // A single atomic create/open allows the OS to reclaim the file even on process exit.
+                Path path = Path.of(System.getProperty("java.io.tmpdir"), "atelier-" + UUID.randomUUID() + ".pages");
+                result.file = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
+                        StandardOpenOption.WRITE, StandardOpenOption.DELETE_ON_CLOSE);
+            } catch (IOException error) {
+                throw new UncheckedIOException("Cannot reserve temporary storage for the design", error);
+            }
+        }
+        public void append(List<Edit> input) {
+            var grouped = new LinkedHashMap<Long, List<Edit>>();
+            for (var edit : input)
+                grouped.computeIfAbsent(SectionPos.asLong(edit.pos()), ignored -> new ArrayList<>()).add(edit);
+            grouped.forEach(this::page);
+        }
+        private void page(long section, List<Edit> edits) {
+            if (result.bySection.containsKey(section))
+                throw new IllegalArgumentException("Section supplied twice");
+            var data = ByteBuffer.allocate(edits.size() * STRIDE);
+            var cells = new BitSet();
+            BlockBox area = BlockBox.of(edits.getFirst().pos());
+            for (var edit : edits) {
+                var at = SectionPos.sectionRelativePos(edit.pos());
+                if (cells.get(at))
+                    throw new IllegalArgumentException("Duplicate edit at " + edit.pos());
+                cells.set(at);
+                var key = new Material(edit);
+                var index = indices.computeIfAbsent(key, k -> {
+                    result.palette.add(k);
+                    return result.palette.size() - 1;
+                });
+                data.putShort(at).putInt(index).putLong(edit.before().revision());
+                area = area.include(edit.pos());
+                if (!edit.target().state().isAir())
+                    result.placements++;
+                result.shaped |= Connections.shaped(edit);
+                if (BlockLinks.partner(edit) != null)
+                    result.linked.add(edit);
+                if (edit.support() != null)
+                    result.supports.add(edit.support().pos());
+            }
+            data.flip();
+            try {
+                while (data.hasRemaining())
+                    result.file.write(data);
+            } catch (IOException error) {
+                throw new UncheckedIOException("Could not store the complete design", error);
+            }
+            var page = new Page(section, result.length, edits.size(), area, cells);
+            result.length = Math.addExact(result.length, edits.size());
+            result.pages.add(page);
+            result.bySection.put(section, page);
+            result.bounds = result.bounds == null ? area : result.bounds.include(area.min()).include(area.max());
+        }
+        public EditPages finish() {
+            var pages = result;
+            result = null;
+            indices.clear();
+            return pages;
+        }
+        @Override
+        public void close() {
+            if (result != null)
+                result.close();
+        }
+    }
+
+    private EditPages() {
+    }
+    public List<Page> pages() {
+        return java.util.Collections.unmodifiableList(pages);
+    }
+    public Page page(long section) {
+        return bySection.get(section);
+    }
+    List<Edit> linked() {
+        return linked;
+    }
+    Set<BlockPos> supports() {
+        return supports;
+    }
+    boolean shaped() {
+        return shaped;
+    }
+    int placements() {
+        return placements;
+    }
+    public BlockBox bounds() {
+        return bounds;
+    }
+    public boolean onDisk() {
+        return file != null;
+    }
+    @Override
+    public int size() {
+        return length;
+    }
+
+    private Page locate(int index) {
+        if (recent != null && recent.start <= index && index < recent.start + recent.count)
+            return recent;
+        int lo = 0, hi = pages.size();
+        while (lo + 1 < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (pages.get(mid).start <= index)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return pages.get(lo);
+    }
+    private ByteBuffer read(Page page) {
+        if (recent == page)
+            return buffer;
+        var data = cached.get(page.start);
+        if (data == null) {
+            if (file == null)
+                throw new IllegalStateException("Design closed");
+            data = ByteBuffer.allocate(page.count * STRIDE);
+            try {
+                while (data.hasRemaining())
+                    if (file.read(data, (long) page.start * STRIDE + data.position()) < 0)
+                        throw new java.io.EOFException("Incomplete design page");
+            } catch (IOException error) {
+                throw new UncheckedIOException("Cannot read pending design", error);
+            }
+            data.flip();
+            if (cached.size() >= 8)
+                cached.remove(cached.firstEntry().getKey());
+            cached.put(page.start, data);
+        }
+        recent = page;
+        buffer = data;
+        return data;
+    }
+    @Override
+    public Edit get(int index) {
+        Objects.checkIndex(index, length);
+        var page = locate(index);
+        var data = read(page);
+        int offset = (index - page.start) * STRIDE;
+        var pos = SectionPos.of(page.section).relativeToBlockPos(data.getShort(offset));
+        var material = palette.get(data.getInt(offset + 2));
+        return new Edit(pos, new ObservedBlock(material.before, data.getLong(offset + 6)), material.after,
+                material.support, material.pins);
+    }
+    public boolean containsCell(BlockPos pos) {
+        var page = bySection.get(SectionPos.asLong(pos));
+        return page != null && page.contains(pos);
+    }
+    public Edit find(BlockPos pos) {
+        var page = bySection.get(SectionPos.asLong(pos));
+        if (page == null || !page.contains(pos))
+            return null;
+        var data = read(page);
+        short key = SectionPos.sectionRelativePos(pos);
+        if (indexed != page) {
+            for (int i = 0; i < page.count; i++)
+                positions[data.getShort(i * STRIDE)] = (short) i;
+            indexed = page;
+        }
+        return get(page.start + positions[key]);
+    }
+    public static EditPages store(List<Edit> edits) {
+        try (var writer = new Writer()) {
+            writer.append(edits);
+            return writer.finish();
+        }
+    }
+    EditPages rewrite(UnaryOperator<Edit> map) {
+        try (var writer = new Writer()) {
+            for (var page : pages) {
+                var part = new ArrayList<Edit>(page.count);
+                for (int i = 0; i < page.count; i++) {
+                    var value = map.apply(get(page.start + i));
+                    if (value != null)
+                        part.add(value);
+                }
+                if (!part.isEmpty())
+                    writer.page(page.section, part);
+            }
+            return writer.finish();
+        }
+    }
+    // History and rollback points keep packed bytes independently of the lifetime of the proposal.
+    EditPages snapshot() {
+        if (file == null)
+            return this;
+        var copy = new EditPages();
+        copy.palette.addAll(palette);
+        copy.bySection.putAll(bySection);
+        copy.pages.addAll(pages);
+        copy.bounds = bounds;
+        copy.length = length;
+        copy.placements = placements;
+        copy.shaped = shaped;
+        copy.linked.addAll(linked);
+        copy.supports.addAll(supports);
+        for (var page : pages)
+            copy.cached.put(page.start, read(page));
+        return copy;
+    }
+    @Override
+    public void close() {
+        if (file == null)
+            return;
+        try {
+            file.close();
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        } finally {
+            file = null;
+            recent = null;
+            buffer = null;
+            cached.clear();
+        }
+    }
+}

@@ -3,7 +3,6 @@ package me.bluefunny.atelier.test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -25,7 +24,6 @@ import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
-import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.network.AtelierPackets;
@@ -41,22 +39,29 @@ final class DesignTest {
     private static void designBudget() {
         UUID owner = UUID.randomUUID(), version = UUID.randomUUID();
         var history = new BuildHistory(owner);
-        var before = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 0);
-        var edit = new NativeBatch.Edit(BlockPos.ZERO, before, BlockImage.of(Blocks.STONE.defaultBlockState()));
-        var action = history
-                .add(new BuildAction(UUID.randomUUID(), owner, "test", "draft", 1, List.of(edit), Map.of()));
+        var before = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 37);
+        var stone = BlockImage.of(Blocks.STONE.defaultBlockState());
+        var edits = new java.util.ArrayList<NativeBatch.Edit>();
+        for (var pos : BlockPos.betweenClosed(-35, -8, -32, 32, 3, -12))
+            edits.add(new NativeBatch.Edit(pos.immutable(), before, stone));
+        var action = history.add(new BuildAction(UUID.randomUUID(), owner, "test", "draft", 1, edits, Map.of()));
         action.stage(version);
-        int limit = 4 * BuildPlan.MAX_TARGETS;
-        history.checkProjection(version, Set.of(), limit - 1);
-        history.checkProjection(version, Set.of(BlockPos.ZERO), limit);
-        history.checkProjection(version, null, limit);
-        try {
-            history.checkProjection(UUID.randomUUID(), Set.of(BlockPos.ZERO), limit);
-            throw new AssertionError("A different design reused a staged cell's budget");
-        } catch (IllegalArgumentException expected) {
-            require(expected.getMessage().contains(String.valueOf(limit + 1)) && action.edits().size() == 1,
-                    "Incorrect projection limit or partial update");
-        }
+        var pages = action.pages();
+        require(pages != null && pages.onDisk(), "Large design was not paged");
+        var snapshot = action.draftSnapshot();
+        for (var edit : edits)
+            require(edit.equals(pages.find(edit.pos())), "Lost position, material or revision");
+        var first = edits.getFirst().pos();
+        require(action.supersede(Set.of(first)) && !pages.onDisk() && action.pages().find(first) == null,
+                "Old scratch page survived revision");
+        action.restoreDraft(snapshot);
+        require(action.pages().find(first).equals(edits.getFirst()), "Packed draft lost an edited cell");
+        var reopened = action.pages();
+        require(action.replaceRemaining(stone, null, null) == 0 && reopened.onDisk(),
+                "No-op revision changed scratch data");
+        action.stop("Test");
+        require(!reopened.onDisk() && action.pages().find(first).equals(edits.getFirst()),
+                "No packed history after stop");
         var ids = new HashSet<String>();
         for (int i = 0; i < 300; i++)
             ids.add(UUID.randomUUID().toString());

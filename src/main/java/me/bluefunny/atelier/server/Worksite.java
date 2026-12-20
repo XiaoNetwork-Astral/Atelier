@@ -199,7 +199,6 @@ final class Worksite {
                     result.addProperty("conflict", conflicts.size());
                     return result;
                 }
-                history.checkProjection(version, null, boundary.drafts().values().stream().mapToInt(List::size).sum());
                 reviews.remove(version);
                 confirmations.remove(version);
                 for (var a : staged) {
@@ -638,13 +637,12 @@ final class Worksite {
         if (!args.has("review"))
             return Map.of();
         UUID version = Values.id(args, "review");
-        var states = new HashMap<BlockPos, BlockState>();
+        var states = new DraftProjection();
         for (var action : history.pending()) {
             if (version.equals(action.design()) && action.staged() && !action.finished()) {
                 checkOwner(args, action);
                 access().checkRead(action);
-                for (var edit : action.edits())
-                    states.put(edit.pos(), edit.target().state());
+                states.include(action);
             }
         }
         return states;
@@ -721,7 +719,6 @@ final class Worksite {
         var protections = book.protections().values();
         if (edits.stream().anyMatch(e -> protections.stream().anyMatch(b -> b.contains(e.pos()))))
             throw new IllegalStateException("Project protection");
-        history.checkProjection(version, Set.of(), edits.size());
         var retry = new BuildAction(UUID.randomUUID(), owner, r.goals.getFirst().agent(), "Atelier", 32, edits,
                 r.references);
         retry.applyProtections(r.goals);
@@ -849,7 +846,6 @@ final class Worksite {
                         for (var cycle : repairs.values())
                             if (design.equals(cycle.staged))
                                 cycle.checkAddition(action, replaced);
-                        history.checkProjection(design, replaced, draft.edits().size());
                         if (confirmations.remove(design) != null)
                             reviews.remove(design);
                         for (var old : previous) {

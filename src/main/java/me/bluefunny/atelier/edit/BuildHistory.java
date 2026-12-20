@@ -24,7 +24,7 @@ import me.bluefunny.atelier.edit.NativeBatch.Edit;
 /** One player's actions in one dimension. The receipt survives a dropped client connection. */
 public final class BuildHistory {
     public static final int MAX_CONCURRENT = 16;
-    private static final int DESIGN_BLOCKS = 4 * BuildPlan.MAX_TARGETS;
+
     private final UUID owner;
     private final LinkedHashMap<UUID, BuildAction> actions = new LinkedHashMap<>();
     private final Map<String, List<BuildAction>> conversations = new HashMap<>();
@@ -41,6 +41,8 @@ public final class BuildHistory {
         if (!owner.equals(action.owner())) {
             throw new IllegalArgumentException("Mismatched action owner");
         }
+        if (!actions.containsKey(action.id()))
+            action.persist();
         var existing = actions.putIfAbsent(action.id(), action);
         if (existing != null) {
             return existing;
@@ -81,22 +83,6 @@ public final class BuildHistory {
 
     public List<BuildAction> pending() {
         return Collections.unmodifiableList(pending);
-    }
-
-    // Count the post-revision draft before mutating a single existing action.
-    public void checkProjection(UUID version, Set<BlockPos> replaced, int incoming) {
-        long blocks = incoming;
-        for (var action : pending) {
-            if (!action.staged() || action.finished())
-                continue;
-            if (!version.equals(action.design()))
-                blocks += action.edits().size();
-            else if (replaced != null)
-                blocks += action.edits().stream().filter(edit -> !replaced.contains(edit.pos())).count();
-        }
-        if (blocks > DESIGN_BLOCKS)
-            throw new IllegalArgumentException("Pending designs would contain " + blocks + " blocks (limit "
-                    + DESIGN_BLOCKS + "). Present the current design or reduce its footprint.");
     }
 
     public BuildAction tick(ServerLevel level, ServerPlayer player) {

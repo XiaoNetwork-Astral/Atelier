@@ -28,7 +28,7 @@ final class LinkedBatch {
     static void prepare(List<BuildAction> actions) {
         var linked = new LinkedHashMap<BlockPos, Member>();
         for (var action : actions) {
-            for (var edit : action.edits()) {
+            for (var edit : action.linkedEdits()) {
                 if (BlockLinks.partner(edit) != null)
                     linked.put(edit.pos(), new Member(action, edit));
             }

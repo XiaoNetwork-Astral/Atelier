@@ -39,7 +39,7 @@ public final class BlockLinks {
     public static void validate(List<BuildAction> actions) {
         var links = new LinkedHashMap<BlockPos, Edit>();
         for (var action : actions)
-            for (var edit : action.edits())
+            for (var edit : action.linkedEdits())
                 if (partner(edit) != null)
                     links.put(edit.pos(), edit);
         for (var edit : links.values()) {

@@ -34,7 +34,38 @@ public final class BuildAction {
     private final String label;
     private final int pace;
     private final int interval;
-    private final List<Edit> edits;
+    private List<Edit> edits;
+    private final List<Edit> tail = new ArrayList<>();
+
+    public EditPages pages() {
+        return edits instanceof EditPages pages ? pages : null;
+    }
+    public Iterable<Edit> linkedEdits() {
+        return pages() == null ? edits : pages().linked();
+    }
+    void persist() {
+        if (edits.size() > EditPages.THRESHOLD && pages() == null) {
+            edits = EditPages.store(edits);
+        }
+    }
+    private void replace(List<Edit> next) {
+        if (edits instanceof EditPages old && old != next)
+            old.close();
+        edits = next;
+        refreshBounds();
+    }
+    private void archive() {
+        if (edits instanceof EditPages pages && pages.onDisk()) {
+            var history = pages.snapshot();
+            pages.close();
+            edits = history;
+        }
+    }
+    public void releaseStorage() {
+        if (edits instanceof EditPages pages)
+            pages.close();
+    }
+
     private BlockBox bounds;
     private boolean hasShapes;
     public boolean hasShapes() {
@@ -72,19 +103,23 @@ public final class BuildAction {
     private List<Edit> snapshot;
     public List<Edit> draftSnapshot() {
         if (snapshot == null)
-            snapshot = List.copyOf(edits);
+            snapshot = pages() == null ? List.copyOf(edits) : pages().snapshot();
         return snapshot;
     }
     public void restoreDraft(List<Edit> previous) {
         if (!staged() || phase != Phase.PREVIEW)
             throw new IllegalStateException("Draft already closed");
-        edits.clear();
-        edits.addAll(previous);
-        refreshBounds();
+        replace(previous.size() > EditPages.THRESHOLD ? EditPages.store(previous) : new ArrayList<>(previous));
     }
     public boolean reconnect(Map<BlockPos, Edit> updates) {
         if (updates.isEmpty() || !staged() || phase != Phase.PREVIEW)
             return false;
+        if (edits instanceof EditPages pages) {
+            if (updates.keySet().stream().noneMatch(pos -> pages.find(pos) != null))
+                return false;
+            replace(pages.rewrite(e -> updates.getOrDefault(e.pos(), e)));
+            return true;
+        }
         boolean changed = false;
         for (int i = 0; i < edits.size(); i++) {
             var next = updates.get(edits.get(i).pos());
@@ -99,13 +134,28 @@ public final class BuildAction {
     }
 
     public boolean supersede(java.util.Set<BlockPos> positions) {
-        if (!staged() || phase != Phase.PREVIEW || !edits.removeIf(e -> positions.contains(e.pos())))
+        if (!staged() || phase != Phase.PREVIEW || positions.isEmpty())
+            return false;
+        if (edits instanceof EditPages pages) {
+            if (positions.stream().noneMatch(pos -> pages.containsCell(pos)))
+                return false;
+            replace(pages.rewrite(e -> positions.contains(e.pos()) ? null : e));
+            return true;
+        }
+        if (!edits.removeIf(e -> positions.contains(e.pos())))
             return false;
         refreshBounds();
         return true;
     }
     private void refreshBounds() {
         snapshot = null;
+        displayOutline = null;
+        if (edits instanceof EditPages pages) {
+            bounds = pages.bounds();
+            hasShapes = pages.shaped();
+            undispatchedPlacements = pages.placements();
+            return;
+        }
         bounds = null;
         hasShapes = false;
         undispatchedPlacements = 0;
@@ -205,10 +255,15 @@ public final class BuildAction {
         return ObservedBlock.read(chunk, pos);
     }
     public void rebase(Map<BlockPos, ObservedBlock> changes) {
-        edits.replaceAll(e -> changes.containsKey(e.pos())
+        java.util.function.UnaryOperator<Edit> patch = e -> changes.containsKey(e.pos())
                 ? new Edit(e.pos(), changes.get(e.pos()), e.target(), e.support(), e.pinned())
-                : e);
-        refreshBounds();
+                : e;
+        if (edits instanceof EditPages pages)
+            replace(pages.rewrite(patch));
+        else {
+            edits.replaceAll(patch);
+            refreshBounds();
+        }
     }
     private String reason = "";
     private java.util.function.BooleanSupplier restoreGuard;
@@ -238,16 +293,8 @@ public final class BuildAction {
         this.label = label;
         this.pace = Math.clamp(pace, 1, 2048);
         this.interval = interval;
-        this.edits = new ArrayList<>(edits);
-        BlockBox area = null;
-        for (var edit : edits) {
-            hasShapes |= Connections.shaped(edit);
-            area = area == null ? BlockBox.of(edit.pos()) : area.include(edit.pos());
-            if (!edit.target().state().isAir()) {
-                undispatchedPlacements++;
-            }
-        }
-        bounds = area;
+        this.edits = edits instanceof EditPages ? edits : new ArrayList<>(edits);
+        refreshBounds();
         this.dependencies = Map.copyOf(dependencies);
     }
 
@@ -281,7 +328,18 @@ public final class BuildAction {
     }
 
     public List<Edit> edits() {
-        return Collections.unmodifiableList(edits);
+        if (tail.isEmpty())
+            return Collections.unmodifiableList(edits);
+        return new java.util.AbstractList<>() {
+            @Override
+            public Edit get(int i) {
+                return i < edits.size() ? edits.get(i) : tail.get(i - edits.size());
+            }
+            @Override
+            public int size() {
+                return edits.size() + tail.size();
+            }
+        };
     }
 
     public BlockBox bounds() {
@@ -390,33 +448,46 @@ public final class BuildAction {
         if (finished() || phase == Phase.STOPPING) {
             throw new IllegalStateException("The action is no longer accepting changes");
         }
-        if (!links.isEmpty() || BlockLinks.partner(BlockPos.ZERO, material.image().state()) != null)
+        if (!tail.isEmpty() || !links.isEmpty() || BlockLinks.partner(BlockPos.ZERO, material.image().state()) != null)
             throw new IllegalStateException("Revise linked structures as a complete design");
         int updated = 0;
         int first = -1;
-        for (int i = dispatched; i < edits.size(); i++) {
-            var edit = edits.get(i);
-            var state = edit.target().state();
-            if (state.isAir() || area != null && !area.contains(edit.pos())) {
-                continue;
-            }
-            var target = material.on(edit.before().image().state());
-            if (target.equals(edit.target())) {
-                continue;
-            }
-            if (only != null) {
-                String previous = BlockStateParser.serialize(state);
-                String name = only.contains(":") ? only : "minecraft:" + only;
-                if (!name.equals(previous) && !previous.startsWith(name + "[")) {
-                    continue;
+        if (pages() != null) {
+            int[] counts = {0, -1, 0};
+            var next = pages().rewrite(edit -> {
+                int index = counts[2]++;
+                if (index < dispatched)
+                    return edit;
+                var replacement = replaceTarget(edit, material, area, only);
+                if (replacement != edit) {
+                    counts[0]++;
+                    if (counts[1] < 0)
+                        counts[1] = index;
                 }
+                return replacement;
+            });
+            updated = counts[0];
+            first = counts[1];
+            if (updated == 0)
+                next.close();
+            else {
+                pages().close();
+                snapshot = null;
+                edits = next;
+                hasShapes = next.shaped();
             }
-            if (first < 0) {
-                first = i;
+        } else
+            for (int i = dispatched; i < edits.size(); i++) {
+                var edit = edits.get(i);
+                var replacement = replaceTarget(edit, material, area, only);
+                if (replacement == edit)
+                    continue;
+                if (first < 0) {
+                    first = i;
+                }
+                edits.set(i, replacement);
+                updated++;
             }
-            edits.set(i, new Edit(edit.pos(), edit.before(), target, edit.support()));
-            updated++;
-        }
         if (updated != 0) {
             if (material.image().state().isAir()) {
                 undispatchedPlacements -= updated;
@@ -439,10 +510,41 @@ public final class BuildAction {
         return updated;
     }
 
+    private static Edit replaceTarget(Edit edit, BuildMaterials.Material material, BlockBox area, String only) {
+        var state = edit.target().state();
+        if (state.isAir() || area != null && !area.contains(edit.pos())) {
+            return edit;
+        }
+        var target = material.on(edit.before().image().state());
+        if (target.equals(edit.target())) {
+            return edit;
+        }
+        if (only != null) {
+            String previous = BlockStateParser.serialize(state);
+            String name = only.contains(":") ? only : "minecraft:" + only;
+            if (!name.equals(previous) && !previous.startsWith(name + "[")) {
+                return edit;
+            }
+        }
+        return new Edit(edit.pos(), edit.before(), target, edit.support());
+    }
+
     private int ordinary;
     private final java.util.ArrayDeque<LinkedBatch> links = new java.util.ArrayDeque<>();
 
     void prepareOrder() {
+        if (edits instanceof EditPages pages) {
+            if (!pages.linked().isEmpty()) {
+                // Keep section-local order for ordinary edits. Move linked cells into the
+                // dispatch tail so no ordinary section write can split a group.
+                var ordered = pages.rewrite(e -> BlockLinks.partner(e) == null ? e : null);
+                pages.close();
+                edits = ordered;
+            }
+            ordinary = edits.size();
+            snapshot = null;
+            return;
+        }
         var chunks = new LinkedHashMap<Long, List<Edit>>();
         for (var e : edits)
             if (BlockLinks.partner(e) == null)
@@ -455,7 +557,10 @@ public final class BuildAction {
 
     void appendLinked(LinkedBatch batch, List<Edit> part) {
         links.add(batch);
-        edits.addAll(part);
+        if (pages() == null)
+            edits.addAll(part);
+        else
+            tail.addAll(part);
     }
 
     boolean restoring() {
@@ -500,7 +605,7 @@ public final class BuildAction {
             beforeRestore = null;
         }
         phase = Phase.RUNNING;
-        if (dispatched < edits.size()) {
+        if (dispatched < edits().size()) {
             if (dispatched == ordinary) {
                 links.getFirst().dispatch(level, player, this);
                 collectAt(level.getGameTime());
@@ -597,10 +702,11 @@ public final class BuildAction {
         }
         if (phase == Phase.STOPPING) {
             phase = Phase.STOPPED;
-        } else if (phase == Phase.RUNNING && processed == edits.size()) {
+        } else if (phase == Phase.RUNNING && processed == edits().size()) {
             phase = skipped.isEmpty() ? Phase.COMPLETE : Phase.CONFLICT;
         }
         if (finished()) {
+            archive();
             links.clear();
             beforeRestore = null;
             restoreGuard = null;
