@@ -18,6 +18,8 @@ public final class BuildingGuidance {
                     禁访区外可自由观察，勘察无需接管。施工前用 action claim 接管覆盖全部改动的可写选区，regions 传选区 id 数组，可追加。没有合适选区时用 atelier_mark 创建，按返回权限申请可写后再接管。禁访区内禁止读取、写入或划区。放弃时用 finish 释放。
                     对只读目标需要写入时先用 team permission 询问玩家，获准后再 claim。已接管的选区尺寸不合适时，随时可用 team resize 一次提议最终 area 或 faces 多面调整（正数外扩负数内收），等待玩家确认，获准后重新获取 context。需要玩家决策时用 team ask。可用 team delegate 把独立范围交给子代理，等待其报告后统一 present 或 finish。不得重复编辑已派发的部分。
                     结合委托和现场整体构思，自行决定如何分步设计。两种模式都先在虚拟世界完成整份设计，接受玩家中途改口。
+                    多阶段委托、巨构先用 atelier_task op=set 列完整 steps，每项 id、title，第一项未完成的为当前阶段。可以随时调整清单。纯勘察等步骤完成后自行标 done。历史计划需先核对再 set 恢复，不为新委托续跑旧任务。
+                    每个施工阶段将相关工作写入同一设计，最后仅 present 一次。收到 started 或 awaitingPlayer 后结束本轮，不重复交稿。模组验收回执自动推进，收到后继续下一阶段，直至全部完成。计划不授予选区权限。
                     清空、铺面等重复操作用 from/to 和 parts 按面或区段合批。
                     红石、按钮和活塞可用 atelier_scratch 在独立草稿区试跑，按需查 help=scratch。先在草稿区验证再接入原方案。
                     只有玩家明确点名要暂存的选区才逐个 team stash，须收到 saved=true。暂停、退出和稍后继续均不触发。暂存只在下次进入该维度恢复选区，不保留接管、外部草稿、未完成的投影或施工进度。

@@ -58,6 +58,17 @@ public final class WorkResults {
     private static final class Visit {
         final List<AABB> areas = new ArrayList<>();
         int nearby;
+        Anchors.Outcome outcome;
+    }
+    private static final class Verification {
+        final String id;
+        final Set<String> actions = new HashSet<>();
+        String ticket;
+        int waitUntil, failedRepairs, checks;
+        boolean checking;
+        Verification(String id) {
+            this.id = id;
+        }
     }
     private static final class Job {
         final Anchors.Task owner;
@@ -110,9 +121,10 @@ public final class WorkResults {
             }
         }
         boolean stopped, sealed, disconnected;
-        String verify, ticket;
-        int waitUntil, failedRepairs, checks;
-        boolean checking;
+        final java.util.LinkedHashMap<String, Verification> checks = new java.util.LinkedHashMap<>();
+        Verification next() {
+            return checks.isEmpty() ? null : checks.firstEntry().getValue();
+        }
     }
     WorkResults(AtelierSession session) {
         this.session = session;
@@ -283,6 +295,7 @@ public final class WorkResults {
     private void lock(Job job, int id) {
         if (anchors.dragging(anchors.find(id)) || anchors.foreign(anchors.find(id), job.owner.session()))
             return;
+        visits.remove(id);
         job.regions.add(id);
         anchors.lock(job.owner, id, job.phase);
     }
@@ -311,29 +324,44 @@ public final class WorkResults {
     boolean building() {
         return !running.isEmpty();
     }
+    boolean active() {
+        return !jobs.isEmpty();
+    }
+    boolean verifying() {
+        return jobs.stream().anyMatch(j -> !j.checks.isEmpty());
+    }
+    void approved(String version) {
+        var job = job("building");
+        job.checks.computeIfAbsent(version, Verification::new);
+        job.quiet = tick;
+        job.sealed = true;
+        session.tasks().begin(version);
+    }
 
     void stop() {
-        for (var job : jobs)
-            if (job.verify != null) {
-                job.stopped = true;
-                job.ticket = null;
-                job.verify = null;
-            }
-        if (current != null) {
-            current.stopped = true;
-            if (current.disconnected)
-                current.reason = I18n.get("atelier.reason.connection");
+        for (var job : jobs) {
+            job.stopped = job.sealed = true;
+            job.checks.clear();
+            if (job.disconnected)
+                job.reason = I18n.get("atelier.reason.connection");
         }
-        seal();
+        cancelDraft();
+        current = null;
+    }
+
+    void incomplete() {
+        if (current != null) {
+            current.reason = I18n.get("atelier.task.stalled");
+            current.sealed = true;
+        }
     }
 
     void seal() {
-        cancelDraft();
-        if (current != null) {
-            current.sealed = true;
-            if (current.pending.isEmpty())
-                current = null;
-        }
+        if (current == null)
+            return;
+        current.sealed = true;
+        if (current.areas.isEmpty() && !session.tasks().running() && !session.team().working() && !session.busy())
+            cancelDraft();
     }
     void leave() {
         reset();
@@ -357,16 +385,17 @@ public final class WorkResults {
             return;
         boolean end = Set.of("complete", "conflict", "stopped").contains(phase);
         var job = running.get(id);
-        if (event.has("verify") && job == null && !end) {
-            String approval = Values.required(event, "verify");
-            var previous = jobs.stream().filter(j -> approval.equals(j.verify)).findFirst().orElse(null);
-            if (previous != null) {
+        String verification = Values.text(event, "verify", "");
+        if (!verification.isEmpty() && job == null && !end) {
+            var previous = jobs.stream().filter(j -> j.checks.containsKey(verification)).findFirst().orElse(null);
+            if (previous != null)
                 job = previous;
-                job.ticket = null;
-                job.pending.add(id);
-                job.areas.add(Values.box(event.getAsJsonObject("bounds")).aabb());
-                running.put(id, job);
-            }
+        }
+        if (job != null && !running.containsKey(id)) {
+            job.pending.add(id);
+            job.areas.add(Values.box(event.getAsJsonObject("bounds")).aabb());
+            running.put(id, job);
+            phase("building");
         }
         if (job == null) {
             if (end)
@@ -390,10 +419,22 @@ public final class WorkResults {
                     acknowledge(a);
                 }
         }
-        if (event.has("verify"))
-            job.verify = Values.required(event, "verify");
+        if (!verification.isEmpty() && !job.stopped) {
+            var check = job.checks.computeIfAbsent(verification, Verification::new);
+            check.actions.add(id);
+            check.ticket = null;
+        }
         job.quiet = tick;
-        job.outcomes(id, event, end);
+        // The complete world readback supersedes speculative skips. Independent stages never
+        // share unresolved results; non-staged edits retain their ordinary action diagnostics.
+        if (verification.isEmpty() || phase.equals("stopped"))
+            job.outcomes(id, event, end);
+        else if (event.has("verifiedAt"))
+            for (var item : event.getAsJsonArray("verifiedAt")) {
+                var pos = BlockPos.of(item.getAsLong());
+                job.inherited.remove(pos);
+                job.missed.remove(pos);
+            }
         if (!end)
             return;
         running.remove(id);
@@ -401,8 +442,15 @@ public final class WorkResults {
         if (phase.equals("stopped")) {
             String reason = Values.text(event, "reason", "");
             if ("Stopped by model".equals(reason)) {
+                for (var check : List.copyOf(job.checks.values())) {
+                    if (check.actions.remove(id) && check.actions.isEmpty()) {
+                        job.checks.remove(check.id);
+                        if (session.tasks().owns(check.id))
+                            session.tasks().pause("replan");
+                    }
+                }
                 if (job.pending.isEmpty())
-                    job.verify = null;
+                    phase("inspect");
                 return;
             }
             if (event.has("referencePoint")) {
@@ -424,8 +472,8 @@ public final class WorkResults {
                     default -> reason.isBlank() ? I18n.get("atelier.unknown") : reason;
                 };
             job.sealed = true;
-            if (current == job)
-                current = null;
+            job.checks.clear();
+            session.tasks().pause("interrupted");
         }
     }
 
@@ -438,59 +486,80 @@ public final class WorkResults {
         }
         return result;
     }
-    private JsonObject verification(Job job) {
+    private JsonObject verification(Verification check) {
         var args = new JsonObject();
-        args.addProperty("design", job.verify);
+        args.addProperty("design", check.id);
         args.addProperty("conversation", session.scope);
         return args;
     }
     CompletableFuture<JsonObject> repair(JsonObject args) {
         var ticket = Values.required(args, "ticket");
-        var job = jobs.stream().filter(j -> ticket.equals(j.ticket)).findFirst()
+        var job = jobs.stream().filter(j -> j.next() != null && ticket.equals(j.next().ticket)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Expired ticket"));
-        var request = verification(job);
+        var check = job.next();
+        var request = verification(check);
         request.addProperty("ticket", ticket);
         session.team().guard(null, request);
         request.add("positions", args.getAsJsonArray("positions"));
-        job.ticket = null;
-        job.checking = true;
+        check.ticket = null;
+        check.checking = true;
         return session.link().call("repair_apply", request).whenComplete((receipt, error) -> {
-            job.checking = false;
+            check.checking = false;
             job.quiet = tick;
             if (error != null || receipt.has("error"))
-                job.failedRepairs++;
+                check.failedRepairs++;
         });
     }
-    private void verify(Job job) {
-        job.checking = true;
-        session.link().call("repair_check", verification(job)).whenComplete((report, error) -> {
-            job.checking = false;
-            if (!jobs.contains(job) || job.stopped || job.disconnected)
+
+    private void verified(Job job, Verification check) {
+        job.checks.remove(check.id);
+        job.quiet = tick;
+        boolean advance = session.tasks().verified(check.id);
+        if (advance) {
+            phase("inspect");
+            var next = session.tasks().describe(false);
+            var message = "[Atelier 阶段验收] 已回读世界，阶段 " + check.id + " 与方案一致。" + next
+                    + (session.tasks().running() ? " 继续当前未完成项，核对现场后执行。" : " 全部阶段已验收，简短告知玩家结果。");
+            if (!session.continueQuestion(message))
+                session.tasks().pause("delivery");
+        }
+    }
+    private void failed(Job job, Verification check) {
+        job.checks.remove(check.id);
+        if (session.tasks().owns(check.id))
+            session.tasks().pause("verification");
+    }
+    private void verify(Job job, Verification check) {
+        check.checking = true;
+        session.link().call("repair_check", verification(check)).whenComplete((report, error) -> {
+            check.checking = false;
+            if (!jobs.contains(job) || job.next() != check || job.stopped || job.disconnected)
                 return;
             if (error != null || !report.has("differences")) {
-                if (++job.checks <= 2) {
+                if (++check.checks <= 2) {
                     job.quiet = tick;
                     return;
                 }
                 job.reason = I18n.get("atelier.repair.unknown");
-                job.verify = null;
+                failed(job, check);
                 return;
             }
-            job.missed.clear();
-            job.missed.addAll(job.inherited);
-            for (var item : report.getAsJsonArray("differences"))
-                job.missed.add(Values.point(item.getAsJsonObject(), "at"));
-            job.unknown = report.get("remaining").getAsInt() - report.getAsJsonArray("differences").size();
-            if (report.has("ticket") && job.failedRepairs < 2 && session.managedModel()) {
-                job.ticket = Values.required(report, "ticket");
-                job.waitUntil = tick + 3600;
+            if (report.get("remaining").getAsInt() == 0) {
+                verified(job, check);
+                return;
+            }
+            if (report.has("ticket") && check.failedRepairs < 2) {
+                check.ticket = Values.required(report, "ticket");
+                check.waitUntil = tick + 3600;
                 if (session.continueQuestion(
-                        "[Atelier 自动验收] 以下位置落地后仍有差异。先判断支撑与更新顺序，仅用 atelier_action op=repair ticket 和 positions 按原目标补修，原方案共最多三轮，之后自动回读。不可行时说明原因，不扩大任务。"
+                        "[Atelier 自动验收] 以下位置落地后仍有差异。先判断支撑与更新顺序，仅用 atelier_action op=repair ticket 和 positions 按原目标补修，之后自动回读。不可行时说明原因，不扩大任务。"
                                 + report))
                     return;
             }
-            job.verify = null;
-            job.ticket = null;
+            for (var item : report.getAsJsonArray("differences"))
+                job.missed.add(Values.point(item.getAsJsonObject(), "at"));
+            job.unknown += report.get("remaining").getAsInt() - report.getAsJsonArray("differences").size();
+            failed(job, check);
         });
     }
     private void finish(Job job) {
@@ -520,6 +589,7 @@ public final class WorkResults {
             anchors.result(a, local);
             if (local.equals("complete")) {
                 var visit = new Visit();
+                visit.outcome = anchors.outcome(a);
                 for (var area : areas)
                     visit.areas.add(bounds.intersect(area));
                 visits.put(a.id(), visit);
@@ -536,30 +606,38 @@ public final class WorkResults {
         if (mc.player == null || mc.level == null || mc.isPaused())
             return;
         tick++;
-        for (var it = jobs.iterator(); it.hasNext();) {
-            var job = it.next();
-            if (!job.pending.isEmpty()
-                    || !job.sealed && (job.claimed || job.areas.isEmpty() || busy || tick - job.quiet < 45))
+        for (var job : List.copyOf(jobs)) {
+            if (!job.pending.isEmpty() || job.reserving)
                 continue;
-            if (job.verify != null && !job.stopped && !job.disconnected && job.reason.isEmpty()) {
-                if (job.checking || tick - job.quiet < 20 || job.ticket != null && tick < job.waitUntil)
+            var check = job.next();
+            if (check != null && !job.stopped && !job.disconnected) {
+                if (check.checking || tick - job.quiet < 20 || check.ticket != null && tick < check.waitUntil)
                     continue;
-                if (job.ticket == null) {
-                    verify(job);
-                    continue;
+                if (check.ticket != null) {
+                    check.failedRepairs = 2;
+                    check.ticket = null;
                 }
-                job.ticket = null;
+                verify(job, check);
+                continue;
             }
+            if (!job.stopped && !job.disconnected && (busy || session.design().hasDraft()
+                    || session.tasks().running()
+                    || !job.sealed && (job.claimed || job.areas.isEmpty() || tick - job.quiet < 45)))
+                continue;
             finish(job);
             if (job == current)
                 current = null;
-            it.remove();
+            jobs.remove(job);
         }
         if (!visits.isEmpty()) {
             for (var a : anchors.managed()) {
                 var visit = visits.get(a.id());
                 if (visit == null)
                     continue;
+                if (anchors.locked(a) || anchors.outcome(a) != visit.outcome) {
+                    visits.remove(a.id());
+                    continue;
+                }
                 if (anchors.here(a)
                         && visit.areas.stream().anyMatch(box -> box.distanceToSqr(mc.player.position()) <= 256)) {
                     if (++visit.nearby >= 100) {

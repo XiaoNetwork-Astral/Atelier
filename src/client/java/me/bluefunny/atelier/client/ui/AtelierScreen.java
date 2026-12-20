@@ -294,6 +294,7 @@ public final class AtelierScreen extends Window {
         hasSelection = anchors.hasSelection();
         bookRevision = root.conversations().revision();
         teamRevision = session.team().revision();
+        taskRevision = session.tasks().revision();
         pendingCount = pendingCount();
         cachedLines = null;
         hits.clear();
@@ -304,6 +305,16 @@ public final class AtelierScreen extends Window {
         showGuide = needsGuide();
         designControls = controls();
         int right = left + panelWidth, bottom = top + panelHeight;
+        var tasks = session.tasks();
+        if (!tasks.steps().isEmpty()) {
+            var button = Panel.button(left + 19 + font.width("Atelier"), top + 4, 56,
+                    Component.literal(TaskScreen.progress(tasks)), () -> open(new TaskScreen(this, tasks)));
+            button.setTooltip(net.minecraft.client.gui.components.Tooltip.create(
+                    Component.translatable("atelier.task.title").append(tasks.steps().stream()
+                            .filter(step -> step.id().equals(tasks.active())).findFirst()
+                            .map(step -> "\n" + step.title()).orElse(""))));
+            addRenderableWidget(button);
+        }
         addRenderableWidget(Panel.icon(right - 26, top + 4, "screen.atelier.close", Panel.Icon.CLOSE, super::onClose));
         addRenderableWidget(
                 Panel.icon(right - 49, top + 4, "screen.atelier.connections", Panel.Icon.GEAR,
@@ -599,6 +610,7 @@ public final class AtelierScreen extends Window {
         }
     }
 
+    private long taskRevision;
     private int pendingCount;
     private int pendingCount() {
         int count = 0;
@@ -704,6 +716,7 @@ public final class AtelierScreen extends Window {
         if (hasSelection != anchors.hasSelection() || showGuide != needsGuide()
                 || bookRevision != root.conversations().revision()
                 || teamRevision != session.team().revision()
+                || taskRevision != session.tasks().revision()
                 || pendingCount != pendingCount())
             rebuildWidgets();
         if (ready != session.ready()) {
@@ -878,7 +891,8 @@ public final class AtelierScreen extends Window {
         int ink = Panel.alpha(Panel.INK, opacity), muted = Panel.alpha(Panel.MUTED, opacity);
         Panel.frame(g, left, top, panelWidth, panelHeight, opacity);
         g.fill(left + 10, top + 27, right - 10, top + 28, Panel.alpha(0x606fa7be, opacity));
-        String badge = Panel.fit(font, session.badge(), panelWidth - 150);
+        boolean scheduled = !session.tasks().steps().isEmpty();
+        String badge = Panel.fit(font, session.badge(), panelWidth - (scheduled ? 210 : 150));
         int end = right - (passive ? 12 : 58), start = end - font.width(badge);
         g.fill(start - 10, top + 12, start - 6, top + 16,
                 Panel.alpha(session.ready() ? Panel.GREEN : Panel.RED, opacity));
@@ -886,6 +900,9 @@ public final class AtelierScreen extends Window {
                 !covered && !passive);
         g.drawString(font, badge, start, top + 10, muted, false);
         g.drawString(font, "Atelier", left + 11, top + 10, ink, false);
+        if (scheduled && passive)
+            g.drawString(font, TaskScreen.progress(session.tasks()), left + 19 + font.width("Atelier"), top + 10,
+                    Panel.alpha(Panel.AQUA, opacity), false);
         if (covered)
             return;
         int body = passive ? left : bodyLeft();

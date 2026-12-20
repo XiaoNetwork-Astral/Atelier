@@ -76,6 +76,9 @@ public final class ToolCatalog {
                         "block", text, "hollow", flag, "yaw", number, "options", options));
         add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
                 object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
+        add(tools, "task", "主代理用 set 编排本会话的有序 steps，可随时重排和增删。第一个未完成项为当前阶段。施工项由验收自动完成，纯勘察项自行标 done。get 查清单。",
+                object("op", "op", choices("get", "set"), "steps",
+                        array(object("id title", "id", text, "title", text, "done", flag))));
         add(tools, "action",
                 "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。仅收到补修单时用 repair，传 ticket 与原目标坐标数组 positions，可分轮先修基础。",
                 object("op", "op",
@@ -162,7 +165,7 @@ public final class ToolCatalog {
     public static JsonArray direct(JsonArray messages, boolean vision) {
         var available = managedTools(false);
         var active = new java.util.HashSet<>(
-                java.util.Set.of("context", "survey", "section", "build", "action", "team"));
+                java.util.Set.of("context", "survey", "section", "build", "action", "team", "task"));
         if (vision)
             active.add("capture");
         if (messages != null)
@@ -338,6 +341,8 @@ public final class ToolCatalog {
                         作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。
                         """
                         .formatted(vision ? "可用 options.image=true 请求 PNG，detail=true 同时返回原始字符行。" : "");
+            case "task" ->
+                "set 传完整 steps 数组，每项为短 id、title、可选 done 布尔值。顺序可调整，id 保持稳定。施工项验收前不能删除或标完。归档和中断后先核对再 set 恢复，不恢复旧投影。get 查全表。";
             case "action" ->
                 """
                         禁访区外可自由观察。交稿前须用 claim 和 regions 数组接管覆盖全部改动的可写选区，可追加。无合适选区时用 mark 创建，只读时先用 team permission 申请可写。结束或放弃时用 finish 释放，待审方案用 present。

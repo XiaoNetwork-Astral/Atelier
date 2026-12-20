@@ -803,7 +803,8 @@ public final class Team {
                 throw new IllegalStateException("Read-only assignment");
             if (tool.equals("atelier_action")
                     && !Set.of("status", "wait", "details", "list").contains(Values.text(args, "op", ""))
-                    || Set.of("atelier_project", "atelier_structure", "atelier_mark", "atelier_message").contains(tool))
+                    || Set.of("atelier_task", "atelier_project", "atelier_structure", "atelier_mark", "atelier_message")
+                            .contains(tool))
                 throw new IllegalArgumentException("Only the main agent can perform this operation");
         }
     }

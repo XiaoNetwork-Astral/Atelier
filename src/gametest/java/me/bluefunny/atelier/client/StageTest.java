@@ -30,6 +30,8 @@ public final class StageTest {
         var test = new StageTest(ctx, server);
         test.setup();
         test.modeChanges();
+        test.schedule();
+        test.stalled();
         ctx.runOnClient(c -> test.session.disconnect());
     }
     private static final class Model implements ModelConnection {
@@ -82,6 +84,67 @@ public final class StageTest {
     }
     private void claim() {
         ConversationTest.claim(ctx, session, anchors.lastId());
+    }
+    private void startTurn() {
+        int count = ctx.computeOnClient(c -> model.turns.size());
+        ctx.runOnClient(c -> require(session.send("plan"), "Task rejected"));
+        ctx.waitFor(c -> session.busy() && model.turns.size() == count + 1, 80);
+    }
+    private void complete() {
+        ctx.runOnClient(c -> model.done());
+    }
+    private void schedule() {
+        String a = "{'id':'a','title':'外墙'}", b = "{'id':'b','title':'屋顶'}",
+                lights = "{'id':'lights','title':'照明'}";
+        String write = "{'parts':[{'from':[3,161,2],'block':'stone'}]}";
+        var plan = session.tasks();
+        int before = ctx.computeOnClient(c -> model.turns.size());
+        startTurn();
+        claim();
+        ok("task", "{'op':'set','steps':[" + a + "," + b + "]}");
+        ok("build", write);
+        action("present");
+        ok("task", "{'op':'set','steps':[" + lights + "," + a + "," + b + "]}");
+        ctx.runOnClient(c -> require(plan.active().equals("a") && !design.canApprove(), "Stage binding changed"));
+        complete();
+        ctx.waitFor(c -> design.canApprove(), 80);
+        ctx.runOnClient(c -> design.approve());
+        ctx.waitFor(c -> plan.completed() == 1 && session.busy(), 160);
+        ctx.waitTicks(108);
+        ctx.runOnClient(c -> {
+            require(anchors.hasLocks() && session.runState() == AtelierSession.RunState.WORKING,
+                    "Between stages the job became idle");
+            require(plan.active().equals("lights") && session.snapshot().steps().get(1).receipt() != null,
+                    "Active stage or archive does not match receipt");
+            design.automatic(true);
+        });
+        ok("build", write.replace("[3,", "[4,"));
+        require(action("present").toString().contains("started"), "No automatic second stage");
+        complete();
+        ctx.waitFor(c -> plan.completed() == 2 && session.busy(), 160);
+        ctx.runOnClient(c -> require(plan.active().equals("b") && !design.ready(), "Bad next stage"));
+        ok("build", write.replace("[3,", "[5,"));
+        action("present");
+        complete();
+        ctx.waitFor(c -> plan.completed() == 3 && session.busy(), 160);
+        complete();
+        ctx.waitFor(c -> !session.busy() && !anchors.hasLocks(), 120);
+        ctx.runOnClient(c -> {
+            require(model.turns.size() == before + 4 && !plan.running(), "Unexpected continuation count");
+            require(c.level.getBlockState(new BlockPos(5, 161, 2)).is(Blocks.STONE), "Last stage missing");
+            design.automatic(false);
+        });
+    }
+    private void stalled() {
+        int before = ctx.computeOnClient(c -> model.turns.size());
+        startTurn();
+        claim();
+        ok("task", "{'op':'set','steps':[{'id':'d','title':'unfinished'}]}");
+        complete();
+        ctx.waitFor(c -> model.turns.size() == before + 2, 80);
+        complete();
+        ctx.waitFor(c -> session.tasks().paused() && !anchors.hasLocks() && !session.busy(), 120);
+        ctx.runOnClient(c -> require(model.turns.size() == before + 2, "Stalled task loop"));
     }
     private void modeChanges() {
         var pos = new BlockPos(1, 161, 2);

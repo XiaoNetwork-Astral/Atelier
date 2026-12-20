@@ -117,19 +117,25 @@ public final class Anchors {
                 return "building";
             return owners.containsValue("planning") ? "planning" : "inspect";
         }
-        return results.getOrDefault(anchor.id(), "idle");
+        var result = results.get(anchor.id());
+        return result == null ? "idle" : result.state;
     }
 
     private String dimension = "minecraft:overworld";
     private final Map<Integer, Permission> permissions = new HashMap<>();
     private List<BlockBox> external = List.of();
-    private final Map<Integer, String> results = new HashMap<>();
+    record Outcome(String state) {
+    }
+    private final Map<Integer, Outcome> results = new HashMap<>();
+    Outcome outcome(Anchor a) {
+        return results.get(a.id());
+    }
 
     public void result(Anchor a, String state) {
         if (state == null)
             results.remove(a.id());
         else
-            results.put(a.id(), state);
+            results.put(a.id(), new Outcome(state));
     }
     public Permission permission(Anchor a) {
         return permissions.getOrDefault(a.id(), Permission.WRITE);

@@ -125,7 +125,7 @@ public final class AtelierSession {
                 .map(line -> new Message(line.author(), line.text(), line.player())).toList();
         return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
                 codex != null ? codex.throughTurn() : throughTurn, messages, UUID.fromString(scope),
-                constructionPaused, models == null ? savedTier : models.tier());
+                constructionPaused, models == null ? savedTier : models.tier(), tasks.steps());
     }
 
     void restore(Chat chat, boolean online) {
@@ -136,6 +136,8 @@ public final class AtelierSession {
         } else if (chat.paused()) {
             constructionPaused = true;
         }
+        if (!online || tasks.steps().isEmpty())
+            tasks.restore(chat.steps());
         savedModel = new Workspace.Defaults(chat.model(), chat.effort());
         savedTier = chat.tier();
         title = chat.title();
@@ -258,7 +260,7 @@ public final class AtelierSession {
             return RunState.QUESTION;
         if (design.ready())
             return RunState.REVIEW;
-        if (team.working() || !outbox.isEmpty() || busy() || mailbox.executing())
+        if (team.working() || !outbox.isEmpty() || busy() || mailbox.executing() || results.active() || tasks.running())
             return RunState.WORKING;
         return outcome;
     }
@@ -348,6 +350,10 @@ public final class AtelierSession {
         return results;
     }
     private final PictureTools pictures = new PictureTools(link);
+    private final me.bluefunny.atelier.protocol.TaskPlan tasks = new me.bluefunny.atelier.protocol.TaskPlan();
+    public me.bluefunny.atelier.protocol.TaskPlan tasks() {
+        return tasks;
+    }
     private final Mailbox mailbox = new Mailbox();
     private long pendingRecheck;
     private final List<Line> lines = new ArrayList<>();
@@ -464,7 +470,8 @@ public final class AtelierSession {
     }
 
     public boolean stoppable() {
-        return restoring || busy() || results.building() || results.claimed() && !design.hasDraft()
+        return restoring || busy() || tasks.running() || results.verifying() || results.building()
+                || results.claimed() && !design.hasDraft()
                 || mailbox.executing()
                 || team.working()
                 || design.locked();
@@ -512,6 +519,8 @@ public final class AtelierSession {
             return I18n.get("atelier.paused");
         if (results.building())
             return I18n.get("atelier.region.building");
+        if (results.verifying())
+            return I18n.get("atelier.run.verifying");
         var live = api == null ? null : api.live();
         if (live != null && !live.text().isEmpty())
             return I18n.get("atelier.streaming");
@@ -710,6 +719,7 @@ public final class AtelierSession {
         team.reset();
         design.reset();
         design.automatic(false);
+        tasks.restore(List.of());
         results.reset();
         mailbox.clear();
         outbox.clear();
@@ -1320,7 +1330,7 @@ public final class AtelierSession {
         }
         apiWorking = loop != null && loop.busy();
         design.resumeIfIdle();
-        results.tick(busy());
+        results.tick(busy() || team.working() || mailbox.executing() || !outbox.isEmpty() || restoring);
     }
     public boolean busy() {
         return loop != null && loop.busy() || codex != null && codex.busy();
@@ -1475,10 +1485,30 @@ public final class AtelierSession {
                 return;
             }
     }
+    private String remindedStep;
+    void continueUnfinished() {
+        if (constructionPaused || !tasks.running() || tasks.awaitingVerification() || waitingForPlayer()
+                || !outbox.isEmpty() || busy() || team.working() || results.verifying() || !managedModel())
+            return;
+        String step = tasks.active();
+        if (!step.equals(remindedStep)) {
+            remindedStep = step;
+            if (continueQuestion("[Atelier] 清单中还有未完成的阶段，请继续当前任务。若任务已调整，更新清单。确实需要玩家决定时向玩家提问。"
+                    + tasks.describe(false)))
+                return;
+        }
+        tasks.pause("stalled");
+        finishRun(false);
+        results.incomplete();
+        event(I18n.get("atelier.task.stalled"), 0, 0);
+    }
+
     boolean continueQuestion(String task) {
         if (constructionPaused || !ready() || restoring || conversations.removed(this))
             return false;
-        mailbox.submit(task, anchors.snapshot(Minecraft.getInstance()), destination);
+        var snapshot = anchors.snapshot(Minecraft.getInstance());
+        design.describe(snapshot);
+        mailbox.submit(task, snapshot, destination);
         outcome = RunState.WORKING;
         link.wake();
         deliver();
@@ -1557,7 +1587,7 @@ public final class AtelierSession {
         draft = text;
     }
 
-    private record Point(long id, UUID marker) {
+    private record Point(long id, UUID marker, List<me.bluefunny.atelier.protocol.TaskPlan.Step> steps) {
     }
     private final Map<Line, Point> points = new java.util.IdentityHashMap<>();
     private boolean restoring;
@@ -1696,6 +1726,7 @@ public final class AtelierSession {
                                     loop.rewind(p.id());
                                 setNotice(loop == null && codex == null ? I18n.get("atelier.rewind.local") : "");
                                 lines.subList(position, lines.size()).clear();
+                                tasks.restore(p.steps());
                                 points.values().removeIf(point -> point.id() >= p.id());
                                 stopLine = -1;
                                 pendingLines.entrySet().removeIf(e -> e.getValue() >= position);
@@ -1747,6 +1778,7 @@ public final class AtelierSession {
                 || root.access.isCompletedExceptionally())
             return false;
         design.playerInput();
+        remindedStep = null;
         if (design.reviewing() || design.failed())
             design.revise();
         var snapshot = anchors.snapshot(Minecraft.getInstance());
@@ -1763,7 +1795,7 @@ public final class AtelierSession {
         var playerLine = new Line(I18n.get("atelier.you"), text, "", true);
         outcome = RunState.WORKING;
         outbox.put(message.id(), playerLine);
-        var marker = new Point(message.id(), UUID.randomUUID());
+        var marker = new Point(message.id(), UUID.randomUUID(), tasks.steps());
         points.put(playerLine, marker);
         link.call("rewind_mark", rewindArgs(marker));
         link.wake();
@@ -1852,6 +1884,7 @@ public final class AtelierSession {
         authorization++;
         nativeAgents.reset();
         team.cancel();
+        tasks.pause(source);
         if (retained == null) {
             design.reset();
             results.stop();
@@ -2204,6 +2237,14 @@ public final class AtelierSession {
                 throw new IllegalStateException("Wait for the player.");
             return team.call(worker, args).thenApply(AtelierSession::content);
         }
+        if (tool.equals("atelier_task")) {
+            if (worker != null)
+                throw new IllegalStateException("Only the lead manages the schedule.");
+            if (results.building() && !tasks.awaitingVerification() && "set".equals(Values.text(args, "op", "")))
+                throw new IllegalStateException(
+                        "Wait for unplanned construction to settle before attaching a new schedule.");
+            return CompletableFuture.completedFuture(content(tasks.update(args)));
+        }
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
             if (op.equals("repair")) {
@@ -2450,6 +2491,7 @@ public final class AtelierSession {
         return switch (tool) {
             case "atelier_action" -> !Set.of("list", "status", "details", "parameters", "wait").contains(op);
             case "atelier_mark", "atelier_team", "atelier_structure", "atelier_scratch" -> true;
+            case "atelier_task" -> !"get".equals(op);
             case "atelier_project" -> Set.of("put", "remove", "ack", "select").contains(op);
             default -> changesWorld(tool, args);
         };

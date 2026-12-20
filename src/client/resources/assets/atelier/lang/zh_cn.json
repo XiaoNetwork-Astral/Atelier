@@ -469,5 +469,9 @@
   "atelier.quota.remaining": "%s额度 · 剩余 %s%%",
   "atelier.hook.claude": "复制复工钩子（用 @Atelier 开头发指令）",
   "atelier.hook.copy": "复制外接客户端复工钩子",
-  "atelier.permission_mode": "权限模式，仅控制施工确认。选区授权另行询问。"
+  "atelier.permission_mode": "权限模式，仅控制施工确认。选区授权另行询问。",
+  "atelier.run.verifying": "验收中",
+  "atelier.task.stalled": "任务清单还有未完成的阶段，已暂停。发送消息可继续。",
+  "atelier.task.title": "任务清单",
+  "atelier.task.paused": "已暂停"
 }

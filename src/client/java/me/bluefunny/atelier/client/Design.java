@@ -198,6 +198,7 @@ public final class Design {
         if (version == null || approving)
             return;
         var args = request();
+        session.tasks().pause("discarded");
         session.results().cancelDraft();
         reset();
         session.link().call("design_discard", args);
@@ -226,6 +227,8 @@ public final class Design {
     }
 
     void describe(JsonObject context) {
+        if (!session.tasks().steps().isEmpty())
+            context.add("schedule", session.tasks().describe(false));
         context.addProperty("permissionMode", automatic ? "automatic" : "manual");
         context.addProperty("review", reviewingChanges
                 ? "recheck_world"
@@ -239,6 +242,8 @@ public final class Design {
     }
 
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
+        if (session.tasks().awaitingVerification() && !session.tasks().owns(version))
+            throw new IllegalStateException("Wait for the current stage readback. Do not submit a second design.");
         boolean repairing = canReview() && !presenting && !approving;
         if (ready && !repairing || presenting || approving)
             throw new IllegalStateException("Wait for the player's review. Do not start or change this design.");
@@ -349,6 +354,8 @@ public final class Design {
         }).thenCompose(answer -> {
             if (!current.equals(version) || !ready)
                 return CompletableFuture.completedFuture(answer);
+            if (explicit)
+                session.tasks().begin(current);
             if (automatic) {
                 if (!explicit || session.constructionPaused()) {
                     revise();
@@ -367,6 +374,7 @@ public final class Design {
             return;
         if (version == null) {
             session.results().seal();
+            session.continueUnfinished();
             return;
         }
         announce();
@@ -404,7 +412,7 @@ public final class Design {
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
-                session.results().seal();
+                session.results().approved(current);
                 reset();
                 overrideStarted = force;
                 return answer;

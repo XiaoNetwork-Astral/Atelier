@@ -469,5 +469,9 @@
   "atelier.quota.remaining": "%s allowance · %s%% left",
   "atelier.hook.claude": "Copy resume hook (start instructions with @Atelier)",
   "atelier.hook.copy": "Copy external resume hook",
-  "atelier.permission_mode": "Construction approval mode. Selection permissions are decided separately."
+  "atelier.permission_mode": "Construction approval mode. Selection permissions are decided separately.",
+  "atelier.run.verifying": "Verifying",
+  "atelier.task.stalled": "Work paused with unfinished steps. Send a message to continue.",
+  "atelier.task.title": "Tasks",
+  "atelier.task.paused": "Paused"
 }

@@ -30,12 +30,19 @@ public final class ConversationStore {
     }
 
     public record Chat(int number, String title, String draft, String model, String effort, String thread,
-            UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused, String tier) {
+            UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused, String tier,
+            List<TaskPlan.Step> steps) {
+        public Chat(int number, String title, String draft, String model, String effort, String thread,
+                UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused, String tier) {
+            this(number, title, draft, model, effort, thread, bridge, throughTurn, messages, scope, paused, tier,
+                    List.of());
+        }
         public Chat(int number, String title, String draft, String model, String effort, String thread,
                 UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused) {
             this(number, title, draft, model, effort, thread, bridge, throughTurn, messages, scope, paused, "");
         }
         public Chat {
+            steps = steps == null ? List.of() : List.copyOf(steps);
             if (tier == null)
                 tier = "";
             if (number < 1 || number > 1_000_000)
