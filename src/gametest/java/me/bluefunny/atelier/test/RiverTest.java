@@ -74,6 +74,15 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (Boolean.getBoolean("atelier.test.access")) {
+                world.getServer().runOnServer(server -> me.bluefunny.atelier.server.AccessTest.run(
+                        server.getPlayerList().getPlayers().getFirst()));
+                world.getServer().runOnServer(server -> me.bluefunny.atelier.server.StopReceiptTest.run(
+                        server.getPlayerList().getPlayers().getFirst()));
+                ChannelTest.stopBoundary(context);
+                LOGGER.info("Atelier access checks passed");
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.scratch")) {
                 ScratchTest.run(context, world);
                 return;

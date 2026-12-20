@@ -180,7 +180,7 @@ public final class McpServer {
                         : """
 
                                 普通 MCP 从下次工具结果的 playerMessages 读取委托及其 context 快照，用 atelier_message 在游戏内回复。\
-                                停工后收到游戏内新委托会自动恢复。仅外部新委托需调用 atelier_action op=resume。
+                                玩家停工后仅本会话收到新的玩家消息才能恢复。无法验证外部输入时请等待游戏内新委托。模型主动停止动作后可自行继续。
                                 仅在独立 Codex 模式中，缺少 selection 时查 atelier_context 的 submitted，\
                                 用 submittedMessages 的 clientUserMessageId 作为 message_id 可查旧提交。
                                 """);

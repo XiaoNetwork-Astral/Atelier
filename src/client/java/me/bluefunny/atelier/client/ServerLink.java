@@ -30,6 +30,16 @@ public final class ServerLink {
     private static final long STOP_OBSERVATION_NANOS = 20_000_000_000L;
     private static final int MAX_UNCONFIRMED_ACTIONS = 16;
 
+    private final java.util.function.Supplier<String> conversation;
+
+    ServerLink() {
+        this(null);
+    }
+
+    ServerLink(java.util.function.Supplier<String> conversation) {
+        this.conversation = conversation;
+    }
+
     private final Map<Long, Pending> pending = new HashMap<>();
     private final Map<String, ReceiptCheck> unconfirmed = new LinkedHashMap<>();
     private final List<ActionWait> waits = new ArrayList<>();
@@ -65,6 +75,13 @@ public final class ServerLink {
             return failed("Tool arguments are required");
         }
 
+        // Include secondary calls (status polling, screenshots and receipt recovery) in the same scope.
+        if (conversation != null && (tool.equals("atelier_action") || tool.equals("scene"))) {
+            if (!conversation.get().equals(ReceiptCheck.text(arguments, "conversation"))) {
+                arguments = arguments.deepCopy();
+                arguments.addProperty("conversation", conversation.get());
+            }
+        }
         String argumentsJson = arguments.toString();
         if (argumentsJson.length() > AtelierPackets.argumentLimit(tool)) {
             return failed("Tool arguments too large. Split the request into smaller regions.");

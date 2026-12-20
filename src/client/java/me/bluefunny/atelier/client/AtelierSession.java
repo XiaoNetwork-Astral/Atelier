@@ -56,7 +56,7 @@ public final class AtelierSession {
 
     private static long nextSession;
     final long identity = ++nextSession;
-    final String scope = UUID.randomUUID().toString();
+    String scope = UUID.randomUUID().toString();
     final AtelierSession root;
     private final Anchors anchors;
     private final PlacementPresets presets;
@@ -100,10 +100,18 @@ public final class AtelierSession {
                 && !line.author().equals("Atelier"))
                 .map(line -> new Message(line.author(), line.text(), line.player())).toList();
         return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
-                codex != null ? codex.throughTurn() : throughTurn, messages);
+                codex != null ? codex.throughTurn() : throughTurn, messages, UUID.fromString(scope),
+                constructionPaused);
     }
 
     void restore(Chat chat, boolean online) {
+        if (!scope.equals(chat.scope().toString())) {
+            scope = chat.scope().toString();
+            resumeMessages.clear();
+            constructionPaused = chat.paused();
+        } else if (chat.paused()) {
+            constructionPaused = true;
+        }
         savedModel = new Workspace.Defaults(chat.model(), chat.effort());
         title = chat.title();
         number = chat.number();
@@ -306,7 +314,7 @@ public final class AtelierSession {
     private void reportFailure(String name, String code) {
         event(I18n.get("atelier.tool.failed", name), 0, 0, "tool:" + code);
     }
-    private final ServerLink link = new ServerLink();
+    private final ServerLink link = new ServerLink(() -> scope);
     private final Design design = new Design(this);
     public Design design() {
         return design;
@@ -621,6 +629,7 @@ public final class AtelierSession {
         lastStop = null;
         stopLine = -1;
         showStopInChat = false;
+        scope = UUID.randomUUID().toString();
         constructionPaused = false;
         resumeMessages.clear();
     }
@@ -928,12 +937,12 @@ public final class AtelierSession {
         loop = new AgentLoop(Minecraft.getInstance(), api::complete, (name, args) -> call(session, null, name, args),
                 body -> append(new Line(speaker(), body, "")),
                 reason -> modelFailed(session, reason), messages -> {
-                    messages.forEach(message -> mark(message.id(), ""));
                     if (generation == session && world != null && world == Minecraft.getInstance().level) {
+                        acknowledgeInstructions(messages);
+                        messages.forEach(message -> mark(message.id(), ""));
                         outcome = RunState.WORKING;
                         apiWorking = true;
                         apiTurnStartedNanos = System.nanoTime();
-                        constructionPaused = false;
                         setNotice("");
                     }
                 });
@@ -1318,8 +1327,6 @@ public final class AtelierSession {
         if (target.equals(displayDestination)) {
             return;
         }
-        constructionPaused = false;
-        resumeMessages.clear();
         var previous = codexViews.get(displayDestination);
         if (previous != null) {
             previous.lines = List.copyOf(lines);
@@ -1546,17 +1553,20 @@ public final class AtelierSession {
         return true;
     }
 
+    boolean constructionPaused() {
+        return constructionPaused;
+    }
+
     public void interrupt() {
         finishRun(false);
         constructionPaused = true;
         cancelRecheck();
         resumeMessages.clear();
-        resumeMessages.addAll(mailbox.pendingIds());
         var interrupted = loop;
         if (interrupted != null) {
             interrupted.interrupt();
         }
-        stop(true, design.interruptReview());
+        stop(true, design.interruptReview(), "player");
         if (codex != null) {
             codex.interrupt();
         }
@@ -1584,8 +1594,7 @@ public final class AtelierSession {
                 var queued = mailbox
                         .takeReadyIf(message -> bridge.offerNotification(channel, McpServer.channelEvent(message)));
                 if (!queued.isEmpty()) {
-                    if (queued.stream().anyMatch(message -> outbox.containsKey(message.id())))
-                        constructionPaused = false;
+                    acknowledgeInstructions(queued);
                     queued.forEach(message -> mark(message.id(), "atelier.channel_queued"));
                 }
             }
@@ -1608,6 +1617,10 @@ public final class AtelierSession {
         stop(showInChat, null);
     }
     private void stop(boolean showInChat, String retained) {
+        stop(showInChat, retained, "connection");
+    }
+
+    private void stop(boolean showInChat, String retained, String source) {
         if (assignment != null) {
             assignment.complete(false);
             return;
@@ -1624,6 +1637,7 @@ public final class AtelierSession {
         }
         var args = new JsonObject();
         args.addProperty("op", "stop");
+        args.addProperty("stopSource", source);
         args.addProperty("conversation", scope);
         if (retained != null)
             args.addProperty("keepDesign", retained);
@@ -1855,6 +1869,7 @@ public final class AtelierSession {
         args.remove("review");
         args.remove("conversation");
         args.remove("keepDesign");
+        args.remove("stopSource");
         args.remove("assignment");
         args.remove("reserved");
         args.remove("agent");
@@ -1863,8 +1878,11 @@ public final class AtelierSession {
             return CompletableFuture.completedFuture(error("Player started original design. End this review."));
         if (worker != null)
             worker.check(tool, args);
+        if (constructionPaused && requiresInstruction(tool, args))
+            return CompletableFuture
+                    .completedFuture(error("Construction paused. Wait for a new player message in this conversation."));
         if (tool.equals("atelier_team")) {
-            if ((constructionPaused || design.reviewing() && !design.canReview())
+            if ((design.reviewing() && !design.canReview())
                     && !Set.of("resize", "stash").contains(Values.text(args, "op", "")))
                 throw new IllegalStateException("Wait for the player.");
             return team.call(worker, args).thenApply(AtelierSession::content);
@@ -1905,13 +1923,6 @@ public final class AtelierSession {
             if (changesWorld(tool, args))
                 return CompletableFuture.completedFuture(
                         error("Only the player can change live work. Submit the complete design with action present."));
-        }
-        if (constructionPaused && changesWorld(tool, args)) {
-            String instruction = codex == null && api == null
-                    ? " After a new external player instruction, "
-                            + "call atelier_action with op=resume before submitting edits."
-                    : " Wait for a new player instruction.";
-            return CompletableFuture.completedFuture(error("The player stopped construction." + instruction));
         }
         switch (tool) {
             case "atelier_context" -> {
@@ -1976,7 +1987,6 @@ public final class AtelierSession {
                         return CompletableFuture
                                 .completedFuture(error("Submit a new player message to resume construction."));
                     }
-                    constructionPaused = false;
                     var resumed = new JsonObject();
                     resumed.addProperty("constructionPaused", false);
                     return CompletableFuture.completedFuture(content(resumed));
@@ -2074,8 +2084,7 @@ public final class AtelierSession {
                     return reply;
                 });
             }
-            case "atelier_project" -> {
-            }
+            case "atelier_project" -> args.addProperty("conversation", scope);
             default -> throw new IllegalArgumentException("Unknown Atelier tool");
         }
         return link.call(tool, args).thenApply(AtelierSession::content);
@@ -2099,6 +2108,16 @@ public final class AtelierSession {
             codex.addSelection(snapshot);
         }
         return snapshot;
+    }
+
+    private static boolean requiresInstruction(String tool, JsonObject args) {
+        var op = Values.text(args, "op", args.has("action") ? "status" : "list");
+        return switch (tool) {
+            case "atelier_action" -> !Set.of("list", "status", "details", "parameters", "wait").contains(op);
+            case "atelier_mark", "atelier_team", "atelier_structure", "atelier_scratch" -> true;
+            case "atelier_project" -> Set.of("put", "remove", "ack", "select").contains(op);
+            default -> changesWorld(tool, args);
+        };
     }
 
     static boolean changesWorld(String tool, JsonObject args) {
@@ -2134,13 +2153,19 @@ public final class AtelierSession {
         return "No confirmed result. Inspect current actions before retrying.";
     }
 
+    // Only player messages queued after the most recent stop can reopen the write gate.
+    private void acknowledgeInstructions(List<Mailbox.Message> accepted) {
+        for (var message : accepted)
+            if (resumeMessages.remove(message.id()) && outbox.containsKey(message.id()))
+                constructionPaused = false;
+    }
+
     private JsonObject takePlayerMessages() {
         var ready = mailbox.takeReady();
         if (ready.isEmpty()) {
             return null;
         }
-        if (ready.stream().anyMatch(message -> outbox.containsKey(message.id())))
-            constructionPaused = false;
+        acknowledgeInstructions(ready);
         outcome = RunState.WORKING;
         var envelope = new JsonObject();
         var messages = new JsonArray();
@@ -2150,7 +2175,6 @@ public final class AtelierSession {
             value.addProperty("text", message.text());
             value.add("context", message.context());
             messages.add(value);
-            resumeMessages.remove(message.id());
             mark(message.id(), "atelier.attached");
         }
         envelope.add("playerMessages", messages);

@@ -142,13 +142,21 @@ public final class AtelierScreen extends Window {
             previous.select(id, session);
         open(new SelectionDetails(this, anchors, id, session));
     }
+    Line rewindAt(double x, double y) {
+        if (x < bodyRight() - 29 || x >= bodyRight() - 9 || y < top + 62
+                || y >= top + panelHeight - footer - queueHeight() || rewindLine != null)
+            return null;
+        var point = rewindHits.get(((int) y - top - 62) / 12);
+        return point != null && session.canRewind(point) ? point : null;
+    }
+
     @Override
     protected boolean contentClick(double x, double y) {
         if (x < bodyLeft() + 9 || x >= bodyRight() - 9 || y < top + 62
                 || y >= top + panelHeight - footer - queueHeight())
             return false;
-        var point = rewindHits.get(((int) y - top - 62) / 12);
-        if (point != null && x >= bodyRight() - 29 && rewindLine == null && session.canRewind(point)) {
+        var point = rewindAt(x, y);
+        if (point != null) {
             conflicts = 0;
             rewindLine = point;
             footerChange = System.nanoTime();

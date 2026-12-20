@@ -29,6 +29,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.SelectionAccess;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Index only decorations whose vanilla survival check reads a single, known neighbor. */
@@ -55,6 +56,7 @@ final class SupportCheck {
             return;
         }
         var level = player.level();
+        var access = SelectionAccess.current(player);
         int size = candidates.size();
         int count = Math.min(size, MAX_CHECKS);
         int unknown = 0;
@@ -64,6 +66,8 @@ final class SupportCheck {
             // Spread large samples over the entire action, including its first and last decorations.
             var change = candidates.get(size == count ? i : i * (size - 1) / (count - 1));
             var pos = change.pos();
+            if (access.hiddenCell(pos))
+                continue;
             var chunk = loaded(level, pos);
             if (chunk == null) {
                 unknown++;
@@ -82,7 +86,7 @@ final class SupportCheck {
                 direction = state.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
             }
             var support = pos.relative(direction);
-            if (loaded(level, support) == null) {
+            if (access.hiddenCell(support) || loaded(level, support) == null) {
                 unknown++;
                 continue;
             }

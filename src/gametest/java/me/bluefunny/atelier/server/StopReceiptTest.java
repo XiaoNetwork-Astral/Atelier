@@ -50,7 +50,9 @@ public final class StopReceiptTest {
     }
 
     private static void verify(Worksite site, ServerPlayer player, BlockPos target) {
-        var cancelled = buildAt(target);
+        var conversation = UUID.randomUUID();
+        AccessTest.claim(site, player, conversation, UUID.randomUUID(), target, target.above());
+        var cancelled = buildAt(target, conversation);
         var cancelledId = cancelled.get("request").getAsString();
         var delayed = new CompletableFuture<BuildPlan>();
         // Hold the server's plan future. The retry uses no data from the original reply.
@@ -64,7 +66,7 @@ public final class StopReceiptTest {
                     "The all-stop reply did not record the preparing request");
             requireReceipt(stop.getAsJsonArray("actions").get(0).getAsJsonObject(), cancelledId, "stopped", 0);
 
-            var fresh = buildAt(target.above());
+            var fresh = buildAt(target.above(), conversation);
             var freshId = fresh.get("request").getAsString();
             var failed = site.submit(player, fresh,
                     () -> CompletableFuture.failedFuture(new IllegalStateException("Test plan failure")));
@@ -84,7 +86,7 @@ public final class StopReceiptTest {
             site.action(player, action("stop", null));
             requireReceipt(retry(site, player, fresh), freshId, "stopped", 1);
 
-            var preview = buildAt(target.above());
+            var preview = buildAt(target.above(), conversation);
             preview.addProperty("preview", true);
             var previewId = preview.get("request").getAsString();
             requireReceipt(site.submit(player, preview,
@@ -152,7 +154,7 @@ public final class StopReceiptTest {
         }).getNow(null);
     }
 
-    private static JsonObject buildAt(BlockPos pos) {
+    private static JsonObject buildAt(BlockPos pos, UUID conversation) {
         var part = new JsonObject();
         part.add("from", Values.point(pos));
         part.addProperty("block", "minecraft:stone");
@@ -161,6 +163,8 @@ public final class StopReceiptTest {
         var args = new JsonObject();
         args.addProperty("request", UUID.randomUUID().toString());
         args.add("parts", parts);
+        args.addProperty("conversation", conversation.toString());
+        args.addProperty("agent", "MCP@" + conversation);
         return args;
     }
 

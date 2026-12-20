@@ -400,6 +400,11 @@ public final class WorkResults {
         job.pending.remove(id);
         if (phase.equals("stopped")) {
             String reason = Values.text(event, "reason", "");
+            if ("Stopped by model".equals(reason)) {
+                if (job.pending.isEmpty())
+                    job.verify = null;
+                return;
+            }
             if (event.has("referencePoint")) {
                 job.reference = Component.translatable(
                         Values.flag(event, "referenceUnloaded", false)
@@ -407,7 +412,7 @@ public final class WorkResults {
                                 : "atelier.reason.reference",
                         RegionCoordinates.point(Values.point(event, "referencePoint")));
                 job.reason = job.reference.getString();
-            } else if (job.disconnected && reason.equals("Stopped by player"))
+            } else if (reason.equals("Connection closed") || job.disconnected && reason.equals("Stopped by player"))
                 job.reason = I18n.get("atelier.reason.connection");
             else if (reason.equals("Stopped by player"))
                 job.stopped = true;

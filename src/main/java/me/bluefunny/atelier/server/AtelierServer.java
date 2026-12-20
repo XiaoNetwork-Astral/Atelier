@@ -69,6 +69,12 @@ public final class AtelierServer {
 
     private void receive(ServerPlayer player, AtelierPackets.Request request) {
         var level = player.level();
+        if (!level.getServer().isSameThread()) {
+            level.getServer().execute(() -> receive(player, request));
+            return;
+        }
+        if (player.hasDisconnected())
+            return;
         CompletableFuture<JsonObject> result;
         try {
             if (!level.dimension().location().equals(request.dimension())) {
@@ -177,7 +183,10 @@ public final class AtelierServer {
             failure = failure.getCause();
         }
         if (failure instanceof IllegalArgumentException || failure instanceof IllegalStateException) {
-            return Values.error(failure.getMessage());
+            var result = Values.error(failure.getMessage());
+            if (failure instanceof SelectionAccess.MissingPermission)
+                result.addProperty("code", "selection_required");
+            return result;
         }
         return Values.error("Unable to complete request. Check the tool parameters and survey the area again.");
     }

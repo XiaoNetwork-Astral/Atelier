@@ -86,15 +86,30 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
         return area != null && hidden.stream().anyMatch(box -> box.aabb().intersects(area.aabb()));
     }
 
+    boolean privateAction(me.bluefunny.atelier.edit.BuildAction action) {
+        return !hidden.isEmpty() && action.references(this::hiddenCell);
+    }
+
+    public boolean hiddenCell(BlockPos pos) {
+        for (var box : hidden)
+            if (box.contains(pos))
+                return true;
+        return false;
+    }
+
+    void checkRead(me.bluefunny.atelier.edit.BuildAction action) {
+        if (privateAction(action))
+            throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+    }
+
     public void checkRead(BlockBox area) {
         if (privateArea(area))
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
     }
 
     public void checkRead(BlockPos pos) {
-        for (var box : hidden)
-            if (box.contains(pos))
-                throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+        if (hiddenCell(pos))
+            throw new IllegalArgumentException("Private selection. Do not inspect this area.");
     }
 
     boolean restricted(List<NativeBatch.Edit> edits) {
@@ -111,9 +126,15 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
         return false;
     }
 
+    static final class MissingPermission extends IllegalArgumentException {
+        MissingPermission(String reason) {
+            super(reason);
+        }
+    }
+
     void checkWrite(List<NativeBatch.Edit> edits) {
         if (restricted(edits))
-            throw new IllegalArgumentException(
+            throw new MissingPermission(
                     "Selection is read-only. Wait for the player to grant access to every overlapping selection, then retry.");
     }
 }

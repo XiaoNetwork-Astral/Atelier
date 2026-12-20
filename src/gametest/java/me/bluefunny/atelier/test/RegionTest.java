@@ -195,7 +195,7 @@ final class RegionTest {
         context.takeScreenshot("atelier-depth-restored");
         var path = context.computeOnClient(c -> {
             a.clear();
-            a.add(new BlockPos(15, 79, 0));
+            a.add(new BlockPos(14, 80, 4));
             try {
                 session.connectMcp();
                 return session.descriptor();
@@ -279,6 +279,7 @@ final class RegionTest {
                 a.permission(a.managed().getLast(), me.bluefunny.atelier.client.Anchors.Permission.WRITE);
                 a.permission(a.managed().get(1), me.bluefunny.atelier.client.Anchors.Permission.WRITE);
             });
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + context.computeOnClient(c -> a.lastId()) + "]}");
             mcp.call("build", plan);
             DesignTest.approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(16, 80, 4)).is(Blocks.BIRCH_PLANKS), 120);
@@ -286,6 +287,7 @@ final class RegionTest {
             context.waitFor(c -> !a.hasLocks(), 80);
             deniedUndo(context, mcp);
             DesignTest.run(context, world, mcp);
+            DesignTest.claimArea(context, mcp, new BlockPos(13, 90, 7), new BlockPos(15, 90, 7));
             var active = mcp.call("build", """
                     {"parts":[{"from":[13,90,7],"to":[15,90,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
@@ -582,11 +584,10 @@ final class RegionTest {
 
     private static void blockedApproval(ClientGameTestContext context, StdioClient mcp) {
         var session = AtelierClient.session();
-        mcp.call("action", "{\"op\":\"present\"}");
-        context.runOnClient(c -> session.design().approve());
+        denied(mcp.raw("action", "{\"op\":\"present\"}"), "read-only");
         context.waitFor(c -> !session.design().locked() && session.link().idle(), 80);
         context.runOnClient(c -> {
-            require(session.design().ready() && c.level.isEmptyBlock(new BlockPos(14, 80, 4)),
+            require(!session.design().ready() && c.level.isEmptyBlock(new BlockPos(14, 80, 4)),
                     "Read-only area accepted");
             session.design().discard();
         });

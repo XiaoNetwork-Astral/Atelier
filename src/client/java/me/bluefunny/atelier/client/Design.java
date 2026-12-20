@@ -34,7 +34,7 @@ public final class Design {
         return ready() && pending == 0 && confirmation != null;
     }
     public boolean canApprove() {
-        return ready() && (canOverride() || !locked());
+        return !session.constructionPaused() && ready() && (canOverride() || !locked());
     }
     void playerInput() {
         resumeWhenIdle = null;
@@ -262,6 +262,7 @@ public final class Design {
     private JsonObject request() {
         var args = new JsonObject();
         args.addProperty("version", version);
+        args.addProperty("conversation", session.scope);
         args.add("actions", me.bluefunny.atelier.network.AtelierPackets.designActions(actions.keySet()));
         return args;
     }
@@ -298,6 +299,8 @@ public final class Design {
                 conflict(answer, !explicit);
                 return answer;
             }
+            if (error == null && "selection_required".equals(Values.text(answer, "code", "")))
+                return answer;
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
                     .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
                 needsReview = true;
@@ -349,6 +352,8 @@ public final class Design {
     }
 
     private CompletableFuture<Boolean> start() {
+        if (session.constructionPaused())
+            return CompletableFuture.completedFuture(false);
         String current = version;
         var args = request();
         boolean force = confirmation != null;

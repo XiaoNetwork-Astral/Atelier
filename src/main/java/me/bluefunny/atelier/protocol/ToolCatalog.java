@@ -77,7 +77,7 @@ public final class ToolCatalog {
         add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
                 object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
         add(tools, "action",
-                "claim 和 regions 锁定本次涉及的选区 id，不改变权限。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。仅收到补修单时用 repair，传 ticket 与原目标坐标数组 positions，可分轮先修基础。",
+                "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。仅收到补修单时用 repair，传 ticket 与原目标坐标数组 positions，可分轮先修基础。",
                 object("op", "op",
                         choices("repair", "list", "status", "wait", "details", "parameters", "stop", "resume", "claim",
                                 "present",
@@ -329,7 +329,7 @@ public final class ToolCatalog {
                         .formatted(vision ? "可用 options.image=true 请求 PNG，detail=true 同时返回原始字符行。" : "");
             case "action" ->
                 """
-                        施工目标明确后，用 claim 和 regions 数组声明所用选区 id，可以追加。无选区则跳过。结束或放弃时用 finish 释放，待审方案用 present。
+                        禁访区外可自由观察。交稿前须用 claim 和 regions 数组接管覆盖全部改动的可写选区，可追加。无合适选区时用 mark 创建，只读时先用 team permission 申请可写。结束或放弃时用 finish 释放，待审方案用 present。
                         present 交付完整设计。awaitingPlayer 表示待确认，started 表示已获授权开工。修订仅提交变化部分，新材料替换旧投影，恢复现场材料可移除投影。
                         list 查最近动作。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。

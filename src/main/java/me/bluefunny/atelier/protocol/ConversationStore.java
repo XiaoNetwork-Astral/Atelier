@@ -30,7 +30,7 @@ public final class ConversationStore {
     }
 
     public record Chat(int number, String title, String draft, String model, String effort, String thread,
-            UUID bridge, String throughTurn, List<Message> messages) {
+            UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused) {
         public Chat {
             if (number < 1 || number > 1_000_000)
                 throw new IllegalArgumentException("Invalid conversation number");
@@ -40,6 +40,8 @@ public final class ConversationStore {
             Objects.requireNonNull(thread);
             Objects.requireNonNull(throughTurn);
             messages = List.copyOf(messages);
+            if (scope == null)
+                scope = UUID.randomUUID();
         }
     }
 

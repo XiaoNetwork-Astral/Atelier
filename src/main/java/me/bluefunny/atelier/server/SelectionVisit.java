@@ -3,6 +3,8 @@ package me.bluefunny.atelier.server;
 import java.util.Set;
 
 import com.google.gson.JsonObject;
+import com.moulberry.axiom.AxiomServer;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -22,7 +24,8 @@ final class SelectionVisit {
     }
 
     static JsonObject teleport(ServerPlayer player, JsonObject args) {
-        if (player.getPermissionLevel() < 2 || !player.isAlive() || player.isPassenger() || player.isSleeping())
+        if (!AxiomServer.canUseAxiom(player, AxiomPermission.PLAYER_TELEPORT) || !player.isAlive()
+                || player.isPassenger() || player.isSleeping())
             throw new IllegalStateException("permission");
         var key = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(Values.required(args, "dimension")));
         var level = player.level().getServer().getLevel(key);

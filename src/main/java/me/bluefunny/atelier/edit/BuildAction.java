@@ -112,6 +112,12 @@ public final class BuildAction {
 
     private java.util.function.BiPredicate<BlockPos, net.minecraft.world.level.block.state.BlockState> protectedTarget = (
             pos, state) -> false;
+    public boolean references(java.util.function.Predicate<BlockPos> denied) {
+        return dependencies.keySet().stream().anyMatch(denied) || excluded.keySet().stream().anyMatch(denied)
+                || edits.stream()
+                        .anyMatch(e -> denied.test(e.pos()) || e.support() != null && denied.test(e.support().pos()));
+    }
+
     public void collectValidationPositions(java.util.Set<BlockPos> positions) {
         positions.addAll(dependencies.keySet());
         for (var edit : edits) {
@@ -197,6 +203,11 @@ public final class BuildAction {
 
     public UUID owner() {
         return owner;
+    }
+
+    public String conversation() {
+        int separator = agent.lastIndexOf('@');
+        return separator < 0 ? "" : agent.substring(separator + 1);
     }
 
     public String agent() {

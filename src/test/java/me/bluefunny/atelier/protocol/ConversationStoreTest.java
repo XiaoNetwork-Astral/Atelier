@@ -23,7 +23,7 @@ final class ConversationStoreTest {
     Path directory;
     private final UUID player = UUID.randomUUID();
     private final Chat chat = new Chat(1, "桥", "撤回前的草稿", "model", "high", "thread", UUID.randomUUID(), "turn",
-            List.of(new Message("You", "Hello", true), new Message("model", "你好", false)));
+            List.of(new Message("You", "Hello", true), new Message("model", "你好", false)), UUID.randomUUID(), true);
     private final List<Page> pages = List.of(new Page("CODEX", 0, List.of(chat)));
 
     @Test
@@ -38,6 +38,32 @@ final class ConversationStoreTest {
         assertTrue(new ConversationStore(directory, UUID.randomUUID(), "server:localhost:25565").read().isEmpty());
         reopened.write(List.of());
         assertTrue(storage.read().isEmpty());
+    }
+
+    @Test
+    void upgradesLegacyChatsWithIndependentScopes() throws IOException {
+        var storage = new ConversationStore(directory, player, "save:legacy");
+        storage.read();
+        storage.write(pages);
+        try (var files = Files.list(directory.resolve("conversations"))) {
+            var file = files.findFirst().orElseThrow();
+            var json = com.google.gson.JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            var chats = json.getAsJsonArray("pages").get(0).getAsJsonObject().getAsJsonArray("chats");
+            var legacy = chats.get(0).getAsJsonObject();
+            legacy.remove("scope");
+            legacy.remove("paused");
+            var other = legacy.deepCopy();
+            other.addProperty("number", 2);
+            chats.add(other);
+            Files.writeString(file, json.toString());
+        }
+        var upgraded = storage.read();
+        var records = upgraded.getFirst().chats();
+        assertEquals(chat.messages(), records.getFirst().messages());
+        assertFalse(records.getFirst().paused());
+        org.junit.jupiter.api.Assertions.assertNotEquals(records.getFirst().scope(), records.getLast().scope());
+        storage.write(upgraded);
+        assertEquals(upgraded, storage.read());
     }
 
     @Test

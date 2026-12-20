@@ -48,6 +48,7 @@ final class ChannelTest {
                 session.send("Review fixture");
                 return a.lastId();
             });
+            require(mcp.raw("context", "{}").toString().contains("Review fixture"), "Missing new work instruction");
             mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
             String build = "{\"parts\":[{\"from\":" + Values.point(pos) + ",\"block\":\"stone\"}]}";
             mcp.call("build", build);
@@ -165,8 +166,8 @@ final class ChannelTest {
                 var reply = successor.raw("context", "{}");
                 require(reply.getAsJsonArray("content").size() == 1,
                         "The new bridge received a request intended for the previous channel");
-                require(!StdioClient.read(reply, 0).get("constructionPaused").getAsBoolean(),
-                        "An explicit switch inherited another channel's pause");
+                require(StdioClient.read(reply, 0).get("constructionPaused").getAsBoolean(),
+                        "Switching transport bypassed the player's stop");
                 successor.assertNoNotifications();
             }
         } finally {
@@ -235,6 +236,36 @@ final class ChannelTest {
             context.runOnClient(
                     game -> require(session.lines().getLast().text().equals("I have the original selection"),
                             "The ordinary reply did not reach game chat"));
+        } finally {
+            context.runOnClient(game -> session.disconnect());
+        }
+    }
+
+    static void stopBoundary(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        var descriptor = connect(context, false);
+        try (var client = new StdioClient(context, descriptor)) {
+            client.call("context", "{}");
+            context.runOnClient(game -> {
+                require(session.send("Queued before stopping"), "Could not queue the initial instruction");
+                session.interrupt();
+            });
+            var delivery = client.raw("context", "{}");
+            require(delivery.getAsJsonArray("content").size() == 2, "Missing queued message");
+            require(StdioClient.read(delivery, 0).get("constructionPaused").getAsBoolean(),
+                    "Pre-stop mail resumed work");
+            require(client.raw("action", "{\"op\":\"resume\"}").has("isError"),
+                    "The model unlocked player-stopped work");
+            require(client.call("context", "{}").get("constructionPaused").getAsBoolean(), "Stop was lost");
+            context.runOnClient(game -> {
+                require(session.send("First retry"), "Could not queue a second instruction");
+                session.interrupt();
+            });
+            require(StdioClient.read(client.raw("context", "{}"), 0).get("constructionPaused").getAsBoolean(),
+                    "A message delivered after a second stop resumed work");
+            context.runOnClient(game -> require(session.send("New instruction"), "Could not send fresh instruction"));
+            require(!StdioClient.read(client.raw("context", "{}"), 0).get("constructionPaused").getAsBoolean(),
+                    "New player instruction did not resume work");
         } finally {
             context.runOnClient(game -> session.disconnect());
         }

@@ -336,6 +336,11 @@ public final class WorldSurvey {
             }
 
             private void receive(ServerPlayer source, Runnable callback) {
+                // Completion runs all dependent worksite continuations, including approval and verification.
+                if (!level.getServer().isSameThread()) {
+                    level.getServer().execute(() -> receive(source, callback));
+                    return;
+                }
                 if (result.isDone()) {
                     return;
                 }

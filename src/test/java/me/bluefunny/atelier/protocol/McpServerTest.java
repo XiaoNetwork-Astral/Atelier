@@ -189,7 +189,7 @@ final class McpServerTest {
         assertTrue(instructions.contains("submittedMessages"));
         assertFalse(instructions.contains("切换到增强 Codex"));
         assertTrue(instructions.contains("atelier_message"));
-        assertTrue(instructions.contains("op=resume"));
+        assertTrue(instructions.contains("玩家停工后仅本会话"));
         assertFalse(BuildingGuidance.INSTRUCTIONS.contains("submittedMessages"));
         assertFalse(BuildingGuidance.INSTRUCTIONS.contains("atelier_message"));
         assertTrue(BuildingGuidance.INSTRUCTIONS.contains("输入已有 selection 时直接使用"));

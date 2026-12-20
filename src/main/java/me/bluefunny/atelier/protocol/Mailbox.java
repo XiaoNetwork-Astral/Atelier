@@ -133,14 +133,6 @@ public final class Mailbox {
         return messages.size();
     }
 
-    public synchronized Set<Long> pendingIds() {
-        var ids = new HashSet<Long>();
-        for (var queued : messages) {
-            ids.add(queued.message.id());
-        }
-        return Set.copyOf(ids);
-    }
-
     public synchronized Message pollReady() {
         if (messages.isEmpty() || !messages.getFirst().waitingFor.isEmpty()) {
             return null;

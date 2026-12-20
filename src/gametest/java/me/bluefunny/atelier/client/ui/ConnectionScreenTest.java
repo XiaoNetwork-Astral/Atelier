@@ -990,9 +990,12 @@ public final class ConnectionScreenTest {
             context.runOnClient(c -> {
                 var chat = (AtelierScreen) c.screen;
                 var area = chat.detailBounds(chat.width, chat.height);
-                for (int y = area.bottom() - 45; y >= area.top() + 29; y--)
-                    if (chat.contentClick(area.right() - 20, y))
+                int x = area.right() - 20;
+                for (int y = area.bottom() - 1; y >= area.top(); y--) {
+                    var prompt = chat.rewindAt(x, y);
+                    if (prompt != null && prompt.text().equals("Rewind test") && chat.contentClick(x, y))
                         break;
+                }
                 require(visibleButton(c, "atelier.rewind.both"), "Rewind prompt unavailable");
                 chooseRewind(c, "both");
             });

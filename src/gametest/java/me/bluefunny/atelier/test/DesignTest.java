@@ -98,6 +98,16 @@ final class DesignTest {
         }
     }
 
+    static void claimArea(ClientGameTestContext context, StdioClient mcp, BlockPos from, BlockPos to) {
+        int id = context.computeOnClient(c -> {
+            var anchors = AtelierClient.session().anchors();
+            anchors.add(from);
+            anchors.extend(to);
+            return anchors.lastId();
+        });
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
+    }
+
     static void approve(ClientGameTestContext context, StdioClient mcp) {
         var plan = AtelierClient.session().design();
         var review = mcp.call("action", "{\"op\":\"present\"}");
@@ -182,6 +192,7 @@ final class DesignTest {
             session.draft("");
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
+        claimArea(context, mcp, new BlockPos(0, 100, 0), new BlockPos(15, 108, 15));
         inspectDraft(mcp);
         var interrupted = context.computeOnClient(c -> {
             var inFlight = design.present();
@@ -192,6 +203,8 @@ final class DesignTest {
         require(interrupted.join().has("error"), "A superseded design remained eligible for approval");
         mcp.call("context", "{}");
         context.runOnClient(c -> design.discard());
+        String upperClaim = "{\"op\":\"claim\",\"regions\":[" + context.computeOnClient(c -> a.lastId()) + "]}";
+        mcp.call("action", upperClaim);
         for (int i = 0; i < 35; i++) {
             String pos = "[" + i % 7 + ",100," + i / 7 + "]";
             mcp.call("build", "{\"parts\":[{\"from\":" + pos + ",\"to\":" + pos + ",\"block\":\"stone\"}]}");
@@ -199,6 +212,7 @@ final class DesignTest {
         mcp.call("action", "{\"op\":\"present\"}");
         context.waitFor(c -> design.ready() && design.size() == 35, 100);
         context.runOnClient(c -> design.discard());
+        mcp.call("action", upperClaim);
         mcp.call("build", large);
         context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, new Vec3(8, 157, 8)));
         mcp.call("build", large.replace("100", "155").replace("108", "158").replace("stone", "gold_block"));
@@ -241,6 +255,18 @@ final class DesignTest {
         mcp.call("context", "{}");
         context.runOnClient(c -> session.interrupt());
         context.waitFor(c -> design.ready() && session.link().idle(), 100);
+        context.runOnClient(c -> {
+            require(!design.canApprove(), "Stopped draft can be started without a new instruction");
+            design.approve();
+        });
+        var actions = mcp.call("action", "{\"op\":\"list\"}").getAsJsonArray("actions");
+        var last = actions.get(actions.size() - 1).getAsJsonObject().get("action");
+        mcp.call("action", "{\"op\":\"status\",\"action\":" + last + "}");
+        require(mcp.raw("action", "{\"op\":\"stop\",\"action\":" + last + "}").has("isError")
+                && mcp.raw("action", "{\"op\":\"stop\"}").has("isError"),
+                "Model could cancel a retained draft during player stop");
+        context.waitFor(c -> session.link().idle(), 80);
+        context.runOnClient(c -> require(design.ready() && design.size() == 2304, "Lost paused draft"));
         var typo = context.computeOnClient(c -> session.lines().stream()
                 .filter(line -> line.player() && line.text().equals("误发")).findFirst().orElseThrow());
         var restored = context.computeOnClient(c -> session.rewind(typo, true, true));
@@ -257,6 +283,7 @@ final class DesignTest {
         context.runOnClient(c -> {
             require(design.size() == 0, "Restoring the site left pending edits");
             design.discard();
+            require(a.undo() && a.undo() && a.entries().size() == 1, "Failed to retire the upper selection");
         });
         String facade = """
                 {"options":{"depends":[[17,81,5]],"pace":1},"parts":[{"from":[14,81,5],"to":[16,82,5],"block":"spruce_planks"},
@@ -340,6 +367,7 @@ final class DesignTest {
         String stale = """
                 {"parts":[{"from":[13,86,7],"to":[14,86,7],"block":"gold_block"}]}
                 """;
+        claimArea(context, mcp, new BlockPos(13, 86, 7), new BlockPos(14, 86, 7));
         mcp.call("build", stale);
         mcp.call("action", present);
         context.waitFor(c -> design.ready(), 60);
@@ -396,6 +424,7 @@ final class DesignTest {
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
         ConnectionScreenTest.placement(context);
         var sample = new BlockPos(13, 92, 8);
+        claimArea(context, mcp, sample, new BlockPos(16, 94, 8));
         context.runOnClient(c -> {
             var rule = new com.google.gson.JsonObject();
             rule.addProperty("persistent", "false");
@@ -444,6 +473,7 @@ final class DesignTest {
         mcp.call("action", "{\"op\":\"finish\"}");
         context.runOnClient(c -> session.presets().save(Blocks.BARREL, new com.google.gson.JsonObject()));
         context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new com.google.gson.JsonObject()));
+        claimArea(context, mcp, sample.west(), sample);
         mcp.call("build", """
                 {"parts":[{"from":[12,92,8],"block":"oak_fence"}]}
                 """);
@@ -459,6 +489,7 @@ final class DesignTest {
                 return session.lines().size();
             });
             mcp.call("context", "{}");
+            claimArea(context, mcp, rewindTarget, rewindTarget.east());
             mcp.call("build", "{\"parts\":[{\"from\":[13,90,8],\"to\":[14,90,8],\"block\":\"stone\"}]}");
             approve(context, mcp);
             context.waitFor(c -> c.level.getBlockState(rewindTarget.east()).is(Blocks.STONE), 80);

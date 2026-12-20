@@ -118,10 +118,6 @@ final class SiteMarks extends SavedData {
             authors.values().forEach(bits -> bits.clear(cell));
         }
 
-        void read(int cell) {
-            unread.clear(cell);
-        }
-
         static final Codec<Layer> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Codec.LONG.fieldOf("section").forGetter(Layer::section),
                 UUIDUtil.CODEC.fieldOf("player").forGetter(Layer::player),
@@ -421,10 +417,7 @@ final class SiteMarks extends SavedData {
             dirty.or(layer.changed());
             dirty.and(known);
             if (!dirty.isEmpty()) {
-                var byReader = readers.computeIfAbsent(layer, k -> new java.util.LinkedHashMap<>());
-                if (byReader.size() >= 128 && !byReader.containsKey(reader))
-                    byReader.remove(byReader.keySet().iterator().next());
-                byReader.computeIfAbsent(reader, k -> new BitSet()).or(dirty);
+                acknowledged(layer, reader).or(dirty);
             }
         }
     }
@@ -463,7 +456,14 @@ final class SiteMarks extends SavedData {
         return byReader == null || !byReader.containsKey(reader) || !byReader.get(reader).get(cell);
     }
 
-    void confirm(Scope owner, ServerLevel level, NativeBatch.Change change) {
+    private BitSet acknowledged(Layer layer, String reader) {
+        var byReader = readers.computeIfAbsent(layer, k -> new java.util.LinkedHashMap<>());
+        if (byReader.size() >= 128 && !byReader.containsKey(reader))
+            byReader.remove(byReader.keySet().iterator().next());
+        return byReader.computeIfAbsent(reader, k -> new BitSet());
+    }
+
+    void confirm(Scope owner, String writer, ServerLevel level, NativeBatch.Change change) {
         var pos = change.pos();
         var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
         // A later edit can land between native completion and collection of the receipt.
@@ -472,7 +472,10 @@ final class SiteMarks extends SavedData {
             var layer = sections.get(SectionPos.asLong(pos)).get(owner);
             int index = SectionPos.sectionRelativePos(pos);
             layer.clearEdit(index);
-            layer.read(index);
+            // The write receipt is a read of the resulting state for this conversation alone.
+            // Other readers are invalidated at mutation time, not when this receipt arrives.
+            layer.unread().set(index);
+            acknowledged(layer, writer).set(index);
             setDirty();
         }
     }
