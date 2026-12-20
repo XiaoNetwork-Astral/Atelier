@@ -334,7 +334,7 @@ final class SelectionDetails extends Window {
         else
             travel(a);
     }
-    void travel(Anchors.Anchor a) {
+    private void travel(Anchors.Anchor a) {
         visiting = true;
         error = "";
         rebuildWidgets();

@@ -106,6 +106,8 @@ public final class RiverTest implements FabricClientGameTest {
                 return;
             }
             if (Boolean.getBoolean("atelier.test.access")) {
+                world.getServer().runOnServer(server -> me.bluefunny.atelier.server.PermissionTest.run(
+                        server.getPlayerList().getPlayers().getFirst()));
                 world.getServer().runOnServer(server -> me.bluefunny.atelier.server.AccessTest.run(
                         server.getPlayerList().getPlayers().getFirst()));
                 world.getServer().runOnServer(server -> me.bluefunny.atelier.server.StopReceiptTest.run(

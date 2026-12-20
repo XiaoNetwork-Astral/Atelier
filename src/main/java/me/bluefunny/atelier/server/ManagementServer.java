@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.network.AtelierPackets;
@@ -26,7 +27,8 @@ import me.bluefunny.atelier.protocol.Values;
 /** Authorize the actual operator. The online owner keeps their selection data and applies guarded edits. */
 final class ManagementServer {
     private static final Set<String> OPERATIONS = Set.of("list", "inspect", "visit", "rename", "permission", "remove");
-    private record Pending(ServerPlayer actor, ServerPlayer owner, boolean listing, long deadline,
+    private record Pending(ServerPlayer actor, ServerLevel level, ServerPlayer owner, boolean listing,
+            JsonObject destination, long deadline,
             CompletableFuture<JsonObject> result) {
     }
     private final Map<UUID, Pending> pending = new HashMap<>();
@@ -92,8 +94,8 @@ final class ManagementServer {
 
     private static boolean allowed(ServerPlayer actor, String kind) {
         return kind.equals("scratch")
-                ? ScratchPermission.allowed(actor)
-                : kind.equals("selection") && ScratchPermission.allowed(actor, "atelier.selection.manage", 4);
+                ? AtelierPermission.SCRATCH_MANAGE.allowed(actor)
+                : kind.equals("selection") && AtelierPermission.SELECTION_MANAGE.allowed(actor);
     }
 
     CompletableFuture<JsonObject> handle(ServerPlayer actor, JsonObject args) {
@@ -107,15 +109,28 @@ final class ManagementServer {
                 throw new IllegalStateException("No matching management request");
             pending.remove(ticket);
             var data = args.get("data");
-            if (request.actor.hasDisconnected() || !allowed(request.actor, "selection")
+            if (request.actor.hasDisconnected() || request.actor.level() != request.level
+                    || !allowed(request.actor, "selection")
                     || data == null || !data.isJsonObject() || request.deadline <= server.getTickCount())
                 request.result.complete(Values.error("Management session expired"));
-            else
+            else if (request.destination != null && !data.getAsJsonObject().has("error")) {
+                // Never accept coordinates supplied by the other player's reply.
+                try {
+                    if (!Values.flag(data.getAsJsonObject(), "valid", false))
+                        throw new IllegalStateException("Selection changed");
+                    request.result.complete(SelectionVisit.teleport(request.actor, request.destination));
+                } catch (RuntimeException invalid) {
+                    request.result.completeExceptionally(invalid);
+                }
+            } else
                 request.result.complete(data.getAsJsonObject());
             return CompletableFuture.completedFuture(reply);
         }
         String kind = Values.text(args, "kind", "selection");
-        boolean allowed = allowed(actor, kind);
+        boolean admin = allowed(actor, kind);
+        boolean settings = kind.equals("selection") && (op.equals("get") || op.equals("save"));
+        boolean allowed = settings ? AtelierPermission.SELECTION_CONFIGURE.allowed(actor) : admin;
+        reply.addProperty("admin", admin);
         reply.addProperty("allowed", allowed);
         if (!allowed)
             return CompletableFuture.completedFuture(reply);
@@ -134,7 +149,7 @@ final class ManagementServer {
         }
         if (!kind.equals("selection"))
             throw new IllegalArgumentException("Unsupported management request");
-        if (op.equals("get") || op.equals("save")) {
+        if (settings) {
             if (op.equals("save"))
                 save(server, args);
             settings(reply);
@@ -157,8 +172,14 @@ final class ManagementServer {
         packet.addProperty("operator", actor.getGameProfile().getName());
         packet.add("action", args);
         var result = new CompletableFuture<JsonObject>();
-        pending.put(ticket, new Pending(actor, owner, (op.equals("list") || op.equals("inspect")),
-                server.getTickCount() + 100, result));
+        JsonObject destination = null;
+        if (op.equals("visit")) {
+            var expected = args.getAsJsonObject("expected");
+            destination = Values.box(Values.box(expected));
+            destination.addProperty("dimension", Values.required(expected, "dimension"));
+        }
+        pending.put(ticket, new Pending(actor, actor.level(), owner, op.equals("list") || op.equals("inspect"),
+                destination, server.getTickCount() + 100, result));
         ServerPlayNetworking.send(owner, new AtelierPackets.Display(packet.toString()));
         return result;
     }

@@ -2,6 +2,7 @@ package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 
+import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.protocol.Values;
@@ -196,6 +198,11 @@ public final class BuildAction {
     }
 
     public void applyProtections(List<BuildAction> original) {
+        for (var source : original) {
+            instruments.addAll(source.instruments);
+            if (source.importAccess == Structures.ImportAccess.CONTENTS || importAccess == Structures.ImportAccess.NONE)
+                importAccess = source.importAccess;
+        }
         var rules = original.stream().map(a -> a.protectedTarget).distinct().toList();
         var own = protectedTarget;
         protectedTarget = (pos, state) -> own.test(pos, state)
@@ -674,23 +681,29 @@ public final class BuildAction {
         }
     }
 
-    private java.util.Set<me.bluefunny.atelier.axiom.AxiomTool> instruments = java.util.Set.of();
-    public void instruments(java.util.Set<me.bluefunny.atelier.axiom.AxiomTool> required) {
-        instruments = java.util.Set.copyOf(required);
+    private final EnumSet<AxiomTool> instruments = EnumSet.noneOf(AxiomTool.class);
+    private Structures.ImportAccess importAccess = Structures.ImportAccess.NONE;
+    public void requireImport(Structures.ImportAccess access) {
+        importAccess = access;
+    }
+    public void instruments(java.util.Set<AxiomTool> required) {
+        instruments.addAll(required);
     }
     public void checkInstruments(ServerPlayer player) {
+        importAccess.require(player);
         instruments.forEach(t -> t.require(player));
     }
     private boolean toolsAllowed(ServerPlayer player) {
-        return instruments.isEmpty() || player != null && instruments.stream().allMatch(t -> t.allowed(player));
+        return player != null && importAccess.allowed(player) && instruments.stream().allMatch(t -> t.allowed(player));
     }
 
     boolean canWriteBatch(ServerLevel level) {
         if (phase != Phase.RUNNING) {
             return false;
         }
-        if (!instruments.isEmpty() && !toolsAllowed(level.getServer().getPlayerList().getPlayer(owner))) {
-            markStopping("Axiom tool permission revoked");
+        if ((!instruments.isEmpty() || importAccess != Structures.ImportAccess.NONE)
+                && !toolsAllowed(level.getServer().getPlayerList().getPlayer(owner))) {
+            markStopping("Tool or import permission revoked");
             return false;
         }
         if (restoreGuard != null && !restoreGuard.getAsBoolean()) {

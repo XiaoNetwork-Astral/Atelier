@@ -149,7 +149,7 @@ public final class SelectionScreen extends ManagementPage {
                 return;
             refresh = System.nanoTime() + (delegated() ? 2_000_000_000L : 5_000_000_000L);
             if (!delegated()) {
-                boolean permitted = failure == null && reply != null && Values.flag(reply, "allowed", false);
+                boolean permitted = failure == null && reply != null && Values.flag(reply, "admin", false);
                 if (admin != permitted) {
                     admin = permitted;
                     rebuildWidgets();
@@ -204,10 +204,14 @@ public final class SelectionScreen extends ManagementPage {
                 unavailable();
                 return;
             }
-            if (Values.flag(result, "valid", false) && op.equals("visit"))
-                travel(SelectionPanelData.unpack(before));
-            else if (!Values.flag(result, "changed", false))
+            if (op.equals("visit") && Values.flag(result, "visited", false)) {
+                onClose();
+                return;
+            }
+            if (!Values.flag(result, "changed", false))
                 error = switch (Values.text(result, "error", "")) {
+                    case "permission" -> "atelier.no_permission";
+                    case "unsafe", "bounds", "dimension" -> "atelier.no_landing";
                     case "children" -> "atelier.management.children";
                     case "name" -> "atelier.name_error";
                     default -> "atelier.management.failed";

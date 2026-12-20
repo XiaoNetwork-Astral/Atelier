@@ -540,7 +540,7 @@ public final class ScratchSpace {
             if (now >= t.expires || player == null) {
                 close(t);
                 freed = true;
-            } else if (!NativeBatch.canBuild(player) || !WorldSurvey.canRead(player)) {
+            } else if (!canUse(player)) {
                 freezeForAccess(t);
             } else if (t.run != null)
                 t.step();
@@ -687,10 +687,11 @@ public final class ScratchSpace {
                     t.title = next;
             return reply;
         }
-        boolean admin = ScratchPermission.allowed(player);
+        boolean admin = AtelierPermission.SCRATCH_MANAGE.allowed(player);
+        boolean configure = AtelierPermission.SCRATCH_CONFIGURE.allowed(player);
         var target = args.has("owner") ? Values.id(args, "owner") : player.getUUID();
         boolean remote = !target.equals(player.getUUID());
-        boolean allowed = admin || !remote && !op.equals("save") && !op.equals("get");
+        boolean allowed = op.equals("save") || op.equals("get") ? !remote && configure : admin || !remote;
         reply.addProperty("allowed", allowed);
         reply.addProperty("admin", admin);
         if (!allowed)
@@ -740,7 +741,7 @@ public final class ScratchSpace {
                     if (t.adminFrozen && !admin)
                         throw new IllegalStateException("An administrator froze this trial");
                     var owner = server.getPlayerList().getPlayer(t.owner.player);
-                    if (owner == null || !NativeBatch.canBuild(owner) || !WorldSurvey.canRead(owner))
+                    if (owner == null || !canUse(owner))
                         throw new IllegalStateException("Scratch owner lacks access");
                     if (t.correction) {
                         t.correction = false;
@@ -754,7 +755,7 @@ public final class ScratchSpace {
                 default -> throw new IllegalArgumentException("Unknown management action");
             }
         }
-        if (admin) {
+        if (configure) {
             reply.add("limits", limits.data());
             reply.addProperty("revision", revision);
         }
@@ -775,10 +776,12 @@ public final class ScratchSpace {
         reply.add("entries", entries);
         return reply;
     }
+    static boolean canUse(ServerPlayer player) {
+        return AtelierPermission.SCRATCH_USE.allowed(player) && NativeBatch.canEdit(player);
+    }
     private static boolean mayVisit(ServerPlayer viewer, UUID target) {
-        return viewer.getUUID().equals(target)
-                ? me.bluefunny.atelier.Atelier.canUse(viewer)
-                : ScratchPermission.allowed(viewer);
+        return AtelierPermission.SCRATCH_VISIT.allowed(viewer) && me.bluefunny.atelier.Atelier.canUse(viewer)
+                && (viewer.getUUID().equals(target) || AtelierPermission.SCRATCH_MANAGE.allowed(viewer));
     }
 
     private void close(Trial t) {
@@ -818,7 +821,7 @@ public final class ScratchSpace {
         var level = player.level();
         var world = level.getServer().getLevel(KEY);
         if (world == null || level == world && (!visits.watching(player) || !local(args))
-                || !NativeBatch.canBuild(player) || !WorldSurvey.canRead(player))
+                || !canUse(player))
             throw new IllegalStateException("Scratch dimension or Axiom permissions unavailable");
         long now = level.getServer().getTickCount();
         var owner = new Owner(player.getUUID(), Values.required(args, "conversation"),
@@ -953,8 +956,7 @@ public final class ScratchSpace {
             t.loading = token;
             return read.thenApply(view -> {
                 if (trials.get(t.id) != t || t.loading != token || t.paused() || level != player.level()
-                        || !NativeBatch.canBuild(player)
-                        || !WorldSurvey.canRead(player))
+                        || !canUse(player))
                     throw new IllegalStateException("Lease expired");
                 SelectionAccess.current(player).checkRead(area);
                 var copy = new LinkedHashMap<BlockPos, Source>();

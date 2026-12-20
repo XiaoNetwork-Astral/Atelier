@@ -179,7 +179,18 @@ public final class BuildPlan {
         return plan;
     }
 
-    public static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
+    private Structures.ImportAccess importAccess = Structures.ImportAccess.NONE;
+    public Structures.ImportAccess importAccess() {
+        return importAccess;
+    }
+
+    static BuildPlan imported(Map<BlockPos, BlockImage> blocks, JsonObject args) {
+        var plan = stamp(blocks, args);
+        plan.importAccess = Structures.ImportAccess.of(args);
+        return plan;
+    }
+
+    private static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
         var plan = stamping(args, false, null);
         blocks.forEach((pos, image) -> plan.put(pos, new Part(image)));
         plan.checkTargets();
@@ -205,6 +216,7 @@ public final class BuildPlan {
 
         BuildPlan finish(JsonObject args) {
             var plan = stamping(args, false, null);
+            plan.importAccess = Structures.ImportAccess.of(args);
             if (raster.large()) {
                 plan.raster = raster;
             } else {

@@ -398,6 +398,7 @@ final class Worksite {
         var occupied = new SectionCells();
         for (var a : actions) {
             access().checkRead(a);
+            a.checkInstruments(player);
             if (a.phase() != BuildAction.Phase.PREVIEW)
                 throw new IllegalStateException("Design changed");
             ids.add(a.id().toString());
@@ -849,6 +850,7 @@ final class Worksite {
         var retry = new BuildAction(UUID.randomUUID(), owner, r.goals.getFirst().agent(), "Atelier", 4096, edits,
                 r.references);
         retry.applyProtections(r.goals);
+        retry.checkInstruments(player);
         retry.stageRepair(version, Values.id(args, "design"));
         access().checkRead(retry);
         history.add(retry);
@@ -920,6 +922,7 @@ final class Worksite {
                 var reader = Values.text(args, "conversation", "");
                 Runnable guard = () -> {
                     requireBuild(player);
+                    plan.importAccess().require(player);
                     if (receipt.isDone() || design != null && revision != revisions.get(design)
                             || !rules.equals(access()) || !protections.equals(book.protections()))
                         throw new IllegalStateException(
@@ -996,10 +999,10 @@ final class Worksite {
                 draft.edits(), draft.dependencies());
         if (design != null)
             action.stage(design);
-        if (args.has("instrument")) {
+        action.requireImport(plan.importAccess());
+        if (args.has("instrument"))
             action.instruments(me.bluefunny.atelier.axiom.AxiomCanvas.tools(args));
-            action.checkInstruments(player);
-        }
+        action.checkInstruments(player);
         action.recordPlan(draft, plan.feedback());
         access().checkRead(action);
         if (design != null) {
@@ -1250,6 +1253,8 @@ final class Worksite {
             return stop(reason, Values.text(args, "conversation", ""),
                     Values.text(args, "keepDesign", ""));
         }
+        if (!operation.equals("stop") && !WorldSurvey.canRead(player))
+            throw new IllegalStateException("World read access revoked");
         if (operation.equals("list")) {
             var result = new JsonObject();
             var recent = new JsonArray();
@@ -1308,6 +1313,7 @@ final class Worksite {
             case "stop" -> stop(action, "Stopped by model");
             case "start" -> {
                 requireBuild(player);
+                action.checkInstruments(player);
                 checkAssignment(args, action.edits());
                 checkConstruction(action.conversation(), action.edits());
                 action.start(level.getGameTime() + 1);
@@ -1433,11 +1439,11 @@ final class Worksite {
                 r.expires = now + 12000;
             return r.project != history || r.expires < now;
         });
-        if (!claims.isEmpty() && level.getPlayerByUUID(owner) == null)
+        var player = level.getServer().getPlayerList().getPlayer(owner);
+        if (!claims.isEmpty() && (player == null || player.level() != level || !WorldSurvey.canRead(player)))
             clearClaims();
         if (history.pending().isEmpty() && planning.isEmpty())
             return;
-        var player = level.getServer().getPlayerList().getPlayer(owner);
         if (player == null || player.level() != level || !NativeBatch.canBuild(player)) {
             stop("Owner left the world or lost permission");
         }

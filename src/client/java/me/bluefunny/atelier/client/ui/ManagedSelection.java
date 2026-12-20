@@ -126,17 +126,13 @@ final class ManagedSelection {
             try {
                 switch (Values.text(result, "error", "")) {
                     case "removed" -> screen.onClose();
+                    case "permission" -> screen.failed("atelier.no_permission");
+                    case "unsafe", "bounds", "dimension" -> screen.failed("atelier.no_landing");
                     case "children" -> screen.failed("atelier.management.children");
                     case "name" -> screen.failed("atelier.name_error");
                     case "" -> {
                         switch (op) {
-                            case "visit" -> {
-                                if (Values.flag(result, "valid", false))
-                                    screen.travel(anchor);
-                                else
-                                    screen.onClose();
-                            }
-                            case "remove" -> screen.onClose();
+                            case "visit", "remove" -> screen.onClose();
                             default -> {
                                 var next = result.getAsJsonObject("entry");
                                 var diagram = op.equals("inspect") ? SelectionPanelData.nodes(result, id) : family;

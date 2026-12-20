@@ -34,6 +34,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.AtelierPermission;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Server-side, bounded vanilla structure exchange without shared clipboards. */
@@ -209,7 +210,7 @@ public final class Structures {
     }
 
     private static boolean canReadContents(ServerPlayer player) {
-        return player.canUseGameMasterBlocks()
+        return player.isCreative() && AtelierPermission.STRUCTURE_CONTENTS.allowed(player)
                 && AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)
                 && AxiomServer.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);
     }
@@ -261,7 +262,7 @@ public final class Structures {
     }
 
     public static BuildPlan importPlan(ServerPlayer player, JsonObject args) {
-        return BuildPlan.stamp(decode(player, args), args);
+        return BuildPlan.imported(decode(player, args), args);
     }
 
     static Map<BlockPos, BlockImage> decode(ServerPlayer player, JsonObject args) {
@@ -381,18 +382,36 @@ public final class Structures {
         return ordered;
     }
 
+    public enum ImportAccess {
+        NONE, BLOCKS, CONTENTS;
+
+        static ImportAccess of(JsonObject args) {
+            return Values.flag(args, "contents", false) ? CONTENTS : BLOCKS;
+        }
+
+        public boolean allowed(ServerPlayer player) {
+            return this == NONE || (canTransfer(player, true) && (this != CONTENTS || canReadContents(player)));
+        }
+
+        public void require(ServerPlayer player) {
+            if (!allowed(player))
+                throw new IllegalStateException("Structure import permission changed");
+        }
+    }
+
+    private static boolean canTransfer(ServerPlayer player, boolean importing) {
+        return (importing ? AtelierPermission.STRUCTURE_IMPORT : AtelierPermission.STRUCTURE_EXPORT).allowed(player)
+                && (importing ? NativeBatch.canBuild(player) : WorldSurvey.canRead(player))
+                && AxiomServer.canUseAxiom(player,
+                        importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS);
+    }
+
     private static void authorize(ServerPlayer player, boolean importing, boolean contents) {
-        if (!WorldSurvey.canRead(player)
-                || !AxiomServer.canUseAxiom(player,
-                        importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS)
-                || (importing && !NativeBatch.canBuild(player))) {
-            throw new IllegalArgumentException("Axiom structure access is unavailable for this player");
-        }
-        if (contents && (!player.canUseGameMasterBlocks()
-                || !AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)
-                || !AxiomServer.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY))) {
-            throw new IllegalArgumentException("Block entity contents require administrator and Axiom NBT permissions");
-        }
+        if (!canTransfer(player, importing))
+            throw new IllegalArgumentException("Atelier or Axiom structure access is unavailable for this player");
+        if (contents && !canReadContents(player))
+            throw new IllegalArgumentException(
+                    "Block entity contents require creative mode, structure contents and Axiom NBT permissions");
     }
 
     private static void checkState(BlockState state) {

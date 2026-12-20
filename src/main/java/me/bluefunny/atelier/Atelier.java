@@ -10,13 +10,14 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.level.ServerPlayer;
 
+import me.bluefunny.atelier.server.AtelierPermission;
 import me.bluefunny.atelier.server.AtelierServer;
 
 public final class Atelier implements ModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Atelier");
 
     public static boolean canUse(ServerPlayer player) {
-        return !player.hasDisconnected() && AxiomServer.canUseAxiom(player, AxiomPermission.USE);
+        return AtelierPermission.USE.allowed(player) && AxiomServer.canUseAxiom(player, AxiomPermission.USE);
     }
 
     @Override

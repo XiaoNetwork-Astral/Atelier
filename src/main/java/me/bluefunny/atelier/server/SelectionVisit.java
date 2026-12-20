@@ -24,7 +24,8 @@ final class SelectionVisit {
     }
 
     static JsonObject teleport(ServerPlayer player, JsonObject args) {
-        if (!AxiomServer.canUseAxiom(player, AxiomPermission.PLAYER_TELEPORT) || !player.isAlive()
+        if (!AtelierPermission.SELECTION_TELEPORT.allowed(player)
+                || !AxiomServer.canUseAxiom(player, AxiomPermission.PLAYER_TELEPORT) || !player.isAlive()
                 || player.isPassenger() || player.isSleeping())
             throw new IllegalStateException("permission");
         var key = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(Values.required(args, "dimension")));

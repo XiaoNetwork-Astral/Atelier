@@ -13,7 +13,9 @@ import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.server.level.ServerPlayer;
 
+import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** One authoritative mapping for discovery, input validation and server-side permissions. */
 public enum AxiomTool {
@@ -186,7 +188,7 @@ public enum AxiomTool {
         for (var permission : nativePermissions())
             if (!AxiomServer.canUseAxiom(player, permission))
                 return false;
-        return !edit() || AxiomServer.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
+        return edit() ? NativeBatch.canBuild(player) : WorldSurvey.canRead(player);
     }
     public void require(ServerPlayer player) {
         if (!allowed(player))

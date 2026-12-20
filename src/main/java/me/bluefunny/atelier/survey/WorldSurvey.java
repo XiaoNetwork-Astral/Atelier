@@ -37,6 +37,7 @@ import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.AtelierPermission;
 import me.bluefunny.atelier.server.SelectionAccess;
 
 /** A short-lived view of authorized chunks, used only on the server thread. */
@@ -82,7 +83,7 @@ public final class WorldSurvey {
     }
 
     public static boolean canRead(ServerPlayer player) {
-        return me.bluefunny.atelier.Atelier.canUse(player)
+        return me.bluefunny.atelier.Atelier.canUse(player) && AtelierPermission.READ.allowed(player)
                 && AxiomServer.canUseAxiom(player, AxiomPermission.CHUNK_REQUEST);
     }
 

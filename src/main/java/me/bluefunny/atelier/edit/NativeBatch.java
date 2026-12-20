@@ -27,6 +27,9 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
 
+import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.survey.WorldSurvey;
+
 /**
  * One server-side edit group, possibly spanning a chunk boundary. Axiom can defer a loaded chunk until a later tick, so
  * authorization and comparisons must run inside its queue immediately before mutation.
@@ -135,8 +138,11 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public static boolean canBuild(ServerPlayer player) {
-        return me.bluefunny.atelier.Atelier.canUse(player)
-                && AxiomServer.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
+        return AtelierPermission.BUILD.allowed(player) && canEdit(player);
+    }
+
+    public static boolean canEdit(ServerPlayer player) {
+        return WorldSurvey.canRead(player) && AxiomServer.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
     }
 
     public static boolean mayEdit(ServerPlayer player, BlockPos pos) {

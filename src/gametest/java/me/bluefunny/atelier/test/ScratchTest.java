@@ -237,10 +237,22 @@ final class ScratchTest {
             require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[12,24,12]}").has("isError"), "Volume limit");
             var permission = new java.util.concurrent.atomic.AtomicReference<>(
                     net.fabricmc.fabric.api.util.TriState.DEFAULT);
+            var configure = new java.util.concurrent.atomic.AtomicReference<>(
+                    net.fabricmc.fabric.api.util.TriState.FALSE);
             me.lucko.fabric.api.permissions.v0.PermissionCheckEvent.EVENT
-                    .register((source, node) -> node.equals("atelier.scratch.manage")
-                            ? permission.get()
-                            : net.fabricmc.fabric.api.util.TriState.DEFAULT);
+                    .register((source, node) -> switch (node) {
+                        case "atelier.scratch.manage" -> permission.get();
+                        case "atelier.scratch.configure" -> configure.get();
+                        default -> net.fabricmc.fabric.api.util.TriState.DEFAULT;
+                    });
+            permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+            var restricted = admin(context, "get", null, null);
+            require(!restricted.has("limits") && restricted.get("admin").getAsBoolean(), restricted);
+            configure.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+            permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            var settings = admin(context, "get", null, null);
+            require(settings.has("limits") && !settings.get("admin").getAsBoolean(), settings);
+            permission.set(net.fabricmc.fabric.api.util.TriState.DEFAULT);
             ManagementTest.run(context, mcp);
             var access = admin(context, "get", null, null);
             require(access.has("limits"), access);
@@ -289,6 +301,7 @@ final class ScratchTest {
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-manage");
             permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            configure.set(net.fabricmc.fabric.api.util.TriState.FALSE);
             var otherOwner = new JsonObject();
             otherOwner.addProperty("owner", java.util.UUID.randomUUID().toString());
             require(!admin(context, "destroy", lease, otherOwner).get("allowed").getAsBoolean(), "Revoked delegation");
@@ -311,6 +324,7 @@ final class ScratchTest {
             context.waitTicks(8);
             context.takeScreenshot("atelier-scratch-own");
             permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+            configure.set(net.fabricmc.fabric.api.util.TriState.TRUE);
             require(admin(context, "get", null, null).has("limits"), "Node grant");
             context.runOnClient(c -> c.setScreen(null));
             admin(context, "resume", lease, null);

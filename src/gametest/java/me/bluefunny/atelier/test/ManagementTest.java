@@ -41,10 +41,25 @@ final class ManagementTest {
 
     static void run(ClientGameTestContext context, StdioClient mcp) {
         var right = new AtomicReference<>(TriState.TRUE);
+        var configure = new AtomicReference<>(TriState.FALSE);
+        var teleport = new AtomicReference<>(TriState.DEFAULT);
         me.lucko.fabric.api.permissions.v0.PermissionCheckEvent.EVENT
-                .register((source, node) -> node.equals("atelier.selection.manage") ? right.get() : TriState.DEFAULT);
+                .register((source, node) -> switch (node) {
+                    case "atelier.selection.manage" -> right.get();
+                    case "atelier.selection.configure" -> configure.get();
+                    case "atelier.selection.teleport" -> teleport.get();
+                    default -> TriState.DEFAULT;
+                });
         var id = context.computeOnClient(c -> c.player.getUUID());
+        var restricted = request(context, "get", new JsonObject());
+        require(!restricted.has("selectionLimit") && restricted.get("admin").getAsBoolean(), restricted);
+        configure.set(TriState.TRUE);
+        right.set(TriState.FALSE);
+        require(!request(context, "players", new JsonObject()).get("allowed").getAsBoolean(),
+                "Configuration delegated player control");
         var initial = request(context, "get", new JsonObject());
+        require(!initial.get("admin").getAsBoolean(), initial);
+        right.set(TriState.TRUE);
         require(initial.has("selectionLimit") && !mcp.published("management"), initial);
         var restored = initial.get("selectionLimit").getAsInt();
         var query = new JsonObject();
@@ -78,7 +93,18 @@ final class ManagementTest {
             var current = first(context, query);
             require(current.get("permission").getAsString().equals("WRITE"), current);
             job.add("expected", current);
-            require(request(context, "visit", job).has("valid"), "Visit preflight");
+            teleport.set(TriState.FALSE);
+            var from = context.computeOnClient(c -> c.player.position());
+            var denied = request(context, "visit", job);
+            require(denied.get("error").getAsString().equals("permission"), denied);
+            require(context.computeOnClient(c -> c.player.position().distanceTo(from) < 1), "Denied visit teleported");
+            teleport.set(TriState.TRUE);
+            var stale = job.deepCopy();
+            stale.getAsJsonObject("expected").addProperty("dimension", "minecraft:the_nether");
+            require(request(context, "visit", stale).has("error"), "Visit bypassed the owner snapshot");
+            var trip = request(context, "visit", job);
+            require(trip.has("visited") || trip.has("error") && trip.get("error").getAsString().equals("unsafe"), trip);
+            teleport.set(TriState.DEFAULT);
             var wrong = query.deepCopy();
             wrong.addProperty("owner", UUID.randomUUID().toString());
             require(request(context, "list", wrong).has("error"), "Offline owner");
@@ -89,6 +115,7 @@ final class ManagementTest {
             context.takeScreenshot("atelier-selection-settings");
             ManagementChecks.inspect(context, id);
             right.set(TriState.FALSE);
+            configure.set(TriState.FALSE);
             for (var op : java.util.List.of("players", "list", "remove", "save", "visit", "get"))
                 require(!request(context, op, job).get("allowed").getAsBoolean(), "Allowed " + op);
             right.set(TriState.TRUE);
@@ -96,10 +123,13 @@ final class ManagementTest {
             require(request(context, "list", query).getAsJsonArray("entries").isEmpty(), "Selection remained");
         } finally {
             right.set(TriState.TRUE);
+            configure.set(TriState.TRUE);
             context.waitTicks(5);
             var latest = request(context, "get", new JsonObject());
             require(limit(context, latest, restored).get("selectionLimit").getAsInt() == restored, "Restore cap");
             right.set(TriState.DEFAULT);
+            configure.set(TriState.DEFAULT);
+            teleport.set(TriState.DEFAULT);
         }
         System.out.println(
                 "Atelier selection management: online roster, loopback review, stale delete, permissions, cap 1/0, restore passed");

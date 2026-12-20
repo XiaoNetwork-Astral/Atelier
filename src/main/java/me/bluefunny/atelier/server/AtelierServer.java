@@ -20,12 +20,14 @@ import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.Atelier;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.Stamp;
 import me.bluefunny.atelier.edit.Structures;
 import me.bluefunny.atelier.edit.Terrain;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
+import me.bluefunny.atelier.survey.WorldSurvey;
 
 public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
@@ -33,12 +35,43 @@ public final class AtelierServer {
     private final ScratchSpace scratch = new ScratchSpace();
     private final ManagementServer management = new ManagementServer();
     private final Map<UUID, java.util.LinkedHashMap<Long, Reply>> replies = new HashMap<>();
-    private record Reply(ServerLevel level, SelectionAccess access, String json) {
+    // A delayed response or a receipt retry still needs the original operation's permission.
+    private enum Scope {
+        CONTROL, READ, BUILD, SCRATCH, SCRATCH_EXPORT, IMPORT, IMPORT_CONTENTS;
+
+        static Scope forRequest(String tool, JsonObject args) {
+            return switch (tool) {
+                case "design_discard", "receipt_lookup", "selection_stash", "atelier_axiom" -> CONTROL;
+                case "selection_claim" -> args.getAsJsonArray("regions").isEmpty() ? CONTROL : READ;
+                case "atelier_action" -> "stop".equals(Values.text(args, "op", ""))
+                        ? CONTROL
+                        : AtelierPackets.readOnly(tool, args) ? READ : BUILD;
+                case "atelier_project", "atelier_survey", "axiom_scene", "scene", "structure_export" -> READ;
+                case "atelier_scratch" -> "export".equals(Values.text(args, "op", "")) ? SCRATCH_EXPORT : SCRATCH;
+                case "structure_import" -> Values.flag(args, "contents", false) ? IMPORT_CONTENTS : IMPORT;
+                default -> BUILD;
+            };
+        }
+
+        boolean allows(ServerPlayer player) {
+            return switch (this) {
+                case CONTROL -> true;
+                case READ -> WorldSurvey.canRead(player);
+                case BUILD -> NativeBatch.canBuild(player);
+                case SCRATCH -> ScratchSpace.canUse(player);
+                case SCRATCH_EXPORT -> ScratchSpace.canUse(player) && NativeBatch.canBuild(player);
+                case IMPORT -> Structures.ImportAccess.BLOCKS.allowed(player);
+                case IMPORT_CONTENTS -> Structures.ImportAccess.CONTENTS.allowed(player);
+            };
+        }
     }
 
-    private void remember(ServerPlayer player, long id, SelectionAccess mask, String json) {
+    private record Reply(ServerLevel level, SelectionAccess access, Scope scope, String json) {
+    }
+
+    private void remember(ServerPlayer player, long id, SelectionAccess mask, Scope scope, String json) {
         var cache = replies.computeIfAbsent(player.getUUID(), ignored -> new java.util.LinkedHashMap<>());
-        cache.put(id, new Reply(player.level(), mask, json));
+        cache.put(id, new Reply(player.level(), mask, scope, json));
         while (cache.size() > 64 || cache.values().stream().mapToInt(r -> r.json().length()).sum() > 1000000)
             cache.pollFirstEntry();
     }
@@ -46,7 +79,8 @@ public final class AtelierServer {
     private JsonObject lookup(ServerPlayer player, JsonObject args) {
         var cache = replies.get(player.getUUID());
         var reply = cache == null ? null : cache.get(args.get("sequence").getAsLong());
-        if (reply != null && reply.level() == player.level() && reply.access() == SelectionAccess.current(player))
+        if (reply != null && reply.level() == player.level() && reply.access() == SelectionAccess.current(player)
+                && reply.scope().allows(player))
             return JsonParser.parseString(reply.json()).getAsJsonObject();
         var result = new JsonObject();
         result.addProperty("receiptUnavailable", true);
@@ -171,6 +205,7 @@ public final class AtelierServer {
         var mask = SelectionAccess.current(player);
         boolean write = false;
         boolean trial = false;
+        Scope scope = Scope.CONTROL;
         CompletableFuture<JsonObject> result;
         try {
             if (!level.dimension().location().equals(request.dimension())) {
@@ -189,6 +224,11 @@ public final class AtelierServer {
                         || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
                     throw new IllegalArgumentException("Build or placement rule data too large");
             }
+            if (grant != null) {
+                scope = Scope.forRequest(request.tool(), args);
+                if (!scope.allows(player))
+                    throw new IllegalStateException("Missing Atelier or Axiom permission for " + request.tool());
+            }
             trial = request.tool().equals("atelier_scratch") && ScratchSpace.local(args);
             write = !AtelierPackets.readOnly(request.tool(), args);
             result = dispatch(player, request.tool(), args);
@@ -197,6 +237,7 @@ public final class AtelierServer {
         }
         boolean submitted = write;
         boolean localTrial = trial;
+        Scope required = scope;
         var waiting = new Outstanding(player, level, request.id());
         if (!result.isDone())
             outstanding.add(waiting);
@@ -205,7 +246,8 @@ public final class AtelierServer {
             if (player.hasDisconnected() || !localTrial && player.level() != level) {
                 return;
             }
-            String json = grant != null && access.get(player.getUUID()) != grant
+            boolean revoked = grant != null && (access.get(player.getUUID()) != grant || !required.allows(player));
+            String json = revoked && failure == null
                     ? Values.error("Atelier access revoked").toString()
                     : (failure == null ? reply : failed(failure)).toString();
             if (json.length() > 200_000) {
@@ -226,8 +268,8 @@ public final class AtelierServer {
                 } else
                     json = Values.error("Narrow the read or use pagination.").toString();
             }
-            if (submitted && grant != null && grant == access.get(player.getUUID()) && player.level() == level)
-                remember(player, request.id(), mask, json);
+            if (submitted && grant != null && !revoked && player.level() == level)
+                remember(player, request.id(), mask, required, json);
             ServerPlayNetworking.send(player, new AtelierPackets.Reply(request.id(), json));
         });
     }

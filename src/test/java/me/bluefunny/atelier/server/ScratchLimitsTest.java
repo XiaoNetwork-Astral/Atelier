@@ -61,10 +61,10 @@ final class ScratchLimitsTest {
 
     @Test
     void explicitDecisionsTakePrecedence() {
-        assertEquals(false, ScratchPermission.decide("FALSE", true));
-        assertEquals(true, ScratchPermission.decide("TRUE", false));
-        assertEquals(true, ScratchPermission.decide("UNDEFINED", true));
-        assertEquals(false, ScratchPermission.decide("DEFAULT", false));
-        assertEquals(false, ScratchPermission.decide("ERROR", true));
+        assertEquals(false, AtelierPermission.decide("FALSE", true));
+        assertEquals(true, AtelierPermission.decide("TRUE", false));
+        assertEquals(true, AtelierPermission.decide("UNDEFINED", true));
+        assertEquals(false, AtelierPermission.decide("DEFAULT", false));
+        assertEquals(false, AtelierPermission.decide("ERROR", true));
     }
 }
