@@ -92,12 +92,12 @@ final class RemoteSurveyTest {
             }
         });
         LOGGER.info("Atelier A3 denied inactive session, reported missing data and remotely read {}", state);
-        checkExpiredRead(context, world);
+        checkMixedRead(context, world);
         checkUnloadedReference(context, world);
         checkExpiredBuildSurvey(context, world);
     }
 
-    private static void checkExpiredRead(ClientGameTestContext context, TestSingleplayerContext world) {
+    private static void checkMixedRead(ClientGameTestContext context, TestSingleplayerContext world) {
         var result = world.getServer().computeOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
             var cache = player.level().getChunkSource();
@@ -106,24 +106,32 @@ final class RemoteSurveyTest {
                 if (first.chunk(REMOTE) == null || cache.getChunkNow(cold.getX() >> 4, cold.getZ() >> 4) != null) {
                     throw new AssertionError("Expected one live and one unloaded survey chunk");
                 }
-                // Queue work in a separate region so the initially loaded chunk can retire during the mixed read.
+                // Force the mixed read to outlast the ticket that loaded its first chunk.
                 var far = new BlockPos(-4096, REMOTE.getY(), -4096);
                 var queued = WorldSurvey.read(player, BlockBox.of(far, far.offset(127, 0, 127)), true);
                 return WorldSurvey.read(player, BlockBox.of(REMOTE, cold), true).thenAccept(mixed -> {
-                    if (!queued.isDone() || cache.getChunkNow(REMOTE.getX() >> 4, REMOTE.getZ() >> 4) != null
-                            || mixed.state(cold) == null) {
-                        throw new AssertionError(
-                                "Expected the early survey chunk to expire before the cold read ended");
-                    }
-                    if (mixed.chunk(REMOTE) != null || mixed.state(REMOTE) != null) {
-                        throw new AssertionError("Ordinary survey returned data from a detached chunk");
+                    if (!queued.isDone())
+                        throw new AssertionError("Mixed survey bypassed the pending load");
+                    queued.join();
+                    if (mixed.state(cold) == null || mixed.state(REMOTE) == null
+                            || mixed.chunk(REMOTE) != first.chunk(REMOTE)
+                            || cache.getChunkNow(REMOTE.getX() >> 4, REMOTE.getZ() >> 4) != first.chunk(REMOTE)
+                            || cache.getChunkNow(cold.getX() >> 4, cold.getZ() >> 4) != mixed.chunk(cold)) {
+                        throw new AssertionError("Mixed survey lost the early chunk or observed detached data");
                     }
                 });
             });
         });
         context.waitFor(client -> result.isDone(), 600);
         result.join();
-        LOGGER.info("Atelier reported an expired ordinary survey chunk as unknown");
+        context.waitTicks(30);
+        world.getServer().runOnServer(game -> {
+            var cache = game.overworld().getChunkSource();
+            int x = REMOTE.getX() >> 4, z = REMOTE.getZ() >> 4;
+            if (cache.getChunkNow(x, z) != null || cache.getChunkNow(x + 1, z) != null)
+                throw new AssertionError("Completed survey kept its remote chunks loaded");
+        });
+        LOGGER.info("Atelier retained and released early and late chunks in a mixed survey");
     }
 
     private static void checkExpiredBuildSurvey(ClientGameTestContext context, TestSingleplayerContext world) {

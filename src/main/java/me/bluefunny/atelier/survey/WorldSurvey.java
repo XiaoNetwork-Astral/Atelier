@@ -44,7 +44,7 @@ import me.bluefunny.atelier.server.SelectionAccess;
 public final class WorldSurvey {
     static final int MAX_CHUNKS = 64;
     private static final int MAX_BUILD_CHUNKS = 256;
-    private static final int BUILD_SURVEY_TICKS = 1200;
+    private static final int MAX_WAIT_TICKS = 1200;
 
     record Dimensions(long x, long y, long z) {
         Dimensions(BlockBox bounds) {
@@ -251,7 +251,14 @@ public final class WorldSurvey {
             }
         }
 
-        var retention = new BuildRetention(view, cancelled);
+        return loadWindow(player, view, missing, cancelled);
+    }
+
+    private static CompletableFuture<WorldSurvey> loadWindow(ServerPlayer player, WorldSurvey view,
+            LongArrayList missing, BooleanSupplier cancelled) {
+        // A precise reread may mix nearby, already-loaded columns with remote ones.
+        // Hold both until the last delivery, including when earlier native work is queued.
+        var retention = new Retention(view, cancelled);
         var loading = CompletableFuture.completedFuture(view);
         try {
             retention.check();
@@ -267,7 +274,7 @@ public final class WorldSurvey {
         loading.whenComplete((data, failure) -> {
             try {
                 if (failure == null) {
-                    // Server-thread preparation runs during completion, before the tickets are removed.
+                    // Run dependent server-thread observations before removing the tickets.
                     ready.complete(data);
                 } else {
                     ready.completeExceptionally(failure);
@@ -325,18 +332,16 @@ public final class WorldSurvey {
             return CompletableFuture.completedFuture(view);
         }
 
-        return load(player, view, missing, null);
+        return loadWindow(player, view, missing, () -> false);
     }
 
     private static CompletableFuture<WorldSurvey> load(ServerPlayer player, WorldSurvey view, LongCollection missing,
-            BuildRetention retention) {
+            Retention retention) {
         var level = view.level;
         if (player.level() != level || !canRead(player)) {
             throw new IllegalStateException("Player, world or chunk permission changed");
         }
-        if (retention != null) {
-            retention.check();
-        }
+        retention.check();
         var result = new CompletableFuture<WorldSurvey>();
         var provider = ((ServerLevelExt) level).axiom$getChunkLoadProvider();
         boolean accepted = provider.request(player.getUUID(), true, missing, new ChunkProcessHandler() {
@@ -345,31 +350,28 @@ public final class WorldSurvey {
                 if (chunk != null && chunk.getLevel() == level) {
                     receive(source, () -> {
                         view.chunks.put(pos.toLong(), chunk);
-                        if (retention != null) {
-                            retention.keep(chunk);
-                        }
+                        retention.keep(chunk);
                     });
                 }
             }
 
             @Override
             public void beforeWait(ServerPlayer source, long now) {
-                if (retention != null) {
-                    receive(source, null);
-                }
+                receive(source, null);
             }
 
             @Override
             public void done(ServerPlayer source, long now) {
                 receive(source, () -> {
-                    if (retention == null) {
-                        // Exclude detached chunks before consumers record their observations.
-                        var cache = level.getChunkSource();
-                        view.chunks.values().removeIf(chunk -> {
-                            var pos = chunk.getPos();
-                            return cache.getChunkNow(pos.x, pos.z) != chunk;
-                        });
-                    }
+                    // Even a forced unload must never grant a read receipt for a detached chunk.
+                    var cache = level.getChunkSource();
+                    view.chunks.values().removeIf(chunk -> {
+                        var pos = chunk.getPos();
+                        if (cache.getChunkNow(pos.x, pos.z) == chunk)
+                            return false;
+                        retention.release(chunk);
+                        return true;
+                    });
                     result.complete(view);
                 });
             }
@@ -387,9 +389,7 @@ public final class WorldSurvey {
                     if (source != player || source.level() != level || !canRead(source)) {
                         throw new IllegalStateException("Player, world or chunk permission changed");
                     }
-                    if (retention != null) {
-                        retention.check();
-                    }
+                    retention.check();
                     if (callback != null) {
                         callback.run();
                     }
@@ -404,17 +404,17 @@ public final class WorldSurvey {
         return result;
     }
 
-    private static final class BuildRetention {
+    private static final class Retention {
         private final WorldSurvey view;
         private final BooleanSupplier cancelled;
         private final long deadline;
         // TicketStorage matches the type by identity, so overlapping requests can release their own tickets.
-        private final TicketType ticket = new TicketType(BUILD_SURVEY_TICKS, false, TicketType.TicketUse.LOADING);
+        private final TicketType ticket = new TicketType(MAX_WAIT_TICKS, false, TicketType.TicketUse.LOADING);
 
-        BuildRetention(WorldSurvey view, BooleanSupplier cancelled) {
+        Retention(WorldSurvey view, BooleanSupplier cancelled) {
             this.view = view;
             this.cancelled = cancelled;
-            this.deadline = view.level.getGameTime() + BUILD_SURVEY_TICKS;
+            this.deadline = view.level.getGameTime() + MAX_WAIT_TICKS;
         }
 
         void check() {
@@ -422,7 +422,7 @@ public final class WorldSurvey {
                 throw new IllegalStateException("Stopped before preparation");
             }
             if (view.level.getGameTime() >= deadline) {
-                throw new IllegalStateException("Chunk preparation timed out. Split the build with options.tile.");
+                throw new IllegalStateException("Chunk preparation timed out. Retry the affected area.");
             }
         }
 
@@ -430,11 +430,12 @@ public final class WorldSurvey {
             view.level.getChunkSource().addTicketWithRadius(ticket, chunk.getPos(), 0);
         }
 
+        void release(LevelChunk chunk) {
+            view.level.getChunkSource().removeTicketWithRadius(ticket, chunk.getPos(), 0);
+        }
+
         void release() {
-            var cache = view.level.getChunkSource();
-            for (var chunk : view.chunks.values()) {
-                cache.removeTicketWithRadius(ticket, chunk.getPos(), 0);
-            }
+            view.chunks.values().forEach(this::release);
         }
     }
 
