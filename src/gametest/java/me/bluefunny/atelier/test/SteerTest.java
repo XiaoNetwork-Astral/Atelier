@@ -22,10 +22,11 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.protocol.Values;
 
-/** Checks mid-action steering, stop, readback and undo through the MCP tools. */
+/** Exercises revised stages through MCP and player-only history via the game client. */
 final class SteerTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(SteerTest.class);
     private static final BlockBox TEST_AREA = BlockBox.of(new BlockPos(-12, 130, -8), new BlockPos(28, 138, 30));
@@ -36,6 +37,7 @@ final class SteerTest {
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
         require(countNonAir(server, TEST_AREA) == 0, "Steer test area must start empty");
+        DesignTest.claimArea(context, mcp, TEST_AREA.min(), TEST_AREA.max());
         exerciseDeck(context, server, mcp);
         exerciseStop(context, server, mcp, "Brush path",
                 """
@@ -74,19 +76,24 @@ final class SteerTest {
             context.getInput().typeChars(instruction);
             context.runOnClient(client -> require(instruction.equals(session.draft()), "Deck draft was not typed"));
 
+            var marker = new HistoryProbe(context);
             String request = UUID.randomUUID().toString();
             var receipt = mcp.call("build", """
                     {"label":"Steer a 200-block deck","parts":[
                       {"from":[0,130,0],"to":[9,130,19],"block":"minecraft:oak_planks"}],
-                     "options":{"request":"%s","pace":30,"interval":16}}
+                     "options":{"request":"%s","pace":30,"interval":48}}
                     """.formatted(request));
             id = receipt.get("action").getAsString();
             require(receipt.get("planned").getAsInt() == 200, "Expected a 10 by 20 deck: " + receipt);
+            DesignTest.approve(context, mcp);
             var firstBatch = awaitCheckpoint(context, mcp, id, 30);
             require(firstBatch.get("processed").getAsInt() == 30 && firstBatch.get("changed").getAsInt() == 30
                     && firstBatch.get("unconfirmed").getAsInt() == 0,
                     "The first 30 deck blocks were not confirmed: " + firstBatch);
-            assertDeck(server, false);
+            var deck = BlockBox.of(new BlockPos(0, 130, 0), new BlockPos(9, 130, 19));
+            var first = readBlocks(server, deck);
+            require(first.size() == 30 && first.values().stream().allMatch("minecraft:oak_planks"::equals),
+                    "The first batch did not land in the deck as oak planks " + first);
 
             var submitted = context.computeOnClient(client -> {
                 if (!(client.screen instanceof AtelierScreen screen)) {
@@ -117,30 +124,28 @@ final class SteerTest {
                     "The ordinary message lost its text or submitted points: " + message);
             LOGGER.info("Steer ordinary message, scripted fixture: {} ms from Enter to stdio reply", deliveryMillis);
 
-            // The fixture applies the explicit instruction after delivery using a fixed decision.
-            var changed = readSingleToolResult(mcp.raw("action", """
-                    {"op":"replace_remaining","action":"%s","block":"minecraft:dark_oak_planks"}
-                    """.formatted(id)));
-            var completed = awaitTerminal(context, mcp, id, 1_200);
-            var deck = BlockBox.of(new BlockPos(0, 130, 0), new BlockPos(9, 130, 19));
-            int additionalOld = counts(server, deck).getOrDefault(Blocks.OAK_PLANKS, 0) - 30;
-            LOGGER.info("Steer scripted material change: {} old-material blocks beyond the 30 before submission",
-                    additionalOld);
-            readSingleToolResult(mcp.raw("context", "{}"));
-            require(changed.get("processed").getAsInt() == 30 && changed.get("unconfirmed").getAsInt() == 0,
-                    "Material change missed the confirmed batch boundary: " + changed);
+            var stopped = stopAction(context, mcp, id, firstBatch).terminal();
+            require(stopped.get("changed").getAsInt() == 30 && stopped.get("unconfirmed").getAsInt() == 0,
+                    "Missed the player's material change: " + stopped);
+            DesignTest.reclaim(context, mcp);
+            mcp.reread(deck.min(), deck.max());
+            var changed = mcp.call("build", """
+                    {"parts":[{"from":[0,130,0],"to":[9,130,19],"block":"dark_oak_planks","only":"air"}]}
+                    """);
+            require(first.equals(readBlocks(server, deck)), "Revision altered the deck before approval");
+            DesignTest.approve(context, mcp);
+            var completed = awaitTerminal(context, mcp, changed.get("action").getAsString(), 1200);
             require(completed.get("phase").getAsString().equals("complete")
-                    && completed.get("changed").getAsInt() == 200
-                    && completed.get("skipped").getAsInt() == 0,
+                    && completed.get("changed").getAsInt() == 170 && completed.get("skipped").getAsInt() == 0,
                     "Deck did not finish after the material change: " + completed);
-            assertDeck(server, true);
-
-            var inverse = mcp.call("action", """
-                    {"op":"undo","action":"%s"}
-                    """.formatted(id));
-            var undone = awaitTerminal(context, mcp, inverse.get("action").getAsString(), 600);
-            require(undone.get("phase").getAsString().equals("complete")
-                    && undone.get("changed").getAsInt() == 200, "Could not undo the deck: " + undone);
+            readSingleToolResult(mcp.raw("context", "{}"));
+            var expected = new HashMap<>(first);
+            for (var pos : deck)
+                expected.putIfAbsent(pos.immutable(), "minecraft:dark_oak_planks");
+            require(expected.equals(readBlocks(server, deck)),
+                    "Material change altered the original batch or missed a plank");
+            HistoryProbe.awaitVerified(context);
+            marker.rewind(200);
             require(countNonAir(server, deck) == 0, "Deck undo left blocks behind");
             restored = true;
             LOGGER.info("Steer test changed the deck after 30 confirmed blocks, all 200 writes and undo verified");
@@ -164,111 +169,64 @@ final class SteerTest {
             StdioClient mcp) {
         var deck = BlockBox.of(new BlockPos(17, 137, -6), new BlockPos(19, 137, -4));
         var area = BlockBox.of(new BlockPos(16, 137, -7), new BlockPos(20, 137, -3));
-        var tail = new BlockPos(17, 137, -5);
         require(readBlocks(server, area).isEmpty(), "Late material change fixture must start empty");
+        DesignTest.reclaim(context, mcp);
+        var start = new HistoryProbe(context);
         var receipt = mcp.call("build", """
                 {"parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"birch_planks"}],
                  "options":{"pace":1,"interval":%d}}
                 """.formatted(STOP_TEST_INTERVAL));
         String id = receipt.get("action").getAsString();
-        String changeMaterial = """
-                {"op":"replace_remaining","action":"%s","block":"%s"}
-                """;
-        try {
-            require(!status(mcp, id).has("materialChange"), "Preview exposed a running action hint");
-            var beforeStart = mcp.call("action", changeMaterial.formatted(id, "birch_planks"));
-            require(!beforeStart.has("hint"), "Material change advised a repair before any dispatch: " + beforeStart);
-            mcp.call("action", """
-                    {"op":"start","action":"%s"}
-                    """.formatted(id));
-            // Model correction arrives after the first cell of the second row has already landed.
-            var checkpoint = awaitCheckpoint(context, mcp, id, 4);
-            require(checkpoint.get("changed").getAsInt() == 4 && checkpoint.has("materialChange")
-                    && checkpoint.getAsJsonObject("materialChange").get("undispatchedPlacements").getAsInt() == 5,
-                    "Running status did not identify the five pending placements: " + checkpoint);
-            String amend = changeMaterial.formatted(id, "dark_oak_planks");
-            var amended = mcp.call("action", amend);
-            require(amended.has("hint"), "Material change omitted the advice for already confirmed writes: " + amended);
-            var repeated = mcp.call("action", amend);
-            require(amended.get("replaced").getAsInt() == 5 && repeated.get("replaced").getAsInt() == 0
-                    && repeated.get("revisions").getAsInt() == 1,
-                    "Changing the same targets twice added a revision or lost placements: " + repeated);
-            var settled = awaitTerminal(context, mcp, id, 400);
-            require(settled.get("phase").getAsString().equals("complete") && settled.get("changed").getAsInt() == 9
-                    && !settled.has("materialChange"), "Original action did not complete all rows: " + settled);
-
-            String birch = "minecraft:birch_planks";
-            String darkOak = "minecraft:dark_oak_planks";
-            var expected = new HashMap<BlockPos, String>();
-            for (var pos : deck) {
-                expected.put(pos.immutable(), pos.getZ() == -6 || pos.equals(tail) ? birch : darkOak);
-            }
-            require(readBlocks(server, area).equals(expected), "Original action changed the prefix or left a gap");
-            var details = mcp.call("action", """
-                    {"op":"details","action":"%s","options":{"offset":3,"limit":1}}
-                    """.formatted(id));
-            var written = details.getAsJsonArray("changes").get(0).getAsJsonObject();
-            require(written.get("to").getAsString().equals(birch) && written.get("at").equals(Values.point(tail)),
-                    "The original receipt did not identify the written tail: " + written);
-            String repair = """
-                    {"inside":{"from":[17,137,-6],"to":[19,137,-4]},
-                     "parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"dark_oak_planks","only":"birch_planks"}],
-                     "options":{"request":"%s","select":[{"positions":[%s]}]}}
-                    """.formatted(UUID.randomUUID(), written.get("at"));
-            String repairId = mcp.call("build", repair).get("action").getAsString();
-            var repaired = awaitTerminal(context, mcp, repairId, 300);
-            require(!id.equals(repairId) && repaired.get("phase").getAsString().equals("complete")
-                    && repaired.get("changed").getAsInt() == 1
-                    && mcp.call("build", repair).get("action").getAsString().equals(repairId)
-                    && status(mcp, id).get("changed").getAsInt() == 9,
-                    "Tail correction did not stay separate and idempotent: " + repaired);
-            expected.put(tail, darkOak);
-            require(readBlocks(server, area).equals(expected), "Tail correction touched other blocks or left a gap");
-
-            var undoRepair = mcp.call("action", """
-                    {"op":"undo","action":"%s"}
-                    """.formatted(repairId));
-            var repairUndone = awaitTerminal(context, mcp, undoRepair.get("action").getAsString(), 300);
-            expected.put(tail, birch);
-            boolean restored = readBlocks(server, area).equals(expected);
-            LOGGER.info("Late material change repair undo: {} changes, {} conflicts, previous layout restored={}",
-                    repairUndone.get("changed"), repairUndone.get("skipped"), restored);
-            require(restored && repairUndone.get("changed").getAsInt() == 1
-                    && repairUndone.get("skipped").getAsInt() == 0,
-                    "Undoing the tail correction did not restore the original action layout: " + repairUndone);
-
-            var undoOriginal = mcp.call("action", """
-                    {"op":"undo","action":"%s"}
-                    """.formatted(id));
-            var originalUndone = awaitTerminal(context, mcp, undoOriginal.get("action").getAsString(), 300);
-            var remaining = readBlocks(server, area);
-            LOGGER.info("Late material change original undo: {} changes, {} conflicts, remaining blocks={}",
-                    originalUndone.get("changed"), originalUndone.get("skipped"), remaining);
-            require(remaining.isEmpty() && originalUndone.get("changed").getAsInt() == 9
-                    && originalUndone.get("skipped").getAsInt() == 0,
-                    "Undoing the original action after restoring its layout did not clear it: " + originalUndone);
-
-            checkHistoryStep(context, mcp, "redo", id, null, 9, 0);
-            require(readBlocks(server, area).equals(expected),
-                    "Redoing the original action did not restore its layout");
-            checkHistoryStep(context, mcp, "redo", repairId, null, 1, 0);
-            expected.put(tail, darkOak);
-            require(readBlocks(server, area).equals(expected),
-                    "Redoing the correction did not restore the final layout");
-        } finally {
-            if (!isFinished(status(mcp, id))) {
-                mcp.call("action", """
-                        {"op":"stop","action":"%s"}
-                        """.formatted(id));
-                awaitTerminal(context, mcp, id, 300);
-            }
-            server.runOnServer(game -> {
-                var level = game.overworld();
-                for (var pos : deck) {
-                    level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
-                }
-            });
-        }
+        String amend = "{\"op\":\"replace_remaining\",\"action\":\"" + id + "\",\"block\":\"dark_oak_planks\"}";
+        require(mcp.rejectedAction(amend).has("isError"), "Model amended an open design");
+        DesignTest.approve(context, mcp);
+        var checkpoint = awaitCheckpoint(context, mcp, id, 4);
+        require(mcp.rejectedAction(amend).has("isError"), "Model amended a reviewed action");
+        require(HistoryProbe.playerAction(context, amend).has("error"), "Approved design became mutable");
+        var stopped = stopAction(context, mcp, id, checkpoint).terminal();
+        require(stopped.get("changed").getAsInt() == 4, "Unexpected old-material tail " + stopped);
+        var details = mcp.call("action", """
+                {"op":"details","action":"%s","options":{"offset":3,"limit":1}}
+                """.formatted(id));
+        var written = details.getAsJsonArray("changes").get(0).getAsJsonObject();
+        var tail = Values.point(written, "at");
+        require(written.get("to").getAsString().equals("minecraft:birch_planks")
+                && deck.contains(tail),
+                "The receipt did not identify the written tail: " + written);
+        var original = readBlocks(server, area);
+        require(original.size() == 4 && "minecraft:birch_planks".equals(original.get(tail)), "Wrong tail " + original);
+        var late = new HistoryProbe(context);
+        DesignTest.reclaim(context, mcp);
+        mcp.reread(area.min(), area.max());
+        String repair = """
+                {"inside":{"from":[17,137,-6],"to":[19,137,-4]},
+                 "parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"dark_oak_planks","only":"birch_planks"}],
+                 "options":{"request":"%s","select":[{"positions":[%s]}]}}
+                """.formatted(UUID.randomUUID(), written.get("at"));
+        String correction = mcp.call("build", repair).get("action").getAsString();
+        require(correction.equals(mcp.call("build", repair).get("action").getAsString()),
+                "Retried correction created a duplicate");
+        var rest = mcp.call("build", """
+                {"parts":[{"from":[17,137,-6],"to":[19,137,-4],"block":"dark_oak_planks","only":"air"}]}
+                """);
+        require(original.equals(readBlocks(server, area)), "The revision wrote before approval");
+        DesignTest.approve(context, mcp);
+        require(awaitTerminal(context, mcp, correction, 300).get("changed").getAsInt() == 1
+                && awaitTerminal(context, mcp, rest.get("action").getAsString(), 300).get("changed").getAsInt() == 5,
+                "Did not revise exactly the old tail and five pending positions");
+        var expected = new HashMap<BlockPos, String>();
+        for (var pos : deck)
+            expected.put(pos.immutable(),
+                    original.containsKey(pos) && !pos.equals(tail)
+                            ? "minecraft:birch_planks"
+                            : "minecraft:dark_oak_planks");
+        require(readBlocks(server, area).equals(expected), "Correction touched the wrong row");
+        HistoryProbe.awaitVerified(context);
+        late.rewind(6);
+        require(readBlocks(server, area).equals(original),
+                "Undoing the correction failed to restore the stopped stage");
+        start.rewind(4);
+        require(readBlocks(server, area).isEmpty(), "Could not return to the beginning of the task");
     }
 
     private static void exerciseOverlappingHistory(ClientGameTestContext context, TestServerContext server,
@@ -318,12 +276,16 @@ final class SteerTest {
 
     private static String buildHistoryLayer(ClientGameTestContext context, StdioClient mcp, BlockBox area, String block,
             int changed) {
+        DesignTest.reclaim(context, mcp);
+        mcp.reread(area.min(), area.max());
         var part = Values.box(area);
         part.addProperty("block", block);
         String action = mcp.call("build", "{\"parts\":[" + part + "]}").get("action").getAsString();
+        DesignTest.approve(context, mcp);
         var settled = awaitTerminal(context, mcp, action, 300);
         require(settled.get("phase").getAsString().equals("complete") && settled.get("changed").getAsInt() == changed,
                 "History layer did not settle: " + settled);
+        HistoryProbe.awaitVerified(context);
         return action;
     }
 
@@ -335,7 +297,7 @@ final class SteerTest {
         if (area != null) {
             args.add("area", Values.box(area));
         }
-        String action = mcp.call("action", args.toString()).get("action").getAsString();
+        String action = HistoryProbe.playerAction(context, args.toString()).get("action").getAsString();
         var settled = awaitTerminal(context, mcp, action, 300);
         String phase = skipped == 0 ? "complete" : "conflict";
         require(settled.get("phase").getAsString().equals(phase) && settled.get("changed").getAsInt() == changed
@@ -353,10 +315,12 @@ final class SteerTest {
 
     private static void exerciseStop(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
             String label, String arguments, BlockBox bounds, Block material) {
+        DesignTest.reclaim(context, mcp);
         var receipt = mcp.call("build", arguments);
         String id = receipt.get("action").getAsString();
         boolean restored = false;
         try {
+            DesignTest.approve(context, mcp);
             var stopped = stopAtFirstBatch(context, mcp, id);
             var actual = verifyStop(context, server, mcp, label, id, bounds, stopped);
             var expected = BlockStateParser.serialize(material.defaultBlockState());
@@ -389,9 +353,11 @@ final class SteerTest {
         String id = null;
         boolean restored = false;
         try {
+            DesignTest.reclaim(context, mcp);
             var receipt = mcp.call("stamp", arguments);
             id = receipt.get("action").getAsString();
             require(receipt.get("planned").getAsInt() == 40, "Stamp should plan 40 cells: " + receipt);
+            DesignTest.approve(context, mcp);
             var stopped = stopAtFirstBatch(context, mcp, id);
             var actual = verifyStop(context, server, mcp, "Stamp array", id, destination, stopped);
             assertSource(server, sourceMin);
@@ -425,20 +391,27 @@ final class SteerTest {
         var bounds = BlockBox.of(lower, upper);
         server.runOnServer(game -> game.overworld().setBlock(lower.below(), Blocks.STONE.defaultBlockState(), 2));
         try {
-            for (String phase : List.of("preview", "queued", "complete")) {
+            for (String phase : List.of("preview", "presented", "complete")) {
+                DesignTest.reclaim(context, mcp);
+                mcp.reread(lower.below(), upper);
                 var receipt = mcp.call("build", """
-                        {"preview":%b,"parts":[
+                        {"parts":[
                            {"from":%s,"block":"oak_door[half=lower]"},
                            {"from":%s,"block":"oak_door[half=upper]"}],
                          "options":{"pace":1,"interval":%d,"request":"%s"}}
-                        """.formatted(phase.equals("preview"), Values.point(lower), Values.point(upper),
+                        """.formatted(Values.point(lower), Values.point(upper),
                         STOP_TEST_INTERVAL, UUID.randomUUID()));
                 String id = receipt.get("action").getAsString();
                 boolean restored = false;
                 try {
                     require(receipt.get("planned").getAsInt() == 2, "Expected a two-block linked group: " + receipt);
-                    var checkpoint = phase.equals("complete") ? awaitTerminal(context, mcp, id, 300) : receipt;
-                    require(checkpoint.get("phase").getAsString().equals(phase),
+                    if (phase.equals("presented")) {
+                        require(mcp.call("action", "{\"op\":\"present\"}").has("awaitingPlayer"),
+                                "No pending linked approval");
+                    } else if (phase.equals("complete"))
+                        DesignTest.approve(context, mcp);
+                    var checkpoint = phase.equals("complete") ? awaitTerminal(context, mcp, id, 300) : status(mcp, id);
+                    require(checkpoint.get("phase").getAsString().equals(phase.equals("presented") ? "preview" : phase),
                             "Linked group missed the requested stop phase: " + checkpoint);
                     String label = "Linked door stop from " + phase;
                     var stopped = stopAction(context, mcp, id, checkpoint);
@@ -532,7 +505,7 @@ final class SteerTest {
     private static void undoConfirmed(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
             String label, String id, BlockBox bounds, int count) {
         if (count > 0) {
-            var inverse = mcp.call("action", """
+            var inverse = HistoryProbe.playerAction(context, """
                     {"op":"undo","action":"%s"}
                     """.formatted(id));
             var undone = awaitTerminal(context, mcp, inverse.get("action").getAsString(), 600);
@@ -551,7 +524,7 @@ final class SteerTest {
             current = awaitTerminal(context, mcp, id, 300);
         }
         if (current.get("changed").getAsInt() > 0) {
-            var inverse = mcp.call("action", """
+            var inverse = HistoryProbe.playerAction(context, """
                     {"op":"undo","action":"%s"}
                     """.formatted(id));
             awaitTerminal(context, mcp, inverse.get("action").getAsString(), 600);
@@ -609,21 +582,6 @@ final class SteerTest {
         return phase.equals("complete") || phase.equals("conflict") || phase.equals("stopped");
     }
 
-    private static void assertDeck(TestServerContext server, boolean steered) {
-        server.runOnServer(game -> {
-            var level = game.overworld();
-            for (int z = 0; z < 20; z++) {
-                for (int x = 0; x < 10; x++) {
-                    var state = level.getBlockState(new BlockPos(x, 130, z));
-                    Block expected = z < 3
-                            ? Blocks.OAK_PLANKS
-                            : steered ? Blocks.DARK_OAK_PLANKS : Blocks.AIR;
-                    require(state.is(expected), "Wrong deck material at " + x + ",130," + z + ": " + state);
-                }
-            }
-        });
-    }
-
     private static void assertSource(TestServerContext server, BlockPos source) {
         server.runOnServer(game -> {
             var level = game.overworld();
@@ -655,20 +613,7 @@ final class SteerTest {
     }
 
     private static int countNonAir(TestServerContext server, BlockBox bounds) {
-        var counts = counts(server, bounds);
-        return counts.entrySet().stream().filter(entry -> entry.getKey() != Blocks.AIR)
-                .mapToInt(Map.Entry::getValue).sum();
-    }
-
-    private static Map<Block, Integer> counts(TestServerContext server, BlockBox bounds) {
-        return server.computeOnServer(game -> {
-            var counts = new HashMap<Block, Integer>();
-            for (BlockPos pos : bounds) {
-                Block block = game.overworld().getBlockState(pos).getBlock();
-                counts.merge(block, 1, Integer::sum);
-            }
-            return counts;
-        });
+        return readBlocks(server, bounds).size();
     }
 
     private static void require(boolean condition, String message) {

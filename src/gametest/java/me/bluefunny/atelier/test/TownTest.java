@@ -16,6 +16,10 @@ import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.protocol.Values;
+
 /** Deterministic tool-level checks; aesthetic and model decisions require separate review. */
 final class TownTest {
     private TownTest() {
@@ -54,7 +58,8 @@ final class TownTest {
                 "Tower candidates were not both clear");
         require(before.equals(snapshot(server, area)), "Comparing candidates changed the world");
 
-        var stale = mcp.call("build", """
+        DesignTest.claimArea(context, mcp, area.min(), area.max());
+        mcp.call("build", """
                 {"options":{"depends":[[0,94,0]]},
                  "parts":[{"from":[0,93,-2],"to":[0,93,-1],"block":"stone_bricks"}]}
                 """);
@@ -66,14 +71,15 @@ final class TownTest {
             level.setBlock(new BlockPos(3, 95, 0), Blocks.OAK_DOOR.defaultBlockState()
                     .setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 2);
         });
-        String staleId = stale.get("action").getAsString();
-        mcp.call("action", "{\"op\":\"start\",\"action\":\"" + staleId + "\"}");
-        JsonObject stopped = await(context, mcp, staleId);
-        require(stopped.get("phase").getAsString().equals("stopped") && stopped.get("changed").getAsInt() == 0
-                && stopped.has("reason") && stopped.get("reason").getAsString().contains("reference point")
-                && me.bluefunny.atelier.protocol.Values.point(stopped, "referencePoint").equals(new BlockPos(0, 94, 0))
-                && !stopped.get("referenceUnloaded").getAsBoolean(),
-                "Moved door did not invalidate the old approach: " + stopped);
+        var response = mcp.raw("action", "{\"op\":\"present\"}");
+        var invalid = StdioClient.read(response, 0);
+        require(response.has("isError") && "world_changed".equals(Values.text(invalid, "code", ""))
+                && invalid.getAsJsonArray("changes").contains(Values.point(new BlockPos(0, 94, 0))),
+                "Moved door did not invalidate the old approach: " + invalid);
+        context.runOnClient(c -> AtelierClient.session().design().discard());
+        context.waitFor(c -> !AtelierClient.session().design().hasDraft() && AtelierClient.session().link().idle(),
+                120);
+        mcp.reread(new BlockPos(0, 93, -2), new BlockPos(3, 95, 0));
         finish(context, mcp, "build", """
                 {"options":{"depends":[[3,94,0]]},
                  "parts":[{"from":[3,93,-2],"to":[3,93,-1],"block":"stone_bricks"}]}
@@ -151,17 +157,22 @@ final class TownTest {
         });
         server.runOnServer(game -> game.overworld().setBlock(new BlockPos(15, 94, 20),
                 Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+        // Reinspect the changed bridgehead before preserving it in the revised plan.
+        DesignTest.reclaim(context, mcp);
+        mcp.reread(new BlockPos(15, 94, 20), new BlockPos(20, 94, 20));
         var seam = mcp.call("build", """
-                {"parts":[{"from":[15,94,20],"block":"stone_bricks"},
+                {"protect":[{"from":[15,94,20]}],"parts":[{"from":[15,94,20],"block":"stone_bricks"},
                           {"from":[20,94,20],"block":"stone_bricks"}]}
                 """);
         require(seam.has("excludedTotal") && seam.get("excludedTotal").getAsInt() == 1
                 && seam.getAsJsonArray("excluded").get(0).getAsJsonObject().getAsJsonArray("at")
                         .toString().equals("[15,94,20]"),
                 "Changed seam was not identified: " + seam);
+        DesignTest.approve(context, mcp);
         var seamStatus = await(context, mcp, seam.get("action").getAsString());
         require(seamStatus.get("phase").getAsString().equals("complete")
                 && seamStatus.get("changed").getAsInt() == 1, "Unrelated seam work did not finish: " + seamStatus);
+        HistoryProbe.awaitVerified(context);
         server.runOnServer(game -> require(game.overworld().getBlockState(new BlockPos(15, 94, 20))
                 .is(Blocks.GOLD_BLOCK), "Conflicting bridgehead was overwritten"));
     }
@@ -177,13 +188,16 @@ final class TownTest {
     }
 
     private static String finish(ClientGameTestContext context, StdioClient mcp, String tool, String arguments) {
+        DesignTest.reclaim(context, mcp);
         var receipt = mcp.call(tool, arguments);
         require(!receipt.has("excludedTotal") || receipt.get("excludedTotal").getAsInt() == 0,
                 "Town edit excluded cells: " + receipt);
         String id = receipt.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         var status = await(context, mcp, id);
         require(status.get("phase").getAsString().equals("complete") && status.get("skipped").getAsInt() == 0
                 && status.get("unconfirmed").getAsInt() == 0, "Town edit failed: " + status);
+        HistoryProbe.awaitVerified(context);
         return id;
     }
 

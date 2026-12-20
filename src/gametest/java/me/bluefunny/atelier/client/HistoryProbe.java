@@ -39,6 +39,14 @@ public final class HistoryProbe {
             throw new AssertionError("Cannot create marker " + saved.join());
     }
 
+    /** Match the player's rewind gate. A final write receipt can precede the world verification. */
+    public static void awaitVerified(ClientGameTestContext ctx) {
+        ctx.waitFor(c -> {
+            var results = AtelierClient.session().results();
+            return !results.building() && !results.verifying();
+        }, 1200);
+    }
+
     private JsonObject apply() {
         point.addProperty("request", UUID.randomUUID().toString());
         var prepared = ctx.computeOnClient(c -> session.link().call("rewind_apply", point));

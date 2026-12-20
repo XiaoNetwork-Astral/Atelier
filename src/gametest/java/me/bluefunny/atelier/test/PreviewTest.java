@@ -24,6 +24,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.preview.PreviewMotionChecks;
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
 import me.bluefunny.atelier.edit.ActionReport;
@@ -115,6 +116,7 @@ final class PreviewTest {
             player.setDeltaMovement(Vec3.ZERO);
             return saved;
         });
+        DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
         var anchors = context.computeOnClient(client -> List.copyOf(AtelierClient.session().anchors().all()));
         var actions = new ArrayList<String>();
         try {
@@ -129,11 +131,12 @@ final class PreviewTest {
                     """);
             String column = track(actions, draft);
             require(draft.get("planned").getAsInt() == 14, "Column preview has wrong size");
+            DesignTest.present(context, mcp);
             context.waitTicks(8);
             context.takeScreenshot("atelier-column-preview");
             server.runOnServer(game -> require(game.overworld().getBlockState(new BlockPos(0, 153, 4)).isAir(),
                     "Preview changed the world"));
-            action(mcp, "start", column);
+            DesignTest.approvePresented(context);
             context.waitTicks(18);
             var middle = action(mcp, "status", column);
             require(middle.get("changed").getAsInt() > 0 && middle.get("changed").getAsInt() < 14,
@@ -229,6 +232,7 @@ final class PreviewTest {
         });
         context.waitTicks(10);
         context.takeScreenshot("atelier-hover");
+        DesignTest.reclaim(context, mcp);
         var plan = mcp.call("build", """
                 {"label":"Pavilion","options":{"pace":12,"interval":2},
                 "parts":[
@@ -252,8 +256,9 @@ final class PreviewTest {
         int count = plan.get("planned").getAsInt();
         require(count == 280, "Unexpected pavilion size " + count);
         String id = track(actions, plan);
+        DesignTest.present(context, mcp);
         context.waitTicks(10);
-        action(mcp, "start", id);
+        DesignTest.approvePresented(context);
         for (int i = 0; i < 32; i++) {
             context.waitTick();
             context.takeScreenshot("atelier-assembly-" + i);
@@ -275,18 +280,26 @@ final class PreviewTest {
     private static void defaultSpeed(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
             List<String> actions) {
         look(context, new Vec3(-1.5, 159.5, 4.5));
+        DesignTest.reclaim(context, mcp);
         var reverse = mcp.call("build", """
                 {"label":"Default-speed reverse column",
                  "parts":[{"shape":"line","from":[-2,166,4],"to":[-2,153,4],"block":"quartz_block"}]}
                 """);
         String id = track(actions, reverse);
-        require(reverse.get("planned").getAsInt() == 14 && reverse.getAsJsonArray("cursor").get(1).getAsInt() == 166,
-                "Reverse preview did not begin at the supplied endpoint: " + reverse);
+        var column = BlockBox.of(new BlockPos(-2, 153, 4), new BlockPos(-2, 166, 4));
+        require(reverse.get("planned").getAsInt() == 14 && Values.box(column).equals(reverse.get("bounds"))
+                && column.contains(Values.point(reverse, "cursor")),
+                "Reverse preview exceeded its endpoints: " + reverse);
+        DesignTest.present(context, mcp);
         context.waitTicks(9);
-        action(mcp, "start", id);
+        DesignTest.approvePresented(context);
         context.waitTicks(3);
         context.takeScreenshot("atelier-column-default-moving");
         await(context, mcp, id, 14);
+        server.runOnServer(game -> {
+            for (var pos : column)
+                require(game.overworld().getBlockState(pos).is(Blocks.QUARTZ_BLOCK), "Column missing at " + pos);
+        });
         undo(context, mcp, actions, id, 14);
         assertAir(server, BlockBox.of(new BlockPos(-2, 153, 4), new BlockPos(-2, 166, 4)));
     }
@@ -302,6 +315,7 @@ final class PreviewTest {
             game.overworld().setBlock(KEEP, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
         });
         look(context, new Vec3(2.5, 157.5, 4.5));
+        DesignTest.reclaim(context, mcp);
         var receipt = mcp.call("build", """
                 {"label":"Remove scaffold, keep gold",
                  "parts":[{"from":[2,154,4],"to":[4,160,4],"block":"air"}],
@@ -310,9 +324,10 @@ final class PreviewTest {
         String id = track(actions, receipt);
         require(receipt.get("planned").getAsInt() == 20 && receipt.get("excludedTotal").getAsInt() == 1,
                 "Protected center not distinguished in removal preview: " + receipt);
+        DesignTest.present(context, mcp);
         context.waitTicks(10);
         context.takeScreenshot("atelier-removal-hover");
-        action(mcp, "start", id);
+        DesignTest.approvePresented(context);
         await(context, mcp, id, 20);
         server.runOnServer(game -> {
             var level = game.overworld();
@@ -347,6 +362,7 @@ final class PreviewTest {
         measureLamps(context, server, mcp, actions, true);
         stopLamps(context, server, mcp, actions);
 
+        DesignTest.reclaim(context, mcp);
         var paving = mcp.call("build", """
                 {"label":"Paving",
                  "parts":[{"from":[-10,152,8],"to":[10,152,23],"block":"stone_bricks"}],
@@ -354,12 +370,13 @@ final class PreviewTest {
                 """);
         String pavingId = track(actions, paving);
         require(paving.get("planned").getAsInt() == 336, "Paving dimensions differ");
+        DesignTest.present(context, mcp);
         context.waitTicks(8);
         context.takeScreenshot("atelier-paving-preview");
         GameMeasurements.begin("preview paving 336 cells");
         try {
             long start = System.nanoTime();
-            action(mcp, "start", pavingId);
+            DesignTest.approvePresented(context);
             await(context, mcp, pavingId, 336);
             LOGGER.info("Preview paving 336 confirmed cells: {} ms wall time including tool calls and waits",
                     (System.nanoTime() - start) / 1_000_000.0);
@@ -381,15 +398,15 @@ final class PreviewTest {
             List<String> actions, boolean merged) {
         String mode = merged ? "merged" : "individual";
         var groups = merged ? List.of(LAMP_COLUMNS) : LAMP_COLUMNS.stream().map(List::of).toList();
-        var ids = new ArrayList<String>();
+        var marker = new HistoryProbe(context);
         GameMeasurements.begin("preview four lamps " + mode);
         try {
             long start = System.nanoTime();
             long first = 0;
             for (var columns : groups) {
+                DesignTest.reclaim(context, mcp);
                 String id = previewLamps(mcp, actions, "Street lights " + mode, columns, 4, 3);
-                ids.add(id);
-                action(mcp, "start", id);
+                DesignTest.approve(context, mcp);
                 int expected = columns.size() * CELLS_PER_LAMP;
                 if (first == 0) {
                     first = firstLampBlock(context, server);
@@ -405,9 +422,8 @@ final class PreviewTest {
             GameMeasurements.end();
         }
         requireLampCells(context, server, LAMP_CELLS);
-        for (String id : ids) {
-            undo(context, mcp, actions, id, merged ? LAMP_CELLS : CELLS_PER_LAMP);
-        }
+        HistoryProbe.awaitVerified(context);
+        marker.rewind(LAMP_CELLS);
         context.waitTicks(12);
         requireLampCells(context, server, 0);
     }
@@ -417,9 +433,9 @@ final class PreviewTest {
         String label = "Street lights stop test";
         var design = AtelierClient.session().design();
         context.runOnClient(client -> require(!design.automatic(), "Unexpected automatic approval"));
+        DesignTest.reclaim(context, mcp);
         String id = previewLamps(mcp, actions, label, LAMP_COLUMNS, 1, 8);
-        mcp.call("action", "{\"op\":\"present\"}");
-        context.waitFor(c -> design.ready(), 60);
+        DesignTest.present(context, mcp);
         context.waitTicks(8);
         context.takeScreenshot("atelier-lights-preview");
         checkLampHovers(context);
@@ -539,7 +555,8 @@ final class PreviewTest {
                     var pos = new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14);
                     return (int) read(edge, card) >= 0
                             && Blocks.IRON_BLOCK.getName().getString().equals(read(title, card))
-                            && List.of(me.bluefunny.atelier.client.ui.RegionCoordinates.point(pos))
+                            && List.of(net.minecraft.network.chat.Component.translatable("atelier.preview.coords")
+                                    .append(me.bluefunny.atelier.client.ui.RegionCoordinates.point(pos)))
                                     .equals(read(lines, card));
                 }, 30);
                 context.takeScreenshot("atelier-lights-hover-" + number);
@@ -576,6 +593,7 @@ final class PreviewTest {
     private static void largePreview(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
             List<String> actions) {
         look(context, new Vec3(0.5, 161.5, 15.5));
+        DesignTest.reclaim(context, mcp);
         var large = mcp.call("build", """
                 {"label":"Large estimate",
                  "parts":[{"from":[-10,160,8],"to":[10,169,21],"block":"quartz_block"}]}
@@ -588,13 +606,16 @@ final class PreviewTest {
         String parallelId = track(actions, parallel);
         require(large.get("planned").getAsInt() == 2940 && parallel.get("planned").getAsInt() == 3,
                 "Large or concurrent preview was truncated during planning");
+        DesignTest.present(context, mcp);
         context.waitTicks(12);
         context.takeScreenshot("atelier-large-preview");
         look(context, new Vec3(0.5, 169.5, 8.5));
         context.takeScreenshot("atelier-large-estimated-range");
         assertAir(server, BlockBox.of(new BlockPos(-10, 160, 8), new BlockPos(10, 169, 21)));
-        action(mcp, "stop", largeId);
-        action(mcp, "stop", parallelId);
+        context.runOnClient(c -> AtelierClient.session().design().discard());
+        context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 100);
+        for (String id : List.of(largeId, parallelId))
+            require(action(mcp, "status", id).get("changed").getAsInt() == 0, "Discard wrote changes");
     }
 
     private static void assertAir(TestServerContext server, BlockBox bounds) {
@@ -622,7 +643,9 @@ final class PreviewTest {
 
     private static void undo(ClientGameTestContext context, StdioClient mcp, List<String> actions, String id,
             int expected) {
-        String inverse = track(actions, action(mcp, "undo", id));
+        HistoryProbe.awaitVerified(context);
+        String inverse = track(actions, HistoryProbe.playerAction(context,
+                "{\"op\":\"undo\",\"action\":\"" + id + "\"}"));
         await(context, mcp, inverse, expected);
     }
 

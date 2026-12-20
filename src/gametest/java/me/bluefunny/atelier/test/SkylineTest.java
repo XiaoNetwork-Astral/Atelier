@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.Base64;
-import java.util.UUID;
 
 import javax.imageio.ImageIO;
 
@@ -25,6 +24,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.camera.ScenePlan;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
 /** End-to-end geometry and saved-view checks in an isolated empty region. */
@@ -47,9 +48,7 @@ final class SkylineTest {
                 require(game.overworld().getBlockState(pos).isAir(), "Skyline fixture must be empty: " + pos);
             }
         });
-        String originalProject = mcp.call("project", "{\"op\":\"resume\"}").get("project").getAsString();
-        String project = "skyline_" + UUID.randomUUID().toString().substring(0, 8);
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"" + project + "\"}");
+        DesignTest.claimArea(context, mcp, new BlockPos(-31, 176, -31), LAST_DISTRICT);
         try {
             checkObliqueDome(context, server, mcp);
             build(context, mcp, """
@@ -127,7 +126,7 @@ final class SkylineTest {
             acknowledgeCamera(mcp, CAMERA, flagged);
             mcp.call("action", "{\"op\":\"stop\",\"action\":\"" + roof + "\"}");
             require(!camera(mcp).has("review"), "Stopping a finished action flagged an already reviewed change");
-            verifyOtherProject(context, mcp, project, flagged);
+            verifyOtherProject(context, mcp, flagged);
             verifyOverview(context, mcp);
         } finally {
             server.runOnServer(game -> {
@@ -139,15 +138,10 @@ final class SkylineTest {
                 game.overworld().setBlock(FIRST_DISTRICT, Blocks.AIR.defaultBlockState(), 2);
                 game.overworld().setBlock(LAST_DISTRICT, Blocks.AIR.defaultBlockState(), 2);
             });
-            var select = new JsonObject();
-            select.addProperty("op", "select");
-            select.addProperty("project", originalProject);
-            mcp.call("project", select.toString());
         }
     }
 
-    private static void verifyOtherProject(ClientGameTestContext context, StdioClient mcp, String project,
-            JsonObject savedCamera) {
+    private static void verifyOtherProject(ClientGameTestContext context, StdioClient mcp, JsonObject savedCamera) {
         String name = "external_skyline";
         var copy = new JsonObject();
         copy.addProperty("op", "put");
@@ -157,32 +151,34 @@ final class SkylineTest {
         copy.add("data", savedCamera.get("data"));
         mcp.call("project", copy.toString());
 
-        select(mcp, project + "_other");
-        build(context, mcp, """
-                {"parts":[{"from":[5,189,8],"block":"stone"}],"options":{"pace":2048}}
-                """);
-        select(mcp, project);
+        var anchors = AtelierClient.session().anchors();
+        context.waitFor(c -> !anchors.hasLocks(), 180);
+        int other = context.computeOnClient(c -> {
+            anchors.add(new BlockPos(55, 188, 7));
+            anchors.extend(new BlockPos(58, 192, 10));
+            return anchors.lastId();
+        });
+        var separate = mcp.raw("project", """
+                {"op":"get","kind":"camera","name":"%s","region":%d}
+                """.formatted(name, other));
+        require(separate.has("isError"), "A disjoint selection inherited the tower view: " + separate);
+        context.runOnClient(c -> require(anchors.undo() && anchors.undo() && anchors.find(other) == null,
+                "The independent area could not be removed"));
+        SiteAuditTest.manualEdit(context, new BlockPos(5, 189, 8), Blocks.STONE);
         var unrelated = camera(mcp, name);
-        require(!unrelated.has("review"), "Another project's off-axis block flagged the view: " + unrelated);
+        require(!unrelated.has("review"), "An external off-axis block flagged the view: " + unrelated);
 
-        select(mcp, project + "_other");
-        build(context, mcp, """
-                {"parts":[{"from":[0,193,7],"block":"stone"}],"options":{"pace":2048}}
-                """);
-        var resumed = select(mcp, project);
+        SiteAuditTest.manualEdit(context, new BlockPos(0, 193, 7), Blocks.STONE);
+        var resumed = mcp.call("project", "{\"op\":\"resume\"}");
         require(resumed.has("review") && resumed.getAsJsonArray("review").asList().stream()
                 .anyMatch(entry -> entry.getAsJsonObject().get("name").getAsString().equals(name)),
                 "Returning to the saved project did not surface the possible obstruction: " + resumed);
         var affected = camera(mcp, name);
         require(affected.has("review") && affected.get("review").getAsString().equals("site changed"),
-                "Another project's block on the sightline was not flagged: " + affected);
+                "An external block on the sightline was not flagged: " + affected);
         acknowledgeCamera(mcp, name, affected);
 
-        select(mcp, project + "_other");
-        build(context, mcp, """
-                {"parts":[{"from":[0,193,7],"block":"deepslate"}],"options":{"pace":2048}}
-                """);
-        select(mcp, project);
+        SiteAuditTest.manualEdit(context, new BlockPos(0, 193, 7), Blocks.DEEPSLATE);
         require(camera(mcp, name).has("review"), "A new sightline change after acknowledgment must flag the camera");
     }
 
@@ -195,10 +191,6 @@ final class SkylineTest {
         var expected = affected.deepCopy();
         expected.remove("review");
         require(expected.equals(camera(mcp, name)), "Acknowledgment changed saved fields or left a pending review");
-    }
-
-    private static JsonObject select(StdioClient mcp, String project) {
-        return mcp.call("project", "{\"op\":\"select\",\"project\":\"" + project + "\"}");
     }
 
     private static void verifyOverview(ClientGameTestContext context, StdioClient mcp) {
@@ -384,7 +376,7 @@ final class SkylineTest {
         requireObliqueDomeAir(server, "Preview wrote blocks before start");
 
         var action = preview.get("action").getAsString();
-        mcp.call("action", "{\"op\":\"start\",\"action\":\"" + action + "\"}");
+        DesignTest.approve(context, mcp);
         require(awaitEdit(context, mcp, action).get("changed").getAsInt() == planned,
                 "Oblique dome write did not match its preview");
         server.runOnServer(game -> {
@@ -417,7 +409,9 @@ final class SkylineTest {
                 }
             }
         });
-        var undo = mcp.call("action", "{\"op\":\"undo\",\"action\":\"" + action + "\"}").get("action").getAsString();
+        HistoryProbe.awaitVerified(context);
+        var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + action + "\"}").get("action")
+                .getAsString();
         require(awaitEdit(context, mcp, undo).get("changed").getAsInt() == planned,
                 "Undo did not restore every written dome block");
         requireObliqueDomeAir(server, "Undo left dome blocks");
@@ -442,8 +436,11 @@ final class SkylineTest {
     }
 
     private static String build(ClientGameTestContext context, StdioClient mcp, String args) {
+        DesignTest.reclaim(context, mcp);
         String id = mcp.call("build", args).get("action").getAsString();
+        DesignTest.approve(context, mcp);
         awaitEdit(context, mcp, id);
+        HistoryProbe.awaitVerified(context);
         return id;
     }
 

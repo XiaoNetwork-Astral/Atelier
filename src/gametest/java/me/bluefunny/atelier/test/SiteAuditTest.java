@@ -2,7 +2,6 @@ package me.bluefunny.atelier.test;
 
 import java.util.HashSet;
 import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -33,38 +32,37 @@ import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
-/** Exercises survey, ownership and history through the published MCP interface. */
+/** Exercises surveys, attribution and player-owned history with the game and MCP interface. */
 final class SiteAuditTest {
     private SiteAuditTest() {
     }
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
-        String previous = mcp.call("project", "{\"op\":\"resume\"}").get("project").getAsString();
-        try {
-            checkProject(context, server, mcp);
-            org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
-                    "Atelier verified pre-order survey conflicts, manual edits, 36 exclusions, scoped amendments and" +
-                            " project isolation");
-            checkBucketEdits(context, server, mcp);
-            org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
-                    "Atelier verified bucket edit attribution, natural water flow and local rereads");
-            checkFencePlacement(server, mcp);
-            checkPairedAndInPlacePlacement(server, mcp);
-            org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
-                    "Atelier verified placement protection, fence neighbor reread, paired doors and slab stacking");
-        } finally {
-            var select = new JsonObject();
-            select.addProperty("op", "select");
-            select.addProperty("project", previous);
-            mcp.call("project", select.toString());
-        }
+        checkProject(context, server, mcp);
+        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+                "Atelier verified pre-order survey conflicts, manual edits, 36 exclusions, scoped amendments and project isolation");
+        checkBucketEdits(context, server, mcp);
+        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+                "Atelier verified bucket edit attribution, natural water flow and local rereads");
+        checkFencePlacement(context, server, mcp);
+        checkPairedAndInPlacePlacement(context, server, mcp);
+        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+                "Atelier verified placement attribution, fence neighbor reread, paired doors and slab stacking");
+    }
+
+    private static void focus(ClientGameTestContext context, StdioClient mcp, BlockBox area) {
+        var anchors = AtelierClient.session().anchors();
+        context.waitFor(c -> !anchors.hasLocks(), 200);
+        context.runOnClient(c -> anchors.clear());
+        DesignTest.claimArea(context, mcp, area.min(), area.max());
     }
 
     private static void checkProject(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
-        String project = "site-audit-" + UUID.randomUUID();
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"" + project + "\"}");
+        focus(context, mcp, BlockBox.of(new BlockPos(5, 180, 1), new BlockPos(7, 190, 12)));
         server.runOnServer(game -> {
             var level = game.overworld();
             for (var pos : BlockBox.of(new BlockPos(5, 180, 1), new BlockPos(7, 190, 12))) {
@@ -129,6 +127,7 @@ final class SiteAuditTest {
         finish(context, mcp, "build", """
                 {"options":{"depends":[[5,183,1]]},"parts":[{"from":[5,184,1],"block":"stone_bricks"}]}
                 """);
+        DesignTest.reclaim(context, mcp);
         var terrain = mcp.call("survey", """
                 {"from":[5,180,1],"to":[5,184,1],"mode":"terrain","load":false}
                 """);
@@ -151,22 +150,28 @@ final class SiteAuditTest {
         mcp.call("project", """
                 {"op":"put","kind":"protect","name":"hole","area":{"from":[6,182,1],"to":[6,182,1]}}
                 """);
+        DesignTest.reclaim(context, mcp);
         var fresh = mcp.call("build",
                 """
                         {"parts":[{"from":[5,182,1],"to":[7,182,1],"block":"stone_bricks"}],"protect":[{"from":[7,182,1],"to":[7,182,1]}]}
                         """);
         require(fresh.get("planned").getAsInt() == 1 && fresh.get("excludedTotal").getAsInt() == 2,
                 "Reread did not preserve explicit protections: " + fresh);
+        DesignTest.approve(context, mcp);
         require(await(context, mcp, fresh.get("action").getAsString()).get("changed").getAsInt() == 1,
                 "Reread target was not built");
         server.runOnServer(game -> {
             require(game.overworld().getBlockState(new BlockPos(6, 182, 1)).isAir()
                     && game.overworld().getBlockState(new BlockPos(7, 182, 1)).isAir(), "Retained cells changed");
         });
+        HistoryProbe.awaitVerified(context);
+        DesignTest.reclaim(context, mcp);
         checkRereadAfterWorldChange(context, server, mcp);
+        DesignTest.reclaim(context, mcp);
         checkRedstonePropagation(context, server, mcp);
         checkWalkSurvey(server, mcp);
 
+        DesignTest.reclaim(context, mcp);
         var excluded = mcp.call("build", """
                 {"protect":[{"from":[5,186,1],"to":[7,186,12]}],"parts":[
                  {"from":[5,186,1],"to":[7,186,12],"block":"stone"},
@@ -174,7 +179,9 @@ final class SiteAuditTest {
                 """);
         String excludedId = excluded.get("action").getAsString();
         require(excluded.get("excludedTotal").getAsInt() == 36, "Missing planned exclusions: " + excluded);
+        DesignTest.approve(context, mcp);
         var status = await(context, mcp, excludedId);
+        HistoryProbe.awaitVerified(context);
         require(status.get("excludedTotal").getAsInt() == 36, "Status lost exclusions: " + status);
         Set<String> positions = new HashSet<>();
         int offset = 0;
@@ -195,26 +202,36 @@ final class SiteAuditTest {
             }
         }
 
+        DesignTest.reclaim(context, mcp);
         var plan = mcp.call("build", """
                 {"label":"Audit palette","parts":[{"from":[5,188,1],"to":[7,188,1],"block":"stone"}]}
                 """);
-        String id = plan.get("action").getAsString();
-        var changed = mcp.call("action", """
+        String first = plan.get("action").getAsString();
+        var denied = mcp.rejectedAction("""
                 {"op":"replace_remaining","action":"%s","block":"gold_block",
                  "area":{"from":[6,188,1],"to":[7,188,1]},"options":{"only":"stone"}}
-                """.formatted(id));
-        require(changed.get("replaced").getAsInt() == 2, "Scoped replacement failed: " + changed);
+                """.formatted(first));
+        require(denied.has("isError"), "A model could patch a palette outside the draft workflow: " + denied);
+        var initial = mcp.call("action", "{\"op\":\"parameters\",\"action\":\"" + first + "\"}");
+        require(initial.getAsJsonArray("parts").get(0).getAsJsonObject().get("block").getAsString().equals("stone"),
+                "Declined patch changed the original input: " + initial);
+        context.runOnClient(c -> AtelierClient.session().design().discard());
+        context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 120);
+        DesignTest.reclaim(context, mcp);
+        var revised = mcp.call("build", """
+                {"label":"Audit palette","parts":[{"from":[5,188,1],"block":"stone"},
+                {"from":[6,188,1],"to":[7,188,1],"block":"gold_block"}]}
+                """);
+        String id = revised.get("action").getAsString();
         var parameters = mcp.call("action", "{\"op\":\"parameters\",\"action\":\"" + id + "\"}");
-        var amendment = parameters.getAsJsonArray("amendments").get(0).getAsJsonObject();
-        require(parameters.getAsJsonArray("parts").get(0).getAsJsonObject().get("block").getAsString().equals("stone")
-                && parameters.get("originalInput").getAsBoolean()
-                && parameters.getAsJsonArray("amendments").size() == 1
-                && amendment.get("count").getAsInt() == 2 && amendment.get("block").getAsString().contains("gold_block")
-                && amendment.get("only").getAsString().equals("stone")
-                && amendment.getAsJsonObject("area").getAsJsonArray("from").toString().equals("[6,188,1]")
-                && amendment.getAsJsonObject("area").getAsJsonArray("to").toString().equals("[7,188,1]"),
-                "Original input or amendment lost: " + parameters);
-        mcp.call("action", "{\"op\":\"start\",\"action\":\"" + id + "\"}");
+        var parts = parameters.getAsJsonArray("parts");
+        var amendment = parts.get(1).getAsJsonObject();
+        require(parts.size() == 2 && parts.get(0).getAsJsonObject().get("block").getAsString().equals("stone")
+                && amendment.get("block").getAsString().contains("gold_block")
+                && amendment.getAsJsonArray("from").toString().equals("[6,188,1]")
+                && amendment.getAsJsonArray("to").toString().equals("[7,188,1]"),
+                "Revised palette parameters lost: " + parameters);
+        DesignTest.approve(context, mcp);
         require(await(context, mcp, id).get("changed").getAsInt() == 3, "Palette build failed");
         server.runOnServer(game -> {
             var level = game.overworld();
@@ -222,7 +239,8 @@ final class SiteAuditTest {
                     && level.getBlockState(new BlockPos(6, 188, 1)).is(Blocks.GOLD_BLOCK)
                     && level.getBlockState(new BlockPos(7, 188, 1)).is(Blocks.GOLD_BLOCK), "Scoped palette differs");
         });
-        var undo = mcp.call("action", "{\"op\":\"undo\"}");
+        HistoryProbe.awaitVerified(context);
+        var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\"}");
         require(await(context, mcp, undo.get("action").getAsString()).get("changed").getAsInt() == 3,
                 "Implicit undo did not restore palette");
         server.runOnServer(game -> {
@@ -231,7 +249,7 @@ final class SiteAuditTest {
                         "Undo left a palette block at " + x);
             }
         });
-        var redo = mcp.call("action", "{\"op\":\"redo\"}");
+        var redo = HistoryProbe.playerAction(context, "{\"op\":\"redo\"}");
         require(await(context, mcp, redo.get("action").getAsString()).get("changed").getAsInt() == 3,
                 "Implicit redo did not restore palette");
         server.runOnServer(game -> {
@@ -240,12 +258,20 @@ final class SiteAuditTest {
                     && level.getBlockState(new BlockPos(6, 188, 1)).is(Blocks.GOLD_BLOCK)
                     && level.getBlockState(new BlockPos(7, 188, 1)).is(Blocks.GOLD_BLOCK), "Redo lost amended palette");
         });
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"" + project + "-other\"}");
-        var list = mcp.call("action", "{\"op\":\"list\"}");
-        require(list.get("total").getAsInt() == 0, "Another project can list actions: " + list);
-        var foreign = mcp.raw("action", "{\"op\":\"parameters\",\"action\":\"" + id + "\"}");
-        require(foreign.has("isError") && foreign.get("isError").getAsBoolean(),
-                "Another project read parameters: " + foreign);
+        var local = mcp.call("project", "{\"op\":\"history\"}");
+        require(local.getAsJsonArray("history").asList().stream().anyMatch(a -> a.getAsJsonObject()
+                .get("action").getAsString().equals(id)), "Revised palette missing from project history: " + local);
+        var anchors = AtelierClient.session().anchors();
+        context.waitFor(c -> !anchors.hasLocks(), 200);
+        int other = context.computeOnClient(c -> {
+            anchors.add(new BlockPos(26, 185, 7));
+            return anchors.lastId();
+        });
+        var separate = mcp.call("project", "{\"op\":\"history\",\"region\":" + other + "}");
+        require(separate.get("actionCount").getAsInt() == 0 && separate.getAsJsonArray("history").isEmpty(),
+                "Disjoint area inherited another project's receipts: " + separate);
+        context.runOnClient(
+                c -> require(anchors.undo() && anchors.find(other) == null, "Disjoint area was not removed"));
         server.runOnServer(game -> {
             for (var pos : BlockBox.of(new BlockPos(5, 180, 1), new BlockPos(7, 190, 12))) {
                 game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
@@ -321,8 +347,10 @@ final class SiteAuditTest {
                 """);
         require(refreshed.get("planned").getAsInt() == 2,
                 "Using a lever should not create a manual placement mark: " + refreshed);
+        DesignTest.approve(context, mcp);
         require(await(context, mcp, refreshed.get("action").getAsString()).get("changed").getAsInt() == 2,
                 "The refreshed lever and wire positions were not built");
+        HistoryProbe.awaitVerified(context);
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(lever).is(Blocks.STONE_BRICKS)
@@ -331,10 +359,10 @@ final class SiteAuditTest {
         });
     }
 
-    private static void checkFencePlacement(TestServerContext server, StdioClient mcp) {
+    private static void checkFencePlacement(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
         var oldFence = new BlockPos(5, 202, 7);
         var newFence = oldFence.east();
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"fence-audit-" + UUID.randomUUID() + "\"}");
+        focus(context, mcp, BlockBox.of(oldFence, newFence));
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(oldFence).isAir() && level.getBlockState(newFence).isAir(),
@@ -363,11 +391,11 @@ final class SiteAuditTest {
                 return player.getUUID().toString();
             });
 
-            requireProtectedPlacement(mcp, author, Set.of(newFence));
-            requireFencePreview(mcp, oldFence, newFence, false);
+            requirePlayerChanges(mcp, author, Set.of(newFence));
+            requireFencePreview(context, mcp, oldFence, newFence, false);
             exact(mcp, section);
-            requireProtectedPlacement(mcp, author, Set.of(newFence));
-            requireFencePreview(mcp, oldFence, newFence, true);
+            requirePlayerChanges(mcp, author, Set.of(newFence));
+            requireFencePreview(context, mcp, oldFence, newFence, true);
         } finally {
             server.runOnServer(game -> {
                 var level = game.overworld();
@@ -377,11 +405,12 @@ final class SiteAuditTest {
         }
     }
 
-    private static void checkPairedAndInPlacePlacement(TestServerContext server, StdioClient mcp) {
+    private static void checkPairedAndInPlacePlacement(ClientGameTestContext context, TestServerContext server,
+            StdioClient mcp) {
         var door = new BlockPos(5, 202, 9);
         var slab = door.east();
         var fixture = BlockBox.of(door.below(), slab.above());
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"placement-audit-" + UUID.randomUUID() + "\"}");
+        focus(context, mcp, fixture);
         server.runOnServer(game -> {
             var level = game.overworld();
             for (var pos : fixture) {
@@ -416,7 +445,8 @@ final class SiteAuditTest {
                         "Slab did not stack in place");
                 return player.getUUID().toString();
             });
-            requireProtectedPlacement(mcp, author, Set.of(door, door.above(), slab));
+            requirePlayerChanges(mcp, author, Set.of(door, door.above(), slab));
+            mcp.call("action", "{\"op\":\"finish\"}");
         } finally {
             server.runOnServer(game -> {
                 for (var pos : fixture) {
@@ -426,7 +456,7 @@ final class SiteAuditTest {
         }
     }
 
-    private static void requireProtectedPlacement(StdioClient mcp, String author, Set<BlockPos> targets) {
+    private static void requirePlayerChanges(StdioClient mcp, String author, Set<BlockPos> targets) {
         var resume = mcp.call("project", "{\"op\":\"resume\"}");
         require(resume.has("playerChanges") && resume.get("playerChanges").getAsInt() == targets.size()
                 && resume.getAsJsonArray("changedPositions").size() == targets.size()
@@ -436,10 +466,11 @@ final class SiteAuditTest {
                 && resume.getAsJsonArray("changedBy").size() == targets.size()
                 && resume.getAsJsonArray("changedBy").asList().stream()
                         .allMatch(entry -> entry.isJsonPrimitive() && author.equals(entry.getAsString())),
-                "Protection should contain only the player's direct edits: " + resume);
+                "Only the player's direct edits should be attributed: " + resume);
     }
 
-    private static void requireFencePreview(StdioClient mcp, BlockPos oldFence, BlockPos newFence, boolean reread) {
+    private static void requireFencePreview(ClientGameTestContext context, StdioClient mcp, BlockPos oldFence,
+            BlockPos newFence, boolean reread) {
         var request = """
                 {"parts":[{"from":%s,"to":%s,"block":"stone_bricks"}]}
                 """.formatted(Values.point(oldFence), Values.point(newFence));
@@ -451,7 +482,8 @@ final class SiteAuditTest {
         try {
             require(receipt.get("planned").getAsInt() == 2, "Reread must include both fence cells: " + receipt);
         } finally {
-            mcp.call("action", "{\"op\":\"stop\",\"action\":\"" + receipt.get("action").getAsString() + "\"}");
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 120);
         }
     }
 
@@ -500,7 +532,7 @@ final class SiteAuditTest {
         var section = """
                 {"from":%s,"to":%s,"load":false}
                 """.formatted(Values.point(pickup.below()), Values.point(flow));
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"bucket-audit-" + UUID.randomUUID() + "\"}");
+        focus(context, mcp, fixture);
         server.runOnServer(game -> {
             for (var pos : fixture) {
                 require(game.overworld().getBlockState(pos).isAir(), "Bucket fixture is occupied at " + pos);
@@ -543,7 +575,7 @@ final class SiteAuditTest {
             });
 
             exact(mcp, section);
-            requireProtectedPlacement(mcp, author, Set.of(pickup, pour));
+            requirePlayerChanges(mcp, author, Set.of(pickup, pour));
 
             var bucketTargets = """
                     {"from":%s,"block":"stone_bricks"},{"from":%s,"block":"stone_bricks"}
@@ -551,6 +583,7 @@ final class SiteAuditTest {
             var receipt = mcp.call("build", """
                     {"parts":[{"from":%s,"block":"stone_bricks"}]}
                     """.formatted(Values.point(flow)));
+            DesignTest.approve(context, mcp);
             var built = await(context, mcp, receipt.get("action").getAsString());
             require(built.get("phase").getAsString().equals("complete") && built.get("changed").getAsInt() == 1,
                     "Construction should change only the flowing neighbor: " + built);
@@ -560,6 +593,7 @@ final class SiteAuditTest {
                         && level.getBlockState(flow).is(Blocks.STONE_BRICKS), "The bucket edits were not preserved");
             });
 
+            HistoryProbe.awaitVerified(context);
             mcp.reread(pickup, pickup);
             mcp.reread(pour, pour);
             finish(context, mcp, "build", "{\"parts\":[" + bucketTargets + "]}");
@@ -629,11 +663,14 @@ final class SiteAuditTest {
     }
 
     private static String finish(ClientGameTestContext context, StdioClient mcp, String tool, String args) {
+        DesignTest.reclaim(context, mcp);
         var receipt = mcp.call(tool, args);
+        DesignTest.approve(context, mcp);
         String id = receipt.get("action").getAsString();
         var result = await(context, mcp, id);
         require(result.get("phase").getAsString().equals("complete") && result.get("changed").getAsInt() > 0,
                 "Action failed: " + result);
+        HistoryProbe.awaitVerified(context);
         return id;
     }
 

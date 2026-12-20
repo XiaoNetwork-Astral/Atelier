@@ -90,11 +90,14 @@ final class WorkflowTest {
                     : List.of(filter.split(","));
             for (String name : cases) {
                 LOGGER.info("Atelier river scenario {}", name);
-                if (!name.equals("bridge"))
+                if (!name.equals("bridge")) {
+                    context.waitFor(c -> !session.anchors().hasLocks(), 240);
                     context.runOnClient(client -> {
                         session.draft("");
                         session.anchors().clear();
+                        require(session.anchors().all().isEmpty(), "Previous selection retained before " + name);
                     });
+                }
                 switch (name) {
                     case "bridge" -> bridge(context, world, mcp);
                     case "first" -> FirstBuildTest.run(context, world, mcp);
@@ -103,7 +106,11 @@ final class WorkflowTest {
                     case "terrain" -> TerrainTest.exercise(context, mcp);
                     case "steer" -> SteerTest.run(context, world.getServer(), mcp);
                     case "preview" -> PreviewTest.run(context, world.getServer(), mcp);
-                    case "structure" -> StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
+                    case "structure" -> {
+                        StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
+                        if (!Boolean.getBoolean("atelier.test.dedicated") || !filter.isEmpty())
+                            StructureWorkflowTest.importArea(context, world.getServer(), mcp);
+                    }
                     case "town" -> TownTest.run(context, world.getServer(), mcp);
                     case "skyline" -> SkylineTest.run(context, world.getServer(), mcp);
                     case "audit" -> SiteAuditTest.run(context, world.getServer(), mcp);

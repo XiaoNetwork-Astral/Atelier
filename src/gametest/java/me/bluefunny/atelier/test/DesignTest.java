@@ -119,9 +119,18 @@ final class DesignTest {
     }
 
     static void approve(ClientGameTestContext context, StdioClient mcp) {
-        var plan = AtelierClient.session().design();
+        present(context, mcp);
+        approvePresented(context);
+    }
+
+    static void present(ClientGameTestContext context, StdioClient mcp) {
         var review = mcp.call("action", "{\"op\":\"present\"}");
-        require(review.has("awaitingPlayer") && plan.ready(), "Expected a complete design awaiting review " + review);
+        require(review.has("awaitingPlayer"), "Expected a complete design awaiting review " + review);
+        context.waitFor(c -> AtelierClient.session().design().ready(), 100);
+    }
+
+    static void approvePresented(ClientGameTestContext context) {
+        var plan = AtelierClient.session().design();
         context.runOnClient(c -> plan.approve());
         context.waitFor(c -> !plan.hasDraft(), 100);
     }

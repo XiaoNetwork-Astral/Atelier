@@ -20,6 +20,8 @@ import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
+import me.bluefunny.atelier.client.HistoryProbe;
+
 /** Exercises a local structure file across distinct singleplayer and dedicated worlds. */
 final class StructureWorkflowTest {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(StructureWorkflowTest.class);
@@ -111,11 +113,13 @@ final class StructureWorkflowTest {
                     "Structure destination must be empty");
         });
         try {
+            DesignTest.claimArea(context, mcp, TARGET, TARGET.east());
             var result = mcp.call("structure", """
                     {"op":"import","name":"%s","at":[10,116,6],"options":{"contents":true}}
                     """.formatted(NAME));
             noData(result);
             String id = result.get("action").getAsString();
+            DesignTest.approve(context, mcp);
             await(context, mcp, id, 2);
             parameters(mcp, id);
             server.runOnServer(game -> {
@@ -129,7 +133,8 @@ final class StructureWorkflowTest {
                 var item = ((ChestBlockEntity) entity).getItem(0);
                 require(item.is(Items.DIAMOND) && item.getCount() == 3, "Imported chest contents differ");
             });
-            var inverse = mcp.call("action", """
+            HistoryProbe.awaitVerified(context);
+            var inverse = HistoryProbe.playerAction(context, """
                     {"op":"undo","action":"%s"}
                     """.formatted(id));
             noData(inverse);
@@ -190,14 +195,17 @@ final class StructureWorkflowTest {
             require(duplicate.has("isError") && duplicate.get("isError").getAsBoolean(),
                     "District export overwrote an existing file");
             require(Arrays.equals(original, read(file)), "District overwrite rejection changed the file");
+            DesignTest.claimArea(context, mcp, new BlockPos(66, 140, 32), new BlockPos(67, 140, 32));
             var independent = mcp.call("build", """
                     {"parts":[{"from":[66,140,32],"block":"gold_block"}],"options":{"pace":2048}}
                     """);
             String id = independent.get("action").getAsString();
+            DesignTest.approve(context, mcp);
             await(context, mcp, id, 1);
             server.runOnServer(game -> require(game.overworld().getBlockState(new BlockPos(66, 140, 32))
                     .is(Blocks.GOLD_BLOCK), "Unrelated area could not continue construction"));
-            var inverse = mcp.call("action", """
+            HistoryProbe.awaitVerified(context);
+            var inverse = HistoryProbe.playerAction(context, """
                     {"op":"undo","action":"%s"}
                     """.formatted(id));
             await(context, mcp, inverse.get("action").getAsString(), 1);
@@ -224,6 +232,7 @@ final class StructureWorkflowTest {
             level.setBlock(AIR_MARKER, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
         });
         try {
+            DesignTest.claimArea(context, mcp, DISTRICT_ORIGIN, DISTRICT_ORIGIN.offset(31, 15, 31));
             long start = System.nanoTime();
             var result = mcp.call("structure", """
                     {"op":"import","name":"%s","at":[32,140,32],"options":{"pace":2048}}
@@ -241,7 +250,9 @@ final class StructureWorkflowTest {
                 }
             }
             require(expected > 0 && expected < 32 * 16 * 32, "District must contain both blocks and air");
+            DesignTest.approve(context, mcp);
             await(context, mcp, id, expected);
+            HistoryProbe.awaitVerified(context);
             long elapsed = (System.nanoTime() - start) / 1_000_000;
             parameters(mcp, id);
             server.runOnServer(game -> {
