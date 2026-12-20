@@ -24,16 +24,21 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.ticks.ScheduledTick;
 
+import me.bluefunny.atelier.edit.BuildMaterials;
 import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.geometry.Shapes;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
@@ -151,8 +156,11 @@ public final class ScratchSpace {
         int cell, number;
         String title;
         JsonObject continuation;
-        boolean disabled;
+        ScratchPlayers players;
+        boolean overBudget, correction, inspect;
         final ScratchBudget budget = new ScratchBudget();
+        final net.minecraft.server.level.TicketType ticket = new net.minecraft.server.level.TicketType(120, false,
+                net.minecraft.server.level.TicketType.TicketUse.LOADING);
 
         final Map<BlockPos, CompoundTag> pistons = new HashMap<>();
         final Set<BlockPos> edits = new LinkedHashSet<>();
@@ -172,12 +180,18 @@ public final class ScratchSpace {
             if (state.getBlock() instanceof ButtonBlock button) {
                 if (!state.getValue(ButtonBlock.POWERED))
                     button.press(state, world, p, null);
-            } else
-                issue = "Button lost its support at " + pos.toShortString();
+            } else if (state.getBlock() instanceof LeverBlock lever)
+                lever.pull(state, world, p, null);
+            else
+                issue = "Switch lost its support at " + pos.toShortString();
+        }
+        boolean switchAt(BlockPos pos) {
+            var block = (snapshot == null ? plan : snapshot).getOrDefault(pos, AIR).getBlock();
+            return block instanceof ButtonBlock || block instanceof LeverBlock;
         }
         long expires;
         long next;
-        int updates, frames, remaining, failures;
+        int updates, frames, remaining, overloads;
         Object loading;
         boolean clearing, quiet;
         String issue = "";
@@ -197,6 +211,7 @@ public final class ScratchSpace {
             if (!issue.isEmpty())
                 return false;
             if (budget.exceeded(++updates, quiet)) {
+                overBudget = true;
                 issue = kind + " budget at " + p.subtract(base).toShortString() + " after " + updates + " updates";
                 return false;
             }
@@ -212,18 +227,23 @@ public final class ScratchSpace {
             result.addProperty("ticks", frames);
             result.addProperty("elapsed", elapsed);
             result.addProperty("state", state());
+            result.addProperty("overloads", overloads);
+            if (inspect || correction)
+                result.addProperty("next", inspect
+                        ? "Wait for the player to inspect and resume this trial."
+                        : "Inspect the snapshot and revise the design before running again, or release.");
             if (!issue.isEmpty())
                 result.addProperty("halted", issue);
             result.add("updates", log.deepCopy());
+            if (players != null)
+                result.add("players", players.results());
             return result;
         }
         boolean paused() {
-            return frozen || disabled;
+            return frozen || inspect;
         }
         String state() {
-            if (disabled)
-                return "disabled";
-            if (frozen)
+            if (paused() || correction)
                 return "frozen";
             if (base == null)
                 return "waiting_space";
@@ -232,6 +252,12 @@ public final class ScratchSpace {
             return issue.isEmpty() ? "ready" : "halted";
         }
         void edit(Map<BlockPos, BlockState> changes) {
+            if (correction
+                    && changes.entrySet().stream().anyMatch(e -> plan.getOrDefault(e.getKey(), AIR) != e.getValue())) {
+                correction = false;
+                // A budget cut can leave a partially loaded world. Rebuild from the corrected plan.
+                reset();
+            }
             plan.putAll(changes);
             if (snapshot == null)
                 return;
@@ -247,6 +273,7 @@ public final class ScratchSpace {
         }
         void reset() {
             snapshot = null;
+            players = null;
             elapsed = frames = 0;
             moving.clear();
             events.clear();
@@ -276,6 +303,8 @@ public final class ScratchSpace {
             if (!problem.isEmpty())
                 issue = problem;
             run = null;
+            if (players != null)
+                players.detach(frames);
             snapshot = new LinkedHashMap<>();
             pistons.clear();
             for (var p : box) {
@@ -284,9 +313,22 @@ public final class ScratchSpace {
                 if (world.getBlockEntity(at) instanceof PistonMovingBlockEntity be)
                     pistons.put(at, be.saveWithFullMetadata(world.registryAccess()));
             }
-            clear();
-            if (!issue.isEmpty())
-                failures++;
+            try {
+                clear();
+            } finally {
+                world.getChunkSource().removeTicketWithRadius(ticket, new net.minecraft.world.level.ChunkPos(base), 0);
+            }
+            if (overBudget) {
+                overBudget = false;
+                correction = true;
+                if (++overloads >= 2) {
+                    inspect = true;
+                    var player = world.getServer().getPlayerList().getPlayer(owner.player);
+                    if (player != null)
+                        player.sendSystemMessage(net.minecraft.network.chat.Component.translatable(
+                                "atelier.scratch.inspect", number).withStyle(net.minecraft.ChatFormatting.GOLD));
+                }
+            }
             f.complete(info());
         }
         void step() {
@@ -295,6 +337,8 @@ public final class ScratchSpace {
                 updates = 0;
                 budget.begin(false);
                 elapsed++;
+                if (players != null)
+                    players.step(world, base, frames);
                 if (presses.containsKey(frames))
                     press(presses.get(frames));
                 for (int i = 0; i < 128 && !scheduled.isEmpty() && scheduled.peek().triggerTick() <= elapsed
@@ -320,9 +364,13 @@ public final class ScratchSpace {
                     else
                         moving.remove(p);
                 }
+                if (players != null)
+                    players.afterPistons(base, frames);
                 frames++;
                 if (--remaining <= 0 || !issue.isEmpty())
                     finish("");
+            } catch (IllegalArgumentException ex) {
+                finish("Simulation stopped: " + ex.getMessage());
             } catch (RuntimeException ex) {
                 finish("Simulation stopped: " + ex.getClass().getSimpleName());
             } finally {
@@ -332,25 +380,26 @@ public final class ScratchSpace {
         CompletableFuture<JsonObject> start(JsonObject args) {
             int ticks = Values.integer(args, "ticks", 20, 1, 100);
             var press = args.has("press") ? Values.point(args, "press") : null;
-            if (press != null && !((snapshot == null ? plan : snapshot).getOrDefault(press, AIR)
-                    .getBlock() instanceof ButtonBlock))
-                throw new IllegalArgumentException("press must point to a scratch button");
+            if (press != null && !switchAt(press))
+                throw new IllegalArgumentException("press must point to a button or lever");
             presses.clear();
             if (args.has("presses")) {
                 var sequence = args.getAsJsonArray("presses");
                 if (sequence.size() > 16)
-                    throw new IllegalArgumentException("Use at most 16 button presses");
+                    throw new IllegalArgumentException("Use at most 16 timed button or lever presses");
                 for (var value : sequence) {
                     var item = value.getAsJsonObject();
                     var pos = Values.point(item, "at");
                     int tick = Values.integer(item, "tick", 0, 0, ticks - 1);
-                    if (!((snapshot == null ? plan : snapshot).getOrDefault(pos, AIR).getBlock() instanceof ButtonBlock)
-                            || presses.putIfAbsent(tick, pos) != null)
-                        throw new IllegalArgumentException("Use one valid button per tick");
+                    if (!switchAt(pos) || (press != null && tick == 0) || presses.putIfAbsent(tick, pos) != null)
+                        throw new IllegalArgumentException("Use one valid button or lever per tick");
                 }
             }
-            if (failures >= 2)
-                throw new IllegalStateException("Trial exhausted. Release it and simplify the design.");
+            if (correction)
+                throw new IllegalStateException("Inspect and revise this overloaded trial before retrying.");
+            if (continuation == null)
+                players = args.has("players") ? new ScratchPlayers(args, box, ticks) : null;
+            continuation = null;
             issue = "";
             frames = 0;
             remaining = ticks;
@@ -362,6 +411,7 @@ public final class ScratchSpace {
             ACTIVE.set(this);
             try {
                 quiet = true;
+                world.getChunkSource().addTicketWithRadius(ticket, new net.minecraft.world.level.ChunkPos(base), 0);
                 world.getChunkAt(base);
                 clear();
                 var initial = snapshot == null ? plan : snapshot;
@@ -410,6 +460,17 @@ public final class ScratchSpace {
             return f;
         }
     }
+    public static List<Entity> probes(Level world, AABB area) {
+        if (world.dimension() != KEY || world.isClientSide())
+            return null;
+        var t = ACTIVE.get();
+        if (t == null || t.world != world)
+            return null;
+        var result = new java.util.ArrayList<Entity>();
+        if (t.players != null)
+            t.players.collect(area, result);
+        return result;
+    }
     public static boolean mutate(Level world, BlockPos pos, BlockState state) {
         if (world.isClientSide() || world.dimension() != KEY)
             return true;
@@ -452,9 +513,10 @@ public final class ScratchSpace {
             return false;
         if (tick.type() instanceof Block block && neighbor(t.world, tick.pos())
                 && t.keys.add(List.of(tick.pos(), block))) {
-            if (t.scheduled.size() >= 256)
+            if (t.scheduled.size() >= 256) {
+                t.overBudget = true;
                 t.issue = "Tick queue limit at " + tick.pos().subtract(t.base).toShortString();
-            else
+            } else
                 t.scheduled.add(new ScheduledTick<>(block, tick.pos().immutable(),
                         t.elapsed + Math.max(1, tick.triggerTick() - t.world.getGameTime()), tick.priority(),
                         tick.subTickOrder()));
@@ -482,11 +544,12 @@ public final class ScratchSpace {
                 t.step();
             else if (t.continuation != null && !t.paused()) {
                 var job = t.continuation;
-                t.continuation = null;
                 try {
                     start(t, job, now);
                 } catch (RuntimeException ex) {
                     t.issue = java.util.Objects.toString(ex.getMessage(), "Invalid saved run");
+                } finally {
+                    t.continuation = null;
                 }
             }
         }
@@ -623,11 +686,6 @@ public final class ScratchSpace {
             limits = next;
             saves.addLast(now);
             revision++;
-            for (var t : trials.values()) {
-                t.disabled = limits.maxAreas() == 0;
-                if (t.disabled)
-                    pause(t);
-            }
             assign(now);
         } else if (!op.equals("get") && !op.equals("list")) {
             var t = trials.get(Values.id(args, "lease"));
@@ -653,8 +711,11 @@ public final class ScratchSpace {
                     var owner = server.getPlayerList().getPlayer(t.owner.player);
                     if (owner == null || !NativeBatch.canBuild(owner) || !WorldSurvey.canRead(owner))
                         throw new IllegalStateException("Scratch owner lacks access");
-                    if (t.disabled)
-                        throw new IllegalStateException("Scratch disabled by server");
+                    if (t.correction) {
+                        t.correction = false;
+                        t.reset();
+                    }
+                    t.inspect = false;
                     t.frozen = false;
                     assign(now);
                 }
@@ -740,6 +801,10 @@ public final class ScratchSpace {
         var t = trials.get(Values.id(args, "lease"));
         if (t == null || !owner.equals(t.owner))
             throw new IllegalArgumentException("Invalid or expired lease");
+        if (t.inspect && !op.equals("read"))
+            throw new IllegalStateException("Repeated overload. Wait for the player to inspect this trial.");
+        if (t.correction && !Set.of("read", "write", "import", "release").contains(op))
+            throw new IllegalStateException("Inspect and revise this overloaded trial before retrying, or release.");
         if (op.equals("release")) {
             close(t);
             assign(now);
@@ -787,18 +852,31 @@ public final class ScratchSpace {
             if (parts == null || parts.size() > 128)
                 throw new IllegalArgumentException("Supply at most 128 parts");
             var next = new LinkedHashMap<BlockPos, BlockState>();
-            int count = 0;
+            int[] count = {0};
             for (var item : parts) {
                 var part = item.getAsJsonObject();
+                if (!Set.of("from", "to", "block", "shape", "width", "height", "only").containsAll(part.keySet()))
+                    throw new IllegalArgumentException(
+                            "Use from, to, block, shape, width, height and only for scratch parts");
                 var area = Values.box(part);
                 t.check(area);
                 var state = Values.state(world, Values.required(part, "block"));
                 if (!allowed(state))
                     throw new IllegalArgumentException("Unsupported scratch block: " + state);
-                for (var p : area) {
-                    if (++count > 1024)
+                var mask = BuildMaterials.only(world, part.get("only"));
+                java.util.function.Consumer<BlockPos> put = p -> {
+                    if (!t.box.contains(p))
+                        throw new IllegalArgumentException("Line crosses scratch boundary");
+                    if (++count[0] > 1024)
                         throw new IllegalArgumentException("Split this edit");
-                    next.put(p.immutable(), state);
+                    if (mask.test(t.plan.getOrDefault(p, AIR)))
+                        next.put(p.immutable(), state);
+                };
+                switch (Values.text(part, "shape", part.has("width") ? "line" : "box")) {
+                    case "line" -> Shapes.line(Values.point(part, "from"), Values.point(part, "to"),
+                            Values.integer(part, "width", 1, 1, 12), Values.integer(part, "height", 1, 1, 24), put);
+                    case "box" -> area.forEach(put);
+                    default -> throw new IllegalArgumentException("Scratch supports only box and line");
                 }
             }
             t.edit(next);
@@ -811,6 +889,7 @@ public final class ScratchSpace {
         limit(dst);
         if (op.equals("import")) {
             t.check(dst);
+            SelectionAccess.current(player).checkRead(area);
             var projected = Values.text(args, "source", "design").equals("world")
                     ? Map.<BlockPos, BlockState>of()
                     : site.projection(args);
@@ -848,7 +927,7 @@ public final class ScratchSpace {
         var parts = new JsonArray();
         var result = new JsonObject();
         boolean live = "result".equals(Values.text(args, "source", "design"));
-        if (live && (t.snapshot == null || !t.issue.isEmpty()))
+        if (live && (t.snapshot == null || !t.issue.isEmpty() || !t.edits.isEmpty() || t.continuation != null))
             throw new IllegalArgumentException("Run a valid trial first");
         for (var p : area) {
             var dest = target.offset(p.subtract(area.min()));

@@ -3,8 +3,6 @@
   "atelier.scratch.manage": "管理草稿区",
   "atelier.scratch.perPlayer": "每人草稿数上限",
   "atelier.scratch.maxAreas": "全服草稿数上限",
-  "atelier.scratch.hint": "全服上限设为 0 时，所有草稿暂停，租期照常计算。",
-  "atelier.scratch.disabled": "已停用",
   "atelier.scratch.name": "草稿 %s",
   "atelier.scratch.plot": "%s 的区域",
   "atelier.scratch.count": "共 %s 份草稿",
@@ -477,5 +475,6 @@
   "atelier.repair.renew": "已补修 %s 轮，仍有 %s 格与方案不符。再给三轮机会吗？",
   "atelier.repair.extend": "再补修三轮",
   "atelier.repair.stop": "结束补修并标出差异",
-  "atelier.preview.biome": "生物群系"
+  "atelier.preview.biome": "生物群系",
+  "atelier.scratch.inspect": "草稿 %s 再次过载，已冻结。请在「管理草稿区」检查后恢复或销毁。"
 }

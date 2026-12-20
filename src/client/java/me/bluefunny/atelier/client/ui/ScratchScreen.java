@@ -104,7 +104,6 @@ final class ScratchScreen extends Window {
             int top = y + 31 + (i % rows) * stride;
             String id = Values.required(entry, "lease");
             String state = Values.required(entry, "state");
-            boolean disabled = state.equals("disabled");
             boolean allocated = Values.flag(entry, "allocated", false);
             if (allocated) {
                 var box = Values.box(entry);
@@ -119,9 +118,9 @@ final class ScratchScreen extends Window {
             addRenderableWidget(new Row(entry, x + 10, top, stacked ? w - 20 : buttons - x - 14)).active = allocated;
             addRenderableWidget(Panel.button(buttons, actionY, step - 3, Component.translatable("atelier.jump"),
                     () -> request("visit", id))).active = allocated;
-            String op = disabled || state.equals("frozen") ? "resume" : "freeze";
+            String op = state.equals("frozen") ? "resume" : "freeze";
             addRenderableWidget(Panel.button(buttons + step, actionY, step - 3,
-                    Component.translatable("atelier.scratch." + op), () -> request(op, id))).active = !disabled;
+                    Component.translatable("atelier.scratch." + op), () -> request(op, id)));
             boolean armed = id.equals(confirming);
             addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
                     Component.translatable(armed ? "atelier.scratch.confirm" : "atelier.scratch.destroy"),
@@ -201,7 +200,7 @@ final class ScratchScreen extends Window {
             int accent = tint(switch (state) {
                 case "running" -> Panel.GREEN;
                 case "halted" -> Panel.RED;
-                case "disabled", "frozen", "waiting_space" -> Panel.WARN;
+                case "frozen", "waiting_space" -> Panel.WARN;
                 default -> Panel.AQUA;
             });
             if (!state.equals("ready") || isHoveredOrFocused()) {

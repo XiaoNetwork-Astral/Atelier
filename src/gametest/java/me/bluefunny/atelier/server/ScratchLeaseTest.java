@@ -34,11 +34,11 @@ public final class ScratchLeaseTest {
             list.addProperty("op", "list");
             space.advance(world, now + 5999);
             var entries = space.manage(player, list).getAsJsonArray("entries");
-            if (entries.size() != 1 || !"disabled".equals(Values.required(entries.get(0).getAsJsonObject(), "state")))
-                throw new AssertionError("Disabled lease expired early: " + entries);
+            if (entries.size() != 1 || !"ready".equals(Values.required(entries.get(0).getAsJsonObject(), "state")))
+                throw new AssertionError("Active lease under reduced quota expired early: " + entries);
             space.advance(world, now + 6000);
             if (!space.manage(player, list).getAsJsonArray("entries").isEmpty())
-                throw new AssertionError("Disabled lease did not expire");
+                throw new AssertionError("Active lease under reduced quota did not expire");
         } finally {
             current.addProperty("op", "save");
             current.add("revision", suspended.get("revision"));

@@ -3,8 +3,6 @@
   "atelier.scratch.manage": "Manage drafts",
   "atelier.scratch.perPlayer": "Drafts per player",
   "atelier.scratch.maxAreas": "Server draft limit",
-  "atelier.scratch.hint": "A server limit of 0 pauses drafts. Leases still expire.",
-  "atelier.scratch.disabled": "Disabled",
   "atelier.scratch.name": "Draft %s",
   "atelier.scratch.plot": "%s’s plot",
   "atelier.scratch.count": "Drafts: %s",
@@ -477,5 +475,6 @@
   "atelier.repair.renew": "After %s repair rounds, %s blocks still differ. Allow three more rounds?",
   "atelier.repair.extend": "Allow three more rounds",
   "atelier.repair.stop": "Stop and mark remaining blocks",
-  "atelier.preview.biome": "Biome"
+  "atelier.preview.biome": "Biome",
+  "atelier.scratch.inspect": "Draft %s overloaded again and is frozen. Inspect it in Manage drafts before resuming or deleting it."
 }

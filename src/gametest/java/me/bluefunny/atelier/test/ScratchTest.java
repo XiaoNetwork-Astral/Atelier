@@ -19,7 +19,7 @@ final class ScratchTest {
     private static String waitRequest(String lease) {
         return "{\"lease\":\"" + lease + "\",\"op\":\"read\"}";
     }
-    private static JsonObject admin(ClientGameTestContext context, String op, String lease, JsonObject settings) {
+    static JsonObject admin(ClientGameTestContext context, String op, String lease, JsonObject settings) {
         var payload = settings == null ? new JsonObject() : settings.deepCopy();
         payload.addProperty("op", op);
         if (lease != null)
@@ -28,13 +28,13 @@ final class ScratchTest {
         context.waitFor(c -> response.isDone(), 120);
         return response.join();
     }
-    private static java.util.concurrent.CompletableFuture<JsonObject> trial(ClientGameTestContext context,
+    static java.util.concurrent.CompletableFuture<JsonObject> trial(ClientGameTestContext context,
             String conversation, String params) {
         var payload = com.google.gson.JsonParser.parseString(params).getAsJsonObject();
         payload.addProperty("conversation", conversation);
         return context.computeOnClient(c -> AtelierClient.session().link().call("atelier_scratch", payload));
     }
-    private static JsonObject await(ClientGameTestContext context,
+    static JsonObject await(ClientGameTestContext context,
             java.util.concurrent.CompletableFuture<JsonObject> f) {
         context.waitFor(c -> f.isDone(), 160);
         return f.join();
@@ -182,31 +182,27 @@ final class ScratchTest {
                 .filter(v -> "running".equals(v.getAsJsonObject().get("state").getAsString())).count() == 3, running);
         admin(context, "freeze", leases.getFirst(), null);
         serverLimit(context, 0);
-        var frozen = new int[3];
-        for (int i = 0; i < 3; i++) {
-            var stopped = await(context, jobs.get(i));
-            require((i == 0 ? "frozen" : "disabled").equals(stopped.get("state").getAsString()), stopped);
-            frozen[i] = stopped.get("elapsed").getAsInt();
-            require(frozen[i] > 0 && frozen[i] < 70, stopped);
-        }
+        var stopped = await(context, jobs.getFirst());
+        int frozen = stopped.get("elapsed").getAsInt();
+        require("frozen".equals(stopped.get("state").getAsString()) && frozen > 0 && frozen < 70, stopped);
         require(await(context, trial(context, "new", "{\"op\":\"allocate\",\"size\":[1,1,1]}")).has("error"),
                 "disabled allocation");
-        require(admin(context, "resume", leases.get(1), null).has("error"), "disabled trial resumed");
-        context.waitTicks(24);
-        for (int i = 0; i < 3; i++) {
-            var paused = await(context, trial(context, "trial" + i, waitRequest(leases.get(i))));
-            if (i == 1)
-                require(paused.toString().contains("lit=false") && !paused.toString().contains("lit=true"), paused);
-            if (i == 2)
-                require(paused.toString().contains("lit=true"), paused);
-            require("disabled".equals(paused.get("state").getAsString())
-                    && paused.get("elapsed").getAsInt() == frozen[i], paused);
+        for (int i = 1; i < 3; i++) {
+            var complete = await(context, jobs.get(i));
+            require("ready".equals(complete.get("state").getAsString()) && complete.get("elapsed").getAsInt() == 70,
+                    complete);
         }
+        var paused = await(context, trial(context, "trial0", waitRequest(leases.getFirst())));
+        require("frozen".equals(paused.get("state").getAsString()) && paused.get("elapsed").getAsInt() == frozen,
+                paused);
+        require(!admin(context, "resume", leases.getFirst(), null).has("error"),
+                "Manual resume failed under reduced quota");
+        context.waitTicks(73);
         serverLimit(context, 128);
-        context.waitTicks(74);
+
         for (int i = 0; i < 3; i++) {
             var done = await(context, trial(context, "trial" + i, waitRequest(leases.get(i))));
-            require(done.get("elapsed").getAsInt() == (i == 0 ? frozen[0] : 70), done);
+            require(done.get("elapsed").getAsInt() == 70, done);
             if (i == 2) {
                 require(done.getAsJsonArray("blocks").toString().contains("lit=false"), done);
                 require(done.getAsJsonArray("updates").toString().contains("lit=true"), done);
@@ -440,6 +436,7 @@ final class ScratchTest {
             require(admin(context, "list", null, null).getAsJsonArray("entries").size() == 1,
                     "Disabled draft disappeared");
             serverLimit(context, 128);
+            ProbeTest.run(context, world);
             world.getServer().runOnServer(server -> me.bluefunny.atelier.server.ScratchLeaseTest
                     .run(server.getPlayerList().getPlayers().getFirst()));
         }

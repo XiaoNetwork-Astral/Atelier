@@ -70,7 +70,7 @@ final class ToolArguments {
                             invalid("scratch." + op, "source=" + source);
                     }
                     case "reset", "release" -> fields("scratch." + op, args, "op", "lease");
-                    case "run" -> fields("scratch.run", args, "op", "lease", "ticks", "press", "presses");
+                    case "run" -> fields("scratch.run", args, "op", "lease", "ticks", "press", "presses", "players");
                     default -> throw new IllegalArgumentException("Unknown scratch op");
                 }
             }

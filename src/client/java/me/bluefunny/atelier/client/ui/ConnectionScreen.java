@@ -131,7 +131,7 @@ public final class ConnectionScreen extends Window {
                         scratch = result.getAsJsonObject("limits");
                         scratchRevision = result.get("revision").getAsInt();
                         if (page == 4) {
-                            notice = Component.translatable("atelier.scratch.hint");
+                            notice = Component.empty();
                             messageColor = Panel.MUTED;
                         }
                     }
@@ -239,8 +239,6 @@ public final class ConnectionScreen extends Window {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
             scratchSetting("perPlayer", 1, 8);
             scratchSetting("maxAreas", 0, 256);
-            if (notice.getString().isEmpty())
-                notice = Component.translatable("atelier.scratch.hint");
         } else if (page == 3) {
             option("atelier.rules.manage", () -> {
                 resetRules = false;

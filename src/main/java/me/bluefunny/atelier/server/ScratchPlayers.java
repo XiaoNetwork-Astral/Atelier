@@ -1,0 +1,158 @@
+package me.bluefunny.atelier.server;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.mojang.authlib.GameProfile;
+
+import net.fabricmc.fabric.api.entity.FakePlayer;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+import me.bluefunny.atelier.mixin.ScratchPlayerData;
+import me.bluefunny.atelier.protocol.Values;
+
+/** Transient feet paths in local coordinates. Collision, plates and piston transport are vanilla. */
+final class ScratchPlayers {
+    private static final class Probe extends FakePlayer {
+        Probe(ServerLevel world) {
+            super(world, new GameProfile(UUID.randomUUID(), "AtelierProbe"));
+            // ServerPlayer builds these caches even without logging in. Never retain a simulated identity.
+            var data = (ScratchPlayerData) world.getServer().getPlayerList();
+            data.atelier$stats().remove(getUUID());
+            var progress = data.atelier$advancements().remove(getUUID());
+            if (progress != null)
+                progress.stopListening();
+            setSilent(true);
+        }
+        void contacts() {
+            applyEffectsFromBlocks();
+        }
+    }
+
+    private static final class Route {
+        final Vec3 target;
+        int start, end;
+        Vec3 feet, velocity = Vec3.ZERO;
+        Probe probe;
+        double low, high;
+        boolean blocked;
+        Route(JsonObject item, BlockBox box, int ticks) {
+            if (!Set.of("at", "to", "tick", "until").containsAll(item.keySet()))
+                throw new IllegalArgumentException("Use only at, to, tick and until in players");
+            start = Values.integer(item, "tick", 0, 0, ticks - 1);
+            end = Values.integer(item, "until", ticks, start + 1, ticks);
+            feet = point(item, "at", box);
+            target = item.has("to") ? point(item, "to", box) : null;
+            if (target != null && target.y != feet.y)
+                throw new IllegalArgumentException("Walk on the horizontal plane or omit to for a passenger");
+            low = high = feet.y;
+        }
+
+        private static Vec3 point(JsonObject item, String key, BlockBox box) {
+            var p = Values.point(item, key);
+            if (!box.contains(p) || !box.contains(p.above()))
+                throw new IllegalArgumentException("Keep player feet and head in scratch bounds");
+            return Vec3.atBottomCenterOf(p);
+        }
+
+        void move(ServerLevel world, Vec3 origin) {
+            if (probe == null) {
+                probe = new Probe(world);
+                probe.setPos(origin.add(feet));
+                if (!world.noCollision(probe, probe.getBoundingBox()))
+                    throw new IllegalArgumentException("Player starts inside a solid block");
+                probe.setDeltaMovement(velocity);
+            }
+            var direction = target == null ? Vec3.ZERO : target.subtract(feet).multiply(1, 0, 1);
+            var step = direction.scale(1 / Math.max(1, direction.length() / 0.2));
+            var motion = probe.getDeltaMovement();
+            var delta = step.add(motion.x, Math.max(-3.9, motion.y - 0.08), motion.z);
+            probe.setDeltaMovement(delta);
+            probe.move(MoverType.SELF, delta);
+            blocked |= probe.horizontalCollision;
+            probe.setDeltaMovement(0, probe.verticalCollision ? 0 : delta.y * 0.98, 0);
+            probe.contacts();
+        }
+
+        void sample(Vec3 origin, BlockBox box) {
+            feet = probe.position().subtract(origin);
+            low = Math.min(low, feet.y);
+            high = Math.max(high, feet.y);
+            velocity = probe.getDeltaMovement();
+            var bounds = probe.getBoundingBox().move(origin.scale(-1));
+            if (bounds.minX < 0 || bounds.minY < 0 || bounds.minZ < 0 ||
+                    bounds.maxX > box.sizeX() || bounds.maxY > box.sizeY() || bounds.maxZ > box.sizeZ())
+                throw new IllegalArgumentException(
+                        "Player crossed scratch boundary at " + BlockPos.containing(feet).toShortString());
+        }
+
+        JsonObject result() {
+            var item = new JsonObject();
+            var pos = new JsonArray();
+            for (var n : new double[]{feet.x, feet.y, feet.z})
+                pos.add(Math.round(n * 1000) / 1000.0);
+            item.add("feet", pos);
+            item.addProperty("minY", low);
+            item.addProperty("maxY", high);
+            item.addProperty("blocked", blocked);
+            if (target != null)
+                item.addProperty("arrived", feet.subtract(target).horizontalDistance() < 0.01);
+            return item;
+        }
+    }
+
+    private final List<Route> routes = new ArrayList<>();
+    private final BlockBox box;
+    ScratchPlayers(JsonObject args, BlockBox box, int ticks) {
+        this.box = box;
+        if (args.has("players")) {
+            var list = args.getAsJsonArray("players");
+            if (list.size() > 4)
+                throw new IllegalArgumentException("Use at most four test players");
+            list.forEach(v -> routes.add(new Route(v.getAsJsonObject(), box, ticks)));
+        }
+    }
+    void step(ServerLevel world, BlockPos base, int frame) {
+        var origin = Vec3.atLowerCornerOf(base);
+        for (var r : routes)
+            if (r.start <= frame && frame < r.end) {
+                r.move(world, origin);
+                r.sample(origin, box);
+            }
+    }
+    void afterPistons(BlockPos base, int frame) {
+        for (var r : routes)
+            if (r.probe != null) {
+                r.sample(Vec3.atLowerCornerOf(base), box);
+                if (frame + 1 >= r.end)
+                    r.probe = null;
+            }
+    }
+    void detach(int frames) {
+        for (var r : routes) {
+            r.probe = null;
+            r.start -= frames;
+            r.end -= frames;
+        }
+    }
+    void collect(AABB area, List<Entity> result) {
+        for (var r : routes)
+            if (r.probe != null && r.probe.getBoundingBox().intersects(area))
+                result.add(r.probe);
+    }
+    JsonArray results() {
+        var result = new JsonArray();
+        routes.forEach(r -> result.add(r.result()));
+        return result;
+    }
+}

@@ -11,6 +11,8 @@
     "BlockEntityRevisionMixin",
     "SectionRevisionMixin",
     "WallShape",
+    "ScratchPlayerData",
+    "ScratchEntitiesMixin",
     "ScratchBlocksMixin",
     "ScratchEventsMixin",
     "ScratchNeighborsMixin",

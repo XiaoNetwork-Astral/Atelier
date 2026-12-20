@@ -63,9 +63,13 @@ public final class ToolCatalog {
         add(tools, "scratch", "独立临时红石试验区，用于试跑按钮、活塞等方块。allocate 指定 size，后续传 lease，局部坐标从零起。双向复制见 help=scratch。",
                 object("op", "op", choices("allocate", "write", "import", "read", "run", "reset", "export", "release"),
                         "size",
-                        point, "lease", text, "parts", array(part), "from", point, "to", point, "target", point,
+                        point, "lease", text, "parts",
+                        array(object("from block", "from", point, "to", point, "block", text, "shape",
+                                choices("box", "line"), "width", integer, "height", integer, "only", text)),
+                        "from", point, "to", point, "target", point,
                         "source", text, "includeAir", flag, "ticks", integer, "press", point, "presses",
-                        array(object("at tick", "at", point, "tick", integer))));
+                        array(object("at tick", "at", point, "tick", integer)), "players",
+                        array(object("at", "at", point, "to", point, "tick", integer, "until", integer))));
         add(tools, "build",
                 "写入当前设计，可修改。air 删除，inside 限界，protect 仅本次保留。完整方案用 action present 交付。"
                         + "默认按负载调度，仅玩家明确指定节奏时用 options.pace、options.interval。造型与蒙版见 help=build。",
@@ -258,9 +262,10 @@ public final class ToolCatalog {
             case "section" -> "精确读取 from/to，超过每页 512 段用同样范围和 nextOffset 作为 offset 续读。source=world 读取真实世界。";
             case "scratch" ->
                 """
-                        allocate size=[x,y,z]，最多 12×24×12 且不超过 1024 格，6000 游戏刻到期（正常约 5 分钟），玩家专属区域内按规格紧凑分配，服主可调配额。之后传 lease。waiting_space 等空间，running 运行中，用 read 查进展，别重复申请。frozen 为管理员冻结，disabled 为全服停用，租期照常计算。
-                        write parts=[{from,to?,block}] 修改局部静态设计。支持基础石材、玻璃、红石线、火把、按钮、活塞、黏液、蜂蜜、中继器与观察者等，禁止爆炸物、流体、实体和容器。
-                        import 从现场或投影 from/to 复制到局部最小角 target，可指定 source=world。run 继续试跑 ticks=1..100，可传 press 按一次按钮，或 presses=[{at,tick}] 按时间顺序多次按，tick 从零开始，最多16次。
+                        allocate size=[x,y,z]，最多 12×24×12 且不超过 1024 格，6000 游戏刻到期（正常约 5 分钟），玩家专属区域内按规格紧凑分配，服主可调配额。之后传 lease。waiting_space 等空间，running 运行中，用 read 查进展，别重复申请。frozen 表示已冻结，租期照常计算。过载时先看 halted 和 next，首次可检查修正再试，重复过载等待玩家检查。
+                        write parts=[{from,to?,block,width?,height?,only?}] 修改局部静态设计，默认填框，给 width 沿线铺设，only 按修改前的设计筛选。支持基础石材、玻璃、红石线、火把、按钮、活塞、黏液、蜂蜜、中继器与观察者等，禁止爆炸物、流体、实体和容器。
+                        import 从现场或投影 from/to 复制到局部最小角 target，可指定 source=world。run 继续试跑 ticks=1..100，可传 press 触发一次按钮或拉杆，或 presses=[{at,tick}] 定时触发，tick 从零开始，每刻至多一次，最多16次。
+                        run 可加 players=[{at,to?,tick?,until?}]，至多4个静默测试玩家。at 为脚部格，头顶留空，to 同高度水平行走，省略则站立测试活塞载人。生效区间 [tick,until)，默认整次。结果含局部脚部坐标 feet、最低最高高度 minY/maxY、是否受阻 blocked 和是否到达 arrived。
                         空闲自动暂停，reset 回到修改后的初始设计。read 查局部试跑结果或设计，省略空气，halted 时缩小问题范围再试。export 将局部设计 from/to 送回真实坐标最小角 target，source=result 可复制已试跑的结果，原位仅改动格，includeAir=true 才删除，最多128格。按当前权限模式走正常审核，不能导出试跑中的运动状态。结束用 release。
                         """;
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;

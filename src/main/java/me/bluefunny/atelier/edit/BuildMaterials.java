@@ -16,7 +16,7 @@ import net.minecraft.world.level.block.state.properties.Property;
 
 import me.bluefunny.atelier.protocol.Values;
 
-final class BuildMaterials {
+public final class BuildMaterials {
     private static final int MAX_ENTRIES = 16;
 
     private record Entry(Material material, int cumulativeWeight) {
@@ -92,7 +92,7 @@ final class BuildMaterials {
         return (pos, before) -> pick(entries, pos, seed).place(pos, before, pins);
     }
 
-    static Predicate<BlockState> only(ServerLevel level, JsonElement value) {
+    public static Predicate<BlockState> only(ServerLevel level, JsonElement value) {
         if (value == null) {
             return state -> true;
         }
