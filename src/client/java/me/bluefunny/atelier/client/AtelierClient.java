@@ -21,6 +21,10 @@ public final class AtelierClient implements ClientModInitializer {
     private static final AtelierSession SESSION = new AtelierSession();
 
     private static final ServerLink ADMIN = new ServerLink();
+    public static java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> management(
+            com.google.gson.JsonObject args) {
+        return ADMIN.call("management", args);
+    }
     private static final ServerLink TRIALS = new ServerLink();
     static java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> trial(com.google.gson.JsonObject args) {
         return TRIALS.call("atelier_scratch", args);
@@ -47,6 +51,15 @@ public final class AtelierClient implements ClientModInitializer {
                 });
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
+            if (change.has("selectionRequest")) {
+                SelectionPanelData.receive(change);
+                return;
+            }
+            if (change.has("selectionLimit")) {
+                SESSION.anchors().selectionLimit(change.get("selectionLimit").getAsInt());
+                if (!change.has("usageAllowed"))
+                    return;
+            }
             if (change.has("usageAllowed")) {
                 boolean allowed = change.get("usageAllowed").getAsBoolean();
                 SESSION.usage(allowed, change.get("accessGeneration").getAsLong());

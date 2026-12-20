@@ -22,7 +22,7 @@ final class ManagementSearch {
                 host.setFocused(current);
             return current;
         }
-        var input = current = new Panel.Field(font, x + 15, y, width - 15, 20, label) {
+        var input = current = new Panel.Field(font, x + 20, y, width - 25, 20, label) {
             @Override
             public boolean isMouseOver(double mx, double my) {
                 return visible && active && mx >= getX() - 20 && mx < getX() + getWidth() + 5
@@ -66,6 +66,9 @@ final class ManagementSearch {
         return key.isEmpty()
                 ? source
                 : source.stream().filter(item -> text.apply(item).toLowerCase(Locale.ROOT).contains(key)).toList();
+    }
+    String query() {
+        return query;
     }
     boolean empty() {
         return query.isBlank();

@@ -476,5 +476,12 @@
   "atelier.repair.extend": "Allow three more rounds",
   "atelier.repair.stop": "Stop and mark remaining blocks",
   "atelier.preview.biome": "Biome",
-  "atelier.scratch.inspect": "Draft %s overloaded again and is frozen. Inspect it in Manage drafts before resuming or deleting it."
+  "atelier.scratch.inspect": "Draft %s overloaded again and is frozen. Inspect it in Manage drafts before resuming or deleting it.",
+  "atelier.management.self": "My page",
+  "atelier.management.players": "Switch player",
+  "atelier.management.view": "Manage",
+  "atelier.management.empty": "No other players online",
+  "atelier.management.failed": "Page changed. Try again.",
+  "atelier.management.limit": "AI parent selections per player",
+  "atelier.management.children": "Remove child selections first"
 }

@@ -99,6 +99,8 @@ public final class AtelierPackets {
     }
 
     public static int argumentLimit(String tool) {
+        if ("management".equals(tool))
+            return 65536;
         if ("atelier_project".equals(tool))
             return 131072;
         if ("atelier_build".equals(tool))

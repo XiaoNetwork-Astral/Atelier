@@ -476,5 +476,12 @@
   "atelier.repair.extend": "再补修三轮",
   "atelier.repair.stop": "结束补修并标出差异",
   "atelier.preview.biome": "生物群系",
-  "atelier.scratch.inspect": "草稿 %s 再次过载，已冻结。请在「管理草稿区」检查后恢复或销毁。"
+  "atelier.scratch.inspect": "草稿 %s 再次过载，已冻结。请在「管理草稿区」检查后恢复或销毁。",
+  "atelier.management.self": "返回我的页面",
+  "atelier.management.players": "切换玩家",
+  "atelier.management.view": "管理",
+  "atelier.management.empty": "没有其他在线玩家",
+  "atelier.management.failed": "页面已变化，请重试",
+  "atelier.management.limit": "每位玩家的 AI 主选区上限",
+  "atelier.management.children": "请先移除子选区"
 }

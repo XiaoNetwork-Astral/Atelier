@@ -13,23 +13,26 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
-final class ScratchScreen extends Window {
-    private final ManagementSearch search = new ManagementSearch();
+final class ScratchScreen extends ManagementPage {
     private List<JsonObject> entries = List.of();
     private List<JsonObject> filtered = List.of();
-    private int x, y, w, h, page, pages, rows;
-    private RegionCoordinates coordinates;
+    private int generation;
     private long refresh;
     private String confirming = "";
     private boolean pending, failed;
 
     ScratchScreen(Screen parent) {
-        super(Component.translatable("atelier.scratch.manage"), parent);
+        super("atelier.scratch.manage", parent, "scratch");
     }
     @Override
-    protected void positioned(int left, int top) {
-        x = left;
-        y = top;
+    protected void resetPage(boolean switched) {
+        confirming = "";
+        if (switched) {
+            generation++;
+            entries = List.of();
+            pending = failed = false;
+            refresh = 0;
+        }
     }
 
     private void request(String op, String id) {
@@ -45,11 +48,15 @@ final class ScratchScreen extends Window {
         args.addProperty("op", op);
         if (!id.isEmpty())
             args.addProperty("lease", id);
+        target(args);
+        int version = generation;
         pending = true;
         AtelierClient.scratch(args)
                 .whenComplete((response, error) -> minecraft.execute(() -> {
+                    if (generation != version)
+                        return;
                     pending = false;
-                    if (minecraft.screen != this)
+                    if (!present())
                         return;
                     refresh = System.nanoTime() + 2_000_000_000L;
                     if ("visit".equals(op) && error == null && response != null
@@ -59,6 +66,7 @@ final class ScratchScreen extends Window {
                     }
                     failed = error != null || response == null || !response.has("entries");
                     if (!failed) {
+                        admin = Values.flag(response, "admin", false);
                         var next = new ArrayList<JsonObject>();
                         for (var item : response.getAsJsonArray("entries"))
                             next.add(item.getAsJsonObject());
@@ -66,7 +74,11 @@ final class ScratchScreen extends Window {
                     } else if (response != null && response.has("allowed")
                             && !Values.flag(response, "allowed", false)) {
                         entries = List.of();
-                        onClose();
+                        admin = false;
+                        if (delegated())
+                            changeOwner(null);
+                        else
+                            onClose();
                         return;
                     }
                     boolean searching = getFocused() instanceof Panel.Field;
@@ -77,20 +89,12 @@ final class ScratchScreen extends Window {
     }
     @Override
     protected void update() {
-        if (!pending && confirming.isEmpty() && System.nanoTime() >= refresh)
+        if (minecraft.screen == this && !pending && System.nanoTime() >= refresh)
             request("list", "");
     }
     @Override
     protected void init() {
-        w = Math.min(450, width - 16);
-        h = Math.min(252, height - 16);
-        place(w, h);
-        addRenderableWidget(search.field(this, font, x + w / 2, y + 5, w / 2 - 34, () -> {
-            page = 0;
-            confirming = "";
-            rebuildWidgets();
-        }));
-        addRenderableWidget(Panel.icon(x + w - 27, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose));
+        header();
         filtered = search.filter(entries, item -> name(item) + " " + Values.text(item, "agent", "") + " "
                 + Values.text(item, "title", "") + " " + Values.required(item, "size"));
         boolean stacked = w < 385;
@@ -120,7 +124,8 @@ final class ScratchScreen extends Window {
                     () -> request("visit", id))).active = allocated;
             String op = state.equals("frozen") ? "resume" : "freeze";
             addRenderableWidget(Panel.button(buttons + step, actionY, step - 3,
-                    Component.translatable("atelier.scratch." + op), () -> request(op, id)));
+                    Component.translatable("atelier.scratch." + op), () -> request(op, id))).active = admin
+                            || !Values.flag(entry, "adminFrozen", false);
             boolean armed = id.equals(confirming);
             addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
                     Component.translatable(armed ? "atelier.scratch.confirm" : "atelier.scratch.destroy"),
@@ -134,31 +139,12 @@ final class ScratchScreen extends Window {
                         AtelierClient.scratch(back);
                         minecraft.setScreen(null);
                     }));
-        if (pages > 1) {
-            addRenderableWidget(Panel.icon(x + w - 58, y + h - 26, "atelier.previous", Panel.Icon.BACK,
-                    () -> move(-1))).active = page > 0;
-            addRenderableWidget(Panel.icon(x + w - 32, y + h - 26, "atelier.next", Panel.Icon.NEXT,
-                    () -> move(1))).active = page + 1 < pages;
-        }
-    }
-    private void move(int delta) {
-        if (page + delta < 0 || page + delta >= pages)
-            return;
-        page += delta;
-        confirming = "";
-        refreshContent();
-        rebuildWidgets();
-    }
-    @Override
-    protected boolean scroll(double mx, double my, double dx, double dy) {
-        move(-(int) Math.signum(dy));
-        return true;
+        footer();
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, opacity);
-        g.drawString(font, title, x + 12, y + 11, tint(Panel.AQUA), false);
-        if (filtered.isEmpty() && !pending)
+        frame(g);
+        if (filtered.isEmpty() && !pending && !failed)
             g.drawCenteredString(font,
                     Component.translatable(search.empty() ? "atelier.scratch.empty" : "atelier.search.empty"),
                     x + w / 2, y + h / 2, tint(Panel.MUTED));

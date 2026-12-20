@@ -241,6 +241,7 @@ final class ScratchTest {
                     .register((source, node) -> node.equals("atelier.scratch.manage")
                             ? permission.get()
                             : net.fabricmc.fabric.api.util.TriState.DEFAULT);
+            ManagementTest.run(context, mcp);
             var access = admin(context, "get", null, null);
             require(access.has("limits"), access);
             var limits = access.getAsJsonObject("limits");

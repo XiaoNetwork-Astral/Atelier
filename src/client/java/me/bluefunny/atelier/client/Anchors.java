@@ -677,6 +677,10 @@ public final class Anchors {
                 && anchors.stream().noneMatch(a -> a != except && a.title().equalsIgnoreCase(name));
     }
 
+    private int selectionLimit = 32;
+    void selectionLimit(int value) {
+        selectionLimit = Math.clamp(value, 0, 256);
+    }
     JsonObject mark(Minecraft client, JsonObject args) {
         if (!Set.of("from", "to", "name").containsAll(args.keySet()))
             throw new IllegalArgumentException("Only from, to and name are supported");
@@ -693,8 +697,9 @@ public final class Anchors {
         if (!validName(name, null) || edits.stream()
                 .anyMatch(edit -> edit.previous() != null && edit.previous().name().equalsIgnoreCase(name)))
             throw new IllegalArgumentException("Use a unique short selection name, excluding numbered defaults");
-        if (anchors.stream().filter(a -> a.ai() && parent(a) == 0).count() >= 32)
-            throw new IllegalArgumentException("AI selection limit reached");
+        if (anchors.stream().filter(a -> a.ai() && parent(a) == 0).count() >= selectionLimit)
+            throw new IllegalArgumentException(
+                    "The server allows " + selectionLimit + " AI parent selections. Reuse existing selections.");
         var marker = new Anchor(nextId++, box.min(), box.max(), true, name, 0, true, dimension);
         anchors.add(marker);
         initialize(marker);

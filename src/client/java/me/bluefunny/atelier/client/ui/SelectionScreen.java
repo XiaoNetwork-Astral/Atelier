@@ -1,7 +1,11 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
+
+import com.google.gson.JsonObject;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -10,13 +14,16 @@ import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.SelectionPanelData;
+import me.bluefunny.atelier.protocol.Values;
 
-public final class SelectionScreen extends Window {
+public final class SelectionScreen extends ManagementPage {
     private final Anchors anchors;
     private final Consumer<String> insert;
-    private int x, y, w, h, page, rows, pages;
-    private final ManagementSearch search = new ManagementSearch();
-    private RegionCoordinates coordinates;
+    private final Map<Integer, JsonObject> remote = new LinkedHashMap<>();
+    private long refresh;
+    private int generation;
+    private boolean loading, submitting;
     private java.util.List<Integer> locked = List.of();
     private int confirming;
     private boolean visiting;
@@ -24,28 +31,26 @@ public final class SelectionScreen extends Window {
     private List<Anchors.Anchor> entries = List.of();
 
     public SelectionScreen(Screen parent, Anchors anchors, Consumer<String> insert) {
-        super(Component.translatable("atelier.selections"), parent);
+        super("atelier.selections", parent, "selection");
         this.anchors = anchors;
         this.insert = insert;
     }
 
     @Override
-    protected void positioned(int left, int top) {
-        x = left;
-        y = top;
+    protected void resetPage(boolean switched) {
+        generation++;
+        error = "";
+        confirming = 0;
+        if (switched || delegated()) {
+            remote.clear();
+            refresh = 0;
+        }
     }
 
     @Override
     protected void init() {
-        w = Math.min(width - 16, 450);
-        h = Math.min(height - 16, 252);
-        place(w, h);
+        header();
         boolean stacked = w < 385;
-        addRenderableWidget(search.field(this, font, x + w / 2, y + 5, w / 2 - 34, () -> {
-            page = confirming = 0;
-            error = "";
-            rebuildWidgets();
-        }));
         entries = filtered();
         locked = lockedIds();
         if (locked.contains(confirming))
@@ -54,12 +59,14 @@ public final class SelectionScreen extends Window {
         int stride = (stacked ? 54 : 31) + (badges ? 21 : 0);
         rows = Math.max(1, (h - 61) / stride);
 
-        pages = (entries.size() + rows - 1) / rows;
+        if (delegated())
+            rows = Math.min(16, Math.max(1, (h - 61) / (stacked ? 75 : 52)));
+        else
+            pages = (entries.size() + rows - 1) / rows;
         page = Math.clamp(page, 0, Math.max(0, pages - 1));
-        addRenderableWidget(Panel.icon(x + w - 27, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose));
         coordinates = new RegionCoordinates(font, entries);
-        boolean references = insert != null && find(AtelierScreen.class) != null;
-        int offset = page * rows;
+        boolean references = !delegated() && insert != null && find(AtelierScreen.class) != null;
+        int offset = delegated() ? 0 : page * rows;
         for (int i = offset; i < Math.min(entries.size(), offset + rows); i++) {
             var a = entries.get(i);
             int top = y + 31 + (badges ? 16 : 0) + (i - offset) * stride;
@@ -74,8 +81,11 @@ public final class SelectionScreen extends Window {
             int buttons = right - removeWidth - step * (count - 1);
             int actionY = top + (stacked ? 28 : 4);
             int inset = 0;
-            for (var p = anchors.find(anchors.parent(a)); p != null; p = anchors.find(anchors.parent(p)))
-                inset = Math.min(45, inset + 15);
+            if (delegated())
+                inset = parent(a) != 0 ? 15 : 0;
+            else
+                for (var p = anchors.find(anchors.parent(a)); p != null; p = anchors.find(anchors.parent(p)))
+                    inset = Math.min(45, inset + 15);
             addRenderableWidget(new Row(a, x + 10 + inset, top, (stacked ? w - 20 : buttons - x - 14) - inset));
             int start = references ? buttons + step : buttons;
             addRenderableWidget(Panel.button(start, actionY, step - 3, Component.translatable("atelier.jump"),
@@ -84,11 +94,11 @@ public final class SelectionScreen extends Window {
                     () -> details(a, true)));
             boolean pending = confirming == a.id();
             addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
-                    Component.translatable(anchors.locked(a)
+                    Component.translatable(locked(a)
                             ? "atelier.locked"
                             : pending ? "atelier.remove_confirm" : "atelier.remove"),
                     () -> remove(a)))
-                    .danger(pending).confirm(pending).active = !anchors.locked(a);
+                    .danger(pending).confirm(pending).active = !locked(a);
             if (canInsert)
                 addRenderableWidget(
                         Panel.button(buttons, actionY, step - 3, Component.translatable("atelier.insert"), () -> {
@@ -99,47 +109,121 @@ public final class SelectionScreen extends Window {
                             }
                         }).selected(true));
         }
-        if (pages > 1) {
-            addRenderableWidget(Panel.icon(x + w - 58, y + h - 26, "atelier.previous", Panel.Icon.BACK,
-                    () -> move(-1))).active = page > 0;
-            addRenderableWidget(Panel.icon(x + w - 32, y + h - 26, "atelier.next", Panel.Icon.NEXT,
-                    () -> move(1))).active = page + 1 < pages;
-        }
+        footer();
     }
-    private void move(int delta) {
-        if (page + delta >= 0 && page + delta < pages) {
-            page += delta;
-            confirming = 0;
-            refreshContent();
-            rebuildWidgets();
-        }
+
+    private int parent(Anchors.Anchor a) {
+        return delegated() ? Values.integer(remote.get(a.id()), "parent", 0, 0, Integer.MAX_VALUE) : anchors.parent(a);
     }
-    @Override
-    protected boolean scroll(double mx, double my, double dx, double dy) {
-        move(-(int) Math.signum(dy));
-        return true;
+    private boolean locked(Anchors.Anchor a) {
+        return delegated() ? Values.flag(remote.get(a.id()), "locked", true) : anchors.locked(a);
     }
     private List<Anchors.Anchor> filtered() {
-        return search.filter(anchors.managed(),
-                a -> a.title() + " " + a.worldName() + " " + a.from().toShortString() + " " + a.to().toShortString());
+        if (delegated())
+            return remote.values().stream().map(SelectionPanelData::unpack).toList();
+        return search.filter(anchors.managed(), SelectionPanelData::search);
     }
     private List<Integer> lockedIds() {
-        return entries.stream().filter(anchors::locked).map(Anchors.Anchor::id).toList();
+        return entries.stream().filter(this::locked).map(Anchors.Anchor::id).toList();
     }
     @Override
     protected void update() {
-        if (!entries.equals(filtered()) || !locked.equals(lockedIds()))
+        if (!delegated() && (!entries.equals(filtered()) || !locked.equals(lockedIds())))
             rebuildWidgets();
+        if (minecraft.screen != this || loading || submitting || System.nanoTime() < refresh)
+            return;
+        int version = generation;
+        var args = new JsonObject();
+        args.addProperty("op", delegated() ? "list" : "get");
+        if (delegated()) {
+            target(args);
+            args.addProperty("page", page);
+            args.addProperty("size", rows);
+            args.addProperty("search", search.query());
+        }
+        loading = true;
+        AtelierClient.management(args).whenComplete((reply, failure) -> minecraft.execute(() -> {
+            loading = false;
+            if (version != generation || !present())
+                return;
+            refresh = System.nanoTime() + (delegated() ? 2_000_000_000L : 5_000_000_000L);
+            if (!delegated()) {
+                boolean permitted = failure == null && reply != null && Values.flag(reply, "allowed", false);
+                if (admin != permitted) {
+                    admin = permitted;
+                    rebuildWidgets();
+                }
+                return;
+            }
+            try {
+                if (failure != null || reply == null || !reply.has("entries"))
+                    throw new IllegalArgumentException("Player unavailable");
+                var next = new LinkedHashMap<Integer, JsonObject>();
+                for (var value : reply.getAsJsonArray("entries")) {
+                    var row = value.getAsJsonObject();
+                    var a = SelectionPanelData.unpack(row);
+                    next.put(a.id(), row);
+                }
+                pages = Values.integer(reply, "pages", 1, 1, Integer.MAX_VALUE);
+                page = Values.integer(reply, "page", 0, 0, pages - 1);
+                if (!java.util.Objects.equals(next.get(confirming), remote.get(confirming)))
+                    confirming = 0;
+                remote.clear();
+                remote.putAll(next);
+                rebuildWidgets();
+            } catch (RuntimeException invalid) {
+                unavailable();
+            }
+        }));
     }
+
+    private void unavailable() {
+        admin = false;
+        changeOwner(null);
+        error = "atelier.management.failed";
+    }
+
+    private void modify(JsonObject before, String op, String value) {
+        if (!present() || submitting || before == null || !delegated())
+            return;
+        error = "";
+        confirming = 0;
+        int version = ++generation;
+        var args = new JsonObject();
+        args.addProperty("op", op);
+        args.addProperty("value", value);
+        args.add("expected", before);
+        target(args);
+        submitting = true;
+        AtelierClient.management(args).whenComplete((result, failure) -> minecraft.execute(() -> {
+            submitting = false;
+            if (version != generation || !present())
+                return;
+            if (failure != null || result == null || result.has("allowed")) {
+                unavailable();
+                return;
+            }
+            if (Values.flag(result, "valid", false) && op.equals("visit"))
+                travel(SelectionPanelData.unpack(before));
+            else if (!Values.flag(result, "changed", false))
+                error = switch (Values.text(result, "error", "")) {
+                    case "children" -> "atelier.management.children";
+                    case "name" -> "atelier.name_error";
+                    default -> "atelier.management.failed";
+                };
+            refresh = 0;
+            rebuildWidgets();
+        }));
+    }
+
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, opacity);
-        g.drawString(font, title, x + 12, y + 11, tint(Panel.AQUA), false);
-        if (entries.isEmpty()) {
+        frame(g);
+        if (entries.isEmpty() && !loading && error.isEmpty()) {
             String msg = Component.translatable(search.empty() ? "atelier.regions_empty" : "atelier.search.empty")
                     .getString();
             g.drawString(font, msg, x + (w - font.width(msg)) / 2, y + (h - 8) / 2, tint(Panel.MUTED), false);
-        } else {
+        } else if (!entries.isEmpty()) {
             String count = (page + 1) + " / " + pages;
             g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
@@ -159,6 +243,15 @@ public final class SelectionScreen extends Window {
     }
 
     private void remove(Anchors.Anchor a) {
+        if (delegated()) {
+            if (confirming == a.id() || Screen.hasShiftDown())
+                modify(remote.get(a.id()), "remove", "");
+            else {
+                confirming = a.id();
+                rebuildWidgets();
+            }
+            return;
+        }
         int index = anchors.managed().indexOf(a);
         if (index < 0)
             return;
@@ -175,6 +268,13 @@ public final class SelectionScreen extends Window {
         if (visiting)
             return;
         confirming = 0;
+        if (delegated()) {
+            modify(remote.get(a.id()), "visit", "");
+            return;
+        }
+        travel(a);
+    }
+    private void travel(Anchors.Anchor a) {
         visiting = true;
         error = "";
         rebuildWidgets();
@@ -193,6 +293,11 @@ public final class SelectionScreen extends Window {
 
     private void details(Anchors.Anchor a, boolean rename) {
         confirming = 0;
+        if (delegated()) {
+            var row = remote.get(a.id());
+            open(new SelectionEditor(this, ownerName(), row, (op, value) -> modify(row, op, value)));
+            return;
+        }
         var previous = find(SelectionDetails.class);
         if (previous != null)
             previous.select(a.id(), null);
@@ -211,7 +316,7 @@ public final class SelectionScreen extends Window {
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int left = getX(), top = getY(), right = left + getWidth();
-            if (anchors.parent(a) != 0) {
+            if (parent(a) != 0) {
                 g.fill(left - 11, top - 15, left - 10, top + 14, tint(Panel.MUTED));
                 g.fill(left - 11, top + 14, left - 3, top + 15, tint(Panel.MUTED));
             }
@@ -220,9 +325,11 @@ public final class SelectionScreen extends Window {
                 g.fill(left - 6, top - 15, left + 14, top - 4, tint(Anchors.AI_COLOR));
                 g.drawString(font, "AI", left - 1, top - 13, tint(0xff171229), false);
             }
-            String activity = anchors.activity(a, System.nanoTime());
+            String activity = delegated()
+                    ? Values.text(remote.get(a.id()), "activity", "idle")
+                    : anchors.activity(a, System.nanoTime());
             boolean working = !activity.equals("idle");
-            int accent = tint(anchors.color(a, activity));
+            int accent = tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity));
             if (working || isHoveredOrFocused()) {
                 g.fill(left, top, right, top + 28, isHoveredOrFocused() ? tint(0xbb274655) : tint(0x70254656));
                 g.fill(left, top, left + 2, top + 28, accent);
@@ -230,7 +337,7 @@ public final class SelectionScreen extends Window {
             int end = right - 20;
             Panel.Icon.NEXT.draw(g, right - 10, top + 14, isHoveredOrFocused() ? tint(Panel.AQUA) : tint(Panel.MUTED));
             String tag = Anchors.state(activity);
-            var linked = AtelierClient.session().conversations().linked(a.id());
+            var linked = delegated() ? null : AtelierClient.session().conversations().linked(a.id());
             int limit = Math.max(0, (end - left) / 3);
             var title = linked == null ? "" : Panel.fit(font, linked.title(), Math.max(0, limit - 14));
             g.drawString(font, tag, end - font.width(tag), top + (linked == null ? 10 : 4), accent, false);

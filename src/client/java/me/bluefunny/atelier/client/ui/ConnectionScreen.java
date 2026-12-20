@@ -70,6 +70,54 @@ public final class ConnectionScreen extends Window {
     private int scratchRevision;
     private boolean checked, saving;
     private long nextPermission;
+    private int selectionLimit = -1;
+    private int selectionRevision;
+
+    private void selectionSetting() {
+        var labels = java.util.stream.IntStream.rangeClosed(0, 256)
+                .mapToObj(n -> (Component) Component.literal(Integer.toString(n))).toList();
+        addRow(Panel.action(Component.translatable("atelier.management.limit"),
+                source -> choices(source, labels, selectionLimit, next -> {
+                    if (selectionLimit != next && selectionLimit >= 0 && !saving)
+                        selections(next);
+                })).value(Integer.toString(selectionLimit)).aligned().dropdown()).active &= !saving;
+    }
+
+    private void selections(int value) {
+        var args = new JsonObject();
+        boolean write = value >= 0;
+        args.addProperty("op", write ? "save" : "get");
+        if (write) {
+            args.addProperty("selectionLimit", value);
+            args.addProperty("revision", selectionRevision);
+            saving = true;
+        }
+        me.bluefunny.atelier.client.AtelierClient.management(args)
+                .whenComplete((result, error) -> minecraft.execute(() -> {
+                    if (write)
+                        saving = false;
+                    if (!present() || saving)
+                        return;
+                    int prior = selectionLimit;
+                    if (error != null || result == null || !result.has("selectionLimit")) {
+                        selectionLimit = -1;
+                        if (write) {
+                            checked = false;
+                            if (page == 1) {
+                                notice = Component.translatable("atelier.management.failed");
+                                messageColor = Panel.RED;
+                            }
+                        }
+                    } else if (result.get("revision").getAsInt() >= selectionRevision) {
+                        selectionLimit = result.get("selectionLimit").getAsInt();
+                        selectionRevision = result.get("revision").getAsInt();
+                        if (write && page == 1)
+                            notice = Component.empty();
+                    }
+                    if (page == 1 && (write || selectionLimit != prior))
+                        rebuildWidgets();
+                }));
+    }
 
     private void permission() {
         if (minecraft.level == null || minecraft.player == null)
@@ -78,6 +126,7 @@ public final class ConnectionScreen extends Window {
             return;
         checked = true;
         nextPermission = System.nanoTime() + 5_000_000_000L;
+        selections(-1);
         me.bluefunny.atelier.client.AtelierClient.scratch(new JsonObject())
                 .whenComplete((result, error) -> minecraft.execute(() -> {
                     if (minecraft.screen != this)
@@ -215,14 +264,6 @@ public final class ConnectionScreen extends Window {
             option("atelier.manage", () -> open(new SelectionScreen(this, session.anchors(), null))).arrow();
             toggle("hideRegions", "atelier.display", true);
             toggle("hideCards", "atelier.display.cards", true);
-            toggle("chatInF1", "atelier.display.f1", false);
-            var counts = java.util.stream.IntStream.rangeClosed(1, 8)
-                    .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
-            int count = session.workspace().toastLimit();
-            addRow(Panel
-                    .action(Component.translatable("atelier.display.toasts"),
-                            source -> choices(source, counts, count - 1, i -> session.workspace().toastLimit(i + 1)))
-                    .value(Integer.toString(count)).aligned().dropdown());
             toggle("throughBlocks", "atelier.through", false);
             var design = session.conversations().active().design();
             option("atelier.display.projection", () -> {
@@ -231,6 +272,16 @@ public final class ConnectionScreen extends Window {
             }).toggle(design.projectionVisible()).active = !design.automatic();
             defaultAccess(false);
             defaultAccess(true);
+            toggle("chatInF1", "atelier.display.f1", false);
+            var counts = java.util.stream.IntStream.rangeClosed(1, 8)
+                    .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
+            int count = session.workspace().toastLimit();
+            addRow(Panel
+                    .action(Component.translatable("atelier.display.toasts"),
+                            source -> choices(source, counts, count - 1, i -> session.workspace().toastLimit(i + 1)))
+                    .value(Integer.toString(count)).aligned().dropdown());
+            if (selectionLimit >= 0)
+                selectionSetting();
         } else if (page == 4) {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
             if (scratch != null) {

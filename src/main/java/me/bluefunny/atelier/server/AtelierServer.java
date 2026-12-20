@@ -31,6 +31,7 @@ public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
 
     private final ScratchSpace scratch = new ScratchSpace();
+    private final ManagementServer management = new ManagementServer();
     private final Map<UUID, java.util.LinkedHashMap<Long, Reply>> replies = new HashMap<>();
     private record Reply(ServerLevel level, SelectionAccess access, String json) {
     }
@@ -73,6 +74,7 @@ public final class AtelierServer {
         }
         if (ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
             var event = new JsonObject();
+            management.settings(event);
             event.addProperty("usageAllowed", allowed);
             event.addProperty("accessGeneration", next.generation());
             ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
@@ -93,7 +95,8 @@ public final class AtelierServer {
     private static boolean requiresAccess(String tool) {
         // Privacy masks, player navigation and server administration have independent checks.
         return switch (tool) {
-            case "selection_access", "selection_masks", "selection_restored", "selection_visit", "scratch_settings" ->
+            case "selection_access", "selection_masks", "selection_restored", "selection_visit", "scratch_settings",
+                    "management" ->
                 false;
             default -> true;
         };
@@ -106,6 +109,7 @@ public final class AtelierServer {
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
                 (packet, context) -> receive(context.player(), packet));
         ServerTickEvents.START_SERVER_TICK.register(server -> {
+            management.tick(server);
             if (server.getTickCount() % 200 == 0) {
                 outstanding.removeIf(wait -> wait.player().hasDisconnected() || wait.player().level() != wait.level());
                 for (var wait : outstanding)
@@ -231,6 +235,8 @@ public final class AtelierServer {
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
         if (tool.equals("receipt_lookup"))
             return CompletableFuture.completedFuture(lookup(player, args));
+        if (tool.equals("management"))
+            return management.handle(player, args);
         if (tool.equals("scratch_settings"))
             return CompletableFuture.completedFuture(scratch.manage(player, args));
         if (tool.equals("atelier_scratch") && ScratchSpace.local(args))

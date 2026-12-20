@@ -15,13 +15,16 @@ final class ScratchPermission {
     private ScratchPermission() {
     }
     static boolean allowed(ServerPlayer player) {
+        return allowed(player, NODE, 4);
+    }
+    static boolean allowed(ServerPlayer player, String permission, int level) {
         try {
-            return decide(node(player), player.getPermissionLevel() >= 4 ||
+            return decide(node(player, permission), player.getPermissionLevel() >= level ||
                     player.level().getServer().isSingleplayerOwner(player.getGameProfile()));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
             if (!warned) {
                 warned = true;
-                LoggerFactory.getLogger("Atelier").warn("Could not verify {}", NODE, ex);
+                LoggerFactory.getLogger("Atelier").warn("Could not verify {}", permission, ex);
             }
             return false;
         }
@@ -29,7 +32,7 @@ final class ScratchPermission {
     static boolean decide(String result, boolean vanilla) {
         return result.equals("TRUE") || (result.equals("DEFAULT") || result.equals("UNDEFINED")) && vanilla;
     }
-    private static String node(ServerPlayer player) throws ReflectiveOperationException {
+    private static String node(ServerPlayer player, String permission) throws ReflectiveOperationException {
         var loader = FabricLoader.getInstance();
         if (loader.isModLoaded("luckperms")) {
             String api = "net.luckperms.api.";
@@ -42,12 +45,12 @@ final class ScratchPermission {
             var cache = Class.forName(api + "model.PermissionHolder").getMethod("getCachedData").invoke(user);
             var data = Class.forName(api + "cacheddata.CachedDataManager").getMethod("getPermissionData").invoke(cache);
             var value = Class.forName(api + "cacheddata.CachedPermissionData")
-                    .getMethod("checkPermission", String.class).invoke(data, NODE);
+                    .getMethod("checkPermission", String.class).invoke(data, permission);
             return ((Enum<?>) value).name();
         }
         if (loader.isModLoaded("fabric-permissions-api-v0")) {
             var value = Class.forName("me.lucko.fabric.api.permissions.v0.Permissions")
-                    .getMethod("getPermissionValue", Entity.class, String.class).invoke(null, player, NODE);
+                    .getMethod("getPermissionValue", Entity.class, String.class).invoke(null, player, permission);
             return ((Enum<?>) value).name();
         }
         return "UNDEFINED";
