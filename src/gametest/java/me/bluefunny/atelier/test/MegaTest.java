@@ -148,6 +148,20 @@ final class MegaTest {
         marker.rewind(202372);
         ctx.waitFor(c -> session.link().idle() && !anchors.hasLocks(), 240);
         mcp.call("action", claim);
+        // The previous rewind was a player operation. Read the restored scene through the same
+        // interface an agent uses, including remote chunks which may have unloaded between receipts.
+        for (int x = -160; x < 160; x += 80)
+            for (int z = -144; z < 144; z += 96) {
+                var area = mcp.call("section", """
+                        {"from":[%d,152,%d],"to":[%d,154,%d],"source":"world"}
+                        """.formatted(x, z, x + 79, z + 95));
+                var runs = area.getAsJsonArray("runs");
+                if (runs.size() != 1 || runs.get(0).getAsJsonArray().get(3).getAsInt() != 80 * 96 * 3
+                        || !"minecraft:air".equals(runs.get(0).getAsJsonArray().get(4).getAsString()))
+                    throw new AssertionError("Sparse rewind at " + x + ", " + z + " expected one air run, got "
+                            + runs.size() + " runs and volume " + area.get("volume") + ": "
+                            + runs.asList().stream().limit(3).toList());
+            }
         var stopPoint = new me.bluefunny.atelier.client.HistoryProbe(ctx);
         var stopped = mcp.call("build", body);
         mcp.call("action", "{\"op\":\"present\"}");
