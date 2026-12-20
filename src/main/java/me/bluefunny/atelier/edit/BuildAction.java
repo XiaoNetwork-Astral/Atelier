@@ -107,6 +107,8 @@ public final class BuildAction {
                 throw new IllegalStateException("Design changed");
             references.putAll(action.dependencies);
         }
+        BlockLinks.validate(actions);
+        LinkedBatch.prepare(actions);
         for (var action : actions) {
             action.approvedReferences = references.isEmpty() ? null : references;
             action.committed = true;
@@ -126,8 +128,9 @@ public final class BuildAction {
                 || rules.stream().anyMatch(rule -> rule.test(pos, state));
     }
 
-    private void verified(Change change) {
-        approvedReferences.replace(change.pos(), change.before(), change.after());
+    void verified(Change change) {
+        if (approvedReferences != null)
+            approvedReferences.replace(change.pos(), change.before(), change.after());
     }
 
     private java.util.function.BiPredicate<BlockPos, net.minecraft.world.level.block.state.BlockState> protectedTarget = (
@@ -213,7 +216,7 @@ public final class BuildAction {
         this.label = label;
         this.pace = Math.clamp(pace, 1, 2048);
         this.interval = interval;
-        this.edits = BlockLinks.ordered(edits);
+        this.edits = new ArrayList<>(edits);
         BlockBox area = null;
         for (var edit : edits) {
             area = area == null ? BlockBox.of(edit.pos()) : area.include(edit.pos());
@@ -326,6 +329,8 @@ public final class BuildAction {
         if (staged())
             throw new IllegalStateException("Player approval required");
         if (phase == Phase.PREVIEW) {
+            if (!committed)
+                LinkedBatch.prepare(List.of(this));
             this.earliestTick = earliestTick;
             phase = Phase.QUEUED;
         }
@@ -362,6 +367,8 @@ public final class BuildAction {
         if (finished() || phase == Phase.STOPPING) {
             throw new IllegalStateException("The action is no longer accepting changes");
         }
+        if (!links.isEmpty() || BlockLinks.partner(BlockPos.ZERO, material.image().state()) != null)
+            throw new IllegalStateException("Revise linked structures as a complete design");
         int updated = 0;
         int first = -1;
         for (int i = dispatched; i < edits.size(); i++) {
@@ -409,6 +416,43 @@ public final class BuildAction {
         return updated;
     }
 
+    private int ordinary;
+    private final java.util.ArrayDeque<LinkedBatch> links = new java.util.ArrayDeque<>();
+
+    void prepareOrder() {
+        var chunks = new LinkedHashMap<Long, List<Edit>>();
+        for (var e : edits)
+            if (BlockLinks.partner(e) == null)
+                chunks.computeIfAbsent(ChunkPos.asLong(e.pos()), ignored -> new ArrayList<>()).add(e);
+        edits.clear();
+        chunks.values().forEach(edits::addAll);
+        ordinary = edits.size();
+        snapshot = null;
+    }
+
+    void appendLinked(LinkedBatch batch, List<Edit> part) {
+        links.add(batch);
+        edits.addAll(part);
+    }
+
+    boolean restoring() {
+        return restoreGuard != null;
+    }
+
+    boolean readyFor(LinkedBatch batch) {
+        return phase == Phase.RUNNING && inFlight == null && ordinary == dispatched && links.peek() == batch;
+    }
+
+    void receiveLinked(List<Edit> part, CompletableFuture<NativeBatch.Result> result) {
+        links.remove();
+        for (var edit : part)
+            if (!edit.target().state().isAir())
+                undispatchedPlacements--;
+        dispatched += part.size();
+        ordinary = dispatched;
+        inFlight = result;
+    }
+
     public void tick(ServerLevel level, ServerPlayer player) {
         collectAt(level.getGameTime());
         if (finished() || phase == Phase.PREVIEW || inFlight != null || level.getGameTime() < earliestTick) {
@@ -434,17 +478,15 @@ public final class BuildAction {
         }
         phase = Phase.RUNNING;
         if (dispatched < edits.size()) {
-            // Keep the model's order, including paths which revisit an earlier chunk.
+            if (dispatched == ordinary) {
+                links.getFirst().dispatch(level, player, this);
+                collectAt(level.getGameTime());
+                return;
+            }
             long chunk = ChunkPos.asLong(edits.get(dispatched).pos());
             int end = dispatched + 1;
-            while (end < edits.size() && end - dispatched < pace && ChunkPos.asLong(edits.get(end).pos()) == chunk) {
+            while (end < ordinary && end - dispatched < pace && ChunkPos.asLong(edits.get(end).pos()) == chunk)
                 end++;
-            }
-            // Never cut a door, bed or double chest in half to meet a pacing target.
-            if (end < edits.size() && ChunkPos.asLong(edits.get(end).pos()) == chunk
-                    && edits.get(end).pos().equals(BlockLinks.partner(edits.get(end - 1)))) {
-                end++;
-            }
             var batch = edits.subList(dispatched, end);
             for (var edit : batch) {
                 if (!edit.target().state().isAir()) {
@@ -466,7 +508,7 @@ public final class BuildAction {
         }
     }
 
-    private boolean canWriteBatch(ServerLevel level) {
+    boolean canWriteBatch(ServerLevel level) {
         if (phase != Phase.RUNNING) {
             return false;
         }
@@ -536,6 +578,7 @@ public final class BuildAction {
             phase = skipped.isEmpty() ? Phase.COMPLETE : Phase.CONFLICT;
         }
         if (finished()) {
+            links.clear();
             beforeRestore = null;
             restoreGuard = null;
             dependencies = Map.of();

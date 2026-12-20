@@ -1,6 +1,5 @@
 package me.bluefunny.atelier.edit;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,39 +21,39 @@ public final class BlockLinks {
     private BlockLinks() {
     }
 
-    static BlockPos partner(Edit edit) {
+    public static BlockPos partner(Edit edit) {
         var original = partner(edit.pos(), edit.before().image().state());
         var next = partner(edit.pos(), edit.target().state());
         return original == null ? next : original;
     }
 
-    static List<Edit> ordered(List<Edit> edits) {
-        if (edits.stream().noneMatch(edit -> partner(edit) != null)) {
-            return new ArrayList<>(edits);
-        }
-        Map<BlockPos, Edit> remaining = new LinkedHashMap<>();
-        edits.forEach(edit -> remaining.put(edit.pos(), edit));
-        var result = new ArrayList<Edit>(edits.size());
-        for (var edit : edits) {
-            if (remaining.remove(edit.pos()) != null) {
-                result.add(edit);
-                var linked = remaining.remove(partner(edit));
-                if (linked != null) {
-                    result.add(linked);
-                }
-            }
-        }
-        return result;
+    public static void visit(Edit edit, java.util.function.Consumer<BlockPos> visit) {
+        var before = partner(edit.pos(), edit.before().image().state());
+        var after = partner(edit.pos(), edit.target().state());
+        if (before != null)
+            visit.accept(before);
+        if (after != null && !after.equals(before))
+            visit.accept(after);
     }
 
-    static boolean complete(Edit edit, Map<BlockPos, Edit> batch) {
+    public static void validate(List<BuildAction> actions) {
+        var links = new LinkedHashMap<BlockPos, Edit>();
+        for (var action : actions)
+            for (var edit : action.edits())
+                if (partner(edit) != null)
+                    links.put(edit.pos(), edit);
+        for (var edit : links.values()) {
+            if (!complete(edit, links))
+                throw new IllegalArgumentException("Incomplete linked structure at " + edit.pos().toShortString()
+                        + ". Include both halves with matching states in this design, including removed halves.");
+        }
+    }
+
+    public static boolean complete(Edit edit, Map<BlockPos, Edit> batch) {
         var original = edit.before().image().state();
         var next = edit.target().state();
         var before = partner(edit.pos(), original);
         var after = partner(edit.pos(), next);
-        if (before != null && after != null && !before.equals(after)) {
-            return false;
-        }
         if (before != null) {
             var other = batch.get(before);
             if (other == null || !paired(edit.pos(), original, before, other.before().image().state())) {

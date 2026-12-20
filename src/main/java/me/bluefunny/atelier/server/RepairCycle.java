@@ -14,6 +14,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 
+import me.bluefunny.atelier.edit.BlockLinks;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
@@ -31,6 +32,7 @@ final class RepairCycle {
     long expires = Long.MAX_VALUE;
     private final List<Edit> differences = new ArrayList<>();
     private final Set<BlockPos> blocked = new HashSet<>();
+    private final Map<BlockPos, Edit> linked = new java.util.HashMap<>();
     private UUID ticket;
     private int rounds, limit = GROUP;
     boolean checking;
@@ -60,6 +62,7 @@ final class RepairCycle {
     private void clear() {
         ticket = null;
         differences.clear();
+        linked.clear();
         blocked.clear();
     }
     void checkRead(SelectionAccess access) {
@@ -104,10 +107,33 @@ final class RepairCycle {
                     blocked.add(pos);
             }
         }
+        // Report a broken pair to the model. A partial repair is never promoted
+        // to a complete structure merely because its other half was not selected.
+        for (var edit : differences)
+            if (BlockLinks.partner(edit) != null)
+                linked.put(edit.pos(), edit);
+        for (var edit : linked.values())
+            if (!BlockLinks.complete(edit, linked))
+                blocked.add(edit.pos());
+        expandPairs(blocked);
         if (!differences.isEmpty())
             ticket = UUID.randomUUID();
         return page(0, false);
     }
+    private void expandPairs(Set<BlockPos> positions) {
+        if (linked.isEmpty())
+            return;
+        var queue = new java.util.ArrayDeque<BlockPos>();
+        for (var pos : linked.keySet())
+            if (positions.contains(pos))
+                queue.add(pos);
+        while (!queue.isEmpty())
+            BlockLinks.visit(linked.get(queue.remove()), pos -> {
+                if (linked.containsKey(pos) && positions.add(pos))
+                    queue.add(pos);
+            });
+    }
+
     boolean clean() {
         return differences.isEmpty();
     }
@@ -180,6 +206,7 @@ final class RepairCycle {
             if (positions.isEmpty())
                 throw new IllegalArgumentException("Omit positions to repair all eligible targets");
         }
+        expandPairs(positions);
         boolean all = positions.isEmpty();
         var chosen = new ArrayList<Edit>();
         for (var e : differences)

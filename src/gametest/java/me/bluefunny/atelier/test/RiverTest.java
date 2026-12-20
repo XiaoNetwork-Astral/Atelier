@@ -74,6 +74,11 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (Boolean.getBoolean("atelier.test.batches")) {
+                BatchTest.run(context, world);
+                LOGGER.info("Atelier linked and chunk-local batches passed");
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.stages")) {
                 me.bluefunny.atelier.client.StageTest.run(context, world.getServer());
                 LOGGER.info("Atelier stage and permission checks passed");

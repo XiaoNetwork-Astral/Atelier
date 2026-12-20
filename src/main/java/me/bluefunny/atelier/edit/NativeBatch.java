@@ -28,8 +28,8 @@ import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 /**
- * One chunk of an Atelier action. Axiom can defer a loaded chunk until a later tick, so authorization and comparisons
- * must run inside its queue immediately before mutation.
+ * One server-side edit group, possibly spanning a chunk boundary. Axiom can defer a loaded chunk until a later tick, so
+ * authorization and comparisons must run inside its queue immediately before mutation.
  */
 public final class NativeBatch implements Consumer<PositionSet> {
     static final String CHANGED_SINCE_READ = "changed since read";
@@ -81,13 +81,12 @@ public final class NativeBatch implements Consumer<PositionSet> {
         this.owner = player.getUUID();
         this.active = active;
 
-        var chunk = new ChunkPos(edits.getFirst().pos);
         var bytes = new ByteArrayOutputStream();
         boolean supported = false;
         for (var edit : edits) {
             var pos = edit.pos;
-            if (!chunk.equals(new ChunkPos(pos)) || pending.put(pos, edit) != null) {
-                throw new IllegalArgumentException("Expected distinct positions in one chunk");
+            if (pending.put(pos, edit) != null) {
+                throw new IllegalArgumentException("Expected distinct positions");
             }
             var target = edit.target;
             buffer.set(pos.getX(), pos.getY(), pos.getZ(), target.state());
@@ -147,19 +146,19 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public ChunkProcessHandler guard(ChunkProcessHandler nativeHandler) {
+        // Axiom can deliver these chunks on different ticks. Hold the write until the whole
+        // group is present, then recheck identity, permissions and observations on this tick.
         return new ChunkProcessHandler() {
+            final Map<Long, LevelChunk> ready = new LinkedHashMap<>();
+
             @Override
             public void processChunk(ServerPlayer player, long now, ChunkPos pos, LevelChunk chunk) {
-                if (chunk == null || chunk.getLevel() != level) {
+                if (chunk == null || chunk.getLevel() != level)
                     reject("chunk unavailable");
-                } else if (player == null || player.level() != level || !owner.equals(player.getUUID())
-                        || !canBuild(player)) {
-                    reject("owner or permission changed");
-                } else if (!active.getAsBoolean()) {
-                    reject("stopped");
-                } else {
-                    apply(player, chunk, () -> nativeHandler.processChunk(player, now, pos, chunk));
-                }
+                else if (player == null || player.level() != level || !owner.equals(player.getUUID()))
+                    reject("owner changed");
+                else
+                    ready.put(pos.toLong(), chunk);
             }
 
             @Override
@@ -169,16 +168,43 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
             @Override
             public void done(ServerPlayer player, long now) {
-                nativeHandler.done(player, now);
+                try {
+                    if (pending.isEmpty())
+                        return;
+                    if (player == null || player.level() != level || !owner.equals(player.getUUID())
+                            || !canBuild(player)) {
+                        reject("owner or permission changed");
+                        return;
+                    }
+                    for (var chunk : ready.values()) {
+                        var pos = chunk.getPos();
+                        if (level.getChunkSource().getChunkNow(pos.x, pos.z) != chunk) {
+                            reject("chunk unloaded before dispatch");
+                            return;
+                        }
+                    }
+                    if (pending.keySet().stream().anyMatch(pos -> !ready.containsKey(ChunkPos.asLong(pos)))) {
+                        reject("chunk not processed");
+                        return;
+                    }
+                    if (!active.getAsBoolean()) {
+                        reject("stopped");
+                        return;
+                    }
+                    apply(player, ready, () -> ready.values()
+                            .forEach(chunk -> nativeHandler.processChunk(player, now, chunk.getPos(), chunk)));
+                } finally {
+                    nativeHandler.done(player, now);
+                }
             }
         };
     }
 
-    private void apply(ServerPlayer player, LevelChunk chunk, Runnable write) {
+    private void apply(ServerPlayer player, Map<Long, LevelChunk> chunks, Runnable write) {
         var supportChecks = hasSupports ? new HashMap<Support, Boolean>() : null;
         prune(edit -> BlockLinks.complete(edit, pending)
-                ? conflict(player, chunk, edit, supportChecks)
-                : "linked blocks must be changed together in one chunk");
+                ? conflict(player, chunks.get(ChunkPos.asLong(edit.pos)), edit, supportChecks)
+                : "incomplete linked structure");
         try {
             if (strict && !skipped.isEmpty()) {
                 pending.keySet().forEach(pos -> skipped.putIfAbsent(pos, "rewind batch cancelled"));
@@ -188,7 +214,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
             }
         } finally {
             for (var edit : pending.values()) {
-                var after = ObservedBlock.read(chunk, edit.pos);
+                var after = ObservedBlock.read(chunks.get(ChunkPos.asLong(edit.pos)), edit.pos);
                 if (!edit.before.image().equals(after.image())) {
                     var change = new Change(edit.pos, edit.before, after, edit.pinned);
                     changes.add(change);
@@ -214,11 +240,16 @@ public final class NativeBatch implements Consumer<PositionSet> {
         if (skipped.size() == previous) {
             return;
         }
-        for (var edit : pending.values()) {
-            var other = BlockLinks.partner(edit);
-            if (other != null && skipped.containsKey(other)) {
-                skipped.putIfAbsent(edit.pos, LINKED_BLOCK_CHANGED);
-            }
+        // Replacing a linked pair may join two old pairs. Propagate conflicts through
+        // both the previous and the new links before handing any palette to Axiom.
+        var queue = new java.util.ArrayDeque<>(skipped.keySet());
+        while (!queue.isEmpty()) {
+            var edit = pending.get(queue.remove());
+            if (edit != null)
+                BlockLinks.visit(edit, pos -> {
+                    if (pending.containsKey(pos) && skipped.putIfAbsent(pos, LINKED_BLOCK_CHANGED) == null)
+                        queue.add(pos);
+                });
         }
         // Axiom queues the section palettes by reference.
         pending.keySet().removeIf(pos -> {
@@ -232,9 +263,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
     /** Match the native guard before any part of a rewind is dispatched. */
     public static boolean canRestore(ServerPlayer player, Edit edit, Map<BlockPos, Edit> group) {
-        var other = BlockLinks.partner(edit);
-        return denied(player, edit) == null && BlockLinks.complete(edit, group) &&
-                (other == null || ChunkPos.asLong(other) == ChunkPos.asLong(edit.pos()));
+        return denied(player, edit) == null && BlockLinks.complete(edit, group);
     }
 
     static String denied(ServerPlayer player, Edit edit) {

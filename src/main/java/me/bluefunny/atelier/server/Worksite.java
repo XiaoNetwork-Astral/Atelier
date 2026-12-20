@@ -396,6 +396,7 @@ final class Worksite {
             }
         } else if (!supplied.isEmpty())
             throw new IllegalStateException("Confirmation expired");
+        me.bluefunny.atelier.edit.BlockLinks.validate(actions);
         if (presenting) {
             reviews.put(id, actions);
             for (var a : actions)
@@ -651,8 +652,8 @@ final class Worksite {
                 projection(args));
     }
 
-    // One budget and one immutable set of goals per player approval. The model can only
-    // retry reported cells, never supply new targets or change the session's approval mode.
+    // Retry only verified differences. Extra supports pass through ordinary draft
+    // checks, including the original protections and the session approval mode.
     private RepairCycle activeRepair(ServerPlayer player, JsonObject args) {
         requireBuild(player);
         var r = repairs.get(Values.id(args, "design"));

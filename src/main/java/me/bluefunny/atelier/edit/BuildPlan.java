@@ -421,7 +421,8 @@ public final class BuildPlan {
                 continue;
             }
             var target = part.material.apply(pos, visible);
-            if (target.matches(before) && part.mask.test(pos, visible)) {
+            if (target.matches(before) && part.mask.test(pos, visible)
+                    && BlockLinks.partner(pos, target.state()) == null) {
                 continue;
             }
             if (!part.mask.test(pos, visible)) {
