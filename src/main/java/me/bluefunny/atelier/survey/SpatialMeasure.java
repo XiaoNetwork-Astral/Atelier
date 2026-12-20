@@ -13,8 +13,6 @@ import com.google.gson.JsonObject;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
-import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.protocol.Values;
@@ -89,49 +87,24 @@ final class SpatialMeasure {
                     if (status.equals("fail"))
                         failed++;
                 } else {
-                    Integer top = null, canopy = null, water = null, ground = null;
-                    boolean topUnknown = false, canopyUnknown = false, waterUnknown = false, groundUnknown = false;
-                    boolean missingAbove = false;
+                    var profile = new ColumnProfile();
                     for (long y = box.max().getY(); y >= box.min().getY(); y--) {
                         var pos = new BlockPos(xx, (int) y, zz);
                         var state = read.apply(pos);
-                        if (state == null) {
-                            missingAbove = true;
-                            continue;
-                        }
-                        if (observed != null && top == null && !missingAbove) {
+                        if (state != null && observed != null && profile.visible())
                             observed.accept(pos);
-                        }
-                        if (state.isAir())
-                            continue;
-                        if (top == null) {
-                            top = (int) y;
-                            topUnknown = missingAbove;
-                        }
-                        if (canopy == null && state.is(BlockTags.LEAVES)) {
-                            canopy = (int) y;
-                            canopyUnknown = missingAbove;
-                        }
-                        if (water == null && state.is(Blocks.WATER)) {
-                            water = (int) y;
-                            waterUnknown = missingAbove;
-                        }
-                        if (ground == null && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.LOGS)
-                                && state.getFluidState().isEmpty()) {
-                            ground = (int) y;
-                            groundUnknown = missingAbove;
-                        }
+                        profile.visit((int) y, state);
                     }
-                    addHeight(col, "topY", top, top == null ? missingAbove : topUnknown);
-                    addHeight(col, "canopyY", canopy, canopy == null ? missingAbove : canopyUnknown);
-                    addHeight(col, "waterY", water, water == null ? missingAbove : waterUnknown);
-                    addHeight(col, "groundY", ground, ground == null ? missingAbove : groundUnknown);
-                    uncertain = (ground == null ? missingAbove : groundUnknown)
-                            || (water == null ? missingAbove : waterUnknown)
-                            || (canopy == null ? missingAbove : canopyUnknown);
+                    Integer ground = profile.ground;
+                    addHeight(col, "topY", profile.top, profile.unknown(profile.top));
+                    addHeight(col, "canopyY", profile.canopy, profile.unknown(profile.canopy));
+                    addHeight(col, "waterY", profile.water, profile.unknown(profile.water));
+                    addHeight(col, "groundY", ground, profile.unknown(ground));
+                    uncertain = profile.unknown(ground) || profile.unknown(profile.water)
+                            || profile.unknown(profile.canopy);
                     if (uncertain)
                         unknown++;
-                    if (ground != null && !groundUnknown) {
+                    if (ground != null) {
                         heights.put(key(xx, zz), ground);
                         if (reference) {
                             long delta = (long) ground - referenceY;
@@ -207,9 +180,8 @@ final class SpatialMeasure {
             }
             out.addProperty("columnsTruncated", detail ? count > shown : unknown > shown);
             out.addProperty("definition",
-                    "Ground is the highest non-air, non-fluid block excluding leaves and logs; roofs and vegetation" +
-                            " may qualify. Cut/fill is vertical height difference, not material volume; bounds may" +
-                            " clip surfaces.");
+                    ColumnProfile.DEFINITION
+                            + " Cut and fill count vertical height differences, not material volumes.");
         }
         return out;
     }

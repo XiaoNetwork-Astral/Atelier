@@ -19,7 +19,6 @@ import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.protocol.Values;
@@ -262,31 +261,16 @@ public final class Survey {
         long known = 0;
         long unknown = 0;
         long missingColumns = 0;
-        long groundColumns = 0;
-        long waterColumns = 0;
-        int minGroundY = Integer.MAX_VALUE;
-        int maxGroundY = Integer.MIN_VALUE;
-        int minWaterY = Integer.MAX_VALUE;
-        int maxWaterY = Integer.MIN_VALUE;
-
+        var terrain = new ColumnProfile.Summary();
         for (int z : sampling.zs()) {
             for (int x : sampling.xs()) {
-                boolean columnUnknown = false;
-                boolean unknownAbove = false;
-                boolean foundGround = false;
-                boolean foundWater = false;
-                int groundY = 0;
-                int waterY = 0;
-                boolean groundUncertain = false;
-                boolean waterUncertain = false;
-
+                var column = new ColumnProfile();
                 for (long y = max.getY(); y >= min.getY(); y--) {
                     var pos = new BlockPos(x, (int) y, z);
                     BlockState state = read.apply(pos);
+                    column.visit((int) y, state);
                     if (state == null) {
                         unknown++;
-                        columnUnknown = true;
-                        unknownAbove = true;
                         continue;
                     }
                     known++;
@@ -301,19 +285,9 @@ public final class Survey {
                     } else if (count == RARE_MATERIAL_MAX_COUNT + 1) {
                         rarePositions.remove(blockId);
                     }
-                    if (state.is(Blocks.WATER) && !foundWater) {
-                        foundWater = true;
-                        waterY = (int) y;
-                        waterUncertain = unknownAbove;
-                    }
-                    if (!state.is(Blocks.WATER) && !foundGround) {
-                        foundGround = true;
-                        groundY = (int) y;
-                        groundUncertain = unknownAbove;
-                    }
                 }
-
-                if (columnUnknown) {
+                terrain.add(column);
+                if (column.missing) {
                     missingColumns++;
                     if (missingSamples.size() < MAX_EXAMPLES) {
                         JsonObject sample = new JsonObject();
@@ -321,16 +295,6 @@ public final class Survey {
                         sample.addProperty("z", z);
                         missingSamples.add(sample);
                     }
-                }
-                if (foundGround && !groundUncertain) {
-                    groundColumns++;
-                    minGroundY = Math.min(minGroundY, groundY);
-                    maxGroundY = Math.max(maxGroundY, groundY);
-                }
-                if (foundWater && !waterUncertain) {
-                    waterColumns++;
-                    minWaterY = Math.min(minWaterY, waterY);
-                    maxWaterY = Math.max(maxWaterY, waterY);
                 }
             }
         }
@@ -347,16 +311,7 @@ public final class Survey {
         if (unknown == 0 && !rarePositions.isEmpty()) {
             result.add("rareMaterials", rareMaterials(histogram, rarePositions));
         }
-        JsonObject ground = new JsonObject();
-        ground.addProperty("measuredColumns", groundColumns);
-        addRange(ground, minGroundY, maxGroundY, groundColumns);
-        JsonObject water = new JsonObject();
-        water.addProperty("measuredColumns", waterColumns);
-        addRange(water, minWaterY, maxWaterY, waterColumns);
-        JsonObject terrain = new JsonObject();
-        terrain.add("groundY", ground);
-        terrain.add("waterSurfaceY", water);
-        result.add("terrain", terrain);
+        result.add("terrain", terrain.json());
         result.addProperty("missingColumnCount", missingColumns);
         result.add("missingColumnSamples", missingSamples);
         result.addProperty("missingColumnSamplesTruncated", missingColumns > missingSamples.size());
@@ -405,47 +360,24 @@ public final class Survey {
             JsonArray topRow = new JsonArray();
             JsonArray waterRow = new JsonArray();
             for (int x : xs) {
-                boolean unknownAbove = false;
-                boolean topFound = false;
-                boolean waterFound = false;
-                boolean topUncertain = false;
-                boolean waterUncertain = false;
-                boolean columnUnknown = false;
-                Integer topY = null;
-                Integer waterY = null;
+                var column = new ColumnProfile();
                 for (long y = bounds.max().getY(); y >= bounds.min().getY(); y--) {
                     var pos = new BlockPos(x, (int) y, z);
                     BlockState state = read.apply(pos);
-                    if (state == null) {
+                    // Surface measurements never refresh concealed block states.
+                    if (state == null)
                         unknown++;
-                        columnUnknown = true;
-                        unknownAbove = true;
-                        continue;
+                    else {
+                        known++;
+                        if (observed != null && column.visible())
+                            observed.accept(pos);
                     }
-                    known++;
-                    // The reported surface does not refresh block states concealed beneath it.
-                    if (observed != null && !topFound && !unknownAbove) {
-                        observed.accept(pos);
-                    }
-                    if (state.isAir()) {
-                        continue;
-                    }
-                    if (!topFound) {
-                        topFound = true;
-                        topY = (int) y;
-                        topUncertain = unknownAbove;
-                    }
-                    if (state.is(Blocks.WATER) && !waterFound) {
-                        waterFound = true;
-                        waterY = (int) y;
-                        waterUncertain = unknownAbove;
-                    }
+                    column.visit((int) y, state);
                 }
-                if (columnUnknown) {
+                if (column.missing)
                     missingColumns++;
-                }
-                addHeightValue(topRow, topY, topFound ? topUncertain : columnUnknown);
-                addHeightValue(waterRow, waterY, waterFound ? waterUncertain : columnUnknown);
+                addHeightValue(topRow, column.top, column.unknown(column.top));
+                addHeightValue(waterRow, column.water, column.unknown(column.water));
             }
             topRows.add(topRow);
             waterRows.add(waterRow);
@@ -637,16 +569,6 @@ public final class Survey {
         volume.addProperty("known", known);
         volume.addProperty("unknown", unknown);
         object.add("volume", volume);
-    }
-
-    private static void addRange(JsonObject object, int min, int max, long count) {
-        if (count == 0) {
-            object.add("min", null);
-            object.add("max", null);
-        } else {
-            object.addProperty("min", min);
-            object.addProperty("max", max);
-        }
     }
 
     private static JsonObject boundsJson(BlockPos min, BlockPos max) {

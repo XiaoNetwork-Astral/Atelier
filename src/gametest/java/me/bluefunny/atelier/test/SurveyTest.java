@@ -762,7 +762,7 @@ public final class SurveyTest {
         terrainOptions.addProperty("detail", true);
         terrainOptions.addProperty("referenceY", 1);
         BlockBox ground = BlockBox.of(BlockPos.ZERO, new BlockPos(1, 4, 0));
-        JsonObject terrain = Survey.measure(ground, "terrain", 1, pos -> {
+        java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> trees = pos -> {
             if (pos.getY() == 0 || (pos.getX() == 1 && pos.getY() == 1))
                 return Blocks.DIRT.defaultBlockState();
             if (pos.getX() == 0 && pos.getY() == 1)
@@ -770,7 +770,22 @@ public final class SurveyTest {
             if (pos.getX() == 0 && pos.getY() == 3)
                 return Blocks.OAK_LEAVES.defaultBlockState();
             return Blocks.AIR.defaultBlockState();
-        }, terrainOptions);
+        };
+        JsonObject terrain = Survey.measure(ground, "terrain", 1, trees, terrainOptions);
+        JsonObject overview = Survey.measure(ground, "summary", 1, trees).getAsJsonObject("terrain");
+        require(overview.getAsJsonObject("groundY").get("min").getAsInt() == 0
+                && overview.getAsJsonObject("groundY").get("max").getAsInt() == 1
+                && overview.getAsJsonObject("waterSurfaceY").get("max").getAsInt() == 1
+                && overview.getAsJsonObject("canopyY").get("max").getAsInt() == 3
+                && overview.getAsJsonObject("topY").get("max").getAsInt() == 3,
+                "Summary misclassified a tree " + overview);
+        var partial = Survey.measure(ground, "summary", 1, pos -> pos.getY() == 2 ? null : trees.apply(pos))
+                .getAsJsonObject("terrain");
+        require(partial.getAsJsonObject("groundY").get("unknownColumns").getAsInt() == 2
+                && partial.getAsJsonObject("groundY").get("min").isJsonNull()
+                && partial.getAsJsonObject("canopyY").get("unknownColumns").getAsInt() == 1
+                && partial.getAsJsonObject("canopyY").get("max").getAsInt() == 3,
+                "Unread ground leaked past a gap " + partial);
         JsonObject column = terrain.getAsJsonArray("columns").get(0).getAsJsonObject();
         require(column.get("groundY").getAsInt() == 0 && column.get("waterY").getAsInt() == 1
                 && column.get("canopyY").getAsInt() == 3,
