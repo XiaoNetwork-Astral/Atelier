@@ -80,6 +80,7 @@ public final class RiverTest implements FabricClientGameTest {
                 world.getServer().runOnServer(server -> me.bluefunny.atelier.server.StopReceiptTest.run(
                         server.getPlayerList().getPlayers().getFirst()));
                 ChannelTest.stopBoundary(context);
+                ScratchTest.revokeAccess(context, world.getServer());
                 LOGGER.info("Atelier access checks passed");
                 return;
             }

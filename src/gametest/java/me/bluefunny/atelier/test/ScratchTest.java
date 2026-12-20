@@ -39,6 +39,88 @@ final class ScratchTest {
         context.waitFor(c -> f.isDone(), 160);
         return f.join();
     }
+    static void revokeAccess(ClientGameTestContext context,
+            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+        var session = AtelierClient.session();
+        var descriptor = ChannelTest.connect(context, false);
+        var lease = await(context, trial(context, "access", "{\"op\":\"allocate\",\"size\":[1,1,1]}"))
+                .get("lease").getAsString();
+        try (var client = new StdioClient(context, descriptor)) {
+            client.call("context", "{}");
+            int region = context.computeOnClient(c -> {
+                session.anchors().clear();
+                session.anchors().add(new net.minecraft.core.BlockPos(6, 174, 2));
+                session.conversations().create();
+                require(session.conversations().active() != session && session.conversations().active().connected(),
+                        "Second MCP session unavailable");
+                return session.anchors().lastId();
+            });
+            client.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
+            client.call("build", "{\"parts\":[{\"from\":[6,174,2],\"block\":\"stone\"}]}");
+            client.call("action", "{\"op\":\"present\"}");
+            context.waitFor(c -> session.design().ready() && session.anchors().hasLocks(), 100);
+            server.runOnServer(
+                    game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
+                            com.moulberry.axiom.restrictions.AxiomPermission.PLAYER_TELEPORT));
+            try {
+                context.waitTicks(4);
+                context.runOnClient(c -> require(session.ready() && session.design().ready(),
+                        "Losing teleport permission closed the conversation"));
+            } finally {
+                server.runOnServer(game -> TestAccess.restore());
+            }
+            var job = trial(context, "access", "{\"op\":\"run\",\"ticks\":80,\"lease\":\"" + lease + "\"}");
+            context.waitTicks(5);
+            require(!job.isDone(), "Trial did not start");
+            server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
+                    com.moulberry.axiom.restrictions.AxiomPermission.USE));
+            try {
+                context.waitTicks(6);
+                context.runOnClient(c -> {
+                    require(!session.connected() && !session.connecting()
+                            && !session.conversations().active().connected(), "Revocation left an active peer");
+                    require(!session.design().hasDraft() && !session.anchors().hasLocks(),
+                            "Revocation retained a design or selection claim");
+                    require(session.lines().stream().anyMatch(line -> line.text().equals(
+                            net.minecraft.client.resources.language.I18n.get("atelier.access.revoked"))),
+                            "Missing permission notice");
+                    try {
+                        session.connectMcp();
+                        throw new AssertionError("Reconnected while revoked");
+                    } catch (java.io.IOException expected) {
+                        // A client-side refusal avoids opening another transport.
+                    }
+                });
+                require(job.isDone(), "Pending tool not cancelled");
+                require(admin(context, "resume", lease, null).has("error"),
+                        "Administration restarted a trial without owner access");
+                var late = await(context, trial(context, "access", waitRequest(lease)));
+                require(late.has("error"), "Late request accepted");
+            } finally {
+                server.runOnServer(game -> TestAccess.restore());
+            }
+            context.waitTicks(5);
+            // Deliver a pre-revocation request after access has already returned.
+            context.runOnClient(c -> net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
+                    new me.bluefunny.atelier.network.AtelierPackets.Request(-87, c.level.dimension().location(),
+                            "atelier_scratch",
+                            "{\"op\":\"release\",\"conversation\":\"access\",\"lease\":\"" + lease + "\"}")));
+            var held = await(context, trial(context, "access", waitRequest(lease)));
+            require("frozen".equals(held.get("state").getAsString()), held);
+            var elapsed = held.get("elapsed").getAsInt();
+            require(elapsed > 0 && elapsed < 80, held);
+            context.waitTicks(5);
+            require(await(context, trial(context, "access", waitRequest(lease))).get("elapsed").getAsInt() == elapsed,
+                    "Regaining access restarted a frozen trial");
+            admin(context, "resume", lease, null);
+            context.waitTicks(90);
+            require(await(context, trial(context, "access", waitRequest(lease))).get("elapsed").getAsInt() == 80,
+                    "Explicit resume did not finish the retained trial");
+        } finally {
+            admin(context, "destroy", lease, null);
+        }
+    }
+
     private static void freezeRunning(ClientGameTestContext context) {
         var allocated = await(context, trial(context, "isolated", "{\"op\":\"allocate\",\"size\":[1,1,1]}"));
         var lease = allocated.get("lease").getAsString();
@@ -279,6 +361,7 @@ final class ScratchTest {
             context.waitTicks(2);
             mcp.call("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"glass\",\"from\":[0,0,0]}]}");
             context.waitTicks(2);
+            DesignTest.claimArea(context, mcp, pos, pos);
             var receipt = mcp.call("scratch", token + "\"op\":\"export\",\"from\":[0,0,0],\"target\":[3,192,1]}");
             require("preview".equals(receipt.get("phase").getAsString()), receipt);
             world.getServer().runOnServer(

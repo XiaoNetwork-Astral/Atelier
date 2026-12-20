@@ -487,6 +487,37 @@ public final class AtelierSession {
         syncAccess();
         return true;
     }
+    private boolean usageAllowed;
+    private long accessGeneration;
+    private boolean waitingToAttach;
+
+    long accessGeneration() {
+        return root.accessGeneration;
+    }
+
+    void usage(boolean allowed, long serial) {
+        boolean revoked = usageAllowed && !allowed;
+        usageAllowed = allowed;
+        accessGeneration = serial;
+        if (!revoked)
+            return;
+        waitingToAttach = false;
+        for (var session : conversations.clients()) {
+            if (session.assignment != null)
+                continue;
+            session.constructionPaused = true;
+            session.resumeMessages.clear();
+            session.cancelRecheck();
+            session.disconnect(false);
+            session.link.disconnect();
+            session.design.reset();
+            session.results.reset();
+            session.mailbox.clear();
+            session.event(I18n.get("atelier.access.revoked"), 0, 0);
+        }
+        conversations.codex.close();
+    }
+
     private boolean visiting;
     void visiting() {
         visiting = true;
@@ -575,6 +606,9 @@ public final class AtelierSession {
     }
 
     public void leave() {
+        usageAllowed = false;
+        accessGeneration = 0;
+        waitingToAttach = false;
         dimensionChange = false;
         anchors.leave();
         results.leave();
@@ -649,6 +683,8 @@ public final class AtelierSession {
     }
 
     private void openBridge(boolean channel, Path file, boolean sync) throws IOException {
+        if (!root.usageAllowed)
+            throw new IOException("Atelier access required");
         if (world == null || world != Minecraft.getInstance().level) {
             throw new IOException("No world");
         }
@@ -760,6 +796,8 @@ public final class AtelierSession {
     }
 
     public CompletableFuture<String> connectCodex(URI endpoint, String existing, Path jar) throws IOException {
+        if (!root.usageAllowed)
+            throw new IOException("Atelier access required");
         this.endpoint = endpoint;
         this.launcher = jar;
         boolean shared = canAttach() && !existing.isBlank();
@@ -926,7 +964,7 @@ public final class AtelierSession {
     }
 
     public void connectApi(ModelConnection provider) {
-        if (world == null || world != Minecraft.getInstance().level) {
+        if (!root.usageAllowed || world == null || world != Minecraft.getInstance().level) {
             provider.close();
             throw new IllegalStateException("No world");
         }
@@ -1078,7 +1116,7 @@ public final class AtelierSession {
     }
 
     private void autoAttach(Path jar, String thread) {
-        if (world == null || connecting || connected())
+        if (!root.usageAllowed || world == null || connecting || connected())
             return;
         try {
             connectCodex(CodexSocket.LOCAL, thread, jar);
@@ -1112,11 +1150,7 @@ public final class AtelierSession {
             else
                 conversations.enter(directory, mc);
             dimensionChange = false;
-            if (workspace.selectedMode() == Mode.CODEX && conversations.available()) {
-                var path = me.bluefunny.atelier.client.ui.ConnectionScreen.installedJar();
-                if (path != null)
-                    autoAttach(path, conversations.lastThread());
-            }
+            waitingToAttach = workspace.selectedMode() == Mode.CODEX && conversations.available();
             var waiting = access;
             access = CompletableFuture.completedFuture(null);
             if (hasSyncedAccess)
@@ -1128,6 +1162,12 @@ public final class AtelierSession {
                 else
                     waiting.completeExceptionally(error);
             });
+        }
+        if (waitingToAttach && usageAllowed) {
+            waitingToAttach = false;
+            var path = me.bluefunny.atelier.client.ui.ConnectionScreen.installedJar();
+            if (path != null && workspace.selectedMode() == Mode.CODEX)
+                autoAttach(path, conversations.lastThread());
         }
         String completion = codex == null ? null : codex.pollCompletion();
         if (assignment != null) {
@@ -1179,7 +1219,7 @@ public final class AtelierSession {
         generation++;
         authorization++;
         link.cancelWaits();
-        boolean stop = connected() && world != null && assignment == null;
+        boolean stop = root.usageAllowed && connected() && world != null && assignment == null;
         connecting = false;
         revertingThread = false;
         probe = null;
@@ -1766,7 +1806,8 @@ public final class AtelierSession {
         var client = Minecraft.getInstance();
         var result = new CompletableFuture<JsonObject>();
         client.execute(() -> {
-            if (conversations.removed(this) || generation != session || world == null || world != client.level) {
+            if (!root.usageAllowed || conversations.removed(this) || generation != session || world == null
+                    || world != client.level) {
                 result.complete(error("This connection is no longer authorized for the current world"));
                 return;
             }

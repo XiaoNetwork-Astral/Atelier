@@ -82,6 +82,11 @@ public final class ServerLink {
                 arguments.addProperty("conversation", conversation.get());
             }
         }
+        long generation = AtelierClient.session().accessGeneration();
+        if (generation != 0 || arguments.has("accessGeneration")) {
+            arguments = arguments.deepCopy();
+            arguments.addProperty("accessGeneration", generation);
+        }
         String argumentsJson = arguments.toString();
         if (argumentsJson.length() > AtelierPackets.argumentLimit(tool)) {
             return failed("Tool arguments too large. Split the request into smaller regions.");

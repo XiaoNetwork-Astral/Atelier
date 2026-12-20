@@ -42,6 +42,13 @@ public final class AtelierClient implements ClientModInitializer {
                 });
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
+            if (change.has("usageAllowed")) {
+                boolean allowed = change.get("usageAllowed").getAsBoolean();
+                SESSION.usage(allowed, change.get("accessGeneration").getAsLong());
+                if (!allowed)
+                    previews.clear();
+                return;
+            }
             if (change.has("scratchPlot")) {
                 previews.scratch(change);
                 return;

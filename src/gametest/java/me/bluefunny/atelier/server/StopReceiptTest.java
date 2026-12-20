@@ -15,6 +15,7 @@ import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.test.TestAccess;
 
 public final class StopReceiptTest {
     private StopReceiptTest() {
@@ -37,6 +38,7 @@ public final class StopReceiptTest {
             var site = new Worksite(player);
             try {
                 verify(site, player, target);
+                verifyPendingRevocation(new Worksite(player), player, target);
             } finally {
                 site.action(player, action("stop", null));
             }
@@ -47,6 +49,25 @@ public final class StopReceiptTest {
         require(level.getBlockState(target).isAir() && level.getBlockState(target.above()).isAir(),
                 "The test must stop its actions before any dispatch");
         LoggerFactory.getLogger(StopReceiptTest.class).info("Atelier stop receipt regression passed");
+    }
+
+    private static void verifyPendingRevocation(Worksite site, ServerPlayer player, BlockPos target) {
+        var conversation = UUID.randomUUID();
+        AccessTest.claim(site, player, conversation, UUID.randomUUID(), target);
+        var args = buildAt(target, conversation);
+        var delayed = new CompletableFuture<BuildPlan>();
+        var submitted = site.submit(player, args, () -> delayed);
+        try {
+            require(!submitted.isDone(), "Test requires a pending plan");
+            TestAccess.deny(player, com.moulberry.axiom.restrictions.AxiomPermission.BUILD_SECTION);
+            site.tick();
+            require(submitted.isDone(), "Revocation left a plan awaiting survey");
+        } finally {
+            TestAccess.restore();
+            delayed.complete(BuildPlan.parse(player.level(), args));
+        }
+        requireReceipt(submitted.join(), args.get("request").getAsString(), "stopped", 0);
+        site.tick();
     }
 
     private static void verify(Worksite site, ServerPlayer player, BlockPos target) {

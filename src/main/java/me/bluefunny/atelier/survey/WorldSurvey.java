@@ -74,7 +74,8 @@ public final class WorldSurvey {
     }
 
     public static boolean canRead(ServerPlayer player) {
-        return !player.hasDisconnected() && AxiomServer.canUseAxiom(player, AxiomPermission.CHUNK_REQUEST);
+        return me.bluefunny.atelier.Atelier.canUse(player)
+                && AxiomServer.canUseAxiom(player, AxiomPermission.CHUNK_REQUEST);
     }
 
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args) {

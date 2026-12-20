@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
+import me.bluefunny.atelier.Atelier;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.Stamp;
 import me.bluefunny.atelier.edit.Structures;
@@ -29,12 +30,64 @@ public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
 
     private final ScratchSpace scratch = new ScratchSpace();
+    private final Map<UUID, Access> access = new HashMap<>();
+
+    // A new grant cannot authorize a request sent before revocation.
+    private record Access(boolean allowed, long generation) {
+    }
+
+    private Access refresh(ServerPlayer player) {
+        var id = player.getUUID();
+        boolean allowed = Atelier.canUse(player);
+        var old = access.get(id);
+        if (old != null && old.allowed() == allowed)
+            return old;
+        var next = new Access(allowed, old == null ? 0 : old.generation() + (allowed ? 0 : 1));
+        access.put(id, next);
+        if (!allowed && old != null) {
+            stopPlayer(id, "Owner left the world or lost permission");
+            scratch.revoke(id);
+        }
+        if (ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
+            var event = new JsonObject();
+            event.addProperty("usageAllowed", allowed);
+            event.addProperty("accessGeneration", next.generation());
+            ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
+        }
+        return next;
+    }
+
+    private void stopPlayer(UUID owner, String reason) {
+        for (var sites : worlds.values()) {
+            var site = sites.get(owner);
+            if (site != null) {
+                site.clearClaims();
+                site.stop(reason);
+            }
+        }
+    }
+
+    private static boolean requiresAccess(String tool) {
+        // Privacy masks, player navigation and server administration have independent checks.
+        return switch (tool) {
+            case "selection_access", "selection_masks", "selection_restored", "selection_visit", "scratch_settings" ->
+                false;
+            default -> true;
+        };
+    }
+
     public void register() {
         AtelierPackets.register();
         ServerChunkEvents.CHUNK_LOAD.register(SiteMarks::loaded);
         ServerChunkEvents.CHUNK_UNLOAD.register(SiteMarks::unloaded);
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
                 (packet, context) -> receive(context.player(), packet));
+        ServerTickEvents.START_SERVER_TICK.register(server -> {
+            for (var player : server.getPlayerList().getPlayers())
+                if (access.containsKey(player.getUUID())
+                        || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE))
+                    refresh(player);
+        });
         ServerTickEvents.END_WORLD_TICK.register(level -> {
             scratch.tick(level);
             var sites = worlds.get(level);
@@ -49,13 +102,8 @@ public final class AtelierServer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             scratch.leave(handler.player.getUUID());
             SelectionAccess.leave(handler.player.getUUID());
-            for (var sites : worlds.values()) {
-                var site = sites.get(handler.player.getUUID());
-                if (site != null) {
-                    site.clearClaims();
-                    site.stop("Disconnected");
-                }
-            }
+            access.remove(handler.player.getUUID());
+            stopPlayer(handler.player.getUUID(), "Disconnected");
         });
         ServerWorldEvents.UNLOAD.register((server, level) -> {
             if (level.dimension() == ScratchSpace.KEY)
@@ -75,12 +123,17 @@ public final class AtelierServer {
         }
         if (player.hasDisconnected())
             return;
+        var grant = requiresAccess(request.tool()) ? refresh(player) : null;
         CompletableFuture<JsonObject> result;
         try {
             if (!level.dimension().location().equals(request.dimension())) {
                 throw new IllegalStateException("Player changed dimension");
             }
             var args = JsonParser.parseString(request.arguments()).getAsJsonObject();
+            var generation = args.remove("accessGeneration");
+            if (grant != null && (!grant.allowed()
+                    || grant.generation() != (generation == null ? 0 : generation.getAsLong())))
+                throw new IllegalStateException("Atelier access revoked");
             if (request.tool().equals("atelier_build")
                     && request.arguments().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                 var options = args.deepCopy();
@@ -97,7 +150,9 @@ public final class AtelierServer {
             if (player.hasDisconnected() || player.level() != level) {
                 return;
             }
-            String json = (failure == null ? reply : failed(failure)).toString();
+            String json = grant != null && access.get(player.getUUID()) != grant
+                    ? Values.error("Atelier access revoked").toString()
+                    : (failure == null ? reply : failed(failure)).toString();
             if (json.length() > 200_000) {
                 json = Values.error("Split this request into smaller regions").toString();
             }

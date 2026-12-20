@@ -276,6 +276,7 @@
   "atelier.no_landing": "无法安全传送",
   "atelier.remove_confirm": "确认移除",
   "atelier.name_error": "名称重复或不可用",
+  "atelier.access.revoked": "已失去 Atelier 使用权限，所有会话已断开，施工已停止。",
   "atelier.access_failed": "选区权限同步失败，已拦截 AI 操作",
   "key.atelier.details": "查看指向的选区",
   "atelier.overworld": "主世界",

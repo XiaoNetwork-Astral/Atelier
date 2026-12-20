@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
@@ -151,7 +152,7 @@ public final class ConversationTest {
                 .computeOnClient(c -> s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")));
         context.waitFor(c -> claim.isDone(), 100);
         require(!claim.join().has("isError") && context.computeOnClient(c -> s.results().owns(region)),
-                "Missing session lock");
+                "Missing session lock " + claim.join());
     }
     private static CompletableFuture<JsonObject> build(AtelierSession s, int x) {
         return s.invoke("atelier_build", data("{'parts':[{'from':[" + x + ",100,2],'to':[" + x
@@ -567,6 +568,14 @@ public final class ConversationTest {
             require(anchors.managed().size() == 3
                     && anchors.managed().stream().allMatch(item -> anchors.parent(item) == 0),
                     "Leaked temporary selections");
+            var restart = new Local();
+            root.connectApi(restart);
+            require(root.constructionPaused(), "Reconnect resumed a player stop");
+            require(root.send("继续下一阶段"), "Could not send a new instruction");
+            restart.turn.complete(data("{'role':'assistant','content':'继续'}"));
+        });
+        context.waitFor(c -> !root.constructionPaused() && !root.busy(), 100);
+        context.runOnClient(c -> {
             root.disconnect();
             root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
                     java.net.URI.create("http://127.0.0.1:1/v1/chat/completions"), "local-model", "", false));
@@ -584,6 +593,11 @@ public final class ConversationTest {
             require(book.active().chatApi().options().model().equals("second-model")
                     && root.chatApi().options().model().equals("local-model"), "Model choice leaked");
             return book.active();
+        });
+        // The second pair of designs uses the empty column beside each completed row.
+        context.runOnClient(c -> {
+            anchors.resize(anchors.find(first), BlockBox.of(new BlockPos(12, 99, 2), new BlockPos(13, 100, 10)));
+            anchors.resize(anchors.find(other), BlockBox.of(new BlockPos(17, 100, 2), new BlockPos(18, 100, 10)));
         });
         claim(context, root, first);
         claim(context, otherPlan, other);
@@ -670,19 +684,25 @@ public final class ConversationTest {
             root.connectApi(local);
             if (!anchors.hasSelection())
                 anchors.add(new BlockPos(12, 100, 2));
+            require(root.lines().stream().map(AtelierScreen.Line::text).toList()
+                    .equals(java.util.List.of("继续下一阶段", "继续")),
+                    "Earlier instruction and reply were not restored: " + root.lines());
             root.title("消息顺序");
             root.design().automatic(true);
             c.setScreen(new AtelierScreen(root, anchors));
             require(root.send("第一条") && root.send("第二条") && root.send("第三条"), "Queue unavailable");
             require(root.runState() == AtelierSession.RunState.WORKING && root.queued().size() == 2
-                    && root.lines().size() == 1, "API queue appeared in history");
+                    && root.lines().size() == 3,
+                    "Expected one delivered message and two queued, got " + root.lines().size() + " / "
+                            + root.queued().size() + " in " + root.runState());
         });
         snap(context, "queue");
         context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
         context.waitFor(c -> root.runState() == AtelierSession.RunState.COMPLETE, 80);
         context.runOnClient(c -> {
             require(root.queued().isEmpty() && root.lines().stream().map(AtelierScreen.Line::text).toList()
-                    .equals(java.util.List.of("第一条", "已收到", "第二条", "第三条", "已收到")), "Incorrect turn order");
+                    .equals(java.util.List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
+                    "Incorrect turn order");
             require(root.results().phase().equals("idle"), "Unexpected workspace activity");
         });
         snap(context, "completed");
@@ -744,7 +764,7 @@ public final class ConversationTest {
             require(!root.connected() && !root.busy() && root.queued().isEmpty(),
                     "Reconnected or replayed automatically");
             require(book.all().size() == 2 && book.active() == root && root.title().equals("消息顺序")
-                    && root.lines().size() == 5 && root.draft().equals("继续修桥"),
+                    && root.lines().size() == 7 && root.draft().equals("继续修桥"),
                     "Did not restore primary chat: " + book.all().size() + "/" + root.title() + "/"
                             + root.lines().size());
             require(book.all().getLast().draft().equals("未发送"), "Did not restore secondary chat");
@@ -755,7 +775,7 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             c.setScreen(null);
             root.connectApi(local);
-            require(root.lines().size() == 5 && !root.busy() && local.history == null,
+            require(root.lines().size() == 7 && !root.busy() && local.history == null,
                     "Lost or replayed restored context");
             var other = book.all().getLast();
             book.select(other);

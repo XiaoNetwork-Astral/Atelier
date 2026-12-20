@@ -276,6 +276,7 @@
   "atelier.no_landing": "No safe destination",
   "atelier.remove_confirm": "Confirm removal",
   "atelier.name_error": "Name already used or invalid",
+  "atelier.access.revoked": "Atelier access revoked. All AI sessions disconnected and construction stopped.",
   "atelier.access_failed": "Could not sync permissions. AI tools blocked.",
   "key.atelier.details": "Inspect targeted selection",
   "atelier.overworld": "Overworld",

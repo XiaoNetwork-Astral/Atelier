@@ -1151,18 +1151,19 @@ final class Worksite {
         });
         if (!claims.isEmpty() && level.getPlayerByUUID(owner) == null)
             clearClaims();
-        if (history.pending().isEmpty()) {
+        if (history.pending().isEmpty() && planning.isEmpty())
             return;
+        var player = level.getServer().getPlayerList().getPlayer(owner);
+        if (player == null || player.level() != level || !NativeBatch.canBuild(player)) {
+            stop("Owner left the world or lost permission");
         }
+        if (history.pending().isEmpty())
+            return;
         if (level.getGameTime() % 10 == 0) {
             for (var action : history.pending()) {
                 if (!action.edits().isEmpty() && !action.finished())
                     syncViewers(action);
             }
-        }
-        var player = level.getServer().getPlayerList().getPlayer(owner);
-        if (player == null || player.level() != level || !NativeBatch.canBuild(player)) {
-            stop("Owner left the world or lost permission");
         }
         var pending = history.pending();
         for (var action : pending) {

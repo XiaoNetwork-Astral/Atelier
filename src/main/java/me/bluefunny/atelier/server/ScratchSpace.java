@@ -178,7 +178,8 @@ public final class ScratchSpace {
         long expires;
         long next;
         int updates, frames, remaining, failures;
-        boolean loading, clearing, quiet;
+        Object loading;
+        boolean clearing, quiet;
         String issue = "";
         CompletableFuture<JsonObject> run;
         Map<BlockPos, BlockState> snapshot;
@@ -472,10 +473,11 @@ public final class ScratchSpace {
         boolean freed = false;
         for (var t : List.copyOf(trials.values())) {
             var player = world.getServer().getPlayerList().getPlayer(t.owner.player);
-            if (now >= t.expires || player == null || player.level() != t.owner.level && !visits.watching(player)
-                    || !visits.watching(player) && (!NativeBatch.canBuild(player) || !WorldSurvey.canRead(player))) {
+            if (now >= t.expires || player == null) {
                 close(t);
                 freed = true;
+            } else if (!NativeBatch.canBuild(player) || !WorldSurvey.canRead(player)) {
+                freezeForAccess(t);
             } else if (t.run != null)
                 t.step();
             else if (t.continuation != null && !t.paused()) {
@@ -493,7 +495,23 @@ public final class ScratchSpace {
         visits.tick(world, this::scene);
     }
 
+    void revoke(UUID owner) {
+        for (var t : List.copyOf(trials.values()))
+            if (owner.equals(t.owner.player))
+                freezeForAccess(t);
+    }
+
+    private void freezeForAccess(Trial t) {
+        if (t.base == null) {
+            close(t);
+            return;
+        }
+        t.frozen = true;
+        pause(t);
+    }
+
     private static void pause(Trial t) {
+        t.loading = null;
         if (t.run == null)
             return;
         var job = new JsonObject();
@@ -632,6 +650,9 @@ public final class ScratchSpace {
                     pause(t);
                 }
                 case "resume" -> {
+                    var owner = server.getPlayerList().getPlayer(t.owner.player);
+                    if (owner == null || !NativeBatch.canBuild(owner) || !WorldSurvey.canRead(owner))
+                        throw new IllegalStateException("Scratch owner lacks access");
                     if (t.disabled)
                         throw new IllegalStateException("Scratch disabled by server");
                     t.frozen = false;
@@ -736,7 +757,7 @@ public final class ScratchSpace {
                 throw new IllegalStateException("Trial pending. Check read or release.");
             return CompletableFuture.completedFuture(t.info());
         }
-        if (t.loading)
+        if (t.loading != null)
             throw new IllegalStateException("Scratch busy");
         if (op.equals("read")) {
             var area = args.has("from") ? Values.box(args) : t.box;
@@ -793,11 +814,15 @@ public final class ScratchSpace {
             var projected = Values.text(args, "source", "design").equals("world")
                     ? Map.<BlockPos, BlockState>of()
                     : site.projection(args);
-            t.loading = true;
-            return WorldSurvey.read(player, area, true).thenApply(view -> {
-                if (trials.get(t.id) != t || t.paused() || level != player.level() || !NativeBatch.canBuild(player)
+            var read = WorldSurvey.read(player, area, true);
+            var token = new Object();
+            t.loading = token;
+            return read.thenApply(view -> {
+                if (trials.get(t.id) != t || t.loading != token || t.paused() || level != player.level()
+                        || !NativeBatch.canBuild(player)
                         || !WorldSurvey.canRead(player))
                     throw new IllegalStateException("Lease expired");
+                SelectionAccess.current(player).checkRead(area);
                 var copy = new LinkedHashMap<BlockPos, Source>();
                 for (var p : area) {
                     var original = view.state(p);
@@ -812,7 +837,10 @@ public final class ScratchSpace {
                 copy.forEach((p, s) -> states.put(p, s.design));
                 t.edit(states);
                 return t.info();
-            }).whenComplete((r, e) -> t.loading = false);
+            }).whenComplete((r, e) -> {
+                if (t.loading == token)
+                    t.loading = null;
+            });
         }
         if (!op.equals("export"))
             throw new IllegalArgumentException("Unknown scratch operation");

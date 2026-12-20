@@ -456,7 +456,7 @@ final class ChannelTest {
         }
     }
 
-    private static Path connect(ClientGameTestContext context, boolean channel) {
+    static Path connect(ClientGameTestContext context, boolean channel) {
         var session = AtelierClient.session();
         return context.computeOnClient(client -> {
             try {
