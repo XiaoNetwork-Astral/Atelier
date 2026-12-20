@@ -68,7 +68,7 @@ public final class ToolCatalog {
                         array(object("at tick", "at", point, "tick", integer))));
         add(tools, "build",
                 "写入当前设计，可修改。air 删除，inside 限界，protect 仅本次保留。完整方案用 action present 交付。"
-                        + "options.pace 为每批格数，options.interval 为间隔游戏刻。造型与蒙版见 help=build。",
+                        + "默认按负载调度，仅玩家明确指定节奏时用 options.pace、options.interval。造型与蒙版见 help=build。",
                 object("parts", "parts", array(part), "label", text,
                         "inside", range, "protect", keep, "options", options));
         add(tools, "shape", "Axiom 原生造型。type 如 cylinder、cone、torus，size 为各轴直径或高度。详见 help=shape。",
@@ -234,7 +234,7 @@ public final class ToolCatalog {
                 ? "label、inside、protect 只在 build 顶层传递。"
                 : "在 options 内传 label、inside、protect。")
                 + """
-                        inside 限定边界，protect 为方块名或范围的数组。options 可含 pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
+                        inside 限定边界，protect 为方块名或范围的数组。options 可含 pace（每批上限 1–2048 格，默认由服务器动态调度）、interval（批间停顿 0–200 游戏刻，默认 0）、
                         depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。大型 build 自动分页、落盘、校验和施工，按阶段整体提交。可选 options.tile:{\
                         from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
                         """;

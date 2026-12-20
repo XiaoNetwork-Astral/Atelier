@@ -303,7 +303,7 @@ public final class BuildAction {
         this.owner = owner;
         this.agent = agent;
         this.label = label;
-        this.pace = Math.clamp(pace, 1, 2048);
+        this.pace = Math.clamp(pace, 1, 4096);
         this.interval = interval;
         this.edits = edits instanceof EditPages ? edits : new ArrayList<>(edits);
         refreshBounds();
@@ -594,8 +594,17 @@ public final class BuildAction {
     }
 
     public void tick(ServerLevel level, ServerPlayer player) {
+        tick(level, player, pace);
+    }
+
+    public int dispatched() {
+        return dispatched;
+    }
+
+    void tick(ServerLevel level, ServerPlayer player, int allowance) {
         collectAt(level.getGameTime());
-        if (finished() || phase == Phase.PREVIEW || inFlight != null || level.getGameTime() < earliestTick) {
+        if (finished() || phase == Phase.PREVIEW || inFlight != null || level.getGameTime() < earliestTick
+                || allowance <= 0) {
             return;
         }
         if (player == null || player.level() != level || !player.getUUID().equals(owner)
@@ -623,17 +632,19 @@ public final class BuildAction {
                 collectAt(level.getGameTime());
                 return;
             }
-            long chunk = ChunkPos.asLong(edits.get(dispatched).pos());
-            int end = dispatched + 1;
-            while (end < ordinary && end - dispatched < pace && ChunkPos.asLong(edits.get(end).pos()) == chunk)
-                end++;
-            var batch = edits.subList(dispatched, end);
-            for (var edit : batch) {
-                if (!edit.target().state().isAir()) {
+            int capacity = Math.min(Math.min(allowance, pace), ordinary - dispatched);
+            var batch = new ArrayList<Edit>(capacity);
+            var columns = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+            while (batch.size() < capacity) {
+                var edit = edits.get(dispatched);
+                // Keep the native transaction local while coalescing small adjacent sections.
+                if (columns.add(ChunkPos.asLong(edit.pos())) && columns.size() > 8)
+                    break;
+                batch.add(edit);
+                if (!edit.target().state().isAir())
                     undispatchedPlacements--;
-                }
+                dispatched++;
             }
-            dispatched = end;
             inFlight = NativeBatch.submit(player, batch, () -> canWriteBatch(level),
                     approvedReferences == null ? null : this::verified, restoreGuard != null);
         }

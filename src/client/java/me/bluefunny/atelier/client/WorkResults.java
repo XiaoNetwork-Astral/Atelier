@@ -23,6 +23,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.AABB;
 
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
+import me.bluefunny.atelier.network.CellDelta;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class WorkResults {
@@ -103,18 +104,19 @@ public final class WorkResults {
                 text.append(reason.isEmpty() ? "" : "  ").append(Component.translatable("atelier.conflicts", count));
             return text;
         }
+        void confirmed(JsonObject event) {
+            if ((!missed.isEmpty() || !inherited.isEmpty()) && event.has("verifiedAt"))
+                CellDelta.each(event.getAsJsonArray("verifiedAt"), pos -> {
+                    missed.remove(pos);
+                    inherited.remove(pos);
+                });
+        }
         void outcomes(String id, JsonObject event, boolean end) {
             if (event.has("missedAt")) {
                 var items = event.getAsJsonArray("missedAt");
-                reported.merge(id, items.size(), Integer::sum);
-                for (var item : items)
-                    missed.add(BlockPos.of(item.getAsLong()));
+                reported.merge(id, CellDelta.each(items, missed::add), Integer::sum);
             }
-            if (!missed.isEmpty() && event.has("verifiedAt"))
-                for (var item : event.getAsJsonArray("verifiedAt")) {
-                    missed.remove(BlockPos.of(item.getAsLong()));
-                    inherited.remove(BlockPos.of(item.getAsLong()));
-                }
+            confirmed(event);
             if (end) {
                 // Retain a warning for older servers or missing deltas.
                 unknown += Math.max(0, event.get("skipped").getAsInt() - reported.getOrDefault(id, 0));
@@ -440,12 +442,8 @@ public final class WorkResults {
         // share unresolved results; non-staged edits retain their ordinary action diagnostics.
         if (verification.isEmpty() || phase.equals("stopped"))
             job.outcomes(id, event, end);
-        else if (event.has("verifiedAt"))
-            for (var item : event.getAsJsonArray("verifiedAt")) {
-                var pos = BlockPos.of(item.getAsLong());
-                job.inherited.remove(pos);
-                job.missed.remove(pos);
-            }
+        else
+            job.confirmed(event);
         if (!end)
             return;
         running.remove(id);

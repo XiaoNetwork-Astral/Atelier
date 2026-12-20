@@ -24,10 +24,7 @@ final class Preview {
     boolean projectionVisible() {
         return !projection || design == null || design.projectionVisible();
     }
-    private static final long BREAK_NANOS = 340_000_000L;
-    static final long END_NANOS = 1_850_000_000L;
     private static final int MAX_CELLS = 2048;
-    private static final int MAX_TRAIL = 192;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final Direction.Axis[] AXES = Direction.Axis.values();
 
@@ -35,7 +32,6 @@ final class Preview {
     final List<Region> regions = new ArrayList<>();
     final List<Cell> drawn = new ArrayList<>();
     final List<Section> nearby = new ArrayList<>();
-    private final ArrayDeque<Placement> trail = new ArrayDeque<>();
     List<Cell> cells = List.of();
     private List<Section> sections = List.of();
     String label = "Atelier";
@@ -57,11 +53,6 @@ final class Preview {
     private long revealStart;
     private double sweepDistance;
     private long frame;
-    private AssemblyWave wave;
-
-    private record Placement(Cell cell, long started, long duration) {
-    }
-
     void apply(JsonObject event, long now) {
         label = event.has("label") ? event.get("label").getAsString() : label;
         phase = event.get("phase").getAsString();
@@ -79,29 +70,6 @@ final class Preview {
                 Cell cell = at(index.getAsInt());
                 if (cell != null) {
                     cell.skipped = true;
-                }
-            }
-        }
-        advanceTrail(now);
-        if (confirmed > changed) {
-            int first = Math.max(processed, offset);
-            int last = Math.min(progress, offset + cells.size());
-            int count = last - first;
-            // Sample very large updates across the entire confirmed batch, never across unbuilt cells.
-            int shown = Math.min(count, MAX_TRAIL);
-            if (shown > 0 && wave == null)
-                wave = new AssemblyWave(cells, bounds, now);
-            for (int n = 0; n < shown; n++) {
-                Cell cell = at(first + n * count / shown);
-                if (cell.skipped)
-                    continue;
-                if (trail.size() == MAX_TRAIL)
-                    trail.removeFirst();
-                if (cell.removal()) {
-                    trail.addLast(new Placement(cell, now, BREAK_NANOS));
-                } else {
-                    cell.wave = wave;
-                    trail.addLast(new Placement(cell, wave.start(cell.pos, now), wave.duration));
                 }
             }
         }
@@ -213,22 +181,6 @@ final class Preview {
         }
     }
 
-    void advanceTrail(long now) {
-        frame = now;
-        trail.removeIf(p -> now - p.started >= p.duration);
-    }
-
-    void visitPlacements(PlacementVisitor visitor) {
-        for (var p : trail) {
-            if (frame >= p.started)
-                visitor.draw(p.cell, (frame - p.started) / (double) p.duration);
-        }
-    }
-
-    boolean animating() {
-        return !trail.isEmpty();
-    }
-
     double reveal(long now) {
         if (offset != 0 || revealStart == 0 || processed != 0) {
             return sweepDistance;
@@ -250,7 +202,7 @@ final class Preview {
     }
 
     boolean expired(long now) {
-        return ended != 0 && (now - ended >= END_NANOS || trail.isEmpty() && now - ended >= 450_000_000L);
+        return ended != 0 && now - ended >= 450_000_000L;
     }
 
     void collectNearby(Vec3 camera, double maxDistanceSquared) {

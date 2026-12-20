@@ -65,59 +65,59 @@ public final class PreviewMotionChecks {
     }
 
     private static void animatesDefaultBatch() {
-        Preview preview = new Preview();
-        List<BlockPos> column = new ArrayList<>();
-        for (int y = 153; y <= 166; y++) {
+        var effects = new ConstructionEffects();
+        var column = new ArrayList<BlockPos>();
+        for (int y = 153; y <= 166; y++)
             column.add(new BlockPos(0, y, 4));
-        }
-        preview.apply(window(column, false), START);
-        long confirmation = START + 300_000_000L;
-        JsonObject progress = new JsonObject();
-        progress.addProperty("phase", "complete");
-        progress.addProperty("processed", column.size());
-        progress.addProperty("changed", column.size());
-        preview.apply(progress, confirmation);
+        effects.receive(window(column, false).getAsJsonArray("cells"), START);
+        effects.advance(START, Vec3.ZERO, c -> true, c -> false);
+        require(effects.size() == 0, "Animated before the client observed the edit");
         var cells = new java.util.LinkedHashSet<Integer>();
-        for (int ms = 20; ms <= 1800; ms += 20) {
-            preview.advanceTrail(confirmation + ms * 1_000_000L);
-            preview.visitPlacements((cell, time) -> {
+        for (int ms = 0; ms <= 1100; ms += 10) {
+            effects.advance(START + (130L + ms) * 1_000_000L, Vec3.ZERO, c -> true, c -> true);
+            int elapsed = ms;
+            effects.visit((cell, time) -> {
                 require(time >= 0 && time < 1 && !cell.removal() && !cell.adjustment(),
                         "Unexpected placement animation");
+                if (elapsed == 500)
+                    require(time > 0.5 && time < .91, "Playback accelerated");
                 cells.add(cell.index);
             });
-            if (ms == 120)
+            if (ms == 90)
                 require(cells.contains(0) && !cells.contains(13), "Column did not sweep in order");
+            if (ms == 500)
+                require(effects.size() == 14, "Truncated the lifetime of confirmed placements");
         }
         require(new ArrayList<>(cells).equals(java.util.stream.IntStream.range(0, 14).boxed().toList()),
                 "Lost placement or wrong sweep direction");
-        require(!preview.animating(), "Material overlay outlived confirmed placements");
+        require(effects.size() == 0, "Material overlay outlived confirmed placements");
     }
 
     private static void animatesConfirmedEdits() {
-        var preview = new Preview();
-        var event = window(List.of(BlockPos.ZERO, BlockPos.ZERO.above(), BlockPos.ZERO.below()), false);
-        var adjusted = new JsonArray();
-        adjusted.add(1);
-        event.add("adjusted", adjusted);
-        event.getAsJsonArray("cells").get(0).getAsJsonArray().set(3,
+        var effects = new ConstructionEffects();
+        var points = window(List.of(BlockPos.ZERO, BlockPos.ZERO.above(), BlockPos.ZERO.below()), false)
+                .getAsJsonArray("cells");
+        points.get(1).getAsJsonArray().add(true);
+        points.get(0).getAsJsonArray().set(3,
                 new com.google.gson.JsonPrimitive(Block.getId(Blocks.AIR.defaultBlockState())));
-        preview.apply(event, START);
-        require(!preview.animating(), "Preview alone animated changes");
-        var done = new JsonObject();
-        done.addProperty("phase", "complete");
-        done.addProperty("processed", 3);
-        done.addProperty("changed", 2);
-        var missed = new JsonArray();
-        missed.add(2);
-        done.add("missed", missed);
-        preview.apply(done, START + 10_000_000L);
-        preview.advanceTrail(START + 120_000_000L);
+        effects.receive(points, START);
+        effects.advance(START, Vec3.ZERO, c -> c.index != 2, c -> true);
+        effects.advance(START + 120_000_000L, Vec3.ZERO, c -> true, c -> true);
         var cells = new ArrayList<Preview.Cell>();
-        preview.visitPlacements((cell, time) -> cells.add(cell));
+        effects.visit((cell, time) -> cells.add(cell));
         require(cells.size() == 2 && cells.getFirst().removal() && cells.getLast().adjustment(),
-                "Mixed batch lost an effect or animated a skipped edit");
-        preview.advanceTrail(START + 1_900_000_000L);
-        require(!preview.animating(), "Effects did not expire");
+                "Lost a mixed batch effect or animated an invisible edit");
+        effects.receive(points, START + 130_000_000L);
+        effects.advance(START + 1_900_000_000L, Vec3.ZERO, c -> true, c -> true);
+        require(effects.size() == 0, "Effects did not expire");
+        var batch = new ArrayList<BlockPos>();
+        for (int i = 180; i > 0; i--)
+            batch.add(new BlockPos(i, 0, 0));
+        effects.receive(window(batch, false).getAsJsonArray("cells"), START);
+        effects.advance(START, Vec3.ZERO, c -> true, c -> true);
+        require(effects.size() == 16, "Unbounded batch");
+        effects.advance(START + 450_000_000L, Vec3.ZERO, c -> true, c -> true);
+        effects.visit((cell, time) -> require(cell.pos.getX() <= 16 && time < .81, "Lost nearby priority or rushed"));
     }
 
     private static void distinguishesSeparatedParts() {

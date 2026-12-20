@@ -14,7 +14,13 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 
 /** Shared, non-overlapping measurement windows for client game tests. */
-final class GameMeasurements {
+public final class GameMeasurements {
+    private static final java.util.concurrent.atomic.LongAdder BYTES = new java.util.concurrent.atomic.LongAdder();
+
+    public static void display(String payload) {
+        BYTES.add(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+    }
+
     private static final Logger LOGGER = LoggerFactory.getLogger(GameMeasurements.class);
     private static final int SAMPLE_LIMIT = 100000;
     private static final GameMeasurements INSTANCE = new GameMeasurements();
@@ -64,6 +70,7 @@ final class GameMeasurements {
         initialHeap = memory.getHeapMemoryUsage().getUsed();
         peakHeap = initialHeap;
         heapSamples = 0;
+        BYTES.reset();
         label = nextLabel;
     }
 
@@ -73,9 +80,9 @@ final class GameMeasurements {
         String finishedLabel = label;
         label = null;
         LOGGER.info(
-                "GameMeasurements [{}] frameIntervals={} ({}) serverTickWork={} ({}) heapStartMiB={} sampledHeapPeakMiB={}",
+                "GameMeasurements [{}] frameIntervals={} ({}) serverTickWork={} ({}) heapStartMiB={} sampledHeapPeakMiB={} displayBytes={}",
                 finishedLabel, summary(frames), frames.size(), summary(ticks), ticks.size(), initialHeap >> 20,
-                heapSamples == 0 ? "unavailable" : Long.toString(peakHeap >> 20));
+                heapSamples == 0 ? "unavailable" : Long.toString(peakHeap >> 20), BYTES.sum());
     }
 
     private synchronized void frame() {

@@ -80,6 +80,7 @@ public final class PreviewRenderer {
 
     private final Map<String, Preview> previews = new LinkedHashMap<>();
     private final Map<BlockState, ModelParts> models = new HashMap<>();
+    private final ConstructionEffects effects = new ConstructionEffects();
     private final RegionCallout projectionCard = new RegionCallout();
     private boolean projectedCell;
     private long renderedAt;
@@ -208,6 +209,7 @@ public final class PreviewRenderer {
 
     public void clear() {
         Minecraft.getInstance().execute(() -> {
+            effects.clear();
             previews.clear();
             layers.clear();
             focus = null;
@@ -220,6 +222,8 @@ public final class PreviewRenderer {
     }
 
     private void apply(JsonObject event, me.bluefunny.atelier.client.Design design) {
+        if (event.has("effects"))
+            effects.receive(event.getAsJsonArray("effects"), System.nanoTime());
         if (event.has("dismissWindow")) {
             String root = event.get("dismissWindow").getAsString();
             removeWindow(root);
@@ -271,6 +275,8 @@ public final class PreviewRenderer {
             preview = null;
         }
         if (preview == null) {
+            if (event.has("personal") && !event.has("cells") && !event.has("stream"))
+                return;
             if (Preview.terminal(event.get("phase").getAsString())) {
                 return;
             }
@@ -386,7 +392,9 @@ public final class PreviewRenderer {
             }
         }
 
-        int[] effects = {96};
+        effects.advance(now, camera, cell -> inView(context, cell, camera),
+                cell -> client.level.hasChunkAt(cell.pos) && client.level.getBlockState(cell.pos) == cell.state);
+        float strength = (float) Math.clamp(Math.sqrt(16d / Math.max(1, effects.size())), .46, 1);
         VertexConsumer color = context.consumers().getBuffer(COLOR_TYPE);
         for (Preview preview : previews.values()) {
             double reveal = preview.reveal(now);
@@ -404,31 +412,16 @@ public final class PreviewRenderer {
                         poses.popPose();
                 }
             }
-            preview.advanceTrail(now);
-            preview.visitPlacements((cell, time) -> {
-                if (effects[0] > 0 && cell.removal() && inView(context, cell, camera)) {
-                    effects[0]--;
-                    drawChange(client, poses, color, cell, time);
-                }
-            });
         }
+        effects.visit((cell, time) -> {
+            if (shell(cell) && inView(context, cell, camera) && client.level.getBlockState(cell.pos) == cell.state)
+                drawShell(poses, color, cell, time, strength);
+        });
         VertexConsumer veil = context.consumers().getBuffer(DISSOLVE_TYPE);
-        int[] remaining = {384};
-        int[] visiblePlacements = {0};
-        for (Preview preview : previews.values())
-            preview.visitPlacements((cell, time) -> {
-                if (!cell.removal() && inView(context, cell, camera))
-                    visiblePlacements[0]++;
-            });
-        float strength = (float) Math.clamp(Math.sqrt(32d / Math.max(1, visiblePlacements[0])), .48, 1);
-        for (Preview preview : previews.values()) {
-            preview.visitPlacements((cell, time) -> {
-                if (remaining[0] > 0 && !cell.removal() && inView(context, cell, camera)) {
-                    remaining[0]--;
-                    drawDissolve(client, poses, veil, cell, time, strength);
-                }
-            });
-        }
+        effects.visit((cell, time) -> {
+            if (!shell(cell) && inView(context, cell, camera))
+                drawDissolve(client, poses, veil, cell, time, strength);
+        });
         poses.popPose();
     }
 
@@ -654,31 +647,39 @@ public final class PreviewRenderer {
                 && (context.frustum() == null || context.frustum().isVisible(cell.box));
     }
 
-    private static void drawChange(Minecraft client, PoseStack poses, VertexConsumer buffer, Preview.Cell cell,
-            double time) {
-        var block = client.level.getBlockState(cell.pos);
-        if (!block.isAir())
-            return;
+    private static boolean shell(Preview.Cell cell) {
+        return cell.removal() || cell.state.getRenderShape() != net.minecraft.world.level.block.RenderShape.MODEL;
+    }
+
+    private static void drawShell(PoseStack poses, VertexConsumer buffer, Preview.Cell cell, double time,
+            float strength) {
+        double progress = cell.removal() ? 1 - time : time;
+        float alpha = (float) (Math.sin(time * Math.PI) * strength);
+        double radius = .045 + .46 * progress;
         poses.pushPose();
-        poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
-        // Eight fragments separate, fall and shrink over the confirmed cell's lifetime.
-        double radius = .23 * (1 - time), spread = .25 + time * .27;
-        double fall = .58 * time * time - .17 * time;
-        for (int i = 0; i < 8; i++) {
-            double x = .5 + ((i & 1) == 0 ? -spread : spread);
-            double y = .5 + ((i & 2) == 0 ? -spread : spread) - fall;
-            double z = .5 + ((i & 4) == 0 ? -spread : spread);
-            var piece = new AABB(x - radius, y - radius, z - radius, x + radius, y + radius, z + radius);
-            PreviewGeometry.boxFaces(poses, buffer, piece, 1f, .45f, .28f, (float) (.38 * (1 - time)));
-        }
+        poses.translate(cell.pos.getX() + .5, cell.pos.getY() + .5, cell.pos.getZ() + .5);
+        // Two thin rings contract to the center on removal. No secondary particles.
+        ring(poses, buffer, radius + .025, .012, .28f, .72f, 1, alpha * .56f);
+        ring(poses, buffer, radius, .024, 1, .985f, .91f, alpha * .91f);
         poses.popPose();
+    }
+
+    private static void ring(PoseStack poses, VertexConsumer out, double r, double width,
+            float red, float green, float blue, float alpha) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            double side = sign * (r - width * .5);
+            var x = new AABB(-r, -width, side - width * .5, r, width, side + width * .5);
+            var z = new AABB(side - width * .5, -width, -r + width, side + width * .5, width, r - width);
+            PreviewGeometry.boxFaces(poses, out, x, red, green, blue, alpha);
+            PreviewGeometry.boxFaces(poses, out, z, red, green, blue, alpha);
+        }
     }
 
     private static void drawDissolve(Minecraft client, PoseStack poses, VertexConsumer buffer, Preview.Cell cell,
             double time, float strength) {
         var level = client.level;
         BlockState block = level.getBlockState(cell.pos);
-        if (!block.is(cell.state.getBlock()))
+        if (block != cell.state)
             return;
         var offset = block.getOffset(cell.pos);
         poses.pushPose();

@@ -38,10 +38,15 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 /** All callbacks run on the owning server's thread. Reconnecting does not grant a new action id. */
 final class Worksite {
     private static final int VIEW_DISTANCE_SQUARED = 128 * 128;
+    private final Map<UUID, Set<ServerPlayer>> viewers = new HashMap<>();
+
+    private static boolean publicGeometry(BuildAction a) {
+        return a.design() == null && !a.agent().startsWith("Player@") && !a.edits().isEmpty()
+                && a.edits().size() <= EditPages.THRESHOLD;
+    }
     private final ServerLevel level;
     private final UUID owner;
     private final Map<String, BuildHistory> projects = new HashMap<>();
-    private final Map<UUID, Set<ServerPlayer>> viewers = new HashMap<>();
     private record Boundary(String conversation, BuildHistory project, int size, Map<UUID, Integer> offsets,
             Map<UUID, List<NativeBatch.Edit>> drafts) {
     }
@@ -226,7 +231,7 @@ final class Worksite {
         history.add(action);
         action.start(level.getGameTime() + 1);
         book.accept(action, args.deepCopy());
-        publish(action, true);
+        publish(action);
         return receipt(action);
     }
 
@@ -441,7 +446,7 @@ final class Worksite {
             return report;
         }
         // Complete the entire preflight before dispatching the first cell.
-        var references = BuildAction.approveDesign(actions, level.getGameTime() + 6);
+        var references = BuildAction.approveDesign(actions, level.getGameTime() + 1);
         if (retry != null)
             retry.start(actions, references);
         else if (!actions.getFirst().conversation().isEmpty())
@@ -450,7 +455,7 @@ final class Worksite {
         revisions.remove(id);
         for (var a : actions) {
             book.progress(level, a);
-            publish(a, true);
+            publish(a);
         }
         report.addProperty("started", true);
         return report;
@@ -780,7 +785,7 @@ final class Worksite {
         var protections = book.protections().values();
         if (edits.stream().anyMatch(e -> protections.stream().anyMatch(b -> b.contains(e.pos()))))
             throw new IllegalStateException("Project protection");
-        var retry = new BuildAction(UUID.randomUUID(), owner, r.goals.getFirst().agent(), "Atelier", 32, edits,
+        var retry = new BuildAction(UUID.randomUUID(), owner, r.goals.getFirst().agent(), "Atelier", 4096, edits,
                 r.references);
         retry.applyProtections(r.goals);
         retry.stageRepair(version, Values.id(args, "design"));
@@ -974,12 +979,12 @@ final class Worksite {
                     watch(edit.support().pos());
             }
         if (!preview) {
-            action.start(level.getGameTime() + 6);
+            action.start(level.getGameTime() + 1);
         }
         book.accept(action, args);
         if (design != null)
             project(player, action);
-        publish(action, true);
+        publish(action);
         return receipt(action);
     }
 
@@ -1243,7 +1248,7 @@ final class Worksite {
                 checkConstruction(action.conversation(), action.edits());
                 action.start(level.getGameTime() + 1);
                 book.progress(level, action);
-                publish(action, true);
+                publish(action);
             }
             case "replace_remaining" -> {
                 if (action.design() != null)
@@ -1260,7 +1265,7 @@ final class Worksite {
                         area, Values.text(args, "only", null));
                 if (count > 0) {
                     book.amend(level, action);
-                    publish(action, true);
+                    publish(action);
                 }
                 var result = ActionReport.summary(action);
                 result.addProperty("replaced", count);
@@ -1312,9 +1317,9 @@ final class Worksite {
                 access()::checkWrite);
         var parameters = args.deepCopy();
         parameters.addProperty("action", original.toString());
-        action.start(level.getGameTime() + 4);
+        action.start(level.getGameTime() + 1);
         book.accept(action, parameters);
-        publish(action, true);
+        publish(action);
         return receipt(action);
     }
 
@@ -1330,8 +1335,18 @@ final class Worksite {
 
     private final WorkSlices slices = new WorkSlices();
 
+    boolean active() {
+        return !planning.isEmpty() || !slices.idle()
+                || history.pending().stream().anyMatch(a -> a.phase() != BuildAction.Phase.PREVIEW);
+    }
+
     void tick() {
-        slices.tick(System.nanoTime() + 3_000_000L);
+        tick(4096, 4_000_000L);
+    }
+
+    void tick(int allowance, long nanos) {
+        long end = System.nanoTime() + nanos;
+        slices.tick(end);
         long now = level.getGameTime();
         repairs.values().removeIf(r -> {
             if (r.staged == null && r.expires == Long.MAX_VALUE && r.last.stream().allMatch(BuildAction::finished))
@@ -1350,26 +1365,25 @@ final class Worksite {
             return;
         if (player != null && player.level() == level && NativeBatch.canBuild(player))
             window.tick(player, access());
-        if (level.getGameTime() % 10 == 0) {
-            for (var action : history.pending()) {
-                if (!action.edits().isEmpty() && !action.finished())
-                    syncViewers(action);
-            }
-        }
-        var pending = history.pending();
-        for (var action : pending) {
-            if (action.phase() == BuildAction.Phase.PREVIEW) {
-                continue;
-            }
+        if (level.getGameTime() % 10 == 0 && (level.players().size() > 1 || !viewers.isEmpty()))
+            for (var pending : history.pending())
+                if (publicGeometry(pending) && !pending.finished())
+                    publishViewers(pending, null);
+        var round = history.pending().stream().filter(a -> a.phase() != BuildAction.Phase.PREVIEW)
+                .limit(BuildHistory.MAX_CONCURRENT).toList();
+        for (var action : round) {
             var phase = action.phase();
             int processed = action.processed();
             int changes = action.changes().size();
-            history.tick(level, player);
+            int sent = action.dispatched();
+            history.advance(action, level, player, allowance);
+            allowance -= action.dispatched() - sent;
             if (processed != action.processed() || phase != action.phase()) {
                 record(action, changes);
-                publish(action, ActionReport.needsWindow(processed, action.processed()), processed, changes);
+                publish(action, processed, changes);
             }
-            break;
+            if (allowance <= 0 || System.nanoTime() >= end)
+                break;
         }
     }
 
@@ -1459,7 +1473,7 @@ final class Worksite {
         int processed = action.processed();
         action.stop(reason);
         record(action, previous);
-        publish(action, false, processed, previous);
+        publish(action, processed, previous);
     }
 
     private final Map<BlockPos, NativeBatch.Change> joined = new HashMap<>();
@@ -1507,24 +1521,19 @@ final class Worksite {
         book.progress(level, action);
     }
 
-    private void syncViewers(BuildAction action) {
-        if (action.staged())
-            return;
-        publishViewers(action, null);
+    private void publish(BuildAction action) {
+        publish(action, action.processed(), action.changes().size());
     }
 
-    private void publish(BuildAction action, boolean includeCells) {
-        publish(action, includeCells, action.processed(), action.changes().size());
-    }
-
-    private void publish(BuildAction action, boolean includeCells, int processed, int changes) {
+    private void publish(BuildAction action, int processed, int changes) {
         if (action.staged() && !action.finished())
             return;
         window.remove(action);
         if (action.edits().isEmpty() && action.design() == null) {
             return;
         }
-        var event = ActionReport.display(action, displayName, includeCells);
+        var event = ActionReport.display(action, displayName, false);
+        var samples = ActionReport.samples(action, changes);
         var player = level.getServer().getPlayerList().getPlayer(owner);
         if (player != null && player.level() == level
                 && ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
@@ -1536,19 +1545,40 @@ final class Worksite {
             if (action.processed() > processed)
                 ActionReport.outcomes(event, action, processed, changes,
                         !history.isInverse(action.id()) && !action.agent().startsWith("Player@"));
+            if (!samples.isEmpty())
+                event.add("effects", samples);
             ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
-            event.remove("agent");
-            event.remove("verify");
-            event.remove("missedAt");
-            event.remove("verifiedAt");
-            event.remove("personal");
         }
-        if (action.staged() || action.edits().isEmpty())
+        // Keep the opt-in public pointer of small standalone actions, including late arrivals.
+        if (publicGeometry(action) && (level.players().size() > 1 || viewers.containsKey(action.id()))) {
+            var shared = ActionReport.display(action, displayName, processed == 0
+                    || ActionReport.needsWindow(processed, action.processed()));
+            shared.addProperty("label", displayName);
+            if (!samples.isEmpty())
+                shared.add("effects", samples);
+            publishViewers(action, shared);
             return;
-        // Bystanders never receive the player's label, notes or tool arguments.
-        event.remove("design");
-        event.addProperty("label", displayName);
-        publishViewers(action, event);
+        }
+        if (samples.isEmpty() || level.players().size() < 2)
+            return;
+        // Bystanders may only see effects for nearby, already applied edits.
+        for (var viewer : level.players()) {
+            if (owner.equals(viewer.getUUID()) || !ServerPlayNetworking.canSend(viewer, AtelierPackets.DISPLAY_TYPE)
+                    || !WorldSurvey.canRead(viewer))
+                continue;
+            var visible = new com.google.gson.JsonArray();
+            for (var sample : samples) {
+                var xyz = sample.getAsJsonArray();
+                if (viewer.position().distanceToSqr(xyz.get(0).getAsDouble(), xyz.get(1).getAsDouble(),
+                        xyz.get(2).getAsDouble()) < VIEW_DISTANCE_SQUARED)
+                    visible.add(sample);
+            }
+            if (!visible.isEmpty()) {
+                var effects = new JsonObject();
+                effects.add("effects", visible);
+                ServerPlayNetworking.send(viewer, new AtelierPackets.Display(effects.toString()));
+            }
+        }
     }
 
     private void publishViewers(BuildAction action, JsonObject event) {
@@ -1581,6 +1611,8 @@ final class Worksite {
             if (!watched) {
                 if (initial == null) {
                     var preview = ActionReport.display(action, displayName, true);
+                    if (event != null && event.has("effects"))
+                        preview.add("effects", event.get("effects"));
                     preview.remove("design");
                     preview.addProperty("label", displayName);
                     initial = new AtelierPackets.Display(preview.toString());

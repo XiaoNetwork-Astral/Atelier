@@ -20,6 +20,7 @@ final class MegaTest {
     }
 
     static void run(ClientGameTestContext ctx, TestSingleplayerContext world) {
+        ctx.runOnClient(c -> me.bluefunny.atelier.client.preview.PreviewMotionChecks.run());
         var session = AtelierClient.session();
         var plan = session.design();
         var anchors = session.anchors();
@@ -43,11 +44,12 @@ final class MegaTest {
             var ids = ctx.computeOnClient(c -> anchors.entries().stream().map(a -> a.id()).toList());
             mcp.call("action", "{\"op\":\"claim\",\"regions\":" + ids + "}");
             GameMeasurements.begin("million-prepare");
-            var draft = mcp.call("build", """
+            String target = """
                     {"parts":[{"from":[-136,96,-132],"to":[135,111,132],"block":"stone"},
                          {"from":[-136,96,133],"to":[105,111,133],"block":"stone"},
                          {"from":[106,96,133],"to":[106,106,133],"block":"gold_block"}]}
-                    """);
+                    """;
+            var draft = mcp.call("build", target);
             GameMeasurements.end();
             if (plan.size() != 1157163)
                 throw new AssertionError("Expected 1157163 targets, got " + plan.size() + ": " + draft);
@@ -67,6 +69,25 @@ final class MegaTest {
             ctx.waitFor(c -> probe.resident() == 0 && session.link().idle() && !anchors.hasLocks(), 240);
             if (files() > initial)
                 throw new AssertionError("Temporary design survived discard");
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":" + ids + "}");
+            var build = mcp.call("build", target);
+            var approval = mcp.call("action", "{\"op\":\"present\"}");
+            if (!approval.has("awaitingPlayer") || !plan.ready())
+                throw new AssertionError("Cannot confirm " + approval);
+            GameMeasurements.begin("million-apply");
+            try {
+                ctx.runOnClient(c -> plan.approve());
+                ctx.waitFor(c -> !plan.hasDraft(), 1800);
+                ctx.waitFor(c -> session.link().idle() && !anchors.hasLocks(), 4800);
+            } finally {
+                GameMeasurements.end();
+            }
+            var result = mcp.call("action", "{\"op\":\"status\",\"action\":" + build.get("action") + "}");
+            if (result.get("changed").getAsInt() != 1157163 || result.get("skipped").getAsInt() != 0)
+                throw new AssertionError("Incomplete physical build " + result);
+            if (files() > initial)
+                throw new AssertionError("Temporary design survived application");
+
         }
     }
 }

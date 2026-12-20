@@ -11,6 +11,7 @@
     "TestScrollInvoker",
     "TestSoundMixin",
     "TestPreviewMixin",
+    "TestPayloadMixin",
     "TestPeerLinkMixin",
     "TestApiMixin"
   ],

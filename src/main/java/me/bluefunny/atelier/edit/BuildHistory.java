@@ -86,22 +86,22 @@ public final class BuildHistory {
     }
 
     public BuildAction tick(ServerLevel level, ServerPlayer player) {
-        // One native batch per owner per tick. Rotate jobs so a distant chunk cannot starve local work.
-        for (int i = 0; i < pending.size(); i++) {
-            var action = pending.get(i);
-            if (action.phase() == BuildAction.Phase.PREVIEW) {
-                continue;
+        for (var action : pending) {
+            if (action.phase() != BuildAction.Phase.PREVIEW) {
+                advance(action, level, player, 4096);
+                return action;
             }
-            pending.remove(i);
-            // A single approval can queue many parts. Keep polling dispatched batches at capacity.
-            if (action.inFlight() || pending.stream().filter(BuildAction::inFlight).count() < MAX_CONCURRENT)
-                action.tick(level, player);
-            if (!action.finished()) {
-                pending.add(action);
-            }
-            return action;
         }
         return null;
+    }
+
+    public void advance(BuildAction action, ServerLevel level, ServerPlayer player, int allowance) {
+        if (!pending.remove(action))
+            return;
+        if (action.inFlight() || pending.stream().filter(BuildAction::inFlight).count() < MAX_CONCURRENT)
+            action.tick(level, player, allowance);
+        if (!action.finished())
+            pending.add(action);
     }
 
     public void stopAll(String reason) {

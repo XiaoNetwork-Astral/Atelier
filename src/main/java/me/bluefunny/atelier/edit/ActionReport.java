@@ -12,6 +12,7 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 
+import me.bluefunny.atelier.network.CellDelta;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class ActionReport {
@@ -126,26 +127,42 @@ public final class ActionReport {
     public static void outcomes(JsonObject event, BuildAction action, int processed, int changes, boolean repairs) {
         var rejected = action.skipped();
         if (!rejected.isEmpty()) {
-            var missed = new JsonArray();
+            var missed = new SectionCells();
             for (int i = processed; i < action.processed(); i++) {
                 var pos = action.edits().get(i).pos();
                 if (rejected.containsKey(pos))
-                    missed.add(pos.asLong());
+                    missed.add(pos);
             }
-            if (!missed.isEmpty())
-                event.add("missedAt", missed);
+            CellDelta.add(event, "missedAt", missed);
         }
         if (repairs) {
-            var confirmed = new JsonArray();
+            var confirmed = new SectionCells();
             var written = action.changes();
             for (int i = changes; i < written.size(); i++) {
                 var pos = written.get(i).pos();
                 if (!rejected.containsKey(pos))
-                    confirmed.add(pos.asLong());
+                    confirmed.add(pos);
             }
-            if (!confirmed.isEmpty())
-                event.add("verifiedAt", confirmed);
+            CellDelta.add(event, "verifiedAt", confirmed);
         }
+    }
+
+    /** Only confirmed states are public. Never send block entity data or future targets. */
+    public static JsonArray samples(BuildAction action, int previous) {
+        var samples = new JsonArray();
+        var written = action.changes();
+        int count = written.size() - previous;
+        int size = Math.min(count, 48);
+        for (int i = 0; i < size; i++) {
+            var change = written.get(previous + i * count / size);
+            if (action.skipped().containsKey(change.pos()))
+                continue;
+            var point = Values.point(change.pos());
+            point.add(Block.getId(change.after().image().state()));
+            point.add(!change.before().image().state().isAir());
+            samples.add(point);
+        }
+        return samples;
     }
 
     public static JsonObject display(BuildAction action, String ownerName, boolean includeCells) {
@@ -154,7 +171,7 @@ public final class ActionReport {
         result.addProperty("owner", ownerName);
         if (action.design() != null)
             result.addProperty("design", action.design().toString());
-        if (!action.skipped().isEmpty()) {
+        if (includeCells && !action.skipped().isEmpty()) {
             var missed = new JsonArray();
             for (int i = Math.max(0, action.processed() - WINDOW); i < action.processed(); i++) {
                 if (action.skipped().containsKey(edits.get(i).pos())) {

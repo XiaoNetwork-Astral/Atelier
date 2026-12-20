@@ -16,7 +16,7 @@ final class AssemblyWave {
     private final double origin;
     private final long epoch;
     private final double nanosPerBlock;
-    final long duration;
+    static final long DURATION = 560_000_000L;
 
     AssemblyWave(List<Preview.Cell> cells, AABB bounds, long now) {
         var first = cells.getFirst().pos;
@@ -31,14 +31,12 @@ final class AssemblyWave {
                 + Math.abs(axis.z) * bounds.getZsize();
         origin = axis.dot(bounds.getCenter()) - .5 * length;
         epoch = now;
-        nanosPerBlock = Math.clamp(1_600_000_000d / (length + 2.6), 12_000_000d, 240_000_000d);
-        duration = (long) (nanosPerBlock * 2.6);
+        nanosPerBlock = Math.min(32_000_000d, 145_000_000d / length);
     }
 
-    long start(BlockPos pos, long now) {
-        long at = epoch + (long) ((axis.dot(Vec3.atCenterOf(pos)) - origin) * nanosPerBlock);
-        // Keep late acknowledgements visible without restarting the wave at a packet boundary.
-        return Math.clamp(at, now, now + 1_650_000_000L);
+    long start(BlockPos pos) {
+        double distance = axis.dot(Vec3.atCenterOf(pos)) - origin;
+        return epoch + Math.clamp((long) (distance * nanosPerBlock), 0, 145_000_000L);
     }
 
     void emit(PoseStack poses, VertexConsumer out, BlockPos pos, BakedQuad quad, double progress, float strength) {

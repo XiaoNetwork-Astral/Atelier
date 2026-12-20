@@ -38,6 +38,10 @@ final class WorkSlices {
         return result;
     }
 
+    boolean idle() {
+        return work.isEmpty();
+    }
+
     void tick(long end) {
         while (!work.isEmpty() && System.nanoTime() < end)
             work.remove().run();

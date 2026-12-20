@@ -121,9 +121,13 @@ public final class AtelierServer {
             scratch.tick(level);
             var sites = worlds.get(level);
             if (sites != null) {
+                long active = Math.max(1, sites.values().stream().filter(Worksite::active).count());
+                var load = level.getServer().getCurrentSmoothedTickTime();
+                int cells = load >= 47 ? 256 : load >= 40 ? 1024 : load >= 32 ? 2048 : 4096;
+                long nanos = load >= 40 ? 1_500_000 : 4_000_000;
                 sites.forEach((owner, site) -> {
                     if (!scratch.visiting(owner))
-                        site.tick();
+                        site.tick((int) Math.max(1, cells / active), Math.max(100_000, nanos / active));
                 });
             }
         });

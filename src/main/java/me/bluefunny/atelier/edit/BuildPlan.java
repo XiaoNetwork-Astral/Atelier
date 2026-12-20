@@ -70,19 +70,9 @@ public final class BuildPlan {
     private boolean checkStampTargets;
     private Stamp.Footprint stampFootprint;
 
+    /** A requested cadence is an upper bound. Without one the server schedules by load. */
     public static int pace(JsonObject args) {
-        if (args.has("pace") || !args.has("parts") || args.has("interval"))
-            return Values.integer(args, "pace", 32, 1, 2048);
-        // Large fills benefit from chunk-local ordering. Keep small or shaped details at normal speed.
-        for (var element : args.getAsJsonArray("parts")) {
-            var part = element.getAsJsonObject();
-            if (part.has("to") && Values.text(part, "shape", part.has("width") ? "line" : "box").equals("box")) {
-                var size = Values.box(part).aabb();
-                if (size.getXsize() * size.getYsize() * size.getZsize() >= 512)
-                    return 256;
-            }
-        }
-        return 32;
+        return args.has("pace") || args.has("interval") ? Values.integer(args, "pace", 32, 1, 2048) : 4096;
     }
 
     public static BuildPlan parse(ServerLevel level, JsonObject args) {
