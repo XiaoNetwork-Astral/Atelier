@@ -241,10 +241,33 @@ final class ChannelTest {
         }
     }
 
+    private static String userPrompt(ClientGameTestContext context, java.nio.file.Path descriptor, String prompt,
+            String id) {
+        try {
+            var command = me.bluefunny.atelier.bridge.PromptHook
+                    .command(java.nio.file.Path.of(System.getProperty("atelier.test.jar")), descriptor);
+            var builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT);
+            builder.environment().put("CLAUDE_CODE_SESSION_ID", id);
+            var hook = builder.start();
+            var input = new com.google.gson.JsonObject();
+            input.addProperty("session_id", id);
+            input.addProperty("hook_event_name", "UserPromptSubmit");
+            input.addProperty("prompt", prompt);
+            try (var stdin = hook.getOutputStream()) {
+                stdin.write(input.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            context.waitFor(c -> !hook.isAlive(), 100);
+            require(hook.exitValue() == 0, "Prompt hook process failed");
+            return new String(hook.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException error) {
+            throw new java.io.UncheckedIOException(error);
+        }
+    }
+
     static void stopBoundary(ClientGameTestContext context) {
         var session = AtelierClient.session();
         var descriptor = connect(context, false);
-        try (var client = new StdioClient(context, descriptor)) {
+        try (var client = new StdioClient(context, descriptor, "local-claude")) {
             client.call("context", "{}");
             context.runOnClient(game -> {
                 require(session.send("Queued before stopping"), "Could not queue the initial instruction");
@@ -266,6 +289,22 @@ final class ChannelTest {
             context.runOnClient(game -> require(session.send("New instruction"), "Could not send fresh instruction"));
             require(!StdioClient.read(client.raw("context", "{}"), 0).get("constructionPaused").getAsBoolean(),
                     "New player instruction did not resume work");
+            context.runOnClient(game -> session.interrupt());
+            context.waitTicks(2);
+            require(userPrompt(context, descriptor, "Background report", "local-claude").isBlank(),
+                    "Background task resumed work");
+            require(userPrompt(context, descriptor, "@Atelier Resume", "another-claude").isBlank(),
+                    "Wrong conversation received a receipt");
+            String signal = userPrompt(context, descriptor, "@Atelier Continue building", "local-claude");
+            var match = java.util.regex.Pattern.compile("ticket=([a-f0-9-]{36})").matcher(signal);
+            require(match.find() && !signal.contains("Continue building"), "Missing host receipt or exposed input");
+            String resume = "{\"op\":\"resume\",\"ticket\":\"" + match.group(1) + "\"}";
+            require(!client.call("action", resume).get("constructionPaused").getAsBoolean(),
+                    "Fresh host input did not resume");
+            context.runOnClient(game -> session.interrupt());
+            require(client.raw("action", resume).has("isError"), "Old host receipt reused");
+            context.runOnClient(game -> session.send("Continue with the fixture"));
+            client.call("context", "{}");
         } finally {
             context.runOnClient(game -> session.disconnect());
         }

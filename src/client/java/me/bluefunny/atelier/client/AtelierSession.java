@@ -364,6 +364,7 @@ public final class AtelierSession {
     private ClientLevel world;
     private LocalBridge bridge;
     private McpServer.Peer activePeer;
+    private final me.bluefunny.atelier.protocol.ExternalInput externalInput = new me.bluefunny.atelier.protocol.ExternalInput();
     private HttpMcp http;
     private McpServer.Peer httpPeer;
     private final Map<McpServer.Peer, AtelierSession> httpOwners = new java.util.IdentityHashMap<>();
@@ -531,6 +532,10 @@ public final class AtelierSession {
 
     public Path descriptor() {
         return directory.resolve(this == root ? "bridge.json" : "bridge-" + scope + ".json");
+    }
+
+    public Path hookDescriptor() {
+        return http() == null ? descriptor() : root.descriptor();
     }
 
     boolean returnFromVisit(ClientLevel level) {
@@ -753,9 +758,12 @@ public final class AtelierSession {
         codexCatalog = sync;
         var client = Minecraft.getInstance();
         bridge = LocalBridge.open(file,
-                (peer, line) -> new McpServer(() -> bridgeTools(channel),
-                        (tool, args, caller) -> call(session, peer, tool, args, caller),
-                        channel, "atelier_message").handle(line),
+                (peer, line) -> line.startsWith("#prompt ")
+                        ? CompletableFuture.supplyAsync(
+                                () -> promptReceipt(session, line), client)
+                        : new McpServer(() -> bridgeTools(channel),
+                                (tool, args, caller) -> call(session, peer, tool, args, caller),
+                                channel, "atelier_message").handle(line),
                 channel,
                 peer -> client.execute(() -> {
                     if (generation == session) {
@@ -765,6 +773,21 @@ public final class AtelierSession {
                 peer -> client.execute(() -> peerDisconnected(session, peer)));
         claudeChannel = channel;
         setNotice("");
+    }
+
+    private String promptReceipt(long session, String line) {
+        if (session != generation || !root.usageAllowed || !localMcp()
+                || !line.matches("#prompt [a-zA-Z0-9_:-]{1,160} [0-9]{13}"))
+            return "-";
+        var parts = line.split(" ");
+        var targets = conversations.clients().stream().filter(s -> s.localMcp() && s.externalInput.matches(parts[1]))
+                .toList();
+        if (targets.size() != 1)
+            return "-";
+        var target = targets.getFirst();
+        if (!target.constructionPaused || (target != this && target.httpPeer == null))
+            return "-";
+        return target.externalInput.issue(parts[1], Long.parseLong(parts[2]), System.currentTimeMillis());
     }
 
     public HttpMcp http() {
@@ -846,6 +869,9 @@ public final class AtelierSession {
             return;
         }
         activePeer = null;
+        externalInput.clear();
+        if (constructionPaused)
+            externalInput.stop(System.currentTimeMillis());
         authorization++;
         mailbox.finishTools();
         discard(destination);
@@ -1324,6 +1350,9 @@ public final class AtelierSession {
         if (!recovering)
             team.reset();
         generation++;
+        externalInput.clear();
+        if (constructionPaused)
+            externalInput.stop(System.currentTimeMillis());
         authorization++;
         link.cancelWaits();
         boolean stop = !recovering && root.usageAllowed && connected() && world != null && assignment == null;
@@ -1755,6 +1784,7 @@ public final class AtelierSession {
         if (interrupted != null) {
             interrupted.interrupt();
         }
+        externalInput.stop(System.currentTimeMillis());
         stop(true, design.interruptReview(), "player");
         if (codex != null) {
             codex.interrupt();
@@ -2068,6 +2098,11 @@ public final class AtelierSession {
                     return;
                 }
             }
+            if (peer != null && localMcp()
+                    && !externalInput.bind(peer, caller, peer instanceof Peer stdio ? stdio.hostSession() : "")) {
+                result.complete(error("This connection is bound to a different external conversation."));
+                return;
+            }
             dispatch(session, peer, tool, args, result, null);
         });
         return result;
@@ -2156,6 +2191,10 @@ public final class AtelierSession {
             return CompletableFuture.completedFuture(error("Player started original design. End this review."));
         if (worker != null)
             worker.check(tool, args);
+        if (constructionPaused && worker == null && localMcp() && tool.equals("atelier_action")
+                && "resume".equals(Values.text(args, "op", ""))
+                && externalInput.consume(Values.text(args, "ticket", ""), System.currentTimeMillis()))
+            constructionPaused = false;
         if (constructionPaused && requiresInstruction(tool, args))
             return CompletableFuture
                     .completedFuture(error("Construction paused. Wait for a new player message in this conversation."));

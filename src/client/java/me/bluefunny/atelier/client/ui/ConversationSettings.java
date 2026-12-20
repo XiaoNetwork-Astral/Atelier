@@ -125,6 +125,11 @@ final class ConversationSettings extends Window {
         } else if (session.localMcp()) {
             addRenderableWidget(
                     Panel.button(x + 10, y + 54, w - 20, Component.translatable("atelier.copy"), this::copy));
+            String hook = session.activeMode() == AtelierSession.Mode.CLAUDE
+                    ? "atelier.hook.claude"
+                    : "atelier.hook.copy";
+            addRenderableWidget(Panel.button(x + 10, y + 80, w - 20, Component.translatable(hook), this::copyHook));
+            doneRow += 26;
         }
         if (remote) {
             boolean enabled = !refreshing && (session.codexModels() == null || !session.codexModels().loading());
@@ -161,6 +166,14 @@ final class ConversationSettings extends Window {
                         notice = "atelier.subscription.models_failed";
                     rebuildWidgets();
                 }, minecraft);
+    }
+    private void copyHook() {
+        try {
+            minecraft.keyboardHandler.setClipboard(ConnectionScreen.promptHook(session));
+            notice = "atelier.copied";
+        } catch (RuntimeException unavailable) {
+            notice = "atelier.no_jar";
+        }
     }
     private void copy() {
         var jar = ConnectionScreen.installedJar();
@@ -238,7 +251,10 @@ final class ConversationSettings extends Window {
         if (!notice.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
                     y + Math.min(h - 10, doneRow + 25),
-                    notice.equals("atelier.copied") ? tint(Panel.GREEN) : tint(Panel.RED), false);
+                    notice.equals("atelier.copied") || notice.equals("atelier.http.copied")
+                            ? tint(Panel.GREEN)
+                            : tint(Panel.RED),
+                    false);
         widgets(g, mx, my, delta);
     }
 }

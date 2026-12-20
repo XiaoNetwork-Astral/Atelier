@@ -74,6 +74,10 @@ public final class LocalBridge implements AutoCloseable {
         private final AtomicBoolean failed = new AtomicBoolean();
         private volatile boolean announcedDisconnect;
         private boolean initializeSucceeded;
+        private String hostSession = "";
+        public String hostSession() {
+            return hostSession;
+        }
 
         private Peer(Socket socket, Semaphore totalInFlight) {
             this.socket = socket;
@@ -306,7 +310,16 @@ public final class LocalBridge implements AutoCloseable {
             socket.setSoTimeout(0);
             writer = workers.submit(() -> writeReplies(connection));
             String line;
+            boolean first = true;
             while (!closed && (line = input.readLine()) != null) {
+                boolean initial = first;
+                first = false;
+                if (initial && line.matches("#client [a-zA-Z0-9_:-]{1,160}")) {
+                    connection.hostSession = line.substring(8);
+                    continue;
+                }
+                if (!initial && line.startsWith("#"))
+                    return;
                 JsonElement initializeId = channels ? initializeId(line) : null;
                 if (channels && isInitializedNotification(line)) {
                     boolean ready;

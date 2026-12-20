@@ -68,12 +68,19 @@ public final class StdioBridge {
                     new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
             socketOutput.write(connected.token());
             socketOutput.newLine();
+            String claude = System.getenv("CLAUDE_CODE_SESSION_ID");
+            if (claude != null && claude.matches("[a-zA-Z0-9_:-]{1,160}")) {
+                socketOutput.write("#client " + claude);
+                socketOutput.newLine();
+            }
             socketOutput.flush();
             AtomicReference<IOException> sendFailure = new AtomicReference<>();
             Thread.ofVirtual().start(() -> {
                 try {
                     String request;
                     while ((request = input.readLine()) != null) {
+                        if (request.startsWith("#"))
+                            throw new IOException("Invalid protocol frame");
                         socketOutput.write(request);
                         socketOutput.newLine();
                         socketOutput.flush();
@@ -188,6 +195,16 @@ public final class StdioBridge {
         }
     }
 
+    static String prompt(Path descriptor, String signal) throws IOException {
+        try (var connection = connect(descriptor, false)) {
+            var socket = connection.socket();
+            socket.setSoTimeout(1500);
+            socket.getOutputStream()
+                    .write((connection.token() + "\n#prompt " + signal + "\n").getBytes(StandardCharsets.UTF_8));
+            return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                    .readLine();
+        }
+    }
     private static Connected connect(Path path, boolean resume) throws IOException {
         long deadline = System.nanoTime() + RECONNECT_TIMEOUT_NANOS;
         while (true) {

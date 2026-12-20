@@ -466,5 +466,7 @@
   "atelier.quota.days": "%s 天",
   "atelier.quota.hours": "%s 小时",
   "atelier.quota.minutes": "%s 分钟",
-  "atelier.quota.remaining": "%s额度 · 剩余 %s%%"
+  "atelier.quota.remaining": "%s额度 · 剩余 %s%%",
+  "atelier.hook.claude": "复制复工钩子（用 @Atelier 开头发指令）",
+  "atelier.hook.copy": "复制外接客户端复工钩子"
 }

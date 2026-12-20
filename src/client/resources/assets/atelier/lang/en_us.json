@@ -466,5 +466,7 @@
   "atelier.quota.days": "%s days",
   "atelier.quota.hours": "%s hours",
   "atelier.quota.minutes": "%s min",
-  "atelier.quota.remaining": "%s allowance · %s%% left"
+  "atelier.quota.remaining": "%s allowance · %s%% left",
+  "atelier.hook.claude": "Copy resume hook (start instructions with @Atelier)",
+  "atelier.hook.copy": "Copy external resume hook"
 }

@@ -37,11 +37,16 @@ final class StdioClient implements AutoCloseable {
     private final Map<String, JsonObject> schemas = new HashMap<>();
 
     StdioClient(ClientGameTestContext context, Path descriptor) {
+        this(context, descriptor, null);
+    }
+    StdioClient(ClientGameTestContext context, Path descriptor, String id) {
         this.context = context;
         try {
             var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            process = new ProcessBuilder(java, "-jar", System.getProperty("atelier.test.jar"), descriptor.toString())
-                    .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            var cli = new ProcessBuilder(java, "-jar", System.getProperty("atelier.test.jar"), descriptor.toString());
+            if (id != null)
+                cli.environment().put("CLAUDE_CODE_SESSION_ID", id);
+            process = cli.redirectError(ProcessBuilder.Redirect.INHERIT).start();
             input = process.outputWriter(StandardCharsets.UTF_8);
             output = process.inputReader(StandardCharsets.UTF_8);
         } catch (IOException e) {

@@ -336,8 +336,10 @@ public final class ConnectionScreen extends Window {
                 } else {
                     if (mode == Mode.CODEX && session.codexModels() != null)
                         option("atelier.model.settings", () -> show(View.MODELS)).arrow();
-                    if (mode == Mode.CLAUDE)
+                    if (mode == Mode.CLAUDE) {
                         option("atelier.copy", this::copy);
+                        option("atelier.hook.claude", this::copyPromptHook);
+                    }
                     option("atelier.disconnect", () -> {
                         session.disconnect();
                         show(View.HOME);
@@ -457,6 +459,7 @@ public final class ConnectionScreen extends Window {
             show(View.SERVER);
         }).danger(true);
         option("atelier.copy", this::copy).value("stdio");
+        option("atelier.hook.copy", this::copyPromptHook);
         var http = session.http();
         option(http == null ? "atelier.http.start" : "atelier.http.stop", () -> {
             try {
@@ -623,6 +626,21 @@ public final class ConnectionScreen extends Window {
         copy(CodexThreads.launcher(path, session.descriptor()));
     }
 
+    static String promptHook(AtelierSession session) {
+        return me.bluefunny.atelier.bridge.PromptHook.configuration(
+                java.util.Objects.requireNonNull(installedJar()), session.hookDescriptor()).toString();
+    }
+    private void copyPromptHook() {
+        try {
+            minecraft.keyboardHandler.setClipboard(promptHook(session));
+            notice = Component.translatable("atelier.copied");
+            messageColor = Panel.GREEN;
+        } catch (RuntimeException unavailable) {
+            notice = Component.translatable("atelier.no_jar");
+            messageColor = Panel.RED;
+        }
+        rebuildWidgets();
+    }
     private void copy(JsonObject server) {
         var servers = new JsonObject();
         servers.add("atelier", server);
