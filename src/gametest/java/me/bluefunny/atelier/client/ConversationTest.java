@@ -430,6 +430,10 @@ public final class ConversationTest {
         snap(context, "permission");
         context.runOnClient(c -> {
             require(book.linked(other) == second, "Pending session not linked");
+            var pending = anchors.find(other);
+            require(anchors.activity(pending, 0).equals("inspect") && anchors.readOnly(pending)
+                    && !anchors.locked(pending) && !anchors.editable(pending),
+                    "Pending approval showed a terminal state or took control");
             ConnectionScreenTest.press(c, "引桥落点");
         });
         snap(context, "detail");
@@ -453,6 +457,8 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.team.allow");
             require(!anchors.readOnly(anchors.find(other)), "Approval not applied");
+            require(book.linked(other) == null && !anchors.locked(anchors.find(other))
+                    && anchors.activity(anchors.find(other), 0).equals("idle"), "Approval was treated as a claim");
         });
         claim(context, root, first);
         claim(context, second, other);

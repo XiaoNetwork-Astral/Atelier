@@ -214,6 +214,9 @@ public final class Conversations {
         for (var session : sessions)
             if (session.results().owns(region))
                 return session;
+        return requesting(region);
+    }
+    AtelierSession requesting(int region) {
         for (var session : sessions)
             if (session.team().references(region))
                 return session;

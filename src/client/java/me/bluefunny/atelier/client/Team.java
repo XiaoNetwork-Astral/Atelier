@@ -69,7 +69,7 @@ public final class Team {
         return owner.nativeAgents.pending() || !questions.isEmpty() || agents.stream().anyMatch(a -> a.active);
     }
     boolean references(int id) {
-        return questions.stream().anyMatch(q -> q.region() == id);
+        return !questions.isEmpty() && questions.stream().anyMatch(q -> q.region() == id);
     }
     void clients(List<AtelierSession> list) {
         for (var a : agents)

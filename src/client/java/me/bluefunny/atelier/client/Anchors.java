@@ -126,6 +126,10 @@ public final class Anchors {
                 return "building";
             return owners.containsValue("planning") ? "planning" : "inspect";
         }
+        // Awaiting a decision is active work, without reserving the selection or granting access.
+        var session = AtelierClient.session();
+        if (session.anchors() == this && session.conversations().requesting(anchor.id()) != null)
+            return "inspect";
         var result = results.get(anchor.id());
         return result == null ? "idle" : result.state;
     }
@@ -471,9 +475,7 @@ public final class Anchors {
     }
     public boolean editable(Anchor a) {
         return a != null && !a.ai() && !a.isPoint() && here(a) && parent(a) == 0 && !locked(a)
-                && "idle".equals(activity(a, System.nanoTime()))
-                && AtelierClient.session().conversations().linked(a.id()) == null
-                && anchors.contains(a);
+                && "idle".equals(activity(a, System.nanoTime())) && anchors.contains(a);
     }
     public boolean beginEdit(Anchor a, BlockPos point, boolean move) {
         if (dragging() || !editable(a) || !a.bounds().contains(point)
