@@ -14,8 +14,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import com.moulberry.axiom.AxiomClient;
 import com.moulberry.axiom.clipboard.Selection;
 import com.moulberry.axiom.clipboard.SelectionBuffer;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 import com.moulberry.axiom.screen.AxiomIntroductionScreen;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -24,6 +26,7 @@ import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
@@ -32,6 +35,15 @@ import me.bluefunny.atelier.client.AtelierClient;
 /** A second, isolated test client. Its stdin lifetime is owned by the first client. */
 final class PeerClient implements AutoCloseable {
     static final BlockPos ANCHOR = new BlockPos(18, 108, 1);
+    static final BlockPos RACE = new BlockPos(15, 108, 3);
+    static final BlockPos LATER_EDIT = new BlockPos(8, 108, 10);
+    static final BlockPos EFFECTS = new BlockPos(18, 108, 20);
+    static final BlockPos STAMP = new BlockPos(3, 108, 34);
+    static final BlockPos PROTECTION = new BlockPos(14, 109, 25);
+    static final BlockBox TAIL = BlockBox.of(new BlockPos(6, 112, 34), new BlockPos(15, 112, 43));
+    static final List<BlockBox> AREAS = List.of(BlockBox.of(ANCHOR, ANCHOR.south(15)),
+            BlockBox.of(RACE, RACE.east()), BlockBox.of(LATER_EDIT), BlockBox.of(EFFECTS, EFFECTS.south(7)),
+            BlockBox.of(STAMP, STAMP.offset(1, 0, 14)), BlockBox.of(PROTECTION, PROTECTION.east()), TAIL);
     private static final BlockPos SELECTION_END = ANCHOR.east();
     private final ClientGameTestContext context;
     private final Process process;
@@ -51,6 +63,7 @@ final class PeerClient implements AutoCloseable {
             Path game = FabricLoader.getInstance().getGameDir().toAbsolutePath();
             Path project = game.getParent().getParent().getParent();
             Path directory = Files.createTempDirectory(Files.createDirectories(game.resolve("peer")), "client-");
+            Files.writeString(directory.resolve("options.txt"), "version:4440\nlang:en_us\nsoundCategory_master:0.0\n");
             Path sourceConfig = project.resolve(".gradle/loom-cache/launch.cfg");
             List<String> source = Files.readAllLines(sourceConfig, StandardCharsets.UTF_8);
             List<String> args = new ArrayList<>();
@@ -122,29 +135,68 @@ final class PeerClient implements AutoCloseable {
         return process.isAlive();
     }
 
+    void approveProtectionRemoval() {
+        signal('P');
+    }
+
+    void discardRejected(StdioClient mcp, String id) {
+        signal('D');
+        for (int i = 0; i < 40; i++) {
+            var result = mcp.raw("action", "{\"op\":\"status\",\"action\":\"" + id + "\"}");
+            var status = StdioClient.read(result, 0);
+            if (result.has("isError") && status.toString().contains("No action with that id"))
+                return;
+            if ("stopped".equals(me.bluefunny.atelier.protocol.Values.text(status, "phase", ""))
+                    && status.get("changed").getAsInt() == 0)
+                return;
+            context.waitTicks(2);
+        }
+        throw new AssertionError("Peer did not discard the rejected draft");
+    }
+
+    private void signal(int command) {
+        try {
+            process.getOutputStream().write(command);
+            process.getOutputStream().flush();
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
     static void join(ClientGameTestContext context, int port) {
         String address = "127.0.0.1:" + port;
         context.runOnClient(client -> ConnectScreen.startConnecting(client.screen, client,
                 ServerAddress.parseString(address), new ServerData("Atelier test", address, ServerData.Type.OTHER),
                 false, null));
         context.waitFor(client -> client.level != null && client.player != null, 1200);
+        context.waitFor(c -> AxiomClient.serverConfig != null
+                && AxiomClient.hasPermission(AxiomPermission.BUILD_SECTION), 400);
         context.waitTicks(5);
         context.runOnClient(client -> {
             if (client.screen instanceof AxiomIntroductionScreen tutorial) {
                 tutorial.onClose();
             }
-            AtelierClient.session().anchors().add(ANCHOR);
+            var session = AtelierClient.session();
+            for (var bounds : AREAS) {
+                session.anchors().add(bounds.min());
+                if (!bounds.min().equals(bounds.max()) && !session.anchors().extend(bounds.max()))
+                    throw new AssertionError("Could not add a peer selection " + bounds);
+            }
             Selection.setBufferWithHistory(new SelectionBuffer.AABB(ANCHOR, SELECTION_END));
             try {
-                AtelierClient.session().connectMcp();
+                session.connectMcp();
+                session.design().automatic(true);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
         });
+        var commandPending = new java.util.concurrent.atomic.AtomicInteger();
         var closed = CompletableFuture.runAsync(() -> {
             try {
-                while (System.in.read() != -1) {
-                    // EOF is the shutdown signal, including if the parent dies.
+                // The parent authorizes a single prompt. EOF terminates this client.
+                for (int command; (command = System.in.read()) != -1;) {
+                    if ((command != 'P' && command != 'D') || !commandPending.compareAndSet(0, command))
+                        throw new AssertionError("Unexpected peer command");
                 }
             } catch (IOException ignored) {
                 // A broken pipe is also a shutdown signal.
@@ -155,7 +207,25 @@ final class PeerClient implements AutoCloseable {
             while (!closed.isDone() && System.nanoTime() < deadline
                     && context.computeOnClient(client -> client.level != null)) {
                 context.waitTick();
+                if (commandPending.get() != 0)
+                    context.runOnClient(c -> {
+                        if (commandPending.compareAndSet('D', 0)) {
+                            AtelierClient.session().design().discard();
+                            return;
+                        }
+                        var prompt = AtelierClient.session().team().question();
+                        if (prompt != null) {
+                            if (!prompt.approval() || prompt.nativeRequest())
+                                throw new AssertionError("Expected a protection decision");
+                            if (commandPending.compareAndSet('P', 0))
+                                prompt.answer(0);
+                        }
+                    });
             }
+            if (closed.isDone())
+                closed.join();
+            if (commandPending.get() != 0)
+                throw new AssertionError("Peer did not process a pending command");
             if (!closed.isDone() && System.nanoTime() >= deadline) {
                 throw new AssertionError("Peer client timed out waiting for parent");
             }

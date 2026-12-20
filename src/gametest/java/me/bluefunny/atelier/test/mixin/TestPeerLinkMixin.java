@@ -1,8 +1,12 @@
 package me.bluefunny.atelier.test.mixin;
 
+import java.util.Map;
+
 import com.google.gson.JsonParser;
 
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Constant;
@@ -16,29 +20,38 @@ import me.bluefunny.atelier.test.PeerTest;
 
 @Mixin(value = ServerLink.class, remap = false)
 abstract class TestPeerLinkMixin {
+    @Shadow
+    @Final
+    private Map<Long, ?> pending;
+
+    // Lose the first submission and its recovery lookup. A same-ID retry must still work.
     @Unique
-    private boolean atelier$didDrop;
+    private int atelier$draftDrops = 2;
     @Unique
-    private boolean atelier$didDropTail;
+    private int atelier$stopDrops = 2;
+    @Unique
+    private boolean atelier$dropTailDraft = true;
     @Unique
     private boolean atelier$expireDropped;
 
     @Inject(method = "receive", at = @At("HEAD"), cancellable = true)
     private void atelier$dropPeerReply(AtelierPackets.Reply packet, CallbackInfo callback) {
         String label = System.getProperty("atelier.test.peerLostLabel");
-        if (label == null || (atelier$didDrop && atelier$didDropTail))
+        if (label == null || !pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json()))
             return;
         var receipt = JsonParser.parseString(packet.json()).getAsJsonObject();
-        if (!receipt.has("action") || !receipt.has("phase") || !receipt.has("label")) {
+        if (!receipt.has("action") || !receipt.has("phase") || !receipt.has("label"))
             return;
-        }
         String phase = receipt.get("phase").getAsString();
         String name = receipt.get("label").getAsString();
-        if (!atelier$didDrop && "queued".equals(phase) && label.equals(name)) {
-            atelier$didDrop = true;
-        } else if (!atelier$didDropTail && "stopping".equals(phase) && PeerTest.TAIL_LABEL.equals(name)
+        if (atelier$draftDrops > 0 && "preview".equals(phase) && label.equals(name)) {
+            atelier$draftDrops--;
+        } else if (atelier$dropTailDraft && "preview".equals(phase) && PeerTest.TAIL_LABEL.equals(name)) {
+            // A single lost reply should be recovered transparently by receipt_lookup.
+            atelier$dropTailDraft = false;
+        } else if (atelier$stopDrops > 0 && "stopping".equals(phase) && PeerTest.TAIL_LABEL.equals(name)
                 && receipt.get("changed").getAsInt() == 20 && receipt.get("unconfirmed").getAsInt() == 10) {
-            atelier$didDropTail = true;
+            atelier$stopDrops--;
         } else {
             return;
         }

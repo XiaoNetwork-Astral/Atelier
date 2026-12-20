@@ -187,7 +187,7 @@ final class DimensionHandoffTest {
                 && client.getConnection() == connection && !AtelierClient.session().connected(), 200);
     }
 
-    private static StdioClient reconnect(ClientGameTestContext context, TestDedicatedServerContext server) {
+    static StdioClient reconnect(ClientGameTestContext context, TestDedicatedServerContext server) {
         RiverTest.awaitAxiom(context, server);
         var descriptor = context.computeOnClient(client -> {
             var session = AtelierClient.session();

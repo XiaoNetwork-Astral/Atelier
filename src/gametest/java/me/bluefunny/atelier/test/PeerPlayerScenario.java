@@ -65,12 +65,14 @@ final class PeerPlayerScenario {
             return copied;
         });
 
+        PeerTest.claim(peer, PeerClient.STAMP);
         var stamp = peer.call("stamp", """
                 {"source":{"from":[10,108,6],"to":[11,108,6]},"at":[3,108,34],
                  "options":{"count":8,"step":[0,0,2],"pace":1,"interval":35}}
                 """);
         String id = stamp.get("action").getAsString();
         require(stamp.get("planned").getAsInt() == 16, "Unexpected stamp plan: " + stamp);
+        PeerTest.commitPeer(peer);
         PeerTest.awaitProgress(context, peer, id, 16);
         String before = capture(owner);
         String ownerName = context.computeOnClient(client -> client.player.getScoreboardName());
@@ -93,7 +95,10 @@ final class PeerPlayerScenario {
         var ownerContext = owner.raw("context", "{}");
         require(!peerContext.toString().contains(privateMessage) && ownerContext.toString().contains(privateMessage),
                 "An instruction did not stay within the originating player's MCP session");
-        requireAnchor(StdioClient.read(peerContext, 0).getAsJsonArray("points"), PeerClient.ANCHOR);
+        var peerPoints = StdioClient.read(peerContext, 0).getAsJsonArray("points");
+        require(peerPoints.size() == PeerClient.AREAS.size()
+                && PeerClient.AREAS.stream().allMatch(box -> PeerTest.region(peerPoints, box.min()) > 0),
+                "Other player's selections leaked into the peer's context");
         requireAnchor(StdioClient.read(ownerContext, 0).getAsJsonArray("points"), SELECTION);
 
         var selection = context.computeOnClient(client -> AxiomBaseline.SelectionSnapshot.capture());
