@@ -29,6 +29,7 @@ import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.camera.ScenePlan;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
 final class LargeBuildTest {
@@ -86,7 +87,11 @@ final class LargeBuildTest {
                 return session.descriptor().toAbsolutePath();
             });
             try (var mcp = new StdioClient(context, descriptor)) {
-                checkLargePreviewCapture(world, mcp, fixture.bounds);
+                mcp.call("context", "{}");
+                context.runOnClient(c -> session.anchors().clear());
+                DesignTest.claimArea(context, mcp, fixture.bounds.min(), fixture.bounds.max().offset(16 * 65, 0, 0));
+                checkLargePreviewCapture(context, world, mcp, fixture.bounds);
+                DesignTest.reclaim(context, mcp);
                 var start = mcp.call("build", """
                         {"label":"Large cross-chunk panel","options":{"pace":%d,"interval":2},
                          "protect":[{"from":%s}],"parts":[{
@@ -99,7 +104,9 @@ final class LargeBuildTest {
                 require(Values.box(start.getAsJsonObject("bounds")).equals(fixture.bounds),
                         "Large build bounds differ");
                 String id = start.get("action").getAsString();
+                DesignTest.approve(context, mcp);
                 await(context, mcp, id, true);
+                HistoryProbe.awaitVerified(context);
                 world.getServer().runOnServer(server -> {
                     fixture.trace.read();
                     fixture.trace.verify();
@@ -116,7 +123,7 @@ final class LargeBuildTest {
                         && details.get("nextOffset").getAsInt() == OLD_LIMIT + 1,
                         "Public action details missed changes beyond the previous build limit: " + details);
 
-                var inverse = action(mcp, "undo", id);
+                var inverse = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
                 require(inverse.get("planned").getAsInt() == CHANGED,
                         "Undo omitted part of the large build: " + inverse);
                 await(context, mcp, inverse.get("action").getAsString(), false);
@@ -135,7 +142,8 @@ final class LargeBuildTest {
         }
     }
 
-    private static void checkLargePreviewCapture(TestSingleplayerContext world, StdioClient mcp, BlockBox bounds) {
+    private static void checkLargePreviewCapture(ClientGameTestContext context, TestSingleplayerContext world,
+            StdioClient mcp, BlockBox bounds) {
         var far = bounds.min().offset(16 * 65, 0, 0);
         var preview = mcp.call("build", """
                 {"label":"Large sparse capture","parts":[
@@ -201,7 +209,8 @@ final class LargeBuildTest {
                 mcp.call("project", "{\"op\":\"remove\",\"kind\":\"camera\",\"name\":\"" + camera + "\"}");
             }
         } finally {
-            action(mcp, "stop", id);
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 120);
         }
     }
 
@@ -238,6 +247,10 @@ final class LargeBuildTest {
         build.add("options", options);
         build.add("parts", parts);
 
+        var bounds = BlockBox.of(targets.getFirst(), targets.getFirst().offset(16 * (COLD_WIDTH - 1), 0, 16 * 7));
+        context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 200);
+        context.runOnClient(c -> AtelierClient.session().anchors().clear());
+        DesignTest.claimArea(context, mcp, bounds.min(), bounds.max());
         var response = mcp.raw("build", build.toString());
         var accepted = StdioClient.read(response, 0);
         if (response.has("isError") && response.get("isError").getAsBoolean()) {
@@ -245,16 +258,17 @@ final class LargeBuildTest {
             throw new AssertionError("Cold 65-chunk action returned a preparation error: " + accepted
                     + ". Public status: " + StdioClient.read(observed, 0));
         }
-        var bounds = BlockBox.of(targets.getFirst(), targets.getFirst().offset(16 * (COLD_WIDTH - 1), 0, 16 * 7));
         require(id.equals(accepted.get("action").getAsString()) && accepted.get("planned").getAsInt() == COLD_TARGETS
                 && Values.box(accepted.getAsJsonObject("bounds")).equals(bounds),
                 "Cold grid did not plan one edit in all 65 requested chunks: " + accepted);
+        DesignTest.approve(context, mcp);
         awaitColdBuild(context, mcp, id, true);
+        HistoryProbe.awaitVerified(context);
         verifyColdChanges(mcp, id, targets, "minecraft:air", "minecraft:quartz_block");
         verifyColdSamples(mcp, targets, "quartz_block");
         LOGGER.info("Atelier completed one action in {} initially unloaded chunks", COLD_TARGETS);
 
-        var inverse = action(mcp, "undo", id);
+        var inverse = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
         String undo = inverse.get("action").getAsString();
         require(!id.equals(undo) && inverse.get("planned").getAsInt() == COLD_TARGETS,
                 "Cold grid undo did not contain the original 65 writes: " + inverse);
@@ -401,16 +415,24 @@ final class LargeBuildTest {
         }
 
         void verify() {
-            var expected = new ArrayList<Batch>();
+            // Dispatch follows locality and the live server budget. A batch may straddle the seam.
             int perChunk = WIDTH / 2 * HEIGHT * LENGTH;
-            for (int remaining = perChunk - 1; remaining > 0; remaining -= PACE) {
-                expected.add(new Batch(Math.min(remaining, PACE), 0));
+            int east = 0;
+            int west = 0;
+            int crossings = 0;
+            for (var batch : batches) {
+                int changes = batch.east + batch.west;
+                require(changes > 0 && changes <= PACE && batch.east >= 0 && batch.west >= 0,
+                        "Dispatch exceeded the requested limit or reverted earlier work: " + batch);
+                if (batch.east > 0 && batch.west > 0)
+                    crossings++;
+                east += batch.east;
+                west += batch.west;
+                require(east == 0 || west == 0 || east == perChunk - 1 || west == perChunk,
+                        "Spreading work across chunks before either was complete: " + batches);
             }
-            for (int remaining = perChunk; remaining > 0; remaining -= PACE) {
-                expected.add(new Batch(0, Math.min(remaining, PACE)));
-            }
-            require(batches.equals(expected),
-                    "Large box did not batch continuously from its requested starting chunk: " + batches);
+            require(east == perChunk - 1 && west == perChunk && crossings <= 1 && batches.size() > 1,
+                    "Lost changes or repeatedly crossed the chunk seam: " + batches);
         }
     }
 }

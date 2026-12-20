@@ -29,7 +29,6 @@ final class ApiRecoveryTest {
     private static final int FIRST_BATCH = 2;
     private static final String RESUME = "Check the existing action and retry the original request number.";
     private static final String RECOVERED = "I found the stopped action and recovered its receipt.";
-    private static final String PROJECT = "api-recovery-fixture";
 
     private ApiRecoveryTest() {
     }
@@ -52,16 +51,22 @@ final class ApiRecoveryTest {
                 """.formatted(FIRST_BATCH, id, Values.point(start), Values.point(start.east(PLANNED - 1)));
 
         var session = AtelierClient.session();
-        var previous = query(context, "project", "{\"op\":\"resume\"}");
-        var selected = selectProject(context, PROJECT);
-        require(PROJECT.equals(selected.get("project").getAsString())
-                && selected.get("actionCount").getAsInt() == 0, "API recovery requires a clean project: " + selected);
-        var model = new RecoveryModel(build, id);
+        int previousCount = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
+        context.waitFor(c -> !session.anchors().hasLocks(), 240);
+        int area = context.computeOnClient(c -> {
+            session.anchors().clear();
+            session.anchors().add(start);
+            session.anchors().extend(start.east(PLANNED - 1));
+            return session.anchors().lastId();
+        });
+        boolean automatic = context.computeOnClient(c -> session.design().automatic());
+        var model = new RecoveryModel(build, id, area);
         String status = actionArgs("status", id);
         String details = actionArgs("details", id);
         try {
             long displayStart = context.computeOnClient(client -> {
                 session.connectApi(model);
+                session.design().automatic(true);
                 session.send("Build the eight-cell quartz strip in the recovery fixture.");
                 require(session.status().endsWith(I18n.get("atelier.thinking")), "Unexpected initial API timer");
                 // Age only the display timestamp, keeping the model and server on their normal schedules.
@@ -116,17 +121,17 @@ final class ApiRecoveryTest {
                         "Resumed API returned different details or receipt: " + model.recovered + " / " + model.retry);
             });
             require(recorded.equals(query(context, "action", details))
-                    && query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt() == 1,
+                    && query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt() == previousCount + 1,
                     "The same request number rewrote the stopped action or created another action");
 
             verifyWorldAndClear(world, start, stopped, recorded);
         } finally {
-            context.runOnClient(client -> session.disconnect());
+            context.runOnClient(client -> {
+                session.disconnect();
+                session.design().automatic(automatic);
+                session.anchors().clear();
+            });
         }
-        var restored = selectProject(context, previous.get("project").getAsString());
-        require(previous.get("project").equals(restored.get("project"))
-                && previous.get("actionCount").equals(restored.get("actionCount")),
-                "API recovery changed the previous project or its receipt count: " + restored);
         LOGGER.info("Atelier standard API outage stopped action {} after {}/{} real game writes."
                 + " The next player message read the saved details and replayed the same number after simulated"
                 + " inference failure. The server world and exactly one action matched.", id, FIRST_BATCH, PLANNED);
@@ -153,10 +158,6 @@ final class ApiRecoveryTest {
                 level.setBlock(start.east(i), Blocks.AIR.defaultBlockState(), 2);
             }
         });
-    }
-
-    private static JsonObject selectProject(ClientGameTestContext context, String name) {
-        return query(context, "project", "{\"op\":\"select\",\"project\":" + new JsonPrimitive(name) + "}");
     }
 
     private static JsonObject query(ClientGameTestContext context, String tool, String args) {
@@ -194,7 +195,9 @@ final class ApiRecoveryTest {
         private JsonObject recovered;
         private JsonObject retry;
 
-        RecoveryModel(String build, String id) {
+        private final int area;
+        RecoveryModel(String build, String id, int area) {
+            this.area = area;
             this.build = build;
             this.id = id;
         }
@@ -208,17 +211,26 @@ final class ApiRecoveryTest {
         public CompletableFuture<JsonObject> complete(JsonArray history) {
             var last = history.get(history.size() - 1).getAsJsonObject();
             return switch (step++) {
-                case 0 -> tool("build", "atelier_build", build);
+                case 0 -> tool("reserve", "atelier_action", "{\"op\":\"claim\",\"regions\":[" + area + "]}");
                 case 1 -> {
+                    result(last, "reserve");
+                    yield tool("build", "atelier_build", build);
+                }
+                case 2 -> {
                     var receipt = result(last, "build");
                     if (!id.equals(receipt.get("action").getAsString())
                             || receipt.get("planned").getAsInt() != PLANNED) {
                         throw new IllegalStateException("Wrong API build acceptance: " + receipt);
                     }
                     accepted = last;
+                    yield tool("start", "atelier_action", "{\"op\":\"present\"}");
+                }
+                case 3 -> {
+                    var submitted = result(last, "start");
+                    require(submitted.has("started"), "Automatic design was not started: " + submitted);
                     yield outage;
                 }
-                case 2 -> {
+                case 4 -> {
                     if (!"user".equals(last.get("role").getAsString())
                             || !RESUME.equals(content(last).get("text").getAsString())
                             || !history.contains(accepted)) {
@@ -226,11 +238,15 @@ final class ApiRecoveryTest {
                     }
                     yield tool("read", "atelier_action", actionArgs("details", id));
                 }
-                case 3 -> {
+                case 5 -> {
                     recovered = result(last, "read");
+                    yield tool("reclaim", "atelier_action", "{\"op\":\"claim\",\"regions\":[" + area + "]}");
+                }
+                case 6 -> {
+                    result(last, "reclaim");
                     yield tool("retry", "atelier_build", build);
                 }
-                case 4 -> {
+                case 7 -> {
                     retry = result(last, "retry");
                     yield reply("{\"role\":\"assistant\",\"content\":" + new JsonPrimitive(RECOVERED) + "}");
                 }

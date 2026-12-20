@@ -74,11 +74,17 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
-            if (!System.getProperty("atelier.test.workflow", "").isEmpty()) {
+            String workflow = System.getProperty("atelier.test.workflow", "");
+            if (!workflow.isEmpty() && !workflow.equals("resume")) {
                 context.runOnClient(AnchorsTest::run);
                 ConnectionScreenTest.run(context);
                 checkRiver(context, world);
-                WorkflowTest.run(context, world);
+                switch (workflow) {
+                    case "placement" -> placement(context, world);
+                    case "large" -> LargeBuildTest.run(context, world);
+                    case "provider" -> ProviderTest.run(context, world);
+                    default -> WorkflowTest.run(context, world);
+                }
                 LOGGER.info("Atelier workflow test passed");
                 return;
             }
@@ -169,7 +175,12 @@ public final class RiverTest implements FabricClientGameTest {
                     LOGGER.info("Atelier region and window tests passed");
                     return;
                 } else {
-                    integrated(context, world);
+                    if (workflow.equals("resume")) {
+                        ConnectionScreenTest.run(context);
+                        ResumeTest.prepare(context, world.getServer());
+                    } else {
+                        integrated(context, world);
+                    }
                 }
             }
             context.waitFor(client -> AtelierClient.session().link().idle(), 60);
@@ -216,12 +227,16 @@ public final class RiverTest implements FabricClientGameTest {
             CameraProfile.run(context, world.getServer());
         }
         WorkflowTest.run(context, world);
+        placement(context, world);
+        ResumeTest.prepare(context, world.getServer());
+    }
+
+    private static void placement(ClientGameTestContext context, TestSingleplayerContext world) {
         ChannelTest.run(context, world.getServer());
         context.runOnClient(client -> NativeShapeTest.run());
         BrushTest.run(context, world);
         LargeBuildTest.run(context, world);
         ProviderTest.run(context, world);
-        ResumeTest.prepare(context, world.getServer());
     }
 
     static void awaitAxiom(ClientGameTestContext context, TestServerContext serverContext) {

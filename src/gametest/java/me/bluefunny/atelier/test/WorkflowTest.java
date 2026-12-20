@@ -33,6 +33,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.Values;
@@ -189,7 +190,7 @@ final class WorkflowTest {
         DesignTest.claimArea(context, mcp, new BlockPos(10, 64, -3), new BlockPos(21, 92, 19));
         int region = context.computeOnClient(c -> session.anchors().lastId());
         compareBridgeSites(world, mcp, region);
-        var marker = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var marker = new HistoryProbe(context);
         var denied = mcp.raw("build", """
                 {"inside":{"from":[15,80,0],"to":[15,80,16]},
                  "parts":[{"shape":"line","block":"birch_planks","from":[15,80,0],"to":[15,80,16],"width":5}]}
@@ -285,6 +286,7 @@ final class WorkflowTest {
             }
         });
         try {
+            DesignTest.claimArea(context, mcp, area.min(), area.max());
             var preview = mcp.call("build", """
                     {"options":{"pace":1,"interval":2},"parts":[
                       {"block":"soul_lantern[hanging=true]","from":[2,284,4]},
@@ -302,7 +304,7 @@ final class WorkflowTest {
                     """);
             String id = preview.get("action").getAsString();
             require(!action(mcp, "details", id).has("supportCheck"), "Preview reported temporary support gaps");
-            action(mcp, "start", id);
+            DesignTest.approve(context, mcp);
             context.waitTicks(4);
             var running = action(mcp, "status", id);
             require("running".equals(running.get("phase").getAsString()) && !running.has("supportCheck"),
@@ -320,6 +322,7 @@ final class WorkflowTest {
                             .contains(new BlockPos(4, 283, 4).toShortString())
                     && samples.get(1).getAsJsonObject().get("block").getAsString().contains("cyan_carpet"),
                     "Support samples do not identify the affected cells: " + check);
+            HistoryProbe.awaitVerified(context);
             server.runOnServer(game -> {
                 var level = game.overworld();
                 var lamp = new BlockPos(4, 284, 4);
@@ -342,7 +345,7 @@ final class WorkflowTest {
             require(!action(mcp, "status", id).has("supportCheck"),
                     "Repaired, removed or independently replaced decorations kept stale warnings");
             LOGGER.info("Atelier decoration support before neighbor updates and repair: {}", check);
-            checkGroundDecorations(world, mcp);
+            checkGroundDecorations(context, world, mcp);
         } finally {
             server.runOnServer(game -> {
                 for (var pos : area) {
@@ -352,7 +355,9 @@ final class WorkflowTest {
         }
     }
 
-    private static void checkGroundDecorations(TestSingleplayerContext world, StdioClient mcp) {
+    private static void checkGroundDecorations(ClientGameTestContext context, TestSingleplayerContext world,
+            StdioClient mcp) {
+        DesignTest.reclaim(context, mcp);
         // Each pair has an invalid base on the left and a valid one on the right.
         var build = mcp.call("build", """
                 {"parts":[
@@ -369,6 +374,7 @@ final class WorkflowTest {
                   {"block":"azalea","from":[14,284,6],"to":[15,284,6]}]}
                 """);
         String id = build.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         var done = action(mcp, "wait", id);
         var check = done.getAsJsonObject("supportCheck");
         require(done.has("phase") && "complete".equals(done.get("phase").getAsString())
@@ -383,6 +389,7 @@ final class WorkflowTest {
                             && sample.get("reason").getAsString().contains(pos.below().toShortString())),
                     "Expected a warning for the block directly below " + pos + ": " + check);
         }
+        HistoryProbe.awaitVerified(context);
         world.getServer().runOnServer(game -> {
             var level = game.overworld();
             level.setBlock(new BlockPos(2, 283, 6), Blocks.DIRT.defaultBlockState(), Block.UPDATE_CLIENTS);
@@ -415,6 +422,15 @@ final class WorkflowTest {
             return new Loaded(cache.getChunkNow(remote.x, remote.z) != null,
                     cache.getChunkNow(remote.x + 1, remote.z) != null);
         });
+        String regions = context.computeOnClient(c -> {
+            var anchors = AtelierClient.session().anchors();
+            anchors.add(new BlockPos(0, 286, 0));
+            anchors.extend(new BlockPos(15, 289, 31));
+            int near = anchors.lastId();
+            anchors.add(new BlockPos(1039, 284, 1024));
+            return "[" + near + "," + anchors.lastId() + "]";
+        });
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":" + regions + "}");
         var build = mcp.call("build", """
                 {"options":{"pace":512},"parts":[
                   {"block":"wall_torch[facing=west]","from":[1039,284,1024]},
@@ -423,12 +439,14 @@ final class WorkflowTest {
                   {"block":"torch","from":[2,289,4]}]}
                 """);
         String id = build.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         var done = action(mcp, "wait", id);
         LOGGER.info("Atelier decoration placement finished, chunks={}, receipt={}", loaded.get(), done);
         require(done.has("phase") && "complete".equals(done.get("phase").getAsString())
                 && done.has("changed") && done.get("changed").getAsInt() == 1026,
                 "Decoration sampling fixture did not finish: " + done);
 
+        HistoryProbe.awaitVerified(context);
         // Native placement may temporarily load the east neighbor. Retain only the torch chunk for the recheck.
         var ticket = new TicketType(1200, false, TicketType.TicketUse.LOADING);
         server.runOnServer(game -> game.overworld().getChunkSource().addTicketWithRadius(ticket, remote, 0));
@@ -456,7 +474,7 @@ final class WorkflowTest {
         } finally {
             server.runOnServer(game -> game.overworld().getChunkSource().removeTicketWithRadius(ticket, remote, 0));
         }
-        var undo = action(mcp, "undo", id);
+        var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
         var undone = action(mcp, "wait", undo.get("action").getAsString());
         require(undone.has("changed") && undone.get("changed").getAsInt() == 1026 && !undone.has("supportCheck"),
                 "Could not restore decoration sampling fixture: " + undone);
@@ -634,7 +652,7 @@ final class WorkflowTest {
 
     private static void shortcutHistory(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
         var session = AtelierClient.session();
-        var point = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var point = new HistoryProbe(context);
         var start = mcp.call("build", """
                 {"label":"Keyboard history","parts":[{"block":"stone_bricks","from":[12,89,-2],"to":[13,89,-2]}]}
                 """);
@@ -729,7 +747,7 @@ final class WorkflowTest {
         require(id.equals(replayed.get("action").getAsString())
                 && "stopped".equals(replayed.get("phase").getAsString()) && replayed.get("changed").getAsInt() == count,
                 "Resubmitting the original request started it again after resume: " + replayed);
-        var marker = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var marker = new HistoryProbe(context);
         var fresh = mcp.call("build", """
                 {"label":"After stop","parts":[{"block":"stone_bricks","from":[12,82,-2]}]}
                 """);
