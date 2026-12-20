@@ -135,6 +135,8 @@ final class ResumeTest {
             putProjectEntry(mcp, "protect", "marker", "Keep this marker clear.", "protected",
                     BlockBox.of(PROTECTED_MARKER), "{}");
             requirePlotSurvey(mcp, PROTECTED_AREA, "minecraft:air");
+            // The earlier skyline scenario also visited this exclusion sample.
+            mcp.reread(new BlockPos(0, 190, 0), new BlockPos(12, 190, 9));
 
             JsonObject planned = mcp.call("build", BUILD_REQUEST);
             String action = planned.get("action").getAsString();
@@ -169,7 +171,7 @@ final class ResumeTest {
             savedActionCount = verifyRejectedSelection(context, world, mcp);
             prepareReviewRecords(context, world, mcp);
             prepareNamedProtection(context, world, mcp);
-            release(context, mcp);
+            DesignTest.release(context, mcp);
             HistoryProbe.stash(context, context.computeOnClient(c -> session.anchors().lastId()));
         } finally {
             context.runOnClient(client -> session.disconnect());
@@ -309,7 +311,7 @@ final class ResumeTest {
             verifyRemotePlot(context, server, mcp, reopenedOwner);
             verifyProtectedContinuation(context, server, mcp, reopenedOwner);
             verifyNamedProtectionOwnership(context, server, mcp, reopenedOwner);
-            release(context, mcp);
+            DesignTest.release(context, mcp);
             context.runOnClient(c -> {
                 var regions = session.anchors().managed();
                 session.anchors().remove(regions
@@ -325,12 +327,6 @@ final class ResumeTest {
         var id = context.computeOnClient(c -> AtelierClient.session().anchors().entries().stream()
                 .filter(a -> a.bounds().equals(SITE)).findFirst().orElseThrow().id());
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
-    }
-
-    private static void release(ClientGameTestContext context, StdioClient mcp) {
-        if (context.computeOnClient(c -> AtelierClient.session().anchors().hasLocks()))
-            mcp.call("action", "{\"op\":\"finish\"}");
-        context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 240);
     }
 
     private static void discardDraft(ClientGameTestContext context) {
@@ -534,6 +530,7 @@ final class ResumeTest {
             StdioClient mcp, UUID owner) {
         requirePlotOwner(mcp, BlockBox.of(PROTECTED_MANUAL), owner, "minecraft:gold_block");
         mcp.reread(PROTECTED_MANUAL, PROTECTED_MANUAL);
+        mcp.reread(new BlockPos(0, 190, 0), new BlockPos(10, 190, 2));
         claimMain(context, mcp);
         var blocked = mcp.call("build", """
                 {"protect":[{"from":[0,190,0],"to":[10,190,2]},{"from":[18,110,2]}],

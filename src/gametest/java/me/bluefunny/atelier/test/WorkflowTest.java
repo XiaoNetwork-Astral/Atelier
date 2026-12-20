@@ -92,7 +92,6 @@ final class WorkflowTest {
             for (String name : cases) {
                 LOGGER.info("Atelier river scenario {}", name);
                 if (!name.equals("bridge")) {
-                    context.waitFor(c -> !session.anchors().hasLocks(), 240);
                     context.runOnClient(client -> {
                         session.draft("");
                         session.anchors().clear();
@@ -122,6 +121,8 @@ final class WorkflowTest {
                 }
                 context.waitFor(c -> session.link().idle(), 200);
                 context.runOnClient(c -> require(!session.design().hasDraft(), "Unfinished draft in " + name));
+                // Each case is its own conversation turn, including any observations after construction.
+                DesignTest.release(context, mcp);
             }
         } finally {
             context.runOnClient(client -> session.disconnect());
@@ -660,6 +661,7 @@ final class WorkflowTest {
         DesignTest.approve(context, mcp);
         require(await(context, mcp, start.get("action").getAsString()).get("changed").getAsInt() == 2,
                 "Could not prepare the shortcut test");
+        HistoryProbe.awaitVerified(context);
         var clear = new BlockPos(12, 89, -2);
         var conflict = new BlockPos(13, 89, -2);
         world.getServer().runOnServer(server -> server.overworld().setBlock(conflict,

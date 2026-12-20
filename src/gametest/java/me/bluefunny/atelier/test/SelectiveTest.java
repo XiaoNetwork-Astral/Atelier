@@ -58,6 +58,7 @@ final class SelectiveTest {
         String otherId = other.get("action").getAsString();
         DesignTest.approve(context, mcp);
         check(context, mcp, otherId, 1, 0);
+        HistoryProbe.awaitVerified(context);
         for (String op : java.util.List.of("undo", "redo", "replace_remaining"))
             if (!mcp.rejectedAction("{\"op\":\"" + op + "\",\"action\":\"" + id + "\"}").has("isError"))
                 throw new AssertionError("Model gained access to player history");

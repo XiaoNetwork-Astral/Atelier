@@ -113,6 +113,12 @@ final class DesignTest {
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
     }
 
+    static void release(ClientGameTestContext context, StdioClient mcp) {
+        if (context.computeOnClient(c -> AtelierClient.session().anchors().hasLocks()))
+            mcp.call("action", "{\"op\":\"finish\"}");
+        context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 240);
+    }
+
     static void reclaim(ClientGameTestContext context, StdioClient mcp) {
         int id = context.computeOnClient(c -> AtelierClient.session().anchors().lastId());
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");

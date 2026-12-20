@@ -69,6 +69,7 @@ public final class HistoryProbe {
     }
 
     private JsonObject apply() {
+        awaitVerified(ctx);
         point.addProperty("request", UUID.randomUUID().toString());
         var prepared = ctx.computeOnClient(c -> session.link().call("rewind_apply", point));
         ctx.waitFor(c -> prepared.isDone(), 3600);
