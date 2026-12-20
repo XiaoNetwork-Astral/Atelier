@@ -549,7 +549,7 @@ final class PreviewTest {
         }
     }
 
-    private static PreviewRenderer liveRenderer() throws ReflectiveOperationException {
+    static PreviewRenderer liveRenderer() throws ReflectiveOperationException {
         // Read the renderer that registered its instance method with the actual world render event.
         var event = WorldRenderEvents.AFTER_ENTITIES;
         var handlers = event.getClass().getDeclaredField("handlers");

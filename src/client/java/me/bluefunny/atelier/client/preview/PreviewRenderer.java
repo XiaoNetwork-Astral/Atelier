@@ -220,7 +220,13 @@ public final class PreviewRenderer {
     }
 
     private void apply(JsonObject event, me.bluefunny.atelier.client.Design design) {
+        if (event.has("dismissWindow")) {
+            String root = event.get("dismissWindow").getAsString();
+            removeWindow(root);
+            return;
+        }
         if (event.has("dismiss")) {
+            removeWindow(event.get("dismiss").getAsString());
             layers.dirty = true;
             var removed = previews.remove(event.get("dismiss").getAsString());
             if (removed != null && hoverSource == removed) {
@@ -234,6 +240,36 @@ public final class PreviewRenderer {
         }
         String id = event.get("action").getAsString();
         Preview preview = previews.get(id);
+        if (event.has("stream") && design == null)
+            return;
+        if (event.has("stream") && event.has("section")) {
+            long revision = event.get("stream").getAsLong();
+            if (preview == null || preview.revision != revision || design != preview.design)
+                return;
+            String key = id + "/" + event.get("section").getAsLong();
+            layers.dirty = true;
+            var old = previews.remove(key);
+            if (old != null && old == hoverSource)
+                clearHover();
+            if (event.has("runs")) {
+                var section = new Preview();
+                section.streamRoot = id;
+                section.design = design;
+                section.revision = revision;
+                section.label = preview.label;
+                section.bounds = preview.bounds;
+                event.addProperty("phase", "preview");
+                section.apply(event, System.nanoTime());
+                previews.put(key, section);
+            }
+            return;
+        }
+        if (preview != null && (preview.heights != null || event.has("stream"))
+                && (!event.has("stream") || preview.revision != event.get("stream").getAsLong())) {
+            removeWindow(id);
+            previews.remove(id);
+            preview = null;
+        }
         if (preview == null) {
             if (Preview.terminal(event.get("phase").getAsString())) {
                 return;
@@ -262,6 +298,20 @@ public final class PreviewRenderer {
                 hoverPart = null;
             }
         }
+    }
+
+    private void clearHover() {
+        hoverTitle = null;
+        hoverSource = null;
+    }
+    private void removeWindow(String root) {
+        layers.dirty |= previews.values().removeIf(p -> {
+            if (!root.equals(p.streamRoot))
+                return false;
+            if (p == hoverSource)
+                clearHover();
+            return true;
+        });
     }
 
     private static String progress(Preview preview) {

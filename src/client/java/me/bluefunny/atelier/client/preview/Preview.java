@@ -41,6 +41,9 @@ final class Preview {
     String label = "Atelier";
     String phase = "preview";
     boolean projection;
+    String streamRoot;
+    long revision;
+    JsonArray heights;
     boolean personal;
     AABB bounds;
     boolean removal;
@@ -105,7 +108,14 @@ final class Preview {
         changed = confirmed;
         processed = progress;
 
-        if (event.has("cells")) {
+        if (event.has("heights")) {
+            heights = event.getAsJsonArray("heights");
+            revision = event.get("stream").getAsLong();
+            streamRoot = event.get("action").getAsString();
+            cells = List.of();
+            sections = List.of();
+        }
+        if (event.has("cells") || event.has("runs")) {
             readWindow(event, now);
         }
         if (terminal(phase)) {
@@ -116,18 +126,29 @@ final class Preview {
     private void readWindow(JsonObject event, long now) {
         int start = integer(event, "offset", 0);
         Cell preceding = at(start - 1);
-        JsonArray data = event.getAsJsonArray("cells");
-        List<Cell> window = new ArrayList<>(
-                Math.min(data.size(), projection ? me.bluefunny.atelier.edit.BuildPlan.MAX_TARGETS : MAX_CELLS));
+        List<Cell> window = new ArrayList<>();
         Map<BlockPos, Cell> positions = new HashMap<>();
-        for (int i = 0; i < Math.min(data.size(),
-                projection ? me.bluefunny.atelier.edit.BuildPlan.MAX_TARGETS : MAX_CELLS); i++) {
-            JsonArray entry = data.get(i).getAsJsonArray();
-            Cell cell = new Cell(position(entry), Block.stateById(entry.get(3).getAsInt()), start + i);
-            if (entry.size() > 4)
-                cell.before = Block.stateById(entry.get(4).getAsInt());
-            window.add(cell);
-            positions.put(cell.pos, cell);
+        if (event.has("runs")) {
+            var section = SectionPos.of(event.get("section").getAsLong());
+            me.bluefunny.atelier.network.ProjectionWire.decode(event.get("runs").getAsString(),
+                    (local, target, prior) -> {
+                        Cell cell = new Cell(section.relativeToBlockPos(local), Block.stateById(target), window.size());
+                        cell.before = Block.stateById(prior);
+                        window.add(cell);
+                        positions.put(cell.pos, cell);
+                    });
+            planned = window.size();
+        } else {
+            JsonArray data = event.getAsJsonArray("cells");
+            for (int i = 0; i < Math.min(data.size(),
+                    projection ? me.bluefunny.atelier.edit.EditPages.THRESHOLD : MAX_CELLS); i++) {
+                JsonArray entry = data.get(i).getAsJsonArray();
+                Cell cell = new Cell(position(entry), Block.stateById(entry.get(3).getAsInt()), start + i);
+                if (entry.size() > 4)
+                    cell.before = Block.stateById(entry.get(4).getAsInt());
+                window.add(cell);
+                positions.put(cell.pos, cell);
+            }
         }
         if (event.has("adjusted")) {
             for (var index : event.getAsJsonArray("adjusted")) {
@@ -169,7 +190,7 @@ final class Preview {
             buckets.computeIfAbsent(SectionPos.asLong(cell.pos), ignored -> new Section()).add(cell);
         }
         sections = List.copyOf(buckets.values());
-        parts = approximate() ? 0 : assignParts(positions, window);
+        parts = approximate() || event.has("runs") ? 0 : assignParts(positions, window);
 
         removal = event.has("removal") ? event.get("removal").getAsBoolean() : window.stream().anyMatch(Cell::removal);
         placement = event.has("placement")
@@ -217,7 +238,7 @@ final class Preview {
     }
 
     boolean approximate() {
-        return offset != 0 || cells.size() < planned;
+        return heights == null && (offset != 0 || cells.size() < planned);
     }
 
     boolean pending(Cell cell) {
@@ -225,7 +246,7 @@ final class Preview {
     }
 
     boolean showsSelection() {
-        return ended == 0 && !phase.equals("stopping") && (projection || !personal);
+        return heights == null && ended == 0 && !phase.equals("stopping") && (projection || !personal);
     }
 
     boolean expired(long now) {

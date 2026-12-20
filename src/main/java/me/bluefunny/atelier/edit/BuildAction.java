@@ -43,8 +43,8 @@ public final class BuildAction {
     public Iterable<Edit> linkedEdits() {
         return pages() == null ? edits : pages().linked();
     }
-    void persist() {
-        if (edits.size() > EditPages.THRESHOLD && pages() == null) {
+    public void persist() {
+        if (pages() == null) {
             edits = EditPages.store(edits);
         }
     }

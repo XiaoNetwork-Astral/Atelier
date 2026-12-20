@@ -220,6 +220,7 @@ public final class AtelierServer {
             case "rewind_apply" -> site(player).prepareRewind(player, args);
             case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).rewind(player, tool, args));
+            case "projection_view" -> CompletableFuture.completedFuture(site(player).design(player, tool, args));
             case "design_revise", "design_present", "design_approve", "design_discard" ->
                 site(player).prepareDesign(player, tool, args);
             case "selection_claim", "selection_outline", "selection_update" ->

@@ -41,7 +41,7 @@ public final class BuildHistory {
         if (!owner.equals(action.owner())) {
             throw new IllegalArgumentException("Mismatched action owner");
         }
-        if (!actions.containsKey(action.id()))
+        if (!actions.containsKey(action.id()) && action.edits().size() > EditPages.THRESHOLD)
             action.persist();
         var existing = actions.putIfAbsent(action.id(), action);
         if (existing != null) {

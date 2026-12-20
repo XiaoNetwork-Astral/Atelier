@@ -322,6 +322,13 @@ final class Worksite {
                     && !conversation.equals(Values.text(plan.arguments(), "conversation", "")))
                 throw new IllegalStateException("This design belongs to another conversation");
         var report = new JsonObject();
+        if (operation.equals("projection_view")) {
+            requireBuild(player);
+            if (actions.isEmpty())
+                throw new IllegalStateException("Draft no longer exists");
+            window.setVisible(id, Values.flag(args, "visible", false));
+            return report;
+        }
         var prior = confirmations.remove(id);
         if (operation.equals("design_revise")) {
             reviews.remove(id);
@@ -423,8 +430,27 @@ final class Worksite {
         return report;
     }
 
+    private final ProjectionStream window = new ProjectionStream();
+
     private void project(ServerPlayer player, BuildAction action) {
         access().checkRead(action);
+        var staged = history.pending().stream().filter(other -> other.staged() && !other.finished()
+                && action.design().equals(other.design())).toList();
+        if (!action.edits().isEmpty() && (action.pages() != null || staged.stream().mapToLong(a -> a.edits().size())
+                .sum() > me.bluefunny.atelier.edit.EditPages.THRESHOLD)) {
+            var areas = new HashMap<Integer, BlockBox>();
+            claims.values().stream().filter(c -> c.conversation.equals(action.conversation()))
+                    .forEach(c -> areas.putAll(c.areas));
+            for (var part : staged) {
+                if (part.edits().isEmpty() || part != action && window.contains(part))
+                    continue;
+                access().checkRead(part);
+                part.persist();
+                window.describe(player, part, displayName, areas);
+            }
+            return;
+        }
+        window.remove(action);
         for (int i = 0; i < action.edits().size() || i == 0;) {
             var page = ActionReport.projection(action, displayName, i);
             page.addProperty("agent", action.agent());
@@ -1242,6 +1268,8 @@ final class Worksite {
         }
         if (history.pending().isEmpty())
             return;
+        if (player != null && player.level() == level && NativeBatch.canBuild(player))
+            window.tick(player, access());
         if (level.getGameTime() % 10 == 0) {
             for (var action : history.pending()) {
                 if (!action.edits().isEmpty() && !action.finished())
@@ -1412,6 +1440,7 @@ final class Worksite {
     private void publish(BuildAction action, boolean includeCells, int processed, int changes) {
         if (action.staged() && !action.finished())
             return;
+        window.remove(action);
         if (action.edits().isEmpty() && action.design() == null) {
             return;
         }

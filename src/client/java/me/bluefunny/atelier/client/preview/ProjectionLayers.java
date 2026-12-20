@@ -13,7 +13,9 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.client.Anchors;
 
 final class ProjectionLayers {
-    private final Map<Object, Layer> layers = new HashMap<>();
+    private record Key(me.bluefunny.atelier.client.Design design, Object area) {
+    }
+    private final Map<Key, Layer> layers = new HashMap<>();
     private List<Anchors.Anchor> snapshot = List.of();
     boolean dirty = true;
 
@@ -23,7 +25,12 @@ final class ProjectionLayers {
         private long frame;
         private AABB area;
         private int min, max;
+        private boolean resident;
         void include(AABB box, int y) {
+            if (area == null) {
+                min = Integer.MAX_VALUE;
+                max = Integer.MIN_VALUE;
+            }
             area = area == null ? box : area.minmax(box);
             min = Math.min(min, y);
             max = Math.max(max, y);
@@ -32,7 +39,7 @@ final class ProjectionLayers {
             return top != Integer.MAX_VALUE || Double.isFinite(ceiling);
         }
         void step(int by, Vec3 eye, long now) {
-            if (area.distanceToSqr(eye) > 64)
+            if (!resident || area.distanceToSqr(eye) > 64)
                 return;
             advance(now);
             if (!Double.isFinite(ceiling))
@@ -58,8 +65,10 @@ final class ProjectionLayers {
     }
     void step(int by, Vec3 eye) {
         long now = System.nanoTime();
-        for (var layer : layers.values())
-            layer.step(by, eye, now);
+        layers.forEach((key, layer) -> {
+            if (key.design() == null || key.design().projectionVisible())
+                layer.step(by, eye, now);
+        });
     }
     void update(Anchors anchors, Collection<Preview> previews, long now) {
         var entries = anchors.entries();
@@ -71,16 +80,36 @@ final class ProjectionLayers {
         layers.values().forEach(l -> l.advance(now));
     }
     private void rebuild(List<Anchors.Anchor> entries, Collection<Preview> previews) {
-        for (var layer : layers.values())
+        for (var layer : layers.values()) {
             layer.area = null;
+            layer.resident = false;
+            layer.min = Integer.MAX_VALUE;
+            layer.max = Integer.MIN_VALUE;
+        }
         Map<BlockPos, Preview.Cell> removed = new HashMap<>();
         for (var preview : previews)
             if (preview.projection) {
                 var regions = entries.stream()
-                        .filter(a -> a.box() && (preview.design == null || preview.design.controls(a.id())))
-                        .sorted(Comparator.comparingDouble(a -> a.bounds().aabb().getSize())).toList();
+                        .filter(a -> preview.design == null || preview.design.controls(a.id()))
+                        .sorted(Comparator.<Anchors.Anchor>comparingDouble(a -> a.bounds().aabb().getSize())
+                                .thenComparingInt(Anchors.Anchor::id))
+                        .toList();
+                if (preview.heights != null) {
+                    for (var item : preview.heights) {
+                        var row = item.getAsJsonArray();
+                        int id = row.get(0).getAsInt();
+                        var anchor = regions.stream().filter(a -> a.id() == id).findFirst().orElse(null);
+                        var area = anchor != null ? anchor.bounds().aabb() : preview.bounds;
+                        if (area == null)
+                            continue;
+                        var key = new Key(preview.design, anchor != null ? id : preview.streamRoot);
+                        var layer = layers.computeIfAbsent(key, k -> new Layer());
+                        layer.include(area, row.get(1).getAsInt());
+                        layer.include(area, row.get(2).getAsInt());
+                    }
+                }
                 for (var cell : preview.cells) {
-                    Object key = preview;
+                    Object key = preview.streamRoot == null ? preview : preview.streamRoot;
                     AABB area = cell.box;
                     for (var anchor : regions)
                         if (anchor.bounds().contains(cell.pos)) {
@@ -88,11 +117,12 @@ final class ProjectionLayers {
                             area = anchor.bounds().aabb();
                             break;
                         }
-                    Layer layer = layers.computeIfAbsent(key, k -> new Layer());
+                    Layer layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
                     if (layer.area == null) {
                         layer.min = Integer.MAX_VALUE;
                         layer.max = Integer.MIN_VALUE;
                     }
+                    layer.resident = true;
                     layer.include(area, cell.pos.getY());
                     cell.layer = layer;
                     if (cell.removal())

@@ -146,7 +146,28 @@ public final class Design {
         resumeWhenIdle = retained;
         resumeIfIdle();
     }
+    private Boolean sentVisibility;
+    private boolean streamed;
+    private final java.util.Set<String> received = new java.util.HashSet<>();
+    private long retryVisibility;
+
     void resumeIfIdle() {
+        if (streamed && version != null && !approving && !java.util.Objects.equals(sentVisibility, projectionVisible())
+                && System.nanoTime() >= retryVisibility) {
+            boolean show = projectionVisible();
+            sentVisibility = show;
+            String current = version;
+            var request = new JsonObject();
+            request.addProperty("version", current);
+            request.addProperty("conversation", session.scope);
+            request.addProperty("visible", show);
+            session.link().call("projection_view", request).whenComplete((reply, failure) -> {
+                if (current.equals(version) && (failure != null || reply.has("error"))) {
+                    sentVisibility = null;
+                    retryVisibility = System.nanoTime() + 1_000_000_000L;
+                }
+            });
+        }
         announce();
         if (resumeWhenIdle == null || !resumeWhenIdle.equals(version) || locked() || session.team().working())
             return;
@@ -175,7 +196,8 @@ public final class Design {
         failed = false;
     }
     public boolean projected() {
-        return loaded.values().stream().anyMatch(event -> !event.getAsJsonArray("cells").isEmpty());
+        return loaded.values().stream()
+                .anyMatch(event -> event.has("stream") || !event.getAsJsonArray("cells").isEmpty());
     }
     private boolean restoring;
     void beginRestore(JsonObject args) {
@@ -217,6 +239,17 @@ public final class Design {
         revisingReview = announced = delivered = reminded = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
         pending = 0;
+        sentVisibility = null;
+        streamed = false;
+        retryVisibility = 0;
+        received.clear();
+        for (var entry : loaded.entrySet()) {
+            if (show != null && entry.getValue().has("stream")) {
+                var dismiss = new JsonObject();
+                dismiss.addProperty("dismissWindow", entry.getKey());
+                show.accept(dismiss, this);
+            }
+        }
         actions.clear();
         pages.clear();
         loaded.clear();
@@ -339,7 +372,7 @@ public final class Design {
                     Values.error("No complete design to present. Check edits and retry, or discard and replan."));
         var current = version;
         pages.clear();
-        loaded.clear();
+        received.clear();
         presenting = true;
         reviseAfterPresent = false;
         return session.link().call("design_present", request()).handle((answer, error) -> {
@@ -354,7 +387,7 @@ public final class Design {
             if (error == null && "selection_required".equals(Values.text(answer, "code", "")))
                 return answer;
             if (error != null || !Values.flag(answer, "presented", false) || !actions.entrySet().stream()
-                    .allMatch(e -> e.getValue() == 0 || loaded.containsKey(e.getKey()))) {
+                    .allMatch(e -> e.getValue() == 0 || received.contains(e.getKey()))) {
                 failed = true;
                 if (!explicit && !automatic)
                     session.results().notify("blocked", I18n.get("atelier.design.incomplete"));
@@ -459,10 +492,18 @@ public final class Design {
         });
     }
 
-    // Only fully assembled projections reach the renderer. A missing page blocks approval.
+    // Every action must be acknowledged by the server. Streamed display sections never grant
+    // authority and can arrive or be evicted independently of a pending confirmation.
     boolean receive(JsonObject event) {
         var id = Values.text(event, "action", "");
-        if (!event.has("projection")) {
+        if (event.has("section") && event.has("stream")) {
+            var manifest = loaded.get(id);
+            if (show != null && manifest != null && event.get("stream").equals(manifest.get("stream"))
+                    && Values.required(event, "design").equals(version))
+                show.accept(event, this);
+            return false;
+        }
+        if (!event.has("projection") && !event.has("stream")) {
             if (actions.containsKey(id) && "stopped".equals(Values.text(event, "phase", ""))) {
                 if (!approving) {
                     actions.remove(id);
@@ -487,6 +528,21 @@ public final class Design {
                 || (presenting && !actions.containsKey(id)))
             return false;
         int planned = event.get("planned").getAsInt();
+        if (event.has("stream")) {
+            if (planned <= 0 || presenting && planned != actions.get(id))
+                return false;
+            var last = loaded.put(id, event);
+            if (last == null || !event.get("stream").equals(last.get("stream")))
+                sentVisibility = null;
+            streamed = true;
+            pages.remove(id);
+            received.add(id);
+            if (!presenting) {
+                actions.put(id, planned);
+                display(event);
+            }
+            return false;
+        }
         if (event.get("offset").getAsInt() == 0)
             pages.remove(id);
         var cells = pages.computeIfAbsent(id, k -> new JsonArray());
@@ -497,6 +553,7 @@ public final class Design {
             return false;
         pages.remove(id);
         loaded.put(id, event);
+        received.add(id);
         event.add("cells", cells);
         event.addProperty("offset", 0);
         if (!presenting) {
@@ -508,7 +565,7 @@ public final class Design {
     private void display(JsonObject event) {
         if (show == null)
             return;
-        if (event.getAsJsonArray("cells").isEmpty()) {
+        if (!event.has("stream") && event.getAsJsonArray("cells").isEmpty()) {
             var removal = new JsonObject();
             removal.add("dismiss", event.get("action"));
             show.accept(removal, this);

@@ -1,0 +1,98 @@
+package me.bluefunny.atelier.test;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.core.BlockPos;
+
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.preview.PreviewRenderer;
+import me.bluefunny.atelier.client.preview.WindowProbe;
+
+final class WindowTest {
+    static PreviewRenderer renderer() {
+        try {
+            return PreviewTest.liveRenderer();
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+    private static void require(boolean ok, String why) {
+        if (!ok)
+            throw new AssertionError(why);
+    }
+    static void run(ClientGameTestContext ctx, TestSingleplayerContext world) {
+        var session = AtelierClient.session();
+        var plan = session.design();
+        var anchors = session.anchors();
+        var near = new BlockPos(0, 83, 0);
+        var high = new BlockPos(1, 200, 1);
+        var far = new BlockPos(160, 83, 0);
+        var display = ctx.computeOnClient(c -> renderer());
+        var probe = ctx.computeOnClient(c -> new WindowProbe(display));
+        var path = ctx.computeOnClient(c -> {
+            anchors.clear();
+            anchors.add(near);
+            anchors.extend(new BlockPos(31, 213, 31));
+            anchors.add(far);
+            anchors.extend(new BlockPos(175, 213, 15));
+            plan.automatic(false);
+            plan.projectionVisible(true);
+            try {
+                session.connectMcp();
+                return session.descriptor();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        try (var mcp = new StdioClient(ctx, path)) {
+            mcp.call("context", "{}");
+            var ids = ctx.computeOnClient(c -> anchors.entries().stream().map(a -> a.id()).toList());
+            mcp.call("action", "{\"op\":\"claim\",\"regions\":" + ids + "}");
+            GameMeasurements.begin("stream-two-areas");
+            mcp.call("build", """
+                    {"parts":[{"from":[0,83,0],"to":[31,95,31],"block":"stone"},
+                         {"from":[1,200,1],"block":"gold_block"},
+                         {"from":[160,83,0],"to":[175,110,15],"block":"iron_block"}]}
+                    """);
+            ctx.waitFor(c -> probe.resident() == 13312 && probe.loaded(near), 160);
+            ctx.runOnClient(c -> {
+                require(plan.size() == 20481 && !probe.loaded(far) && !probe.loaded(high), "Far cells received");
+                display.layer(-2, plan);
+            });
+            ctx.waitFor(c -> Math.abs(probe.ceiling(near) - 199) < .02, 60);
+            ctx.runOnClient(c -> {
+                plan.projectionVisible(false);
+                display.layer(-90, plan);
+            });
+            ctx.waitFor(c -> probe.resident() == 0, 60);
+            ctx.runOnClient(c -> plan.projectionVisible(true));
+            ctx.waitFor(c -> Math.abs(probe.ceiling(near) - 199) < .02, 80);
+            ctx.takeScreenshot("atelier-stream-near");
+            var survey = mcp.call("section", "{\"from\":[1,200,1],\"to\":[1,200,1]}");
+            require(survey.toString().contains("gold_block"), "Remote design missing in model read");
+            mcp.call("build", "{\"parts\":[{\"from\":[1,200,1],\"block\":\"air\"}]}");
+            ctx.waitFor(c -> probe.resident() == 13312 && probe.ceiling(near) == Double.POSITIVE_INFINITY, 100);
+            var response = mcp.call("action", "{\"op\":\"present\"}");
+            require(response.has("awaitingPlayer") && plan.ready() && plan.size() == 20480,
+                    "Unable to review full design with remote cells unloaded " + response);
+            world.getServer()
+                    .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(165.5, 81, -1.5));
+            ctx.waitFor(c -> probe.resident() == 7168 && probe.loaded(far), 100);
+            ctx.runOnClient(c -> {
+                require(!probe.loaded(near) && probe.ceiling(far) == Double.POSITIVE_INFINITY,
+                        "Layer leaked to far region");
+                display.layer(-1, plan);
+            });
+            ctx.waitFor(c -> Math.abs(probe.ceiling(far) - 110) < .02, 60);
+            world.getServer()
+                    .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(15.5, 81, -1.5));
+            ctx.waitFor(c -> probe.loaded(near) && !probe.loaded(far), 100);
+            ctx.runOnClient(c -> {
+                require(probe.ceiling(near) == Double.POSITIVE_INFINITY, "Second area changed first area");
+                plan.discard();
+            });
+            ctx.waitFor(c -> probe.resident() == 0 && session.link().idle() && !anchors.hasLocks(), 80);
+            GameMeasurements.end();
+        }
+    }
+}
