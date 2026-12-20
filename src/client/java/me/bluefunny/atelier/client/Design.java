@@ -316,6 +316,13 @@ public final class Design {
             if (!current.equals(version))
                 return;
             pending--;
+            // A retry can return a live or archived receipt without staging a new action.
+            if (error == null && receipt.has("action") && receipt.get("action").equals(args.get("request"))
+                    && !receipt.has("design") && receipt.has("phase") && !receipt.has("error")) {
+                if (pending == 0 && actions.isEmpty() && repair == null && !failed)
+                    reset();
+                return;
+            }
             if (error != null || !current.equals(Values.text(receipt, "design", ""))
                     || !"preview".equals(Values.text(receipt, "phase", ""))) {
                 failed = true;

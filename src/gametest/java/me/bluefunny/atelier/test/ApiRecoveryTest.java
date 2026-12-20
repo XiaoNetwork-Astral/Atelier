@@ -124,6 +124,9 @@ final class ApiRecoveryTest {
                     && query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt() == previousCount + 1,
                     "The same request number rewrote the stopped action or created another action");
 
+            context.runOnClient(c -> require(!session.design().hasDraft(),
+                    "A receipt replay opened an empty draft after the model finished"));
+            context.waitFor(c -> !session.anchors().hasLocks(), 100);
             verifyWorldAndClear(world, start, stopped, recorded);
         } finally {
             context.runOnClient(client -> {
