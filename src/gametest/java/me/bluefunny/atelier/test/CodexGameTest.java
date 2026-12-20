@@ -51,6 +51,11 @@ final class CodexGameTest {
                     require(session.codexModels().model().equals("gpt-6.3-astra"), "Lost the attached thread model");
                 });
                 require(fixture.unrelated.get() == 0, "Inherited MCP contacted before the first turn");
+                if ("codex-child".equals(System.getProperty("atelier.test.workflow"))) {
+                    CodexChildTest.run(context, fixture);
+                    context.runOnClient(c -> session.disconnect());
+                    return;
+                }
                 ConnectionScreenTest.checkCodexModels(context);
                 // App Server creates a persistent rollout when the first turn is sent.
                 context.runOnClient(client -> session.send("Start the local test"));
@@ -325,7 +330,10 @@ final class CodexGameTest {
                 }
                 context.runOnClient(client -> require(session.lines().size() == 2, "Cached tool displayed a reply"));
                 LOGGER.info("Atelier E attached to an externally created thread");
-                switchWithQueuedMessage(context);
+                // The external fixture was launched without --resume. Reopening a cached view
+                // requires the managed bridge which follows its original descriptor.
+                context.runOnClient(c -> session.disconnect());
+                switchWithQueuedMessage(context, fixture, attach(context, fixture, ""));
             } finally {
                 context.runOnClient(client -> session.disconnect());
             }
@@ -371,24 +379,37 @@ final class CodexGameTest {
         require(!independent.has("submitted"), "An external user message inherited an unrelated selection");
     }
 
-    private static void switchWithQueuedMessage(ClientGameTestContext context) {
+    private static void switchWithQueuedMessage(ClientGameTestContext context, CodexFixture fixture, String thread) {
         var session = AtelierClient.session();
         context.runOnClient(client -> {
-            session.send("First message for Codex");
-            session.send("Only for the attached Codex thread");
+            require(session.send("First message for Codex"),
+                    "Could not start queued delivery on " + session.connectionKey());
+            require(session.send("Only for the attached Codex thread"),
+                    "Could not queue follow-up on " + session.connectionKey());
             session.disconnect();
+            require(session.lines().stream().anyMatch(line -> line.text().equals("Only for the attached Codex thread")
+                    && line.status().equals(I18n.get("atelier.undelivered"))),
+                    "The queued message was not marked on disconnect "
+                            + session.lines().stream().map(ln -> ln.status()).toList());
             try {
                 session.connectMcp();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            require(session.lines().stream().anyMatch(line -> line.text().equals("Only for the attached Codex thread")
-                    && line.status().equals(I18n.get("atelier.undelivered"))), "The cancelled message was not marked");
+            require(session.lines().stream()
+                    .noneMatch(line -> line.text().equals("Only for the attached Codex thread")),
+                    "The next session displayed a cancelled Codex message");
         });
         try (var successor = new StdioClient(context, session.descriptor())) {
             require(successor.raw("context", "{}").getAsJsonArray("content").size() == 1,
                     "The new client received text for the previous thread");
         }
+        context.runOnClient(c -> session.disconnect());
+        require(thread.equals(attach(context, fixture, thread)), "Could not reopen original Codex thread");
+        context.runOnClient(c -> require(
+                session.lines().stream().filter(line -> line.text().equals("Only for the attached Codex thread")
+                        && line.status().equals(I18n.get("atelier.undelivered"))).count() == 1,
+                "Lost the original undelivered message"));
     }
 
     private static void edit(ClientGameTestContext context, CodexSocket client, JsonObject tool) {

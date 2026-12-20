@@ -468,7 +468,6 @@ public final class AtelierSession {
     public List<Line> queued() {
         return List.copyOf(outbox.values());
     }
-    private final List<Line> undelivered = new ArrayList<>();
     private final Path directory = AtelierPaths.directory(FabricLoader.getInstance().getConfigDir());
     private ClientLevel world;
     private LocalBridge bridge;
@@ -836,7 +835,6 @@ public final class AtelierSession {
         outbox.clear();
         outcome = RunState.IDLE;
         pendingLines.clear();
-        undelivered.clear();
         lastThread = "";
         displayDestination = null;
         codexViews.clear();
@@ -1427,7 +1425,7 @@ public final class AtelierSession {
         }
         if (codex != null && assignment == null && conversations.active() == this && socket != null && ready())
             quota.tick(codex.models().model(), codex.thread(), System.currentTimeMillis() / 1000, mc, socket::request);
-        String completion = codex == null ? null : codex.pollCompletion();
+        String completion = codex == null ? null : codex.pollCompletion(nativeAgents.busy());
         if (assignment != null) {
             if (assignment.waitingForPlayer() || !assignment.active())
                 return;
@@ -1630,11 +1628,18 @@ public final class AtelierSession {
     }
 
     boolean continueQuestion(String task) {
+        return continueQuestion(task, false);
+    }
+
+    private boolean continueQuestion(String task, boolean childRequest) {
         if (constructionPaused || !ready() || restoring || conversations.removed(this))
             return false;
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         design.describe(snapshot);
-        continuations.add(mailbox.submit(task, snapshot, destination).id());
+        var msg = childRequest
+                ? mailbox.submitAgentRequest(task, snapshot, destination)
+                : mailbox.submit(task, snapshot, destination);
+        continuations.add(msg.id());
         outcome = RunState.WORKING;
         link.wake();
         deliver();
@@ -1665,7 +1670,6 @@ public final class AtelierSession {
         if (previous != null) {
             previous.lines = List.copyOf(lines);
             previous.receipts = Map.copyOf(pendingLines);
-            previous.undeliveredCount = undelivered.size();
         }
         points.clear();
         lines.clear();
@@ -1674,11 +1678,8 @@ public final class AtelierSession {
         visible = null;
         pendingLines.clear();
         var next = codexViews.get(target);
-        if (next == null) {
-            lines.addAll(undelivered);
-        } else {
+        if (next != null) {
             lines.addAll(next.lines);
-            lines.addAll(undelivered.subList(next.undeliveredCount, undelivered.size()));
             pendingLines.putAll(next.receipts);
         }
         outcome = RunState.IDLE;
@@ -1700,9 +1701,7 @@ public final class AtelierSession {
 
     private void discard(long id) {
         resumeMessages.remove(id);
-        var failed = mark(id, "atelier.undelivered");
-        if (failed != null)
-            undelivered.add(failed);
+        mark(id, "atelier.undelivered");
     }
 
     public String draft() {
@@ -2222,6 +2221,11 @@ public final class AtelierSession {
                 }
                 return;
             }
+            if (tool.equals("atelier_agent_reply") && (peer == null || codex == null || assignment != null
+                    || !codex.thread().equals(caller.thread()))) {
+                result.complete(error("Only the verified Codex lead can answer a child request."));
+                return;
+            }
             if (codex != null && peer != null && !codex.thread().equals(caller.thread())) {
                 var thread = caller.thread();
                 if ("atelier_context".equals(tool) && "connection".equals(Values.text(args, "help", ""))) {
@@ -2243,8 +2247,9 @@ public final class AtelierSession {
                 int privacy = root.privacyVersion;
                 nativeAgents.request(peer, thread, () -> verifyNative(peer, thread),
                         request -> continueQuestion("[Atelier] 原生子代理 " + thread + " 申请调用 " + tool +
-                                "。由你决定，不要问玩家。30 秒内用 atelier_team 传 request=" + request +
-                                "，拒绝用 op=native_deny，允许用 op=native_allow 并附 delegate 的 name、task、region、可选 area、readOnly。只授权你明确委派的工作。"),
+                                "。由你决定，不要问玩家。30 秒内用 atelier_agent_reply 传 request=" + request +
+                                "，拒绝用 op=deny，允许用 op=allow 并附 delegate 的 name、task、region、可选 area、readOnly。只授权你明确委派的工作。若主任务已释放目标，允许前先重新 claim。",
+                                true),
                         System.nanoTime()).whenCompleteAsync((child, failure) -> {
                             if (failure != null || generation != session || lease != authorization
                                     || !inToolWorld(client, tool, args)
@@ -2364,8 +2369,9 @@ public final class AtelierSession {
         args.remove("assignment");
         args.remove("reserved");
         args.remove("agent");
-        if (design.superseded() && (changesWorld(tool, args) || tool.equals("atelier_team")
-                || tool.equals("atelier_action") && "claim".equals(Values.text(args, "op", ""))))
+        if (design.superseded()
+                && (changesWorld(tool, args) || tool.equals("atelier_team") || tool.equals("atelier_agent_reply")
+                        || tool.equals("atelier_action") && "claim".equals(Values.text(args, "op", ""))))
             return CompletableFuture.completedFuture(error("Player started original design. End this review."));
         if (worker != null)
             worker.check(tool, args);
@@ -2376,6 +2382,11 @@ public final class AtelierSession {
         if (constructionPaused && requiresInstruction(tool, args))
             return CompletableFuture
                     .completedFuture(error("Construction paused. Wait for a new player message in this conversation."));
+        if (tool.equals("atelier_agent_reply")) {
+            if (worker != null || codex == null || !ready() || design.reviewing() && !design.canReview())
+                throw new IllegalStateException("No active Codex lead.");
+            return CompletableFuture.completedFuture(content(team.answerNative(args)));
+        }
         if (tool.equals("atelier_team")) {
             if ((design.reviewing() && !design.canReview())
                     && !Set.of("resize", "stash").contains(Values.text(args, "op", "")))
@@ -2674,7 +2685,7 @@ public final class AtelierSession {
         var op = Values.text(args, "op", args.has("action") ? "status" : "list");
         return switch (tool) {
             case "atelier_action" -> !Set.of("list", "status", "details", "parameters", "wait").contains(op);
-            case "atelier_mark", "atelier_team", "atelier_structure", "atelier_scratch" -> true;
+            case "atelier_mark", "atelier_team", "atelier_agent_reply", "atelier_structure", "atelier_scratch" -> true;
             case "atelier_task" -> !"get".equals(op);
             case "atelier_project" -> Set.of("put", "remove", "ack", "select").contains(op);
             default -> changesWorld(tool, args);
@@ -2793,7 +2804,6 @@ public final class AtelierSession {
         private UUID bridgeId;
         private List<Line> lines = List.of();
         private Map<Long, Integer> receipts = Map.of();
-        private int undeliveredCount;
     }
 
     private record Subscription(SignIn signIn, String label) {

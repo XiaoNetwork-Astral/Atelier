@@ -78,9 +78,12 @@ final class ToolArguments {
                     default -> throw new IllegalArgumentException("Unknown scratch op");
                 }
             }
-            case "team" -> {
-                if (args.has("request") && !Set.of("native_allow", "native_deny").contains(op))
-                    invalid("team." + op, "request");
+            case "agent_reply" -> {
+                Values.required(args, "request");
+                if ("deny".equals(op))
+                    fields("agent_reply.deny", args, "op", "request");
+                else if (!"allow".equals(op))
+                    throw new IllegalArgumentException("Choose allow or deny");
             }
         }
     }

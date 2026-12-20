@@ -152,26 +152,28 @@ public final class ToolCatalog {
             var properties = t.getAsJsonObject("inputSchema").getAsJsonObject("properties");
             properties.remove("worker");
             if (name.equals("atelier_team")) {
-                if (codexSnapshots) {
-                    var ops = properties.getAsJsonObject("op").getAsJsonArray("enum");
-                    ops.add("native_allow");
-                    ops.add("native_deny");
-                    properties.add("request", type("string"));
-                }
                 properties.remove("text");
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
                         .remove(new com.google.gson.JsonPrimitive("report"));
                 t.addProperty("description",
-                        "title 用 name 为新会话命名，ask 提问，permission 申请写权，resize 传最终 area 或 faces 多面有符号偏移调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。"
-                                + (codexSnapshots
-                                        ? "仅收到原生子代理申请时用 native_allow（request 和 delegate 参数）或 native_deny（request）。"
-                                        : ""));
+                        "title 用 name 为新会话命名，ask 提问，permission 申请写权，resize 传最终 area 或 faces 多面有符号偏移调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。");
             } else if (name.equals("atelier_action")) {
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
                         .remove(new com.google.gson.JsonPrimitive("resume"));
             }
         }
+        if (codexSnapshots)
+            addAgentReply(available);
         return available;
+    }
+
+    private static void addAgentReply(JsonArray available) {
+        var point = vector(type("integer"));
+        add(available, "agent_reply",
+                "仅主代理答复已验证的原生子代理申请。原样传 request。deny 拒绝，allow 需 name、task 和已接管的 region，可传更小的 area 和 readOnly。",
+                object("op request", "op", choices("allow", "deny"), "request", type("string"), "name", type("string"),
+                        "task", type("string"), "region", type("integer"), "area",
+                        object("from to", "from", point, "to", point), "readOnly", type("boolean")));
     }
 
     // Load less frequent operations from a prior help result in this conversation only.
@@ -270,10 +272,11 @@ public final class ToolCatalog {
                         """;
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
             case "message" -> "text 为给玩家的简短回复。";
-            case "mark" -> "可自由标出参考区，readOnly 为 true 时禁止写入，须等玩家批准。name 最多 36 字符，不用默认编号。省略 to 标记单格。最多同时保留 32 个 AI 选区。";
+            case "mark" ->
+                "禁访区外可标记选区。name 最多 36 字符，不用默认编号。省略 to 标记单格。AI 父选区额度见 context.aiParentLimit。返回 readOnly=true 时需先获玩家批准才能写入，施工前须接管。";
             case "context" ->
                 """
-                        AI 自建区默认 readOnly，等玩家批准后再施工，重叠时逐区获批，禁止绕过限制。points 按 label 或 name 引用选点和选区，id 是内部标识，显示编号会复用（from/to 含两端），优先使用本次提交快照。参考区只读，委托限定在某区内施工时用 inside 守界；单独选点不限制范围。
+                        AI 自建区读写权限由玩家预设，以返回的 readOnly 为准。施工仅限已接管的可写范围，单点也不例外，禁访区始终不可访问。points 按 label 或 name 引用选点和选区，id 是内部标识，显示编号会复用（from/to 含两端），优先使用本次提交快照。projectRegion 是关联工程的根选区 id，详情按需查 project。
                         pointSpan.from/to 为两个独立点的绝对坐标，按选择顺序，可用作线形端点。pointSpan.survey 若存在，可直接传给 summary，仅供勘察。
                         delta、horizontalDirection、horizontalDistance 和 verticalDelta 给出两点位移、方向、水平距离和有号高差。\
                         纯竖向的方向为 none。水平轴对齐时还有 lengthAxis 和 widthAxis（x 或 z），可用于辨认长度与横向宽度。
@@ -430,13 +433,12 @@ public final class ToolCatalog {
 
     private static Map<String, Set<String>> topLevelFields() {
         var fields = new HashMap<String, Set<String>>();
-        for (var entry : tools(true)) {
+        var all = tools(true);
+        addAgentReply(all);
+        for (var entry : all) {
             var tool = entry.getAsJsonObject();
             var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
-            var keys = new java.util.HashSet<>(properties.keySet());
-            if (tool.get("name").getAsString().equals("atelier_team"))
-                keys.add("request");
-            fields.put(tool.get("name").getAsString(), Set.copyOf(keys));
+            fields.put(tool.get("name").getAsString(), Set.copyOf(properties.keySet()));
         }
         return Map.copyOf(fields);
     }

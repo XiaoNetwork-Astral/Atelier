@@ -66,7 +66,7 @@ public final class Team {
         return questions.isEmpty() ? null : questions.getFirst();
     }
     boolean working() {
-        return !questions.isEmpty() || agents.stream().anyMatch(a -> a.active);
+        return owner.nativeAgents.pending() || !questions.isEmpty() || agents.stream().anyMatch(a -> a.active);
     }
     boolean references(int id) {
         return questions.stream().anyMatch(q -> q.region() == id);
@@ -564,18 +564,6 @@ public final class Team {
             case "permission", "resize", "ask", "stash" -> {
                 return ask(worker, args, op);
             }
-            case "native_allow", "native_deny" -> {
-                if (worker != null)
-                    throw new IllegalArgumentException("Lead only");
-                var child = owner.nativeAgents.decide(Values.required(args, "request"),
-                        op.equals("native_allow")
-                                ? () -> delegate(null, args, true)
-                                        .thenApply(reply -> agent(reply.get("worker").getAsInt())).join()
-                                : null,
-                        System.nanoTime());
-                if (child != null)
-                    return CompletableFuture.completedFuture(child.info());
-            }
             case "delegate" -> {
                 return delegate(worker, args);
             }
@@ -606,6 +594,21 @@ public final class Team {
             throw new IllegalArgumentException("Unknown external worker");
         return a;
     }
+    JsonObject answerNative(JsonObject args) {
+        boolean allow = Values.required(args, "op").equals("allow");
+        var child = owner.nativeAgents.decide(Values.required(args, "request"),
+                allow ? () -> {
+                    // Native agents may only take an already-claimed area. Never block the client tick.
+                    var reply = delegate(null, args, true).getNow(null);
+                    return agent(reply.get("worker").getAsInt());
+                } : null, System.nanoTime());
+        if (child != null)
+            return child.info();
+        var denied = new JsonObject();
+        denied.addProperty("denied", true);
+        return denied;
+    }
+
     private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args) {
         return delegate(worker, args, false);
     }

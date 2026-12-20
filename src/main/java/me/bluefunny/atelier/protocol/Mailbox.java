@@ -54,6 +54,13 @@ public final class Mailbox {
         return message;
     }
 
+    // A lead can be waiting for exactly this child. Preserve all barriers on the player's queue.
+    public synchronized Message submitAgentRequest(String text, JsonObject context, String destination) {
+        Message message = new Message(nextMessageId(), text, context);
+        messages.addFirst(new QueuedMessage(message, new HashSet<>(), destination));
+        return message;
+    }
+
     /** Binds offline or provisional submissions and reports messages addressed to a different connection. */
     public synchronized List<Message> select(String destination, String provisional) {
         Objects.requireNonNull(destination, "destination");

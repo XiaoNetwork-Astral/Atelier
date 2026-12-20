@@ -873,11 +873,15 @@ public final class Anchors {
                 leaders.put(root.id(), group.leader().id());
         for (var anchor : visible) {
             var point = describe(anchor);
-            Integer region = leaders.get(parent(anchor) == 0 ? anchor.id() : parent(anchor));
+            int root = anchor.id();
+            while (parents.containsKey(root))
+                root = parents.get(root);
+            Integer region = leaders.get(root);
             if (region != null)
                 point.addProperty("projectRegion", region);
             points.add(point);
         }
+        snapshot.addProperty("aiParentLimit", selectionLimit);
         snapshot.add("points", points);
         var playerAnchors = visible.stream().filter(a -> !a.ai()).toList();
         if (!hasHidden() && playerAnchors.size() == 2 && playerAnchors.getFirst().isPoint()

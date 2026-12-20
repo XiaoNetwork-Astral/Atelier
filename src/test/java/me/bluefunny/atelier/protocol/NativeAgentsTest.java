@@ -44,6 +44,8 @@ class NativeAgentsTest {
         var proof = new CompletableFuture<Boolean>();
         var call = gate.request(host, "child", () -> proof, asks::add, 0);
         assertFalse(call.isDone());
+        assertTrue(gate.busy());
+        assertTrue(gate.pending());
         assertTrue(asks.isEmpty());
         assertNotNull(gate.challenge(host, "child"));
         assertNull(gate.challenge(other, "child"));
@@ -57,8 +59,11 @@ class NativeAgentsTest {
         assertTrue(next.isCompletedExceptionally());
         gate.decide(asks.getFirst(), () -> "worker", 2);
         assertEquals("worker", call.join());
+        assertTrue(gate.busy());
+        assertFalse(gate.pending());
         assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), () -> "another", 3));
         gate.end("child", true);
+        assertFalse(gate.busy());
         assertEquals(List.of("workertrue"), released);
     }
     @Test
@@ -70,6 +75,7 @@ class NativeAgentsTest {
         assertEquals(1, asks.size());
         gate.tick(NativeAgents.TIMEOUT_NANOS, a -> true);
         assertTrue(timed.isCompletedExceptionally());
+        assertFalse(gate.busy());
         assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), () -> "mistake", 1));
         var proof = new CompletableFuture<Boolean>();
         var call = gate.request(host, "child", () -> proof, asks::add, 0);

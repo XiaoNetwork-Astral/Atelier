@@ -18,6 +18,19 @@ import org.junit.jupiter.api.Test;
 
 final class MailboxTest {
     @Test
+    void aChildQuestionCanReachTheLeadWhileWaitingForThatChild() {
+        var mailbox = new Mailbox();
+        long waiting = mailbox.beginTool();
+        var instruction = mailbox.submit("new instruction", null, "current");
+        var ask = mailbox.submitAgentRequest("decide", null, "current");
+        assertEquals(ask, mailbox.pollReady());
+        assertEquals(1, mailbox.pending());
+        assertTrue(mailbox.takeReady().isEmpty());
+        mailbox.finishTool(waiting);
+        assertEquals(instruction, mailbox.pollReady());
+    }
+
+    @Test
     void failedPushKeepsMessageAndFollowingOnesForTheNextTool() {
         var mailbox = new Mailbox();
         var first = mailbox.submit("delivered", null);

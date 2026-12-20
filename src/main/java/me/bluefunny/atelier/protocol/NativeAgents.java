@@ -100,6 +100,13 @@ public final class NativeAgents<A> {
         var entry = entries.get(thread);
         return entry != null && entry.peer == peer && !entry.offered && !entry.decision.isDone();
     }
+    public boolean pending() {
+        return entries.values().stream().anyMatch(e -> !e.decision.isDone());
+    }
+    public boolean busy() {
+        return entries.values().stream().anyMatch(e -> e.worker != null || !e.decision.isDone());
+    }
+
     public void tick(long now, Predicate<A> active) {
         for (var e : List.copyOf(entries.values())) {
             if (!e.peer.isOpen() || e.worker != null && !active.test(e.worker)

@@ -50,7 +50,7 @@ final class CodexChatTest {
                     "codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":%d}}}}
                     """.formatted(status));
             h.chat.event(event("turn/completed", THREAD, failed));
-            assertEquals("failed", h.chat.pollCompletion());
+            assertEquals("failed", h.chat.pollCompletion(true));
             assertEquals("atelier.codex.turn." + (status == 401 ? "auth" : status == 429 ? "limit" : "upstream"),
                     h.chat.failureKey());
             assertTrue(h.displayed.isEmpty());
@@ -276,10 +276,11 @@ final class CodexChatTest {
         var ended = turn("current");
         ended.addProperty("status", "completed");
         h.chat.event(event("turn/completed", THREAD, ended));
-        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion());
+        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion(false));
         h.onlyRequest("turn/steer").reply().complete(new JsonObject());
-        assertEquals("completed", h.chat.pollCompletion());
-        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion());
+        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion(true));
+        assertEquals("completed", h.chat.pollCompletion(false));
+        org.junit.jupiter.api.Assertions.assertNull(h.chat.pollCompletion(false));
     }
 
     @Test

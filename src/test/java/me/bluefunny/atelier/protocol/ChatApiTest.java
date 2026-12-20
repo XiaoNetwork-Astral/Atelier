@@ -425,16 +425,20 @@ final class ChatApiTest {
                 "capture {'region':1}", "capture {'camera':'A','region':0}",
                 "capture {'camera':'A','save':'B'}", "capture {'camera':'A','options':{'fov':10}}",
                 "build {'options':{'onyl':'air'}}", "action {'op':'claim','options':{'offset':0}}",
-                "action {'op':'start'}", "structure {'op':'import','options':{'version':'1.12'}}",
+                "agent_reply {'op':'stop','request':'one'}", "agent_reply {'op':'deny','region':1,'request':'one'}",
+                "agent_reply {'op':'allow','request':'one','worker':1}", "action {'op':'start'}",
+                "structure {'op':'import','options':{'version':'1.12'}}",
                 "scratch {'op':'read','lease':'a','parts':[]}", "terrain {'op':'level','options':{'amplitude':2}}")) {
             var split = call.split(" ", 2);
             var input = com.google.gson.JsonParser.parseString(split[1]).getAsJsonObject();
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.expandOptions("atelier_" + split[0], input), call);
         }
-        var approval = com.google.gson.JsonParser.parseString("{'op':'native_allow','request':'one'}")
+        var approval = com.google.gson.JsonParser.parseString("{'op':'allow','request':'one'}")
                 .getAsJsonObject();
-        ToolCatalog.expandOptions("atelier_team", approval);
+        ToolCatalog.expandOptions("atelier_agent_reply", approval);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_team", approval));
         var photo = com.google.gson.JsonParser
                 .parseString("{'camera':'A','region':2,'cameraSource':'group','options':{'source':'world'}}")
                 .getAsJsonObject();
@@ -480,7 +484,9 @@ final class ChatApiTest {
         assertFalse(ToolRole.OBSERVER.allows("atelier_scratch", "export"));
         assertFalse(ToolRole.OBSERVER.allows("atelier_build", null));
         assertTrue(ToolRole.BUILDER.allows("atelier_build", null));
-        assertFalse(ToolRole.BUILDER.allows("atelier_team", "native_allow"));
+        assertFalse(ToolRole.BUILDER.allows("atelier_agent_reply", "allow"));
+        assertFalse(ToolRole.OBSERVER.allows("atelier_agent_reply", "deny"));
+        assertFalse(ToolCatalog.managedTools(false).toString().contains("atelier_agent_reply"));
         assertFalse(ToolRole.BUILDER.allows("atelier_action", "present"));
         assertTrue(ToolRole.BUILDER.allows("atelier_team", "report"));
         assertFalse(ToolRole.BUILDER.allows("atelier_project", null));
@@ -493,6 +499,7 @@ final class ChatApiTest {
             assertEquals(managed, catalog.toString().contains("\"message_id\""));
             assertEquals(!managed, catalog.toString().contains("\"worker\""));
             assertEquals(!managed, catalog.toString().contains("atelier_message"));
+            assertEquals(managed, catalog.toString().contains("atelier_agent_reply"));
             assertEquals(!managed, ToolCatalog.help("team", true, managed).toString().contains("report"));
             for (var entry : catalog) {
                 var tool = entry.getAsJsonObject();

@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -161,6 +162,7 @@ final class CodexFixture implements AutoCloseable {
     }
 
     private final AtomicReference<String> tool = new AtomicReference<>();
+    volatile CodexChildTest child;
     volatile String probeOutput = "";
     volatile boolean roleReceived;
     void callNext(String name) {
@@ -168,16 +170,20 @@ final class CodexFixture implements AutoCloseable {
         tool.set(name);
     }
     private void toolCall(HttpExchange exchange, String name) throws IOException {
-        var item = new com.google.gson.JsonObject();
+        toolCall(exchange, "mcp__atelier", "atelier_" + name, name.equals("mark")
+                ? "{\"name\":\"Local probe\",\"from\":[1,72,2]}"
+                : name.equals("survey") ? "{\"from\":[15,65,0],\"to\":[16,66,1]}" : "{}");
+    }
+
+    static void toolCall(HttpExchange exchange, String namespace, String name, String arguments) throws IOException {
+        var item = new JsonObject();
         item.addProperty("id", "fc_" + UUID.randomUUID());
         item.addProperty("call_id", "call_" + UUID.randomUUID());
         item.addProperty("type", "function_call");
-        item.addProperty("namespace", "mcp__atelier");
-        item.addProperty("name", "atelier_" + name);
-        item.addProperty("arguments",
-                name.equals("mark")
-                        ? "{\"name\":\"Local probe\",\"from\":[1,72,2]}"
-                        : name.equals("survey") ? "{\"from\":[15,65,0],\"to\":[16,66,1]}" : "{}");
+        if (!namespace.isEmpty())
+            item.addProperty("namespace", namespace);
+        item.addProperty("name", name);
+        item.addProperty("arguments", arguments);
         String id = "resp_" + UUID.randomUUID();
         String s = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"" + id
                 + "\"}}\n\n"
@@ -210,6 +216,8 @@ final class CodexFixture implements AutoCloseable {
                     exchange.sendResponseHeaders(400, -1);
                     return;
                 }
+                if (child != null && child.handle(exchange, request))
+                    return;
                 if (tool.get() != null)
                     roleReceived = request.toString().contains("你通过 Atelier 为当前 Minecraft 世界的玩家工作");
                 lastModel = request.get("model").getAsString();

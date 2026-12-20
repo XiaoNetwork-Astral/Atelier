@@ -98,13 +98,28 @@ public final class CodexThreads {
                     servers.add(name, disabled);
                 }
             }
-            return open(socket, existing, server, servers, lastTurn);
+            var entry = server.deepCopy();
+            var prior = inherited != null && inherited.isJsonObject()
+                    ? inherited.getAsJsonObject().get("atelier")
+                    : null;
+            if (prior == null || prior.isJsonNull())
+                configureReply(entry);
+            return open(socket, existing, entry, servers, lastTurn);
         });
     }
 
+    // Scope the internal challenge response to our own thread and server. Leave tools that
+    // can change the world or request player permissions under the usual Codex policy.
+    private static void configureReply(JsonObject entry) {
+        var reply = new JsonObject();
+        reply.addProperty("approval_mode", "approve");
+        var tools = new JsonObject();
+        tools.add("atelier_agent_reply", reply);
+        entry.add("tools", tools);
+    }
+
     private static CompletableFuture<JsonObject> open(CodexSocket socket, String existing,
-            JsonObject server, JsonObject servers, String lastTurn) {
-        var entry = server.deepCopy();
+            JsonObject entry, JsonObject servers, String lastTurn) {
         entry.addProperty("enabled", true);
         entry.addProperty("required", true);
         servers.add("atelier", entry);

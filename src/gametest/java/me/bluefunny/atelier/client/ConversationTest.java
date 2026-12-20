@@ -159,7 +159,7 @@ public final class ConversationTest {
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-session-" + id);
     }
-    static void claim(ClientGameTestContext context, AtelierSession s, int region) {
+    public static void claim(ClientGameTestContext context, AtelierSession s, int region) {
         var claim = context
                 .computeOnClient(c -> s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")));
         context.waitFor(c -> claim.isDone(), 100);
@@ -268,6 +268,13 @@ public final class ConversationTest {
                 parent = tree.child(parent, parent.bounds(), "灯室 " + i, true);
             }
             tree.child(first, first.bounds(), "旁支", true);
+            tree.selectionLimit(47);
+            var snapshot = tree.snapshot(c);
+            require(snapshot.get("aiParentLimit").getAsInt() == 47 && snapshot.getAsJsonArray("points").size() == 10,
+                    "Missing configured limit or descendants");
+            for (var item : snapshot.getAsJsonArray("points"))
+                require(item.getAsJsonObject().get("projectRegion").getAsInt() == first.id(),
+                        "Child lost the project leader");
             require(SelectionPanelData.groups(tree, "灯室 8").getFirst().descendants() == 9, "Incomplete root count");
             c.options.guiScale().set(2);
             c.resizeDisplay();

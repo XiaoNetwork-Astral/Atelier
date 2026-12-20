@@ -78,6 +78,10 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (workflow.equals("codex-child")) {
+                CodexGameTest.run(context);
+                return;
+            }
             if (workflow.equals("editor") || workflow.startsWith("editor:")) {
                 me.bluefunny.atelier.client.EditorWriteTest.run(context, world.getServer(), workflow);
                 return;

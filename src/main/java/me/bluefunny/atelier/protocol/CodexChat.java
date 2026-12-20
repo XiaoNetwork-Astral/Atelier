@@ -81,8 +81,8 @@ public final class CodexChat {
     private String turnModel = "";
 
     // A turn can finish before the server acknowledges its last start or steer request.
-    public String pollCompletion() {
-        if (busy())
+    public String pollCompletion(boolean waitingForAgents) {
+        if (busy() || waitingForAgents && "completed".equals(completion))
             return null;
         String status = completion;
         completion = null;
