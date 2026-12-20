@@ -590,8 +590,19 @@ public final class ConversationTest {
             c.resizeDisplay();
         });
         snap(context, "management");
+        context.runOnClient(c -> root.title("北岬灯塔的海岸线、引桥、灯室与夜间通行复查记录"));
+        context.waitFor(c -> {
+            var link = button(c, "atelier.conversation.open");
+            return link != null && link.getWidth() >= 160;
+        }, 60);
+        snap(context, "management-long");
         var delegated = context.computeOnClient(c -> {
+            var link = button(c, "atelier.conversation.open");
+            var close = button(c, "screen.atelier.close");
+            require(link.active && close.active && link.getX() + link.getWidth() <= close.getX()
+                    && link.getY() == close.getY(), "Long session title covered close button");
             ConnectionScreenTest.press(c, "atelier.conversation.open");
+            root.title("北岬灯塔");
             c.options.guiScale().set(2);
             c.resizeDisplay();
             require(c.screen instanceof AtelierScreen, "Backlink didn't raise chat");
