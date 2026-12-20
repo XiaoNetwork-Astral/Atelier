@@ -107,12 +107,16 @@ final class StdioClient implements AutoCloseable {
 
     // Exercise server-side enforcement even if a stale caller ignores the advertised schema.
     JsonObject rejectedAction(String args) {
+        return rejectedOperation("action", args);
+    }
+
+    JsonObject rejectedOperation(String tool, String args) {
         var action = JsonParser.parseString(args).getAsJsonObject();
-        var ops = schemas.get("action").getAsJsonObject("properties").getAsJsonObject("op").getAsJsonArray("enum");
+        var ops = schemas.get(tool).getAsJsonObject("properties").getAsJsonObject("op").getAsJsonArray("enum");
         if (ops.contains(action.get("op")))
-            throw new AssertionError("Player-only action advertised to the model");
+            throw new AssertionError("Forbidden " + tool + " operation advertised to the model");
         var params = new JsonObject();
-        params.addProperty("name", "atelier_action");
+        params.addProperty("name", "atelier_" + tool);
         params.add("arguments", action);
         return request("tools/call", params);
     }
@@ -285,6 +289,25 @@ final class StdioClient implements AutoCloseable {
         }
     }
 
+    private boolean allowProtection;
+
+    JsonObject changeProtection(String request) {
+        var input = JsonParser.parseString(request).getAsJsonObject();
+        if (!"protect".equals(input.get("kind").getAsString()) ||
+                context.computeOnClient(
+                        c -> me.bluefunny.atelier.client.AtelierClient.session().team().question() != null))
+            throw new AssertionError("Expected a new protection request");
+        allowProtection = true;
+        try {
+            var receipt = call("project", request);
+            if (allowProtection)
+                throw new AssertionError("Protection reduced without player approval: " + receipt);
+            return receipt;
+        } finally {
+            allowProtection = false;
+        }
+    }
+
     private JsonObject readWireMessage() {
         var read = CompletableFuture.supplyAsync(() -> {
             try {
@@ -293,7 +316,18 @@ final class StdioClient implements AutoCloseable {
                 throw new UncheckedIOException(e);
             }
         });
-        context.waitFor(client -> read.isDone(), Boolean.getBoolean("atelier.test.mega") ? 4800 : 600);
+        context.waitFor(client -> {
+            if (allowProtection) {
+                var prompt = me.bluefunny.atelier.client.AtelierClient.session().team().question();
+                if (prompt != null) {
+                    if (!prompt.approval() || prompt.nativeRequest())
+                        throw new AssertionError("Unexpected player question");
+                    allowProtection = false;
+                    prompt.answer(0);
+                }
+            }
+            return read.isDone();
+        }, Boolean.getBoolean("atelier.test.mega") ? 4800 : 600);
         var line = read.join();
         if (line == null) {
             throw new AssertionError("stdio bridge closed before replying");
@@ -314,12 +348,16 @@ final class StdioClient implements AutoCloseable {
     @Override
     public void close() {
         try {
-            input.close();
-            output.close();
+            try {
+                input.close();
+            } finally {
+                // A failed test may leave readLine holding the reader lock awaiting player input.
+                // Stop the test child first so the read is guaranteed to reach EOF before close.
+                process.destroy();
+                output.close();
+            }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
-        } finally {
-            process.destroy();
         }
     }
 }

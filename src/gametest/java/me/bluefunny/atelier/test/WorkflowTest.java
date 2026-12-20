@@ -107,6 +107,7 @@ final class WorkflowTest {
                     case "terrain" -> TerrainTest.exercise(context, mcp);
                     case "steer" -> SteerTest.run(context, world.getServer(), mcp);
                     case "preview" -> PreviewTest.run(context, world.getServer(), mcp);
+                    case "dedicated" -> StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
                     case "structure" -> {
                         StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
                         if (!Boolean.getBoolean("atelier.test.dedicated") || !filter.isEmpty())

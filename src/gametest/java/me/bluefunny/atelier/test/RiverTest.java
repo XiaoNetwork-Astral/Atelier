@@ -49,6 +49,10 @@ public final class RiverTest implements FabricClientGameTest {
             settings.setGameMode(WorldCreationUiState.SelectedGameMode.CREATIVE);
             settings.setAllowCommands(true);
         });
+        String workflow = System.getProperty("atelier.test.workflow", "");
+        boolean dedicatedOnly = workflow.equals("dedicated");
+        if (dedicatedOnly && !Boolean.getBoolean("atelier.test.dedicated"))
+            throw new IllegalArgumentException("Dedicated workflow requires the isolated server EULA");
         TestWorldSave save;
         try (var world = builder.create()) {
             save = world.getWorldSave();
@@ -74,8 +78,7 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
-            String workflow = System.getProperty("atelier.test.workflow", "");
-            if (!workflow.isEmpty() && !workflow.equals("resume")) {
+            if (!workflow.isEmpty() && !workflow.equals("resume") && !dedicatedOnly) {
                 context.runOnClient(AnchorsTest::run);
                 ConnectionScreenTest.run(context);
                 checkRiver(context, world);
@@ -175,8 +178,12 @@ public final class RiverTest implements FabricClientGameTest {
                     LOGGER.info("Atelier region and window tests passed");
                     return;
                 } else {
-                    if (workflow.equals("resume")) {
+                    if (dedicatedOnly) {
                         ConnectionScreenTest.run(context);
+                        WorkflowTest.run(context, world);
+                    } else if (workflow.equals("resume")) {
+                        ConnectionScreenTest.run(context);
+                        BrushTest.run(context, world);
                         ResumeTest.prepare(context, world.getServer());
                     } else {
                         integrated(context, world);
@@ -184,6 +191,11 @@ public final class RiverTest implements FabricClientGameTest {
                 }
             }
             context.waitFor(client -> AtelierClient.session().link().idle(), 60);
+        }
+        if (dedicatedOnly) {
+            DedicatedTest.run(context);
+            LOGGER.info("Atelier cross-world dedicated server workflow passed");
+            return;
         }
         try (var reopened = save.open()) {
             awaitAxiom(context, reopened.getServer());

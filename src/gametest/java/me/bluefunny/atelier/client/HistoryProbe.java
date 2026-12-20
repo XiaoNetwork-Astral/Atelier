@@ -29,6 +29,27 @@ public final class HistoryProbe {
         return response.join();
     }
 
+    public static String scope(ClientGameTestContext ctx) {
+        return ctx.computeOnClient(c -> AtelierClient.session().scope);
+    }
+
+    public static void stash(ClientGameTestContext ctx, int region) {
+        var receipt = ctx.computeOnClient(c -> {
+            var team = AtelierClient.session().team();
+            var args = new JsonObject();
+            args.addProperty("op", "stash");
+            args.addProperty("region", region);
+            var response = team.call(null, args);
+            if (response.isDone() || team.question() == null)
+                throw new AssertionError("No player decision requested for selection " + region);
+            team.question().answer(0);
+            return response;
+        });
+        ctx.waitFor(c -> receipt.isDone(), 160);
+        if (!receipt.join().has("saved") || !receipt.join().get("saved").getAsBoolean())
+            throw new AssertionError("Stash was not saved: " + receipt.join());
+    }
+
     public HistoryProbe(ClientGameTestContext ctx) {
         this.ctx = ctx;
         point.addProperty("marker", UUID.randomUUID().toString());

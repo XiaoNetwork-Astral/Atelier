@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Exercises a real dimension transition on the dedicated test connection. */
@@ -51,12 +52,15 @@ final class DimensionHandoffTest {
         });
         var part = Values.box(ROW);
         part.addProperty("block", "sea_lantern");
+        DesignTest.claimArea(context, overworldMcp, ROW.min(), ROW.max());
         var draft = overworldMcp.call("build", """
                 {"label":"Dimension change with an unfinished row","options":{"pace":1,"interval":%d},"parts":[%s]}
                 """.formatted(BATCH_INTERVAL, part));
         String id = draft.get("action").getAsString();
         require(draft.get("planned").getAsInt() == ROW.sizeX(), "Wrong dimension test plan: " + draft);
+        DesignTest.approve(context, overworldMcp);
         var partial = awaitPartial(context, overworldMcp, id);
+        var scope = HistoryProbe.scope(context);
 
         try {
             var beforeSwitch = server.computeOnServer(game -> {
@@ -70,6 +74,8 @@ final class DimensionHandoffTest {
 
             awaitWorld(context, connection, Level.NETHER);
             try (var netherMcp = reconnect(context, server)) {
+                require(HistoryProbe.scope(context).equals(scope),
+                        "Tool-only session changed identity entering Nether");
                 var hidden = netherMcp.raw("action", actionArgs("status", id));
                 require(hidden.has("isError") && hidden.get("isError").getAsBoolean()
                         && StdioClient.read(hidden, 0).get("error").getAsString()
@@ -89,6 +95,7 @@ final class DimensionHandoffTest {
             }
 
             try (var resumed = reconnect(context, server)) {
+                require(HistoryProbe.scope(context).equals(scope), "Tool-only session changed identity on return");
                 verifyStopped(resumed, id, beforeSwitch);
                 server.runOnServer(game -> require(written(game.overworld()).equals(beforeSwitch),
                         "Returning to the Overworld resumed the old action"));

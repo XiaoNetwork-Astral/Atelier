@@ -17,8 +17,10 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 
 final class DedicatedTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(DedicatedTest.class);
@@ -89,6 +91,8 @@ final class DedicatedTest {
                         return session.descriptor().toAbsolutePath();
                     });
                     try (var mcp = new StdioClient(context, descriptor)) {
+                        mcp.call("context", "{}");
+                        DesignTest.claimArea(context, mcp, new BlockPos(10, 64, -3), new BlockPos(21, 82, 19));
                         var previous = mcp.raw("capture", "{\"camera\":\"river\"}");
                         require(previous.has("isError") && previous.get("isError").getAsBoolean(),
                                 "A saved camera from the singleplayer world leaked into a different server");
@@ -96,6 +100,7 @@ final class DedicatedTest {
                         String brushAction = buildBrush(context, mcp);
                         verifyMatch(mcp, 11, 80, 7, 13, 80, 9, "stone_bricks", 9);
 
+                        DesignTest.reclaim(context, mcp);
                         String shapeAction = buildShape(context, mcp);
                         verifyMatch(mcp, 17, 79, 7, 19, 81, 9, "stone_bricks", 27);
                         verifyCapture(mcp);
@@ -107,6 +112,8 @@ final class DedicatedTest {
                         require(!shapeUndo.equals(brushUndo), "Each native edit must have its own undo action");
                         verifyMatch(mcp, 15, 80, 9, 15, 80, 9, "gold_block", 1);
                         LOGGER.info("Dedicated server bridge verified brush, native shape, readback and undo");
+                        context.waitFor(c -> !session.anchors().hasLocks(), 120);
+                        context.runOnClient(c -> session.anchors().clear());
                         if (peer) {
                             PeerTest.run(context, dedicated, mcp,
                                     Integer.parseInt(properties.getProperty("server-port")));
@@ -167,6 +174,7 @@ final class DedicatedTest {
                            "center":[12,80,8],"block":"stone_bricks"}]}
                 """);
         require(draft.get("planned").getAsInt() == 9, "Unexpected native disk brush plan: " + draft);
+        DesignTest.approve(context, mcp);
         return await(context, mcp, draft.get("action").getAsString(), 9);
     }
 
@@ -176,6 +184,7 @@ final class DedicatedTest {
                  "options":{"label":"Dedicated native cuboid","pace":32}}
                 """);
         require(draft.get("planned").getAsInt() == 27, "Unexpected native cuboid plan: " + draft);
+        DesignTest.approve(context, mcp);
         return await(context, mcp, draft.get("action").getAsString(), 27);
     }
 
@@ -190,6 +199,7 @@ final class DedicatedTest {
                 require(status.get("changed").getAsInt() == expectedChanges
                         && status.get("unconfirmed").getAsInt() == 0,
                         "Dedicated edit was not fully confirmed: " + status);
+                HistoryProbe.awaitVerified(context);
                 return id;
             }
             context.waitTicks(2);
@@ -198,7 +208,7 @@ final class DedicatedTest {
     }
 
     private static String undo(ClientGameTestContext context, StdioClient mcp, String id, int expectedChanges) {
-        JsonObject inverse = mcp.call("action", """
+        JsonObject inverse = HistoryProbe.playerAction(context, """
                 {"op":"undo","action":"%s"}
                 """.formatted(id));
         return await(context, mcp, inverse.get("action").getAsString(), expectedChanges);

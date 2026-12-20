@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
@@ -19,10 +20,13 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
+
 /** Fixed-input project recovery check, not a model or aesthetic evaluation. */
 final class CityTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(CityTest.class);
-    private static final String PROJECT = "city-resume-fixture";
+    private static final BlockBox CITY = BlockBox.of(new BlockPos(-20, 220, -12), new BlockPos(20, 235, 12));
 
     private CityTest() {
     }
@@ -30,7 +34,7 @@ final class CityTest {
     static void prepare(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
         server.runOnServer(game -> {
             var level = game.overworld();
-            var area = BlockBox.of(new BlockPos(-20, 220, -12), new BlockPos(20, 235, 12));
+            var area = CITY;
             for (var pos : area) {
                 require(level.getBlockState(pos).isAir(), "City fixture is occupied at " + pos);
             }
@@ -60,7 +64,7 @@ final class CityTest {
         mcp.beginCounts();
         GameMeasurements.begin("city-prepare-test");
         try {
-            select(mcp, PROJECT);
+            DesignTest.claimArea(context, mcp, CITY.min(), CITY.max());
             put(mcp, "goal", "crossing", "Connect both banks and districts", "active",
                     "{\"deckY\":225,\"width\":3}");
             put(mcp, "joint", "midspan", "Continue east from this completed endpoint", "ready",
@@ -88,7 +92,7 @@ final class CityTest {
             });
         } finally {
             try {
-                select(mcp, "default");
+                context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 200);
             } finally {
                 GameMeasurements.end();
                 LOGGER.info("City preparation: {} including checks, {} ms", mcp.endCounts(),
@@ -103,7 +107,10 @@ final class CityTest {
         mcp.beginCounts();
         GameMeasurements.begin("city-resume-test");
         try {
-            select(mcp, PROJECT);
+            var restored = context.computeOnClient(c -> AtelierClient.session().anchors().all());
+            require(restored.equals(List.of(CITY)),
+                    "City selection did not split from the combined project: " + restored);
+            DesignTest.reclaim(context, mcp);
             JsonObject overview = mcp.call("project", "{\"op\":\"resume\"}");
             require(overview.get("actionCount").getAsInt() == 1, "Wrong saved project progress: " + overview);
             var goal = get(mcp, "goal", "crossing").getAsJsonObject("data");
@@ -218,7 +225,7 @@ final class CityTest {
             }
         } finally {
             try {
-                select(mcp, "default");
+                context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 200);
             } finally {
                 GameMeasurements.end();
                 LOGGER.info("City continuation: {} including checks, {} ms", mcp.endCounts(),
@@ -305,10 +312,6 @@ final class CityTest {
         return point;
     }
 
-    private static void select(StdioClient mcp, String name) {
-        mcp.call("project", "{\"op\":\"select\",\"project\":\"" + name + "\"}");
-    }
-
     private static void put(StdioClient mcp, String kind, String name, String note, String state, String data) {
         JsonObject entry = new JsonObject();
         entry.addProperty("op", "put");
@@ -325,7 +328,9 @@ final class CityTest {
     }
 
     private static String build(ClientGameTestContext context, StdioClient mcp, String args, int expected) {
+        DesignTest.reclaim(context, mcp);
         JsonObject receipt = mcp.call("build", args);
+        DesignTest.approve(context, mcp);
         require(!receipt.has("excludedTotal") || receipt.get("excludedTotal").getAsInt() == 0,
                 "City build excluded blocks: " + receipt);
         String id = receipt.get("action").getAsString();
@@ -341,6 +346,7 @@ final class CityTest {
                 require(phase.equals("complete") && status.get("changed").getAsInt() == expected
                         && status.get("skipped").getAsInt() == 0 && status.get("unconfirmed").getAsInt() == 0,
                         "City build did not finish: " + status);
+                HistoryProbe.awaitVerified(context);
                 return id;
             }
             context.waitTicks(2);
