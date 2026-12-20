@@ -64,6 +64,9 @@ public final class BuildPlan {
     private BlockBox bounds;
     private BlockBox inside;
     private int emitted;
+    private ShapePages<Part> raster;
+    private int proposed;
+    private final Set<String> protectedRecords = new LinkedHashSet<>();
     private boolean checkStampTargets;
     private Stamp.Footprint stampFootprint;
 
@@ -83,7 +86,17 @@ public final class BuildPlan {
     }
 
     public static BuildPlan parse(ServerLevel level, JsonObject args) {
+        return parse(level, args, false);
+    }
+
+    public static BuildPlan request(ServerLevel level, JsonObject args) {
+        return parse(level, args, true);
+    }
+
+    private static BuildPlan parse(ServerLevel level, JsonObject args, boolean stream) {
         var plan = new BuildPlan();
+        if (stream)
+            plan.raster = new ShapePages<>();
         plan.constraints(args);
         var parts = args.getAsJsonArray("parts");
         if (parts == null || parts.isEmpty() || parts.size() > 128) {
@@ -98,10 +111,59 @@ public final class BuildPlan {
             var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), plan.pins);
             var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
             var target = new Part(materials, (pos, state) -> mask.test(state));
-            plan.emit(part, index++, fastBoxBatches, pos -> plan.put(pos, target));
+            if (stream && Values.text(part, "shape", part.has("width") ? "line" : "box").equals("box")) {
+                var from = Values.point(part, "from");
+                var to = part.has("to") ? Values.point(part, "to") : from;
+                int shell = Values.integer(part, "shell", 0, 0, 128);
+                Values.integer(part, "height", 1, 1, 512);
+                Values.integer(part, "width", 1, 1, 256);
+                for (var box : Shapes.boxRegions(from, to, shell, plan.tile))
+                    plan.raster.add(target, box);
+            } else {
+                plan.emit(part, index, fastBoxBatches, pos -> {
+                    if (!stream)
+                        plan.put(pos, target);
+                    else if (plan.tile == null || plan.tile.contains(pos))
+                        plan.raster.add(target, pos);
+                });
+            }
+            index++;
+        }
+        if (stream) {
+            if (plan.raster.large())
+                return plan;
+            while (plan.raster.hasNext())
+                plan.raster.next(plan::put);
+            plan.raster = null;
         }
         plan.checkTargets();
         return plan;
+    }
+
+    public boolean paged() {
+        return raster != null;
+    }
+
+    /** Only the current section owns expanded geometry and per-position material rules. */
+    public boolean nextPage() {
+        targets.clear();
+        pins.clear();
+        emitted = 0;
+        bounds = null;
+        references.forEach(this::include);
+        if (!raster.hasNext()) {
+            if (proposed == 0)
+                checkTargets();
+            if (tile != null)
+                feedback.addProperty("targets", proposed);
+            return false;
+        }
+        raster.next(this::put);
+        if (!targets.isEmpty()) {
+            checkTargets();
+            proposed = Math.addExact(proposed, targets.size());
+        }
+        return true;
     }
 
     public static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
@@ -397,7 +459,8 @@ public final class BuildPlan {
             if ((pos.getZ() & 15) >= 14)
                 addMargin(fringe, mask, player, pos.south(2));
         }
-        return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors, fringe.values());
+        return WorldSurvey.readWindow(player, bounds, cancelled, raster == null ? null : raster::upcoming,
+                cells, references, anchors, fringe.values());
     }
 
     private static void addMargin(it.unimi.dsi.fastutil.longs.Long2ObjectMap<BlockPos> fringe,
@@ -419,7 +482,7 @@ public final class BuildPlan {
         var edits = new ArrayList<NativeBatch.Edit>();
         var excluded = new LinkedHashMap<>(initialExcluded);
         var dependencies = new HashMap<BlockPos, ObservedBlock>();
-        var matchedProtections = new LinkedHashSet<String>();
+        var matchedProtections = protectedRecords;
         var targetBounds = bounds.aabb();
         var nearbyProtections = projectProtections.entrySet().stream()
                 .filter(protection -> protection.getValue().aabb().intersects(targetBounds)).toList();

@@ -1,0 +1,149 @@
+package me.bluefunny.atelier.server;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+
+import me.bluefunny.atelier.edit.BuildAction;
+import me.bluefunny.atelier.edit.Connections;
+import me.bluefunny.atelier.edit.EditPages;
+import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.edit.SectionCells;
+import me.bluefunny.atelier.survey.WorldSurvey;
+
+/** The same bounded read path validates a proposal and checks its actual result. */
+final class EditScan {
+    interface Visit {
+        void accept(BuildAction action, List<Edit> range, WorldSurvey world, Set<BlockPos> reshaped);
+    }
+    private record Range(BuildAction action, List<Edit> edits, EditPages.Page page) {
+    }
+    private final ArrayDeque<Range> ranges = new ArrayDeque<>();
+    private final DraftProjection overlay = new DraftProjection();
+    private final SelectionAccess access;
+    private final ServerPlayer player;
+    private final SiteMarks marks;
+    private final SiteMarks.Scope scope;
+
+    EditScan(List<BuildAction> actions, ServerPlayer player, SiteMarks marks, SiteMarks.Scope scope) {
+        this.player = player;
+        this.access = SelectionAccess.current(player);
+        this.marks = marks;
+        this.scope = scope;
+        for (var action : actions) {
+            overlay.include(action);
+            var edits = action.edits();
+            int start = 0;
+            if (action.pages() != null) {
+                for (var page : action.pages().pages()) {
+                    ranges.add(new Range(action, edits.subList(page.start(), page.start() + page.count()), page));
+                }
+                start = action.pages().size();
+            }
+            // Small actions and linked tails may span many non-contiguous chunks.
+            while (start < edits.size()) {
+                int end = Math.min(edits.size(), start + 1024);
+                var chunks = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+                for (int i = start; i < end; i++) {
+                    chunks.add(net.minecraft.world.level.ChunkPos.asLong(edits.get(i).pos()));
+                    if (chunks.size() > 32) {
+                        end = i;
+                        break;
+                    }
+                }
+                ranges.add(new Range(action, edits.subList(start, end), null));
+                start = end;
+            }
+        }
+    }
+
+    <T> CompletableFuture<T> run(WorkSlices slices, BooleanSupplier stale, Set<BlockPos> references,
+            Visit visit, java.util.function.Function<SectionCells, T> finish) {
+        var inspection = marks.new Inspection();
+        BooleanSupplier cancelled = () -> stale.getAsBoolean() || !access.equals(SelectionAccess.current(player));
+        Supplier<CompletableFuture<Boolean>> step = () -> {
+            if (cancelled.getAsBoolean())
+                throw new IllegalStateException("Cancelled while checking the world");
+            var range = ranges.poll();
+            if (range == null)
+                return CompletableFuture.completedFuture(false);
+            return read(range, cancelled, references, visit, inspection).thenApply(done -> !ranges.isEmpty());
+        };
+        Supplier<T> done = () -> {
+            if (cancelled.getAsBoolean())
+                throw new IllegalStateException("Design changed during validation");
+            return finish.apply(inspection.changed);
+        };
+        try {
+            var future = ranges.size() > 1 ? slices.run(step, done) : step.get().thenApply(last -> done.get());
+            return future.whenComplete((v, failure) -> inspection.close());
+        } catch (RuntimeException e) {
+            inspection.close();
+            throw e;
+        }
+    }
+
+    private CompletableFuture<Void> read(Range range, BooleanSupplier stale, Set<BlockPos> references, Visit visit,
+            SiteMarks.Inspection inspection) {
+        var level = player.level();
+        var points = new SectionCells();
+        points.addAll(range.action().referencePositions());
+        points.addAll(references);
+        var page = range.page();
+        boolean shaped = page == null ? range.action().hasShapes() : page.shaped();
+        if (page != null)
+            points.add(page.section(), page.cells());
+        if (page == null || page.supported() || shaped) {
+            for (var edit : range.edits()) {
+                if (page == null)
+                    points.add(edit.pos());
+                if (edit.support() != null)
+                    points.add(edit.support().pos());
+                if (shaped && Connections.shaped(edit)) {
+                    for (var side : Direction.values()) {
+                        var pos = edit.pos().relative(side);
+                        if (level.isInWorldBounds(pos) && !access.hiddenCell(pos))
+                            points.add(pos);
+                    }
+                }
+            }
+        }
+
+        var at = range.edits().getFirst().pos();
+        var requested = new ArrayList<BlockPos>();
+        points.sections((id, mask) -> {
+            var first = net.minecraft.core.SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
+            if (access.hidden().isEmpty())
+                requested.add(first);
+            else
+                SectionCells.each(id, mask, requested::add);
+        });
+        return WorldSurvey.readWindow(player, BlockBox.of(at), stale,
+                () -> ranges.stream().limit(32).map(r -> r.edits().getFirst().pos()).toList(),
+                requested).thenAccept(view -> {
+                    if (stale.getAsBoolean())
+                        throw new IllegalStateException("Stopped while loading chunks");
+                    points.sections((id, mask) -> {
+                        var first = net.minecraft.core.SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
+                        var chunk = view.chunk(first);
+                        if (chunk == null)
+                            throw new IllegalStateException("Observation unavailable");
+                        marks.watch(scope, chunk, id, mask);
+                        inspection.read.add(id, mask);
+                    });
+                    var reshaped = shaped
+                            ? Connections.changedIn(level, range.edits(), overlay::find, p -> !access.hiddenCell(p))
+                            : Set.<BlockPos>of();
+                    visit.accept(range.action(), range.edits(), view, reshaped);
+                });
+    }
+}

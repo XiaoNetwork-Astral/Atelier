@@ -235,7 +235,7 @@ public final class ToolCatalog {
                 : "在 options 内传 label、inside、protect。")
                 + """
                         inside 限定边界，protect 为方块名或范围的数组。options 可含 pace（每批 1–2048 格，默认 32，未指定节奏且有至少 512 格的长方体时为 256）、interval（批间停顿 0–200 游戏刻，默认 0）、
-                        depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。单次 build 最多 131072 个目标格、256 区块，可用 options.tile:{\
+                        depends（不可改变的连接点数组）、request（重试用同一 UUID）。范围均为 {from,to}。大型 build 自动分页、落盘、校验和施工，按阶段整体提交。可选 options.tile:{\
                         from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
                         """;
         String detail = switch (name) {

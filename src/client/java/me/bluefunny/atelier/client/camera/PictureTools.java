@@ -27,7 +27,6 @@ import me.bluefunny.atelier.camera.RasterCamera;
 import me.bluefunny.atelier.camera.ScenePlan;
 import me.bluefunny.atelier.camera.SurfaceQuality;
 import me.bluefunny.atelier.client.ServerLink;
-import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
 
@@ -146,7 +145,7 @@ public final class PictureTools {
             }
         }
         boolean preview = "preview".equals(Values.text(action, "phase", ""));
-        int count = Values.integer(action, preview ? "planned" : "changed", 0, 0, BuildPlan.MAX_TARGETS);
+        int count = Values.integer(action, preview ? "planned" : "changed", 0, 0, Integer.MAX_VALUE);
         String list = preview ? "proposed" : "changes";
         var result = CompletableFuture.completedFuture(points);
         // Receipt coordinates guide sampling. The scene read supplies the rendered states.

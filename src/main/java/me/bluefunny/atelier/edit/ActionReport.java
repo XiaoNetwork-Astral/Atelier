@@ -228,16 +228,23 @@ public final class ActionReport {
         for (boolean remove : new boolean[]{false, true}) {
             var boxes = new LinkedHashMap<BlockPos, BlockBox>();
             BlockBox extent = null;
-            for (var edit : edits) {
-                if (edit.target().state().isAir() != remove)
-                    continue;
-                var pos = edit.pos();
-                extent = extent == null ? BlockBox.of(pos) : extent.include(pos);
-                if (boxes.size() <= 64) {
-                    var group = new BlockPos(pos.getX() >> 3, pos.getY() >> 3, pos.getZ() >> 3);
-                    boxes.compute(group, (key, box) -> box == null ? BlockBox.of(pos) : box.include(pos));
+            if (action.pages() != null && action.edits().size() > EditPages.THRESHOLD) {
+                int count = action.pages().placements();
+                if (remove ? count != edits.size() : count != 0) {
+                    extent = action.pages().extent(remove);
+                    boxes.put(extent.min(), extent);
                 }
-            }
+            } else
+                for (var edit : edits) {
+                    if (edit.target().state().isAir() != remove)
+                        continue;
+                    var pos = edit.pos();
+                    extent = extent == null ? BlockBox.of(pos) : extent.include(pos);
+                    if (boxes.size() <= 64) {
+                        var group = new BlockPos(pos.getX() >> 3, pos.getY() >> 3, pos.getZ() >> 3);
+                        boxes.compute(group, (key, box) -> box == null ? BlockBox.of(pos) : box.include(pos));
+                    }
+                }
             event.addProperty(remove ? "removal" : "placement", extent != null);
             if (extent == null)
                 continue;

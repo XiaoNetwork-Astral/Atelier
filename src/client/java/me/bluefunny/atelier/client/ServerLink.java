@@ -130,6 +130,11 @@ public final class ServerLink {
             return;
         }
 
+        if (AtelierPackets.WORKING.equals(reply.json())) {
+            pending.put(reply.id(), new Pending(reply.id(), request.future(), System.nanoTime(), request.session(),
+                    request.world(), request.dimension(), request.check()));
+            return;
+        }
         JsonObject result;
         try {
             result = JsonParser.parseString(reply.json()).getAsJsonObject();

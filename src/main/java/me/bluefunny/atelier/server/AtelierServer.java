@@ -2,6 +2,7 @@ package me.bluefunny.atelier.server;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -105,6 +106,12 @@ public final class AtelierServer {
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
                 (packet, context) -> receive(context.player(), packet));
         ServerTickEvents.START_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % 200 == 0) {
+                outstanding.removeIf(wait -> wait.player().hasDisconnected() || wait.player().level() != wait.level());
+                for (var wait : outstanding)
+                    ServerPlayNetworking.send(wait.player(),
+                            new AtelierPackets.Reply(wait.id(), AtelierPackets.WORKING));
+            }
             for (var player : server.getPlayerList().getPlayers())
                 if (access.containsKey(player.getUUID())
                         || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE))
@@ -124,6 +131,7 @@ public final class AtelierServer {
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             scratch.leave(handler.player.getUUID());
             SelectionAccess.leave(handler.player.getUUID());
+            outstanding.removeIf(wait -> wait.player() == handler.player);
             access.remove(handler.player.getUUID());
             replies.remove(handler.player.getUUID());
             stopPlayer(handler.player.getUUID(), "Disconnected");
@@ -138,6 +146,10 @@ public final class AtelierServer {
             }
         });
     }
+
+    private record Outstanding(ServerPlayer player, ServerLevel level, long id) {
+    }
+    private final Set<Outstanding> outstanding = new java.util.HashSet<>();
 
     private void receive(ServerPlayer player, AtelierPackets.Request request) {
         var level = player.level();
@@ -174,7 +186,11 @@ public final class AtelierServer {
             result = CompletableFuture.failedFuture(failure);
         }
         boolean submitted = write;
+        var waiting = new Outstanding(player, level, request.id());
+        if (!result.isDone())
+            outstanding.add(waiting);
         result.whenComplete((reply, failure) -> {
+            outstanding.remove(waiting);
             if (player.hasDisconnected() || player.level() != level) {
                 return;
             }
@@ -257,7 +273,7 @@ public final class AtelierServer {
             case "atelier_scratch" -> scratch.call(player, site(player), args);
             case "atelier_survey" -> site(player).measure(player, args);
             case "atelier_build" -> site(player).submit(player, args,
-                    () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)));
+                    () -> CompletableFuture.completedFuture(BuildPlan.request(player.level(), args)));
             case "atelier_stamp" ->
                 site(player).submit(player, args, () -> Stamp.plan(player, args, site(player).projection(args)));
             case "atelier_terrain" ->

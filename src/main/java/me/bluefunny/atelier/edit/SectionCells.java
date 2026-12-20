@@ -1,0 +1,145 @@
+package me.bluefunny.atelier.edit;
+
+import java.util.AbstractSet;
+import java.util.BitSet;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+import java.util.function.BiConsumer;
+
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+
+/** Sparse world coordinates. Occupied sections use the same local bit order as Minecraft packets. */
+public final class SectionCells extends AbstractSet<BlockPos> {
+    private final Long2ObjectLinkedOpenHashMap<BitSet> sections = new Long2ObjectLinkedOpenHashMap<>();
+    private int count;
+
+    @Override
+    public int size() {
+        return count;
+    }
+
+    @Override
+    public void clear() {
+        sections.clear();
+        count = 0;
+    }
+
+    public boolean intersects(EditPages other) {
+        for (var page : other.pages()) {
+            var cells = sections.get(page.section());
+            if (cells != null && cells.intersects(page.cells()))
+                return true;
+        }
+        return false;
+    }
+
+    public void add(long id, BitSet subset) {
+        var cells = sections.computeIfAbsent(id, k -> new BitSet());
+        int previous = cells.cardinality();
+        cells.or(subset);
+        count = Math.addExact(count, cells.cardinality() - previous);
+    }
+
+    @Override
+    public boolean add(BlockPos pos) {
+        var cells = sections.computeIfAbsent(SectionPos.asLong(pos), k -> new BitSet());
+        int index = SectionPos.sectionRelativePos(pos);
+        if (cells.get(index))
+            return false;
+        cells.set(index);
+        count++;
+        return true;
+    }
+
+    @Override
+    public boolean contains(Object key) {
+        if (!(key instanceof BlockPos pos))
+            return false;
+        var cells = sections.get(SectionPos.asLong(pos));
+        return cells != null && cells.get(SectionPos.sectionRelativePos(pos));
+    }
+
+    @Override
+    public boolean remove(Object key) {
+        if (!(key instanceof BlockPos pos))
+            return false;
+        var cells = sections.get(SectionPos.asLong(pos));
+        int index = SectionPos.sectionRelativePos(pos);
+        if (cells == null || !cells.get(index))
+            return false;
+        cells.clear(index);
+        count--;
+        return true;
+    }
+
+    public void sections(BiConsumer<Long, BitSet> visit) {
+        sections.long2ObjectEntrySet().forEach(e -> {
+            if (!e.getValue().isEmpty())
+                visit.accept(e.getLongKey(), e.getValue());
+        });
+    }
+
+    public static void each(long id, BitSet bits, java.util.function.Consumer<BlockPos> consumer) {
+        var section = SectionPos.of(id);
+        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
+            consumer.accept(section.relativeToBlockPos((short) i));
+    }
+
+    public boolean overlaps(BlockBox box) {
+        var min = box.min();
+        var max = box.max();
+        for (var entry : sections.long2ObjectEntrySet()) {
+            var section = SectionPos.of(entry.getLongKey());
+            if (section.minBlockX() > max.getX() || section.maxBlockX() < min.getX()
+                    || section.minBlockY() > max.getY() || section.maxBlockY() < min.getY()
+                    || section.minBlockZ() > max.getZ() || section.maxBlockZ() < min.getZ())
+                continue;
+            var bits = entry.getValue();
+            for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
+                if (box.contains(section.relativeToBlockPos((short) i)))
+                    return true;
+        }
+        return false;
+    }
+
+    @Override
+    public Iterator<BlockPos> iterator() {
+        var entries = sections.long2ObjectEntrySet().iterator();
+        return new Iterator<>() {
+            private BitSet current;
+            private SectionPos section;
+            private int next = -1;
+            private BlockPos previous;
+
+            @Override
+            public boolean hasNext() {
+                while (next < 0 && entries.hasNext()) {
+                    var entry = entries.next();
+                    current = entry.getValue();
+                    section = SectionPos.of(entry.getLongKey());
+                    next = current.nextSetBit(0);
+                }
+                return next >= 0;
+            }
+            @Override
+            public BlockPos next() {
+                if (!hasNext())
+                    throw new NoSuchElementException();
+                previous = section.relativeToBlockPos((short) next);
+                next = current.nextSetBit(next + 1);
+                return previous;
+            }
+            @Override
+            public void remove() {
+                if (previous == null)
+                    throw new IllegalStateException();
+                SectionCells.this.remove(previous);
+                previous = null;
+            }
+        };
+    }
+}

@@ -7,7 +7,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
@@ -43,70 +42,84 @@ public final class Connections implements BlockGetter {
         this.readable = readable;
     }
 
-    /** Return updates for older parts separately. They retain their original writer and guards. */
-    public static Map<BlockPos, Edit> resolve(ServerLevel level, List<Edit> added, Collection<BuildAction> pending,
-            UUID version, Set<BlockPos> replaced, BiFunction<BlockPos, BlockState, Edit> neighbor,
-            Predicate<BlockPos> readable) {
-        var view = new Connections(level, readable);
-        var prior = new HashMap<BlockPos, Edit>();
-        if (version != null)
-            for (var part : pending)
-                if (part.staged() && !part.finished() && version.equals(part.design()))
-                    for (var edit : part.edits())
-                        if (!replaced.contains(edit.pos())) {
-                            view.cells.put(edit.pos(), edit);
-                            if (shaped(edit))
-                                prior.put(edit.pos(), edit);
-                        }
+    /** Accumulate only the cells whose shapes depend on this revision, even for distant pages. */
+    public static final class Plan {
+        private final Connections view;
+        private final java.util.function.Function<BlockPos, Edit> prior;
+        private final BiFunction<BlockPos, BlockState, Edit> neighbor;
+        private final Map<BlockPos, Edit> affected = new HashMap<>();
+        private final Map<BlockPos, Edit> surface = new HashMap<>();
+        private final ArrayList<Edit> shapes = new ArrayList<>();
 
-        var shapes = new ArrayList<Edit>();
-        var surface = new HashMap<BlockPos, Edit>();
-        for (var edit : added) {
-            view.cells.put(edit.pos(), edit);
-            if (shaped(edit))
-                shapes.add(edit);
+        public Plan(ServerLevel level, Predicate<BlockPos> readable, java.util.function.Function<BlockPos, Edit> prior,
+                BiFunction<BlockPos, BlockState, Edit> neighbor) {
+            view = new Connections(level, readable);
+            this.prior = prior;
+            this.neighbor = neighbor;
         }
-        // Look up boundary cells only. Do not read an inaccessible neighbor, even for culling.
-        for (var pos : replaced) {
-            for (var dir : AFFECTED) {
-                var other = pos.relative(dir);
-                if (view.cells.containsKey(other) || replaced.contains(other))
-                    continue;
-                var state = view.visible(other);
-                if (state == null || !PlacementRules.connected(state.getBlock())
-                        || dir == Direction.DOWN && !(state.getBlock() instanceof WallBlock))
-                    continue;
-                var edit = neighbor.apply(other, state);
-                if (edit != null) {
-                    view.cells.put(other, edit);
-                    surface.put(other, edit);
+
+        public void collect(List<Edit> added, Set<BlockPos> local, Set<BlockPos> replaced) {
+            for (var edit : added)
+                if (shaped(edit))
+                    shapes.add(edit);
+            for (var pos : local) {
+                for (var dir : AFFECTED) {
+                    var other = pos.relative(dir);
+                    if (local.contains(other) || replaced.contains(other) || !view.readable.test(other))
+                        continue;
+                    var old = prior.apply(other);
+                    if (old != null) {
+                        if (shaped(old))
+                            affected.put(other, old);
+                        continue;
+                    }
+                    var state = view.visible(other);
+                    if (state == null || !PlacementRules.connected(state.getBlock())
+                            || dir == Direction.DOWN && !(state.getBlock() instanceof WallBlock))
+                        continue;
+                    var edit = neighbor.apply(other, state);
+                    if (edit != null)
+                        surface.put(other, edit);
                 }
             }
         }
-        shapes.addAll(prior.values());
-        shapes.addAll(surface.values());
-        var updates = new HashMap<BlockPos, Edit>();
-        // The wall below depends on the finalized shape of the block above.
-        shapes.sort(Comparator.comparingInt((Edit e) -> e.pos().getY()).reversed());
-        for (var edit : shapes) {
-            var state = view.resolveAt(edit);
-            if (state == edit.target().state())
-                continue;
-            var pos = edit.pos();
-            var next = new Edit(pos, edit.before(), new BlockImage(state, edit.target().data()), edit.support(),
-                    edit.pinned());
-            view.cells.put(pos, next);
-            if (prior.containsKey(pos))
-                updates.put(pos, next);
-            else if (surface.containsKey(pos)) {
-                added.add(next);
-                replaced.add(pos);
-            }
+
+        public record Changes(Map<BlockPos, Edit> older, Map<BlockPos, Edit> current, Map<BlockPos, Edit> extra) {
         }
-        if (!shapes.isEmpty())
-            added.replaceAll(e -> view.cells.get(e.pos()));
-        return updates;
+
+        public Changes finish(java.util.function.Function<BlockPos, Edit> added, Set<BlockPos> replaced) {
+            affected.keySet().removeIf(replaced::contains);
+            surface.keySet().removeIf(replaced::contains);
+            shapes.addAll(affected.values());
+            shapes.addAll(surface.values());
+            var updates = new HashMap<BlockPos, Edit>();
+            var changes = new HashMap<BlockPos, Edit>();
+            var extra = new HashMap<BlockPos, Edit>();
+            if (!shapes.isEmpty()) {
+                view.lookup = pos -> replaced.contains(pos) ? added.apply(pos) : prior.apply(pos);
+                // The wall below depends on the finalized shape of the block above.
+                shapes.sort(Comparator.comparingInt((Edit e) -> e.pos().getY()).reversed());
+                for (var edit : shapes) {
+                    var state = view.resolveAt(edit);
+                    if (state == edit.target().state())
+                        continue;
+                    var pos = edit.pos();
+                    var next = new Edit(pos, edit.before(), new BlockImage(state, edit.target().data()),
+                            edit.support(), edit.pinned());
+                    view.cells.put(pos, next);
+                    if (affected.containsKey(pos))
+                        updates.put(pos, next);
+                    else if (surface.containsKey(pos))
+                        extra.put(pos, next);
+                    else
+                        changes.put(pos, next);
+                }
+            }
+            return new Changes(updates, changes, extra);
+        }
     }
+
+    private java.util.function.Function<BlockPos, Edit> lookup;
 
     /** Load a one-cell margin for rechecks. A hidden side is never added to the read set. */
     public static void fringe(Set<BlockPos> positions, Collection<BuildAction> actions, Predicate<BlockPos> readable) {
@@ -119,6 +132,17 @@ public final class Connections implements BlockGetter {
                             if (readable.test(pos))
                                 positions.add(pos);
                         }
+    }
+
+    public static Set<BlockPos> changedIn(ServerLevel level, List<Edit> edits,
+            java.util.function.Function<BlockPos, Edit> snapshot, Predicate<BlockPos> readable) {
+        var view = new Connections(level, readable);
+        view.lookup = snapshot;
+        var changed = new java.util.LinkedHashSet<BlockPos>();
+        for (var edit : edits)
+            if (shaped(edit) && view.resolveAt(edit) != edit.target().state())
+                changed.add(edit.pos());
+        return changed;
     }
 
     /** Check both the projected connections and the actual external supports of this design. */
@@ -157,6 +181,8 @@ public final class Connections implements BlockGetter {
         if (!readable.test(pos))
             return null;
         var edit = cells.get(pos);
+        if (edit == null && lookup != null)
+            edit = lookup.apply(pos);
         if (edit != null)
             return edit.target().state();
         if (level.isOutsideBuildHeight(pos))

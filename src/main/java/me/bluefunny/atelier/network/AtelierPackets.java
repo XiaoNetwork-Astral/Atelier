@@ -140,6 +140,8 @@ public final class AtelierPackets {
         }
     }
 
+    // Transport heartbeat, never forwarded to models or cached as a receipt.
+    public static final String WORKING = "{\"atelierPending\":true}";
     public record Reply(long id, String json) implements CustomPacketPayload {
         public Reply {
             json = checked(json, MAX_REPLY_LENGTH, "reply");

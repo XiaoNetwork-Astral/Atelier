@@ -445,7 +445,7 @@ public final class Shapes {
         }
     }
 
-    private static List<BlockBox> boxRegions(BlockPos a, BlockPos b, int shell, BlockBox tile) {
+    public static List<BlockBox> boxRegions(BlockPos a, BlockPos b, int shell, BlockBox tile) {
         if (shell < 0) {
             throw new IllegalArgumentException("Shell thickness must be non-negative");
         }

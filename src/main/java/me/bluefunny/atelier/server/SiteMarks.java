@@ -329,6 +329,10 @@ final class SiteMarks extends SavedData {
         }
         section.atelier$observe((cell, stateChanged) -> {
             var at = sectionPos.relativeToBlockPos((short) cell);
+            if (!inspections.isEmpty())
+                for (var observation : inspections)
+                    if (observation.read.contains(at))
+                        observation.changed.add(at);
             for (var watch : sectionReviews) {
                 // Camera snapshots contain block states only.
                 if (!watch.pending && (stateChanged || !watch.key.camera()) && watch.area.contains(at)) {
@@ -356,6 +360,23 @@ final class SiteMarks extends SavedData {
 
     private static boolean contains(List<BlockBox> boxes, BlockPos at) {
         return boxes != null && boxes.stream().anyMatch(box -> box.contains(at));
+    }
+
+    private final java.util.List<Inspection> inspections = new java.util.ArrayList<>();
+
+    /** Changes made between two pages invalidate the earlier observation, including ABA changes. */
+    final class Inspection implements AutoCloseable {
+        final me.bluefunny.atelier.edit.SectionCells read = new me.bluefunny.atelier.edit.SectionCells();
+        final me.bluefunny.atelier.edit.SectionCells changed = new me.bluefunny.atelier.edit.SectionCells();
+
+        Inspection() {
+            inspections.add(this);
+        }
+
+        @Override
+        public void close() {
+            inspections.remove(this);
+        }
     }
 
     // A real read acknowledges only the observing conversation, until the next change.
@@ -399,6 +420,35 @@ final class SiteMarks extends SavedData {
             watched.set(index);
             setDirty();
         }
+    }
+
+    void watch(Scope owner, LevelChunk chunk, long section, BitSet cells) {
+        var pos = SectionPos.of(section).relativeToBlockPos((short) cells.nextSetBit(0));
+        var watched = layer(owner, chunk, pos).watched();
+        int previous = watched.cardinality();
+        watched.or(cells);
+        if (watched.cardinality() != previous)
+            setDirty();
+    }
+
+    me.bluefunny.atelier.edit.SectionCells stale(Scope owner, String reader,
+            me.bluefunny.atelier.edit.SectionCells cells) {
+        var changed = new me.bluefunny.atelier.edit.SectionCells();
+        cells.sections((id, mask) -> {
+            var owners = sections.get(id.longValue());
+            var layer = owners == null ? null : owners.get(owner);
+            if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask))
+                return;
+            var dirty = (BitSet) layer.unread().clone();
+            dirty.or(layer.changed());
+            dirty.and(mask);
+            var byReader = readers.get(layer);
+            if (byReader != null && byReader.containsKey(reader))
+                dirty.andNot(byReader.get(reader));
+            if (!dirty.isEmpty())
+                changed.add(id, dirty);
+        });
+        return changed;
     }
 
     // Read receipts do not erase attribution.

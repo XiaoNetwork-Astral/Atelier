@@ -71,7 +71,7 @@ public final class BuildAction {
     public boolean hasShapes() {
         return hasShapes;
     }
-    private final List<Change> changes = new ArrayList<>();
+    private final List<Change> changes = new ChangeLog();
     private final SupportCheck support = new SupportCheck();
     private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
     private Map<BlockPos, ObservedBlock> dependencies;
@@ -137,7 +137,9 @@ public final class BuildAction {
         if (!staged() || phase != Phase.PREVIEW || positions.isEmpty())
             return false;
         if (edits instanceof EditPages pages) {
-            if (positions.stream().noneMatch(pos -> pages.containsCell(pos)))
+            if (positions instanceof SectionCells bits
+                    ? !bits.intersects(pages)
+                    : positions.stream().noneMatch(pages::containsCell))
                 return false;
             replace(pages.rewrite(e -> positions.contains(e.pos()) ? null : e));
             return true;
@@ -222,7 +224,17 @@ public final class BuildAction {
         }
     }
 
+    public java.util.Set<BlockPos> referencePositions() {
+        return dependencies.keySet();
+    }
+
     public void validateDesign(ServerLevel level, ServerPlayer player, Map<BlockPos, ObservedBlock> changes,
+            java.util.Set<BlockPos> dependenciesChanged) {
+        validateRange(level, player, edits, changes, dependenciesChanged);
+    }
+
+    public void validateRange(ServerLevel level, ServerPlayer player, List<Edit> range,
+            Map<BlockPos, ObservedBlock> changes,
             java.util.Set<BlockPos> dependenciesChanged) {
         if (!staged() || phase != Phase.PREVIEW)
             throw new IllegalStateException("Design changed");
@@ -231,7 +243,7 @@ public final class BuildAction {
         for (var entry : dependencies.entrySet())
             if (!entry.getValue().equals(current(level, entry.getKey())))
                 dependenciesChanged.add(entry.getKey());
-        for (var edit : edits) {
+        for (var edit : range) {
             var pos = edit.pos();
             if (!NativeBatch.mayEdit(player, pos))
                 throw new IllegalStateException("Outside build limits");
@@ -329,7 +341,7 @@ public final class BuildAction {
 
     public List<Edit> edits() {
         if (tail.isEmpty())
-            return Collections.unmodifiableList(edits);
+            return edits instanceof EditPages ? edits : Collections.unmodifiableList(edits);
         return new java.util.AbstractList<>() {
             @Override
             public Edit get(int i) {

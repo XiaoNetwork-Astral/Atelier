@@ -26,8 +26,10 @@ import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.Connections;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
@@ -273,7 +275,8 @@ final class Worksite {
         var id = Values.id(args, "version");
         if (!operation.equals("design_present") && !operation.equals("design_approve")) {
             var result = design(player, operation, args);
-            preparing.remove(id);
+            if (!operation.equals("projection_view"))
+                preparing.remove(id);
             return CompletableFuture.completedFuture(result);
         }
         requireBuild(player);
@@ -282,27 +285,30 @@ final class Worksite {
                 .toList();
         if (actions.isEmpty())
             throw new IllegalStateException("No complete design available");
-        var positions = new HashSet<BlockPos>();
         for (var a : actions) {
             access().checkRead(a);
             checkOwner(args, a);
             checkConstruction(Values.id(args, "conversation").toString(), a.edits());
-            a.collectValidationPositions(positions);
         }
-        var selections = access();
-        Connections.fringe(positions, actions, pos -> !selections.hiddenCell(pos) && level.isInWorldBounds(pos));
+        var check = new Validation();
+        var revision = revisions.get(id);
         var token = new Object();
         if (preparing.putIfAbsent(id, token) != null)
             throw new IllegalStateException("Review in progress");
         java.util.function.BooleanSupplier stale = () -> preparing.get(id) != token || history != project
                 || player.level() != level || player.isRemoved();
         try {
-            return WorldSurvey.readForBuild(player, actions.stream().map(BuildAction::bounds)
-                    .filter(java.util.Objects::nonNull).findFirst().orElseThrow(), stale, positions).thenApply(view -> {
-                        if (stale.getAsBoolean() || !actions.equals(history.pending().stream()
+            var validation = new EditScan(actions, player, marks, scope);
+            return validation.run(slices, () -> stale.getAsBoolean() || revisions.get(id) != revision, Set.of(),
+                    (action, range, view, reshaped) -> {
+                        action.validateRange(level, player, range, check.changes, check.dependencies);
+                        check.dependencies.addAll(reshaped);
+                    }, changed -> {
+                        if (!actions.equals(history.pending().stream()
                                 .filter(a -> id.equals(a.design()) && a.staged() && !a.finished()).toList()))
                             throw new IllegalStateException("Design changed while loading chunks");
-                        return design(player, operation, args);
+                        check.dependencies.addAll(changed);
+                        return design(player, operation, args, check);
                     }).whenComplete((v, e) -> preparing.remove(id, token));
         } catch (RuntimeException failure) {
             preparing.remove(id, token);
@@ -310,7 +316,16 @@ final class Worksite {
         }
     }
 
+    private static final class Validation {
+        final Map<BlockPos, ObservedBlock> changes = new java.util.LinkedHashMap<>();
+        final Set<BlockPos> dependencies = new java.util.LinkedHashSet<>();
+    }
+
     JsonObject design(ServerPlayer player, String operation, JsonObject args) {
+        return design(player, operation, args, null);
+    }
+
+    private JsonObject design(ServerPlayer player, String operation, JsonObject args, Validation checked) {
         UUID id = Values.id(args, "version");
         var actions = history.pending().stream().filter(a -> id.equals(a.design()) && a.staged() && !a.finished())
                 .toList();
@@ -336,6 +351,7 @@ final class Worksite {
             return report;
         }
         if (operation.equals("design_discard")) {
+            revisions.remove(id);
             reviews.remove(id);
             for (var a : actions)
                 stop(a, "Design discarded");
@@ -354,15 +370,22 @@ final class Worksite {
                 .anyMatch(p -> id.toString().equals(Values.text(p.arguments(), "review", ""))))
             throw new IllegalStateException("No complete design available");
         var ids = new HashSet<String>();
-        var occupied = new HashSet<BlockPos>();
+        var occupied = new SectionCells();
         for (var a : actions) {
             access().checkRead(a);
             if (a.phase() != BuildAction.Phase.PREVIEW)
                 throw new IllegalStateException("Design changed");
             ids.add(a.id().toString());
-            for (var edit : a.edits())
-                if (!occupied.add(edit.pos()))
+            if (a.pages() != null) {
+                if (occupied.intersects(a.pages()))
                     throw new IllegalArgumentException("Overlapping edits. Combine the affected parts into one build.");
+                for (var page : a.pages().pages())
+                    occupied.add(page.section(), page.cells());
+            } else
+                for (var edit : a.edits())
+                    if (!occupied.add(edit.pos()))
+                        throw new IllegalArgumentException(
+                                "Overlapping edits. Combine the affected parts into one build.");
         }
         if (!AtelierPackets.matchesDesign(ids, args.get("actions")))
             throw new IllegalStateException("Review the entire current design");
@@ -374,18 +397,20 @@ final class Worksite {
         boolean presenting = operation.equals("design_present");
         if (!presenting && !actions.equals(reviews.get(id)))
             throw new IllegalStateException("Review expired");
-        var changes = new java.util.LinkedHashMap<BlockPos, ObservedBlock>();
-        var dependencies = new java.util.LinkedHashSet<BlockPos>();
-        var protections = book.protections().values();
+        var validation = checked == null ? new Validation() : checked;
+        var changes = validation.changes;
+        var dependencies = validation.dependencies;
+        if (book.protections().values().stream().anyMatch(occupied::overlaps))
+            throw new IllegalStateException("Project protection");
         for (var a : actions) {
             checkConstruction(conversation, a.edits());
-            for (var e : a.edits())
-                if (protections.stream().anyMatch(b -> b.contains(e.pos())))
-                    throw new IllegalStateException("Project protection");
-            a.validateDesign(level, player, changes, dependencies);
+            if (checked == null)
+                a.validateDesign(level, player, changes, dependencies);
         }
-        var selections = access();
-        dependencies.addAll(Connections.changed(level, actions, pos -> !selections.hiddenCell(pos)));
+        if (checked == null) {
+            var selections = access();
+            dependencies.addAll(Connections.changed(level, actions, pos -> !selections.hiddenCell(pos)));
+        }
         if (!dependencies.isEmpty()) {
             dependencies.addAll(changes.keySet());
             reviews.remove(id);
@@ -422,6 +447,7 @@ final class Worksite {
         else if (!actions.getFirst().conversation().isEmpty())
             repairs.put(id, new RepairCycle(history, actions, references));
         reviews.remove(id);
+        revisions.remove(id);
         for (var a : actions) {
             book.progress(level, a);
             publish(a, true);
@@ -431,8 +457,10 @@ final class Worksite {
     }
 
     private final ProjectionStream window = new ProjectionStream();
+    private final Map<UUID, Object> revisions = new HashMap<>();
 
     private void project(ServerPlayer player, BuildAction action) {
+        revisions.put(action.design(), new Object());
         access().checkRead(action);
         var staged = history.pending().stream().filter(other -> other.staged() && !other.finished()
                 && action.design().equals(other.design())).toList();
@@ -509,10 +537,21 @@ final class Worksite {
     private void checkConstruction(String conversation, List<NativeBatch.Edit> edits) {
         access().checkWrite(edits);
         var areas = controlled(conversation);
-        for (var edit : edits)
-            if (!covers(areas, edit.pos()))
-                throw new SelectionAccess.MissingPermission("Missing writable claim at " + edit.pos().toShortString()
-                        + ". Inspect context, mark missing selections, request permission if read-only, then claim and retry.");
+        if (edits instanceof EditPages pages) {
+            for (var page : pages.pages()) {
+                if (!areas.stream()
+                        .anyMatch(area -> area.contains(page.bounds().min()) && area.contains(page.bounds().max())))
+                    SectionCells.each(page.section(), page.cells(), pos -> requireClaim(areas, pos));
+            }
+        } else
+            for (var edit : edits)
+                requireClaim(areas, edit.pos());
+    }
+
+    private static void requireClaim(List<BlockBox> areas, BlockPos pos) {
+        if (!covers(areas, pos))
+            throw new SelectionAccess.MissingPermission("Missing writable claim at " + pos.toShortString()
+                    + ". Inspect context, mark missing selections, request permission if read-only, then claim and retry.");
     }
 
     private void stopUncovered(String conversation) {
@@ -532,7 +571,9 @@ final class Worksite {
                 if (site == this && claim.conversation.equals(conversation))
                     continue;
                 for (var box : claim.areas.values())
-                    if (positions.stream().anyMatch(box::contains))
+                    if (positions instanceof SectionCells packed
+                            ? packed.overlaps(box)
+                            : positions.stream().anyMatch(box::contains))
                         throw new IllegalStateException("Another conversation has reserved this selection");
             }
         }
@@ -659,9 +700,9 @@ final class Worksite {
     }
 
     // The draft belongs to this player, project and revision. A client never supplies block data here.
-    Map<BlockPos, BlockState> projection(JsonObject args) {
+    DraftProjection projection(JsonObject args) {
         if (!args.has("review"))
-            return Map.of();
+            return new DraftProjection();
         UUID version = Values.id(args, "review");
         var states = new DraftProjection();
         for (var action : history.pending()) {
@@ -698,24 +739,18 @@ final class Worksite {
         var id = Values.id(args, "design");
         r.begin();
         try {
-            var positions = r.positions();
-            var selections = access();
-            Connections.fringe(positions, r.goals, pos -> !selections.hiddenCell(pos) && level.isInWorldBounds(pos));
-            if (positions.isEmpty()) {
-                r.checking = false;
-                repairs.remove(id, r);
-                return CompletableFuture.completedFuture(r.page(0, false));
-            }
+            var scan = new EditScan(r.goals, player, marks, scope);
+            var protections = book.protections();
             java.util.function.BooleanSupplier stale = () -> player.level() != level || player.isRemoved()
                     || repairs.get(id) != r || r.project != history;
-            return WorldSurvey.readForBuild(player, BlockBox.of(positions.iterator().next()), stale, positions)
-                    .thenApply(view -> {
-                        if (stale.getAsBoolean())
-                            throw new IllegalStateException("Stopped during verification");
+            return scan.run(
+                    slices, stale, r.references.keySet(), (goal, range, view, reshaped) -> r.inspect(goal, range, view,
+                            access(), pos -> protections.values().stream().anyMatch(b -> b.contains(pos)), reshaped),
+                    changed -> {
                         activeRepair(player, args);
-                        var protections = book.protections().values();
-                        var result = r.inspect(level, view, access(),
-                                pos -> protections.stream().anyMatch(b -> b.contains(pos)));
+                        if (!changed.isEmpty() || !protections.equals(book.protections()))
+                            throw new IllegalStateException("World changed during verification. Retry the check.");
+                        var result = r.finish();
                         if (r.clean())
                             repairs.remove(id, r);
                         else
@@ -806,96 +841,74 @@ final class Worksite {
         planning.put(request, pending);
         try {
             make.get().thenCompose(plan -> {
-                if (receipt.isDone()) {
+                if (receipt.isDone())
                     throw new IllegalStateException("Cancelled before survey");
-                }
-                return plan.survey(player, receipt::isDone).thenApply(view -> {
-                    if (receipt.isDone() || player.level() != level) {
-                        throw new IllegalStateException("Stopped or changed world before dispatch");
-                    }
+                var revision = design == null ? null : revisions.get(design);
+                var overlay = projection(args);
+                var protections = book.protections();
+                var rules = access();
+                var links = args.has("parts")
+                        ? new Connections.Plan(level, pos -> !rules.hiddenCell(pos), overlay::find,
+                                neighbors(player, args, plan))
+                        : null;
+                var assembled = new DraftAssembly(plan.paged(), links);
+                var reader = Values.text(args, "conversation", "");
+                Runnable guard = () -> {
                     requireBuild(player);
-                    var reader = Values.text(args, "conversation", "");
-                    var changes = new java.util.LinkedHashSet<BlockPos>();
-                    for (var pos : plan.observedReferences())
-                        if (marks.stale(scope, reader, pos))
-                            changes.add(pos);
-                    for (var pos : plan.targets())
-                        if (marks.stale(scope, reader, pos))
-                            changes.add(pos);
+                    if (receipt.isDone() || design != null && revision != revisions.get(design)
+                            || !rules.equals(access()) || !protections.equals(book.protections()))
+                        throw new IllegalStateException(
+                                "Plan, permissions or protections changed during preparation. Retry.");
+                };
+                Supplier<CompletableFuture<Boolean>> step = () -> {
+                    guard.run();
+                    if (plan.paged()) {
+                        if (!plan.nextPage())
+                            return CompletableFuture.completedFuture(false);
+                        if (plan.targets().isEmpty())
+                            return CompletableFuture.completedFuture(true);
+                    }
+                    return plan.survey(player, receipt::isDone).thenApply(view -> {
+                        guard.run();
+                        var positions = new SectionCells();
+                        positions.addAll(plan.observedReferences());
+                        positions.addAll(plan.targets());
+                        positions.sections((id, cells) -> {
+                            assembled.observed.add(id, cells);
+                            if (plan.paged()) {
+                                var pos = net.minecraft.core.SectionPos.of(id)
+                                        .relativeToBlockPos((short) cells.nextSetBit(0));
+                                marks.watch(scope, view.chunk(pos), id, cells);
+                            }
+                        });
+                        if (!marks.stale(scope, reader, positions).isEmpty())
+                            return false;
+                        var part = plan.prepare(player, view.withProjection(overlay), protections);
+                        assembled.append(plan, part);
+                        return plan.paged();
+                    });
+                };
+                Supplier<JsonObject> finish = () -> {
+                    guard.run();
+                    var changes = marks.stale(scope, reader, assembled.observed);
                     if (!changes.isEmpty())
                         return reread(changes);
-                    var draft = plan.prepare(player, view.withProjection(projection(args)), book.protections());
-                    var replaced = plan.proposedPositions(draft);
-                    var rules = access();
-                    var neighbors = args.has("parts")
-                            ? Connections.resolve(level, draft.edits(), history.pending(),
-                                    design, replaced,
-                                    neighbors(player, args, plan), pos -> !rules.hiddenCell(pos))
-                            : Map.<BlockPos, NativeBatch.Edit>of();
-                    for (var pos : neighbors.keySet())
-                        if (marks.stale(scope, reader, pos))
-                            changes.add(pos);
-                    for (var edit : draft.edits())
-                        if (marks.stale(scope, reader, edit.pos()))
-                            changes.add(edit.pos());
+                    var draft = assembled.finish(plan);
+                    var neighbors = assembled.updates();
+                    var replaced = assembled.replaced;
+                    changes = marks.stale(scope, reader, assembled.observed);
                     if (!changes.isEmpty())
                         return reread(changes);
                     checkAssignment(args, draft.edits());
                     if (!preview)
                         checkConstruction(reader, draft.edits());
-                    var action = new BuildAction(request, owner, agent, label, pace, interval,
-                            draft.edits(), draft.dependencies());
-                    if (design != null)
-                        action.stage(design);
-                    action.recordPlan(draft, plan.feedback());
-                    access().checkRead(action);
-                    if (design != null) {
-                        if (reviews.containsKey(design) && !confirmations.containsKey(design))
-                            throw new IllegalStateException("Design already under review");
-                        // A target matching the world still withdraws this design's previous edit.
-                        // Never withdraw a delegated or reserved position outside the caller's authority.
-                        if (args.has("assignment") || args.has("reserved")) {
-                            var allowed = args.has("assignment")
-                                    ? Values.box(args.getAsJsonObject("assignment"))
-                                    : null;
-                            var excluded = args.has("reserved")
-                                    ? args.getAsJsonArray("reserved").asList().stream()
-                                            .map(e -> Values.box(e.getAsJsonObject())).toList()
-                                    : List.<BlockBox>of();
-                            replaced.removeIf(pos -> allowed != null && !allowed.contains(pos)
-                                    || excluded.stream().anyMatch(box -> box.contains(pos)));
-                        }
-                        var previous = history.pending().stream()
-                                .filter(old -> design.equals(old.design()) && old.staged() && !old.finished()).toList();
-                        for (var old : previous)
-                            access().checkRead(old);
-                        for (var cycle : repairs.values())
-                            if (design.equals(cycle.staged))
-                                cycle.checkAddition(action, replaced);
-                        if (confirmations.remove(design) != null)
-                            reviews.remove(design);
-                        for (var old : previous) {
-                            boolean revised = old.supersede(replaced);
-                            if (old.reconnect(neighbors) || revised)
-                                project(player, old);
-                        }
-                    }
-                    history.add(action);
-                    draft.dependencies().keySet().forEach(this::watch);
-                    for (var edit : action.edits()) {
-                        watch(edit.pos());
-                        if (edit.support() != null)
-                            watch(edit.support().pos());
-                    }
-                    if (!preview) {
-                        action.start(level.getGameTime() + 6);
-                    }
-                    book.accept(action, args);
-                    if (design != null)
-                        project(player, action);
-                    publish(action, true);
-                    return receipt(action);
-                });
+                    return accept(player, args, request, agent, label, pace, interval, design, preview,
+                            plan, draft, neighbors, replaced, assembled);
+                };
+                receipt.whenComplete((ignored, failure) -> assembled.close());
+                if (plan.paged())
+                    return slices.run(step, finish);
+                return step.get().thenApply(last -> finish.get());
             }).whenComplete((result, failure) -> {
                 planning.remove(request, pending);
                 if (failure == null) {
@@ -911,6 +924,65 @@ final class Worksite {
         return receipt;
     }
 
+    private JsonObject accept(ServerPlayer player, JsonObject args, UUID request, String agent, String label,
+            int pace, int interval, UUID design, boolean preview, BuildPlan plan, BuildPlan.Draft draft,
+            Map<BlockPos, NativeBatch.Edit> neighbors, SectionCells replaced, DraftAssembly assembled) {
+        var action = new BuildAction(request, owner, agent, label, pace, interval,
+                draft.edits(), draft.dependencies());
+        if (design != null)
+            action.stage(design);
+        action.recordPlan(draft, plan.feedback());
+        access().checkRead(action);
+        if (design != null) {
+            if (reviews.containsKey(design) && !confirmations.containsKey(design))
+                throw new IllegalStateException("Design already under review");
+            // A target matching the world still withdraws this design's previous edit.
+            // Never withdraw a delegated or reserved position outside the caller's authority.
+            if (args.has("assignment") || args.has("reserved")) {
+                var allowed = args.has("assignment")
+                        ? Values.box(args.getAsJsonObject("assignment"))
+                        : null;
+                var excluded = args.has("reserved")
+                        ? args.getAsJsonArray("reserved").asList().stream()
+                                .map(e -> Values.box(e.getAsJsonObject())).toList()
+                        : List.<BlockBox>of();
+                replaced.removeIf(pos -> allowed != null && !allowed.contains(pos)
+                        || excluded.stream().anyMatch(box -> box.contains(pos)));
+            }
+            var previous = history.pending().stream()
+                    .filter(old -> design.equals(old.design()) && old.staged() && !old.finished()).toList();
+            for (var old : previous)
+                access().checkRead(old);
+            for (var cycle : repairs.values())
+                if (design.equals(cycle.staged))
+                    cycle.checkAddition(action, replaced);
+            if (confirmations.remove(design) != null)
+                reviews.remove(design);
+            for (var old : previous) {
+                boolean revised = old.supersede(replaced);
+                if (old.reconnect(neighbors) || revised)
+                    project(player, old);
+            }
+        }
+        history.add(action);
+        assembled.accepted();
+        draft.dependencies().keySet().forEach(this::watch);
+        if (!plan.paged())
+            for (var edit : action.edits()) {
+                watch(edit.pos());
+                if (edit.support() != null)
+                    watch(edit.support().pos());
+            }
+        if (!preview) {
+            action.start(level.getGameTime() + 6);
+        }
+        book.accept(action, args);
+        if (design != null)
+            project(player, action);
+        publish(action, true);
+        return receipt(action);
+    }
+
     // Validate the actual edits, including expanded shapes, stamps and structure imports.
     private void checkAssignment(JsonObject args, List<NativeBatch.Edit> edits) {
         var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
@@ -918,19 +990,24 @@ final class Worksite {
                 ? args.getAsJsonArray("reserved").asList().stream()
                         .map(e -> Values.box(e.getAsJsonObject())).toList()
                 : List.<net.minecraft.core.BlockBox>of();
-        var positions = new HashSet<BlockPos>();
-        for (var edit : edits) {
-            var pos = edit.pos();
-            if (allowed != null && !allowed.contains(pos) || excluded.stream().anyMatch(box -> box.contains(pos)))
-                throw new IllegalStateException("Edit outside the assigned area or reserved by another agent");
-            positions.add(pos);
-        }
+        var positions = new SectionCells();
+        if (edits instanceof EditPages pages)
+            for (var page : pages.pages())
+                positions.add(page.section(), page.cells());
+        else
+            for (var edit : edits)
+                positions.add(edit.pos());
+        if (allowed != null && positions.stream().anyMatch(p -> !allowed.contains(p))
+                || excluded.stream().anyMatch(positions::overlaps))
+            throw new IllegalStateException("Edit outside the assigned area or reserved by another agent");
         String scope = Values.text(args, "conversation", "");
         checkClaims(scope, positions);
         if (!scope.isEmpty())
             for (var action : history.pending())
                 if (!action.finished() && !action.agent().endsWith("@" + scope)
-                        && action.edits().stream().anyMatch(edit -> positions.contains(edit.pos())))
+                        && (action.pages() != null
+                                ? positions.intersects(action.pages())
+                                : action.edits().stream().anyMatch(edit -> positions.contains(edit.pos()))))
                     throw new IllegalStateException("Another conversation is editing this block");
     }
 
@@ -1123,7 +1200,7 @@ final class Worksite {
             return inverse(player, args, operation.equals("redo"));
         }
         UUID id = Values.id(args, "action");
-        int offset = Values.integer(args, "offset", 0, 0, BuildPlan.MAX_TARGETS);
+        int offset = Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE);
         int limit = Values.integer(args, "limit", 32, 1, 128);
         if (!access().hidden().isEmpty()) {
             if (!history.contains(id) || operation.equals("parameters"))
@@ -1251,7 +1328,10 @@ final class Worksite {
         }
     }
 
+    private final WorkSlices slices = new WorkSlices();
+
     void tick() {
+        slices.tick(System.nanoTime() + 3_000_000L);
         long now = level.getGameTime();
         repairs.values().removeIf(r -> {
             if (r.staged == null && r.expires == Long.MAX_VALUE && r.last.stream().allMatch(BuildAction::finished))

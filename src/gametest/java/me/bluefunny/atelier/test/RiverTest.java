@@ -74,6 +74,11 @@ public final class RiverTest implements FabricClientGameTest {
                 });
             }
             context.waitFor(client -> !client.isPaused(), 20);
+            if (Boolean.getBoolean("atelier.test.mega")) {
+                MegaTest.run(context, world);
+                LOGGER.info("Atelier million-cell design checks passed");
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.windows")) {
                 WindowTest.run(context, world);
                 LOGGER.info("Atelier streaming projection and visibility checks passed");

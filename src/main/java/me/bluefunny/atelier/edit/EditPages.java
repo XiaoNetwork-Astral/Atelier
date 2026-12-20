@@ -40,7 +40,8 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
             this(edit.before().image(), edit.target(), edit.support(), edit.pinned());
         }
     }
-    public record Page(long section, int start, int count, BlockBox bounds, BitSet cells) {
+    public record Page(long section, int start, int count, BlockBox bounds, BitSet cells, boolean shaped,
+            boolean supported) {
         public boolean contains(BlockPos pos) {
             return SectionPos.asLong(pos) == section && cells.get(SectionPos.sectionRelativePos(pos));
         }
@@ -53,6 +54,11 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
     private FileChannel file;
     private int length;
     private int placements;
+    private final BlockBox[] extents = new BlockBox[2];
+
+    BlockBox extent(boolean remove) {
+        return extents[remove ? 1 : 0];
+    }
     private BlockBox bounds;
     private boolean shaped;
     private final List<Edit> linked = new ArrayList<>();
@@ -87,6 +93,7 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
             var data = ByteBuffer.allocate(edits.size() * STRIDE);
             var cells = new BitSet();
             BlockBox area = BlockBox.of(edits.getFirst().pos());
+            boolean shaped = false, supported = false;
             for (var edit : edits) {
                 var at = SectionPos.sectionRelativePos(edit.pos());
                 if (cells.get(at))
@@ -99,9 +106,14 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
                 });
                 data.putShort(at).putInt(index).putLong(edit.before().revision());
                 area = area.include(edit.pos());
-                if (!edit.target().state().isAir())
+                int type = edit.target().state().isAir() ? 1 : 0;
+                if (type == 0)
                     result.placements++;
-                result.shaped |= Connections.shaped(edit);
+                var old = result.extents[type];
+                if (old == null || !old.contains(edit.pos()))
+                    result.extents[type] = old == null ? BlockBox.of(edit.pos()) : old.include(edit.pos());
+                shaped |= Connections.shaped(edit);
+                supported |= edit.support() != null;
                 if (BlockLinks.partner(edit) != null)
                     result.linked.add(edit);
                 if (edit.support() != null)
@@ -114,12 +126,17 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
             } catch (IOException error) {
                 throw new UncheckedIOException("Could not store the complete design", error);
             }
-            var page = new Page(section, result.length, edits.size(), area, cells);
+            result.shaped |= shaped;
+            var page = new Page(section, result.length, edits.size(), area, cells, shaped, supported);
             result.length = Math.addExact(result.length, edits.size());
             result.pages.add(page);
             result.bySection.put(section, page);
             result.bounds = result.bounds == null ? area : result.bounds.include(area.min()).include(area.max());
         }
+        public Edit find(BlockPos pos) {
+            return result.find(pos);
+        }
+
         public EditPages finish() {
             var pages = result;
             result = null;
@@ -250,6 +267,30 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
             return writer.finish();
         }
     }
+    public EditPages apply(Connections.Plan.Changes patch) {
+        if (patch.current().isEmpty() && patch.extra().isEmpty())
+            return this;
+        var extras = new LinkedHashMap<Long, List<Edit>>();
+        patch.extra().values()
+                .forEach(e -> extras.computeIfAbsent(SectionPos.asLong(e.pos()), k -> new ArrayList<>()).add(e));
+        try (var writer = new Writer()) {
+            for (var page : pages) {
+                var part = new ArrayList<Edit>(page.count);
+                for (int i = 0; i < page.count; i++) {
+                    var edit = get(page.start + i);
+                    part.add(patch.current().getOrDefault(edit.pos(), edit));
+                }
+                var tail = extras.remove(page.section);
+                if (tail != null)
+                    part.addAll(tail);
+                writer.page(page.section, part);
+            }
+            extras.forEach(writer::page);
+            close();
+            return writer.finish();
+        }
+    }
+
     // History and rollback points keep packed bytes independently of the lifetime of the proposal.
     EditPages snapshot() {
         if (file == null)
@@ -261,6 +302,7 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         copy.bounds = bounds;
         copy.length = length;
         copy.placements = placements;
+        System.arraycopy(extents, 0, copy.extents, 0, extents.length);
         copy.shaped = shaped;
         copy.linked.addAll(linked);
         copy.supports.addAll(supports);

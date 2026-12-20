@@ -293,7 +293,7 @@ final class StdioClient implements AutoCloseable {
                 throw new UncheckedIOException(e);
             }
         });
-        context.waitFor(client -> read.isDone(), 600);
+        context.waitFor(client -> read.isDone(), Boolean.getBoolean("atelier.test.mega") ? 4800 : 600);
         var line = read.join();
         if (line == null) {
             throw new AssertionError("stdio bridge closed before replying");

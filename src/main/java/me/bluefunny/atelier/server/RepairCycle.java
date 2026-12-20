@@ -31,7 +31,7 @@ final class RepairCycle {
     Map<BlockPos, ObservedBlock> references;
     long expires = Long.MAX_VALUE;
     private final List<Edit> differences = new ArrayList<>();
-    private final Set<BlockPos> blocked = new HashSet<>();
+    private final Set<BlockPos> blocked = new me.bluefunny.atelier.edit.SectionCells();
     private final Map<BlockPos, Edit> linked = new java.util.HashMap<>();
     private UUID ticket;
     private int rounds, limit = GROUP;
@@ -71,46 +71,40 @@ final class RepairCycle {
             references.keySet().forEach(access::checkRead);
         }
     }
-    Set<BlockPos> positions() {
-        var result = new HashSet<>(references.keySet());
-        for (var goal : goals)
-            goal.collectValidationPositions(result);
-        return result;
-    }
     void begin() {
         if (checking || staged != null)
             throw new IllegalStateException("Verification already pending");
         checking = true;
         clear();
     }
-    JsonObject inspect(net.minecraft.server.level.ServerLevel level, WorldSurvey view, SelectionAccess access,
-            Predicate<BlockPos> protectedArea) {
-        var reshaped = me.bluefunny.atelier.edit.Connections.changed(level, goals, pos -> !access.hiddenCell(pos));
+    void inspect(BuildAction goal, List<Edit> range, WorldSurvey view, SelectionAccess access,
+            Predicate<BlockPos> protectedArea, Set<BlockPos> reshaped) {
         boolean changedReference = references.entrySet().stream()
                 .anyMatch(e -> !e.getValue().equals(ObservedBlock.read(view.chunk(e.getKey()), e.getKey())));
-        for (var goal : goals) {
-            for (var e : goal.edits()) {
-                var pos = e.pos();
-                var chunk = view.chunk(pos);
-                if (chunk == null)
-                    throw new IllegalStateException("Verification unavailable");
-                if (!reshaped.contains(pos) && e.target().state() == chunk.getBlockState(pos)
-                        && e.target().data() == null)
-                    continue;
-                var current = ObservedBlock.read(chunk, pos);
-                if (!reshaped.contains(pos) && e.target().matches(current.image()))
-                    continue;
-                var retry = new Edit(pos, current, e.target(), e.support(), e.pinned());
-                differences.add(retry);
-                if (changedReference || reshaped.contains(pos) || current.image().data() != null
-                        || e.target().data() != null
-                        || goal.protectedAt(pos, current.image().state()) || protectedArea.test(pos)
-                        || access.restricted(List.of(retry))
-                        || e.support() != null && !ObservedBlock.read(view.chunk(e.support().pos()), e.support().pos())
-                                .equals(e.support().observed()))
-                    blocked.add(pos);
-            }
+        for (var e : range) {
+            var pos = e.pos();
+            var chunk = view.chunk(pos);
+            if (chunk == null)
+                throw new IllegalStateException("Verification unavailable");
+            if (!reshaped.contains(pos) && e.target().state() == chunk.getBlockState(pos)
+                    && e.target().data() == null)
+                continue;
+            var current = ObservedBlock.read(chunk, pos);
+            if (!reshaped.contains(pos) && e.target().matches(current.image()))
+                continue;
+            var retry = new Edit(pos, current, e.target(), e.support(), e.pinned());
+            differences.add(retry);
+            if (changedReference || reshaped.contains(pos) || current.image().data() != null
+                    || e.target().data() != null
+                    || goal.protectedAt(pos, current.image().state()) || protectedArea.test(pos)
+                    || access.restricted(List.of(retry))
+                    || e.support() != null && !ObservedBlock.read(view.chunk(e.support().pos()), e.support().pos())
+                            .equals(e.support().observed()))
+                blocked.add(pos);
         }
+    }
+
+    JsonObject finish() {
         // Report a broken pair to the model. A partial repair is never promoted
         // to a complete structure merely because its other half was not selected.
         for (var edit : differences)

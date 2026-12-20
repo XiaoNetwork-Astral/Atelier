@@ -3,6 +3,7 @@ package me.bluefunny.atelier.survey;
 import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -181,6 +182,13 @@ public final class WorldSurvey {
     @SafeVarargs
     public static CompletableFuture<WorldSurvey> readForBuild(ServerPlayer player, BlockBox bounds,
             BooleanSupplier cancelled, Collection<BlockPos>... parts) {
+        return readWindow(player, bounds, cancelled, null, parts);
+    }
+
+    @SafeVarargs
+    public static CompletableFuture<WorldSurvey> readWindow(ServerPlayer player, BlockBox bounds,
+            BooleanSupplier cancelled, java.util.function.Supplier<List<BlockPos>> upcoming,
+            Collection<BlockPos>... parts) {
         var level = player.level();
         if (!canRead(player) || !inBounds(level, bounds.min()) || !inBounds(level, bounds.max())) {
             throw new IllegalArgumentException("Check the requested bounds and Axiom chunk permissions");
@@ -211,6 +219,28 @@ public final class WorldSurvey {
         }
         if (missing.isEmpty()) {
             return CompletableFuture.completedFuture(view);
+        }
+
+        // Fill unused space in a native request with upcoming columns. They confer no read receipts.
+        if (upcoming != null && missing.size() < MAX_CHUNKS) {
+            for (var pos : upcoming.get()) {
+                if (missing.size() >= MAX_CHUNKS)
+                    break;
+                for (int i = 0; i < 5 && missing.size() < MAX_CHUNKS; i++) {
+                    var cell = switch (i) {
+                        case 1 -> pos.west(16);
+                        case 2 -> pos.east(16);
+                        case 3 -> pos.north(16);
+                        case 4 -> pos.south(16);
+                        default -> pos;
+                    };
+                    if (access.hiddenCell(cell) || !inBounds(level, cell))
+                        continue;
+                    long column = ChunkPos.asLong(cell);
+                    if (chunks.add(column) && cache.getChunkNow(cell.getX() >> 4, cell.getZ() >> 4) == null)
+                        missing.add(column);
+                }
+            }
         }
 
         var retention = new BuildRetention(view, cancelled);
