@@ -441,6 +441,7 @@ public final class ConnectionScreenTest {
             require(!visibleButton(client, "atelier.codex.terminal")
                     && !visibleButton(client, "atelier.codex.copy_launch"), "Manual server controls remained");
             client.screen.onClose();
+            client.screen.onClose();
             press(client, "atelier.advanced");
             require(!visibleButton(client, "atelier.codex.manual") && !visibleButton(client, "atelier.codex.prefill")
                     && !visibleButton(client, "atelier.codex.copy_id"), "Manual session controls remained");
@@ -831,17 +832,45 @@ public final class ConnectionScreenTest {
                     .header("Authorization", endpoint.getAsJsonObject("headers").get("Authorization").getAsString())
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json, text/event-stream")
-                    .header("MCP-Protocol-Version", "2025-11-25")
-                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
-                            """
-                                    {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atelier_context","arguments":{}}}
-                                    """))
-                    .build();
-            var reply = client.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+                    .header("MCP-Protocol-Version", "2025-11-25");
+            var handler = java.net.http.HttpResponse.BodyHandlers.ofString();
+            var init = request.POST(java.net.http.HttpRequest.BodyPublishers.ofString("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
+                    """)).build();
+            var body = java.net.http.HttpRequest.BodyPublishers.ofString("""
+                    {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"atelier_context","arguments":{}}}
+                    """);
+            var route = "Mcp-Session-Id";
+            var primary = client.sendAsync(init, handler).join().headers().firstValue(route).orElseThrow();
+            var secondary = client.sendAsync(init, handler).join().headers().firstValue(route).orElseThrow();
+            var a = request.copy().setHeader(route, primary).POST(body).build();
+            var b = request.copy().setHeader(route, secondary).POST(body).build();
+            var reply = client.sendAsync(a, handler);
             context.waitFor(c -> reply.isDone(), 200);
-            var body = reply.join().body();
-            require(reply.join().statusCode() == 200 && body.contains("HttpVisible") && !body.contains("HttpHidden"),
+            var data = reply.join().body();
+            require(reply.join().statusCode() == 200 && data.contains("HttpVisible") && !data.contains("HttpHidden"),
                     "HTTP did not return the filtered world context");
+            var peer = client.sendAsync(b, handler);
+            context.waitFor(c -> peer.isDone(), 200);
+            var book = session.conversations();
+            var other = context.computeOnClient(c -> book.all().getLast());
+            context.runOnClient(c -> {
+                require(other != session && other.ready() && session.ready() && other.http() == session.http(),
+                        "Two HTTP clients did not get separate conversations");
+                book.select(other);
+                require(other.send("Secondary HTTP") && session.send("Primary HTTP"), "HTTP queue rejected");
+            });
+            var one = client.sendAsync(a, handler);
+            var two = client.sendAsync(b, handler);
+            context.waitFor(c -> one.isDone() && two.isDone(), 200);
+            require(one.join().body().contains("Primary HTTP") && !one.join().body().contains("Secondary HTTP")
+                    && two.join().body().contains("Secondary HTTP") && !two.join().body().contains("Primary HTTP"),
+                    "HTTP switched with the foreground conversation");
+            var end = client.sendAsync(request.copy().setHeader(route, secondary).DELETE().build(), handler);
+            context.waitFor(c -> end.isDone() && !other.ready(), 200);
+            require(end.join().statusCode() == 204 && client.sendAsync(b, handler).join().statusCode() == 404,
+                    "Deleted HTTP binding accepted a tool call");
+            context.runOnClient(c -> book.select(session));
         }
         context.runOnClient(c -> {
             require(session.ready(), "HTTP tool did not claim the session");

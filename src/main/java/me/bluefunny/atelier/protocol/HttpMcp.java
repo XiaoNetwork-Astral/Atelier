@@ -6,11 +6,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import com.google.gson.GsonBuilder;
@@ -21,23 +24,46 @@ import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
-/** Stateless Streamable HTTP. One temporary local bearer credential represents one Atelier peer. */
-public final class HttpMcp implements McpServer.Peer, AutoCloseable {
+/** A temporary loopback listener. The bearer selects a world, never a conversation. */
+public final class HttpMcp implements AutoCloseable {
     private static final com.google.gson.Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private final Semaphore requests = new Semaphore(64);
     private final HttpServer listener;
-    private final McpServer rpc;
+    private static final String SESSION = "Mcp-Session-Id";
+    private final Function<McpServer.Peer, McpServer> factory;
+    private final Consumer<McpServer.Peer> onClosed;
+    private final Map<String, Binding> sessions = new HashMap<>();
+    private final Map<String, Boolean> retired = new HashMap<>();
+    private final SecureRandom random = new SecureRandom();
+    private final class Binding implements McpServer.Peer {
+        final McpServer rpc = factory.apply(this);
+        volatile boolean revoked;
+        private String principal;
+        private long accessed = System.nanoTime();
+        @Override
+        public boolean isOpen() {
+            return !closed && !revoked;
+        }
+        boolean matches(String id) {
+            if (principal == null)
+                principal = id;
+            return principal.equals(id);
+        }
+    }
     private final String host;
     private final String authorization;
     private final java.util.concurrent.ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean closed;
 
     public HttpMcp(Function<McpServer.Peer, McpServer> factory) throws IOException {
-        rpc = factory.apply(this);
-        byte[] key = new byte[32];
-        new SecureRandom().nextBytes(key);
-        authorization = "Bearer " + HexFormat.of().formatHex(key);
+        this(factory, unused -> {
+        });
+    }
+    public HttpMcp(Function<McpServer.Peer, McpServer> factory, Consumer<McpServer.Peer> onClosed) throws IOException {
+        this.factory = factory;
+        this.onClosed = onClosed;
+        authorization = "Bearer " + token();
         listener = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 16);
         host = "127.0.0.1:" + listener.getAddress().getPort();
         listener.createContext("/mcp", this::handle);
@@ -45,6 +71,9 @@ public final class HttpMcp implements McpServer.Peer, AutoCloseable {
         listener.start();
     }
 
+    public boolean isOpen() {
+        return !closed;
+    }
     public String url() {
         return "http://" + host + "/mcp";
     }
@@ -60,16 +89,52 @@ public final class HttpMcp implements McpServer.Peer, AutoCloseable {
         return config;
     }
 
-    @Override
-    public boolean isOpen() {
-        return !closed;
+    private String token() {
+        byte[] key = new byte[32];
+        random.nextBytes(key);
+        return HexFormat.of().formatHex(key);
+    }
+
+    public synchronized void revoke(McpServer.Peer peer) {
+        for (var key : List.copyOf(sessions.keySet())) {
+            if (sessions.get(key) == peer) {
+                closeBinding(key);
+                break;
+            }
+        }
+    }
+
+    private void closeBinding(String key) {
+        var removed = sessions.remove(key);
+        if (removed == null)
+            return;
+        removed.revoked = true;
+        if (key.startsWith("client:"))
+            retired.put(key, true);
+        onClosed.accept(removed);
     }
 
     @Override
     public void close() {
-        closed = true;
+        synchronized (this) {
+            if (closed)
+                return;
+            closed = true;
+            for (var key : List.copyOf(sessions.keySet()))
+                closeBinding(key);
+        }
         listener.stop(0);
         workers.shutdownNow();
+    }
+
+    private synchronized int disconnect(Headers headers) {
+        if (headers.getOrDefault(SESSION, List.of()).size() != 1)
+            return 400;
+        String id = headers.getFirst(SESSION);
+        if (!sessions.containsKey(id) || id.startsWith("client:"))
+            return 404;
+        closeBinding(id);
+        return 204;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
@@ -91,8 +156,12 @@ public final class HttpMcp implements McpServer.Peer, AutoCloseable {
                 exchange.sendResponseHeaders(401, -1);
                 return;
             }
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(disconnect(headers), -1);
+                return;
+            }
             if (!"POST".equals(exchange.getRequestMethod())) {
-                exchange.getResponseHeaders().set("Allow", "POST");
+                exchange.getResponseHeaders().set("Allow", "POST, DELETE");
                 exchange.sendResponseHeaders(405, -1);
                 return;
             }
@@ -133,8 +202,15 @@ public final class HttpMcp implements McpServer.Peer, AutoCloseable {
             send(exchange, 400, error.toString());
             return;
         }
+        var route = route(exchange.getRequestHeaders(), request);
+        if (route.error != 0) {
+            exchange.sendResponseHeaders(route.error, -1);
+            return;
+        }
+        if (route.session != null)
+            exchange.getResponseHeaders().set(SESSION, route.session);
         try {
-            String reply = rpc.dispatch(request).get();
+            String reply = route.binding.rpc.dispatch(request).get();
             if (reply == null)
                 exchange.sendResponseHeaders(202, -1);
             else
@@ -144,6 +220,65 @@ public final class HttpMcp implements McpServer.Peer, AutoCloseable {
         } catch (ExecutionException failure) {
             exchange.sendResponseHeaders(500, -1);
         }
+    }
+
+    private record Route(Binding binding, String session, int error) {
+        Route(int code) {
+            this(null, null, code);
+        }
+    }
+
+    private synchronized Route route(Headers headers, JsonObject request) {
+        if (closed)
+            return new Route(503);
+        String method = request.get("method").getAsString();
+        boolean modern = McpServer.MODERN_VERSION.equals(headers.getFirst("MCP-Protocol-Version"));
+        boolean call = "tools/call".equals(method);
+        var ids = headers.getOrDefault(SESSION, List.of());
+        if (ids.size() > 1 || !ids.isEmpty() && (modern || "initialize".equals(method)))
+            return new Route(400);
+        var caller = McpServer.Caller.from(object(request, "params"));
+        String principal = caller.session() + "/" + caller.thread();
+        String session = null;
+        Binding binding;
+        if (modern && !call) {
+            // Discovery and capability checks carry no player data.
+            return new Route(new Binding(), null, 0);
+        }
+        if (modern || method.equals("initialize")) {
+            if (modern && caller.session().isEmpty() && caller.thread().isEmpty())
+                return new Route(400);
+            if (!modern && !request.has("id"))
+                return new Route(400);
+            var key = modern ? "client:" + principal : token();
+            if (retired.containsKey(key))
+                return new Route(404);
+            if (!sessions.containsKey(key)) {
+                long now = System.nanoTime();
+                for (var id : List.copyOf(sessions.keySet())) {
+                    var old = sessions.get(id);
+                    if (old.principal == null && now - old.accessed > 120_000_000_000L)
+                        closeBinding(id);
+                }
+                if (sessions.size() >= 128 || modern && retired.size() >= 1024)
+                    return new Route(429);
+                sessions.put(key, new Binding());
+            }
+            binding = sessions.get(key);
+            if (!modern)
+                session = key;
+        } else {
+            if (ids.isEmpty())
+                return new Route(400);
+            var id = ids.getFirst();
+            binding = sessions.get(id);
+            if (binding == null || id.startsWith("client:"))
+                return new Route(404);
+        }
+        if (call && !binding.matches(principal))
+            return new Route(403);
+        binding.accessed = System.nanoTime();
+        return new Route(binding, session, 0);
     }
 
     private static JsonObject validate(Headers headers, JsonObject request) {

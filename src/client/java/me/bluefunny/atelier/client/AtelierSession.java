@@ -365,6 +365,23 @@ public final class AtelierSession {
     private LocalBridge bridge;
     private McpServer.Peer activePeer;
     private HttpMcp http;
+    private McpServer.Peer httpPeer;
+    private final Map<McpServer.Peer, AtelierSession> httpOwners = new java.util.IdentityHashMap<>();
+    boolean availableHttpSlot() {
+        return !connecting && api == null && codex == null && !claudeChannel && activePeer == null && httpPeer == null
+                && !hasHistory() && !stoppable() && !results.claimed() && !design.hasDraft() && !constructionPaused;
+    }
+    void releaseHttpSlot() {
+        var peer = httpPeer;
+        if (peer == null)
+            return;
+        httpPeer = null;
+        root.httpOwners.remove(peer);
+        if (root.http != null)
+            root.http.revoke(peer);
+        if (activePeer == peer)
+            activePeer = null;
+    }
     private boolean claudeChannel;
     private volatile boolean codexCatalog;
     private CodexSocket socket;
@@ -424,7 +441,7 @@ public final class AtelierSession {
         return connecting || recovery.pending();
     }
     public boolean ready() {
-        return world != null && !connecting && (api != null || codex != null || bridge != null &&
+        return world != null && !connecting && (api != null || codex != null || (bridge != null || httpPeer != null) &&
                 (activePeer != null && activePeer.isOpen() || claudeChannel && bridge.firstChannel() != null));
     }
 
@@ -439,7 +456,7 @@ public final class AtelierSession {
             case CODEX -> "Codex";
             case SUBSCRIPTION -> "ChatGPT";
             case CLAUDE -> "Claude Code";
-            case MCP -> activePeer == http && http != null ? "MCP / HTTP" : "MCP / stdio";
+            case MCP -> activePeer == httpPeer && httpPeer != null ? "MCP / HTTP" : "MCP / stdio";
             case API -> "API";
         };
         return I18n.get("atelier.online") + " / " + source;
@@ -751,24 +768,50 @@ public final class AtelierSession {
     }
 
     public HttpMcp http() {
-        return http;
+        return root.http;
     }
 
     public void startHttp() throws IOException {
-        if (activeMode() != Mode.MCP || http != null)
+        if (this != root) {
+            root.startHttp();
+            return;
+        }
+        if (activeMode() != Mode.MCP || http != null || !usageAllowed)
             return;
         long session = generation;
+        var client = Minecraft.getInstance();
         http = new HttpMcp(peer -> new McpServer(() -> bridgeTools(false),
-                (tool, args) -> call(session, peer, tool, args), false, "atelier_message"));
+                (tool, args, caller) -> CompletableFuture.completedFuture(peer).thenComposeAsync(current -> {
+                    if (!peer.isOpen() || session != generation || !usageAllowed || http == null
+                            || world != client.level)
+                        return CompletableFuture.completedFuture(error("Connection closed."));
+                    var target = httpOwners.computeIfAbsent(peer, key -> {
+                        var next = conversations.httpSession();
+                        next.httpPeer = peer;
+                        next.activePeer = peer;
+                        next.selectDestination(UUID.randomUUID().toString(), null);
+                        return next;
+                    });
+                    return target.call(target.generation, peer, tool, args, caller);
+                }, client), false, "atelier_message"), peer -> client.execute(() -> {
+                    var target = httpOwners.remove(peer);
+                    if (target != null && target.httpPeer == peer) {
+                        target.peerDisconnected(target.generation, peer);
+                        target.httpPeer = null;
+                    }
+                }));
     }
 
     public void stopHttp() {
+        if (this != root) {
+            root.stopHttp();
+            return;
+        }
         if (http == null)
             return;
         var previous = http;
         http = null;
         previous.close();
-        peerDisconnected(generation, previous);
     }
 
     private JsonArray bridgeTools(boolean channel) {
@@ -831,11 +874,11 @@ public final class AtelierSession {
     }
 
     public boolean localMcp() {
-        return bridge != null && !connecting && codex == null;
+        return (bridge != null || httpPeer != null) && !connecting && codex == null;
     }
 
     public boolean canAttach() {
-        return localMcp() && !claudeChannel && http == null;
+        return localMcp() && !claudeChannel && http() == null;
     }
 
     public CompletableFuture<String> connectCodex(URI endpoint, String existing, Path jar) throws IOException {
@@ -1316,7 +1359,9 @@ public final class AtelierSession {
             subscription = null;
             previous.signIn().close();
         }
-        stopHttp();
+        releaseHttpSlot();
+        if (this == root)
+            stopHttp();
         if (bridge != null) {
             bridge.close();
             bridge = null;
@@ -1341,13 +1386,13 @@ public final class AtelierSession {
             return Mode.CODEX;
         if (api != null)
             return api instanceof PlanInference ? Mode.SUBSCRIPTION : Mode.API;
-        if (bridge != null)
+        if (bridge != null || httpPeer != null)
             return claudeChannel ? Mode.CLAUDE : Mode.MCP;
         return null;
     }
 
     public boolean connected() {
-        return bridge != null || api != null;
+        return bridge != null || httpPeer != null || api != null;
     }
 
     public String status() {
@@ -2067,7 +2112,7 @@ public final class AtelierSession {
                 return;
             }
             deliver();
-            var messages = bridge != null && codex == null && !connecting ? takePlayerMessages() : null;
+            var messages = localMcp() ? takePlayerMessages() : null;
             var response = cause == null
                     ? output
                     : cause instanceof ServerLink.UnconfirmedReply unknown

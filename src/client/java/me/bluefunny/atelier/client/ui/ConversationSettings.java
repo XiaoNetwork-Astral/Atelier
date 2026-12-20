@@ -164,16 +164,17 @@ final class ConversationSettings extends Window {
     }
     private void copy() {
         var jar = ConnectionScreen.installedJar();
-        if (jar == null) {
+        var http = session.http();
+        if (http == null && jar == null) {
             notice = "atelier.no_jar";
             return;
         }
         var servers = new JsonObject();
-        servers.add("atelier", CodexThreads.launcher(jar, session.descriptor()));
+        servers.add("atelier", http == null ? CodexThreads.launcher(jar, session.descriptor()) : http.configuration());
         var config = new JsonObject();
         config.add("mcpServers", servers);
         minecraft.keyboardHandler.setClipboard(config.toString());
-        notice = "atelier.copied";
+        notice = http == null ? "atelier.copied" : "atelier.http.copied";
     }
     private void edit(int row, String key, String value, int max, Consumer<String> changed) {
         var field = addRenderableWidget(

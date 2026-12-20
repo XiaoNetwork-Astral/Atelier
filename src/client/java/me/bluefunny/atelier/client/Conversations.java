@@ -182,6 +182,7 @@ public final class Conversations {
         revision++;
         if (session == root) {
             // The first session owns the shared connection. Keep it available for future forks.
+            root.releaseHttpSlot();
             rootRemoved = true;
             root.clearConversation();
         } else
@@ -230,6 +231,26 @@ public final class Conversations {
             active = session;
             revision++;
         }
+    }
+    // A new peer can take an unused entry, never a previous client's conversation.
+    AtelierSession httpSession() {
+        if (!rootRemoved && root.availableHttpSlot()) {
+            if (!sessions.contains(root)) {
+                sessions.add(root);
+                revision++;
+            }
+            return root;
+        }
+        for (var session : sessions)
+            if (session.availableHttpSlot())
+                return session;
+        var next = new AtelierSession(root, null);
+        next.number = nextNumber();
+        sessions.add(next);
+        if (rootRemoved && active == root)
+            active = next;
+        revision++;
+        return next;
     }
     public void create() {
         if (opening || !active.ready() || !root.anchors().hasSelection())

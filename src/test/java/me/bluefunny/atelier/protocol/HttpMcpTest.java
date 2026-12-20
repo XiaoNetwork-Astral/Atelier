@@ -53,22 +53,63 @@ class HttpMcpTest {
         return reply.body();
     }
 
+    private static String initialize(HttpClient client, HttpMcp endpoint) throws Exception {
+        var reply = client.send(request(endpoint, INITIALIZE).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, reply.statusCode());
+        assertTrue(reply.body().contains("2025-11-25"));
+        return reply.headers().firstValue("Mcp-Session-Id").orElseThrow();
+    }
+
+    private static final String KEY = "Mcp-Session-Id";
+    private static final String CALL = """
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"example","_meta":{"threadId":"one"}}}
+            """;
+
     @Test
     void legacyLifecycleUsesOnePostPerMessage() throws Exception {
         try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build(); var endpoint = open()) {
             assertTrue(endpoint.url().startsWith("http://127.0.0.1:"));
-            assertTrue(send(client, request(endpoint, INITIALIZE), 200).contains("2025-11-25"));
+            var session = initialize(client, endpoint);
             assertEquals("", send(client, request(endpoint,
-                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), 202));
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").header(KEY, session), 202));
             var list = send(client, request(endpoint, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
-                    .header("MCP-Protocol-Version", "2025-11-25"), 200);
+                    .header("MCP-Protocol-Version", "2025-11-25").header(KEY, session), 200);
             assertTrue(list.contains("example"));
-            send(client, request(endpoint, """
-                    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"example"}}
-                    """), 200);
+            send(client, request(endpoint, CALL).header(KEY, session), 200);
             assertEquals(1, calls.get());
             send(client, request(endpoint, "").GET(), 405);
         }
+    }
+
+    @Test
+    void isolatesConcurrentClientsAndRevokesOneBinding() throws Exception {
+        var ids = new AtomicInteger();
+        var closed = new AtomicInteger();
+        var schema = JsonParser.parseString("[{\"name\":\"example\"}]").getAsJsonArray();
+        try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build();
+                var endpoint = new HttpMcp(peer -> {
+                    int id = ids.incrementAndGet();
+                    return new McpServer(schema, (op, args) -> {
+                        var out = new JsonObject();
+                        out.addProperty("owner", id);
+                        return CompletableFuture.completedFuture(out);
+                    });
+                }, p -> closed.incrementAndGet())) {
+            String a = initialize(client, endpoint), b = initialize(client, endpoint);
+            var one = request(endpoint, CALL).header(KEY, a);
+            var two = request(endpoint, CALL).header(KEY, b);
+            var first = client.sendAsync(one.build(), HttpResponse.BodyHandlers.ofString());
+            var second = client.sendAsync(two.build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(first.join().body().contains("\"owner\":1"));
+            assertTrue(second.join().body().contains("\"owner\":2"));
+            send(client, request(endpoint, CALL), 400);
+            send(client, request(endpoint, CALL.replace("one", "other")).header(KEY, a), 403);
+            send(client, request(endpoint, "").header(KEY, a).DELETE(), 204);
+            send(client, one, 404);
+            assertTrue(send(client, two, 200).contains("\"owner\":2"));
+            assertEquals(1, closed.get());
+        }
+        assertEquals(2, closed.get());
     }
 
     @Test
@@ -93,7 +134,7 @@ class HttpMcpTest {
     void modernHeadersMustMatchBeforeDispatch() throws Exception {
         String body = """
                 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"example","_meta":{
-                "io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+                "threadId":"test-a","sessionId":"instance-1","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
                 """;
         try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build(); var endpoint = open()) {
             var call = request(endpoint, body).header("MCP-Protocol-Version", "2026-07-28");
