@@ -748,11 +748,20 @@ final class Worksite {
 
     // Retry only verified differences. Extra supports pass through ordinary draft
     // checks, including the original protections and the session approval mode.
+    private void removeRepairs(java.util.function.Predicate<RepairCycle> expired) {
+        repairs.values().removeIf(r -> {
+            if (!expired.test(r))
+                return false;
+            r.clear();
+            return true;
+        });
+    }
+
     private RepairCycle activeRepair(ServerPlayer player, JsonObject args) {
         requireBuild(player);
         var r = repairs.get(Values.id(args, "design"));
         if (r == null || r.project != history || !r.conversation.equals(Values.required(args, "conversation")) ||
-                r.expires <= level.getGameTime()
+                !r.waitingForPlayer() && r.expires <= level.getGameTime()
                 || r.last.stream().anyMatch(a -> !a.finished() || a.phase() == BuildAction.Phase.STOPPED))
             throw new IllegalStateException("Approval expired or construction still active");
         r.checkRead(access());
@@ -763,7 +772,7 @@ final class Worksite {
         var id = Values.id(args, "design");
         r.begin();
         try {
-            var scan = new EditScan(r.goals, player, marks, scope);
+            var scan = new EditScan(r.goals, player, marks, scope).bySection();
             var protections = book.protections();
             java.util.function.BooleanSupplier stale = () -> player.level() != level || player.isRemoved()
                     || repairs.get(id) != r || r.project != history;
@@ -780,8 +789,13 @@ final class Worksite {
                         else
                             r.expires = level.getGameTime() + 12000;
                         return result;
-                    }).whenComplete((output, failure) -> r.checking = false);
+                    }).whenComplete((output, failure) -> {
+                        r.checking = false;
+                        if (failure != null)
+                            r.clear();
+                    });
         } catch (RuntimeException ex) {
+            r.clear();
             r.checking = false;
             throw ex;
         }
@@ -789,32 +803,58 @@ final class Worksite {
     JsonObject repairReport(ServerPlayer player, String operation, JsonObject args) {
         var r = activeRepair(player, args);
         r.authorize(args);
+        if (operation.equals("repair_close")) {
+            if (r.staged != null)
+                throw new IllegalStateException("Dismiss the staged repair first");
+            repairs.remove(Values.id(args, "design"), r);
+            r.clear();
+            return new JsonObject();
+        }
+        r.expires = level.getGameTime() + 12000;
         if (operation.equals("repair_extend"))
             return r.extend();
         return r.page(Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE), Values.flag(args, "points", false));
     }
-    JsonObject repair(ServerPlayer player, JsonObject args) {
+    CompletableFuture<JsonObject> repair(ServerPlayer player, JsonObject args) {
         var r = activeRepair(player, args);
         var version = Values.id(args, "review");
         if (history.pending().stream().anyMatch(a -> version.equals(a.design())) || reviews.containsKey(version))
             throw new IllegalStateException("Use a new design for the repair");
-        var edits = r.select(args);
+        return r.select(args, slices).thenApply(edits -> {
+            boolean accepted = false;
+            try {
+                if (activeRepair(player, args) != r || r.staged != null || reviews.containsKey(version)
+                        || history.pending().stream().anyMatch(a -> version.equals(a.design())))
+                    throw new IllegalStateException("Repair review changed");
+                r.authorize(args);
+                var retry = stageRepair(player, args, r, version, edits);
+                accepted = true;
+                project(player, retry);
+                return receipt(retry);
+            } finally {
+                if (!accepted && edits instanceof EditPages pages)
+                    pages.close();
+            }
+        });
+    }
+
+    private BuildAction stageRepair(ServerPlayer player, JsonObject args, RepairCycle r, UUID version,
+            List<NativeBatch.Edit> edits) {
         checkConstruction(r.conversation, edits);
         checkAssignment(args, edits);
         var protections = book.protections().values();
-        if (edits.stream().anyMatch(e -> protections.stream().anyMatch(b -> b.contains(e.pos()))))
+        if (!protections.isEmpty() && new SelectionAccess(List.of(), List.copyOf(protections)).restricted(edits))
             throw new IllegalStateException("Project protection");
         var retry = new BuildAction(UUID.randomUUID(), owner, r.goals.getFirst().agent(), "Atelier", 4096, edits,
                 r.references);
         retry.applyProtections(r.goals);
         retry.stageRepair(version, Values.id(args, "design"));
         access().checkRead(retry);
+        history.add(retry);
         r.staged = version;
         r.expires = Long.MAX_VALUE;
-        history.add(retry);
         book.accept(retry, args);
-        project(player, retry);
-        return receipt(retry);
+        return retry;
     }
 
     private void watch(BlockPos pos) {
@@ -1367,8 +1407,10 @@ final class Worksite {
         long end = System.nanoTime() + nanos;
         slices.tick(end);
         long now = level.getGameTime();
-        repairs.values().removeIf(r -> {
-            if (r.staged == null && r.expires == Long.MAX_VALUE && r.last.stream().allMatch(BuildAction::finished))
+        removeRepairs(r -> {
+            if (r.waitingForPlayer())
+                return r.project != history;
+            if (r.expires == Long.MAX_VALUE && r.last.stream().allMatch(BuildAction::finished))
                 r.expires = now + 12000;
             return r.project != history || r.expires < now;
         });
@@ -1434,7 +1476,7 @@ final class Worksite {
             loadingRewinds.clear();
         else
             loadingRewinds.remove(group);
-        repairs.values().removeIf(r -> (group.isEmpty() || r.conversation.equals(group))
+        removeRepairs(r -> (group.isEmpty() || r.conversation.equals(group))
                 && (r.staged == null || !r.staged.toString().equals(keepDesign)));
         reviews.entrySet().removeIf(entry -> !entry.getKey().toString().equals(keepDesign)
                 && entry.getValue().stream().anyMatch(a -> matches.test(a.agent())));
@@ -1470,7 +1512,7 @@ final class Worksite {
     }
 
     private void stop(BuildAction action, String reason) {
-        repairs.values().removeIf(r -> {
+        removeRepairs(r -> {
             if (action.repair() != null && action.design().equals(r.staged)) {
                 r.staged = null;
                 r.expires = level.getGameTime() + 12000;

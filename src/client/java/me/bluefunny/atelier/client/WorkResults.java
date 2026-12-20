@@ -634,6 +634,8 @@ public final class WorkResults {
         }
     }
     private void failed(Job job, Verification check) {
+        if (check.ticket != null)
+            session.link().call("repair_close", ticket(check));
         recordVerification(check, false);
         job.checks.remove(check.id);
         if (session.tasks().owns(check.id))

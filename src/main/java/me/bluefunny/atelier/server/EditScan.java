@@ -72,6 +72,29 @@ final class EditScan {
         }
     }
 
+    // A verified position belongs to just one goal. Consecutive visits to the same
+    // section let the repair log seal it once, including small additions and linked tails.
+    EditScan bySection() {
+        if (ranges.stream().mapToLong(r -> r.edits().size()).sum() <= EditPages.THRESHOLD)
+            return this;
+        var sections = new java.util.LinkedHashMap<Long, List<Range>>();
+        for (var range : ranges) {
+            if (range.page() != null) {
+                sections.computeIfAbsent(range.page().section(), key -> new ArrayList<>()).add(range);
+                continue;
+            }
+            var grouped = new java.util.LinkedHashMap<Long, List<Edit>>();
+            for (var edit : range.edits())
+                grouped.computeIfAbsent(net.minecraft.core.SectionPos.asLong(edit.pos()), key -> new ArrayList<>())
+                        .add(edit);
+            grouped.forEach((key, part) -> sections.computeIfAbsent(key, k -> new ArrayList<>())
+                    .add(new Range(range.action(), part, null)));
+        }
+        ranges.clear();
+        sections.values().forEach(ranges::addAll);
+        return this;
+    }
+
     <T> CompletableFuture<T> run(WorkSlices slices, BooleanSupplier stale, Set<BlockPos> references,
             Visit visit, java.util.function.Function<SectionCells, T> finish) {
         var inspection = marks.new Inspection();

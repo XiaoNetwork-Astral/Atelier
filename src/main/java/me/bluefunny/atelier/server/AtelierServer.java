@@ -234,9 +234,9 @@ public final class AtelierServer {
             throw new IllegalStateException("Return from the scratch area before using tools");
         return switch (tool) {
             case "repair_check" -> site(player).verify(player, args);
-            case "repair_page", "repair_extend" ->
+            case "repair_page", "repair_extend", "repair_close" ->
                 CompletableFuture.completedFuture(site(player).repairReport(player, tool, args));
-            case "repair_apply" -> CompletableFuture.completedFuture(site(player).repair(player, args));
+            case "repair_apply" -> site(player).repair(player, args);
             case "rewind_apply" -> site(player).prepareRewind(player, args);
             case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).markRewind(player, args));

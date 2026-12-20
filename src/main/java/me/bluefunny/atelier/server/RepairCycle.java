@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
@@ -17,8 +18,10 @@ import net.minecraft.core.BlockPos;
 import me.bluefunny.atelier.edit.BlockLinks;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
@@ -30,8 +33,10 @@ final class RepairCycle {
     List<BuildAction> goals, last;
     Map<BlockPos, ObservedBlock> references;
     long expires = Long.MAX_VALUE;
-    private final List<Edit> differences = new ArrayList<>();
-    private final Set<BlockPos> blocked = new me.bluefunny.atelier.edit.SectionCells();
+    private List<Edit> differences = new ArrayList<>();
+    private EditPages.Writer spool;
+    private long section;
+    private final Set<BlockPos> blocked = new SectionCells();
     private final Map<BlockPos, Edit> linked = new java.util.HashMap<>();
     private UUID ticket;
     private int rounds, limit = GROUP;
@@ -59,9 +64,15 @@ final class RepairCycle {
         expires = Long.MAX_VALUE;
         clear();
     }
-    private void clear() {
+    void clear() {
+        if (spool != null) {
+            spool.close();
+            spool = null;
+        }
+        if (differences instanceof EditPages pages)
+            pages.close();
         ticket = null;
-        differences.clear();
+        differences = new ArrayList<>();
         linked.clear();
         blocked.clear();
     }
@@ -79,6 +90,14 @@ final class RepairCycle {
     }
     void inspect(BuildAction goal, List<Edit> range, WorldSurvey view, SelectionAccess access,
             Predicate<BlockPos> protectedArea, Set<BlockPos> reshaped) {
+        long key = net.minecraft.core.SectionPos.asLong(range.getFirst().pos());
+        if (section != key && (spool != null || differences.size() >= EditPages.THRESHOLD)) {
+            if (spool == null)
+                spool = new EditPages.Writer();
+            spool.append(differences);
+            differences.clear();
+        }
+        section = key;
         boolean changedReference = references.entrySet().stream()
                 .anyMatch(e -> !e.getValue().equals(ObservedBlock.read(view.chunk(e.getKey()), e.getKey())));
         for (var e : range) {
@@ -93,6 +112,8 @@ final class RepairCycle {
             if (!reshaped.contains(pos) && e.target().matches(current.image()))
                 continue;
             var retry = new Edit(pos, current, e.target(), e.support(), e.pinned());
+            if (BlockLinks.partner(retry) != null)
+                linked.put(retry.pos(), retry);
             differences.add(retry);
             if (changedReference || reshaped.contains(pos) || current.image().data() != null
                     || e.target().data() != null
@@ -107,9 +128,13 @@ final class RepairCycle {
     JsonObject finish() {
         // Report a broken pair to the model. A partial repair is never promoted
         // to a complete structure merely because its other half was not selected.
-        for (var edit : differences)
-            if (BlockLinks.partner(edit) != null)
-                linked.put(edit.pos(), edit);
+        if (spool != null || differences.size() > EditPages.THRESHOLD) {
+            if (spool == null)
+                spool = new EditPages.Writer();
+            spool.append(differences);
+            differences = spool.finish();
+            spool = null;
+        }
         for (var edit : linked.values())
             if (!BlockLinks.complete(edit, linked))
                 blocked.add(edit.pos());
@@ -130,6 +155,10 @@ final class RepairCycle {
                 if (linked.containsKey(pos) && positions.add(pos))
                     queue.add(pos);
             });
+    }
+
+    boolean waitingForPlayer() {
+        return checking || staged != null || ticket != null && rounds >= limit;
     }
 
     boolean clean() {
@@ -182,9 +211,10 @@ final class RepairCycle {
     }
     void checkAddition(BuildAction action, Set<BlockPos> replaced) {
         for (var original : goals) {
-            for (var edit : original.edits())
-                if (replaced.contains(edit.pos()))
-                    throw new IllegalStateException("Original targets cannot be replaced during repair");
+            if (original.pages() != null && replaced instanceof SectionCells cells
+                    ? cells.intersects(original.pages())
+                    : original.edits().stream().anyMatch(e -> replaced.contains(e.pos())))
+                throw new IllegalStateException("Original targets cannot be replaced during repair");
             for (var edit : action.edits())
                 if (original.excluded().containsKey(edit.pos())
                         || original.protectedAt(edit.pos(), edit.before().image().state()))
@@ -192,7 +222,7 @@ final class RepairCycle {
         }
         action.applyProtections(goals);
     }
-    List<Edit> select(JsonObject args) {
+    CompletableFuture<List<Edit>> select(JsonObject args, WorkSlices slices) {
         authorize(args);
         if (staged != null || rounds >= limit)
             throw new IllegalStateException("Player decision required");
@@ -206,12 +236,48 @@ final class RepairCycle {
         }
         expandPairs(positions);
         boolean all = positions.isEmpty();
+        if (!(differences instanceof EditPages pages)) {
+            var result = choose(differences, all, positions);
+            validate(positions, result.size());
+            return CompletableFuture.completedFuture(result);
+        }
+        var output = new EditPages.Writer();
+        var it = pages.pages().iterator();
+        checking = true;
+        return slices.<List<Edit>>run(() -> {
+            if (differences != pages)
+                throw new IllegalStateException("Verification expired");
+            var page = it.next();
+            var part = choose(pages.subList(page.start(), page.start() + page.count()), all, positions);
+            output.append(part);
+            return CompletableFuture.completedFuture(it.hasNext() && (all || !positions.isEmpty()));
+        }, () -> {
+            var result = output.finish();
+            try {
+                validate(positions, result.size());
+                if (result.size() > EditPages.THRESHOLD)
+                    return result;
+                return List.copyOf(result);
+            } finally {
+                if (result.size() <= EditPages.THRESHOLD || !positions.isEmpty())
+                    result.close();
+            }
+        }).whenComplete((result, failure) -> {
+            output.close();
+            checking = false;
+        });
+    }
+
+    private static void validate(Set<BlockPos> positions, int count) {
+        if (!positions.isEmpty() || count == 0)
+            throw new IllegalArgumentException("Select only eligible differences");
+    }
+
+    private List<Edit> choose(List<Edit> part, boolean all, Set<BlockPos> positions) {
         var chosen = new ArrayList<Edit>();
-        for (var e : differences)
+        for (var e : part)
             if (!blocked.contains(e.pos()) && (all || positions.remove(e.pos())))
                 chosen.add(e);
-        if (!positions.isEmpty() || chosen.isEmpty())
-            throw new IllegalArgumentException("Select only eligible differences");
         return chosen;
     }
 }

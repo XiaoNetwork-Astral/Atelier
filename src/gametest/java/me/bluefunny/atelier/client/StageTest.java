@@ -173,12 +173,12 @@ public final class StageTest {
         });
     }
     private void repairs() {
-        var min = new BlockPos(0, 165, 0);
-        var max = new BlockPos(16, 165, 18);
+        var min = new BlockPos(0, 179, 0);
+        var max = new BlockPos(31, 190, 31);
         startTurn();
         claim();
         ok("task", "{'op':'set','steps':[{'id':'verify','title':'修复施工'}]}");
-        ok("build", "{'parts':[{'from':[0,165,0],'to':[16,165,18],'block':'stone'}]}");
+        ok("build", "{'parts':[{'from':[0,179,0],'to':[31,190,31],'block':'stone'}]}");
         action("present");
         complete();
         ctx.waitFor(c -> design.canApprove(), 80);
@@ -186,12 +186,12 @@ public final class StageTest {
         damage(min, max, Blocks.AIR);
         String previous = "";
         for (int round = 0; round < 4; round++) {
-            int count = round == 0 ? 323 : 1;
+            int count = round == 0 ? 12288 : 1;
             String ticket = repairTicket(count);
             require(!ticket.equals(previous), "Reused repair ticket");
             previous = ticket;
             if (round == 0) {
-                var tail = ok("action", "{'op':'repair_page','ticket':'" + ticket + "','options':{'offset':320}}");
+                var tail = ok("action", "{'op':'repair_page','ticket':'" + ticket + "','options':{'offset':12280}}");
                 require(tail.toString().contains("minecraft:stone") && !tail.toString().contains("nextOffset"),
                         "Missing last page " + tail);
             }
