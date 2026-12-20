@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.edit.DispatchTest;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.edit.ObservedBlock;
@@ -39,6 +40,7 @@ final class BatchTest {
     }
 
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
+        DispatchTest.run(context, world);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
             for (var pos : List.of(WEST, EAST))

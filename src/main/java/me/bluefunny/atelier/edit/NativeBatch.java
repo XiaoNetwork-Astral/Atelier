@@ -23,6 +23,7 @@ import com.moulberry.axiom.world_modification.ServerChunkLoadProvider.ChunkProce
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -84,7 +85,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
     private final Consumer<Change> verified;
     private boolean strict;
 
-    private NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active, Consumer<Change> verified) {
+    NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active, Consumer<Change> verified) {
         this.verified = verified;
         this.level = player.level();
         this.owner = player.getUUID();
@@ -162,6 +163,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
         // group is present, then recheck identity, permissions and observations on this tick.
         return new ChunkProcessHandler() {
             final Map<Long, LevelChunk> ready = new LinkedHashMap<>();
+            private TicketType hold;
 
             @Override
             public void processChunk(ServerPlayer player, long now, ChunkPos pos, LevelChunk chunk) {
@@ -175,6 +177,14 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
             @Override
             public void beforeWait(ServerPlayer player, long now) {
+                // Axiom stops renewing each column when it delivers it. Only a batch that
+                // actually crosses ticks needs its own tickets for already delivered chunks.
+                if (!ready.isEmpty() && !pending.isEmpty()) {
+                    if (hold == null)
+                        hold = new TicketType(1200, false, TicketType.TicketUse.LOADING);
+                    for (var chunk : ready.values())
+                        level.getChunkSource().addTicketWithRadius(hold, chunk.getPos(), 0);
+                }
                 nativeHandler.beforeWait(player, now);
             }
 
@@ -206,7 +216,13 @@ public final class NativeBatch implements Consumer<PositionSet> {
                     apply(player, ready, () -> ready.values()
                             .forEach(chunk -> nativeHandler.processChunk(player, now, chunk.getPos(), chunk)));
                 } finally {
-                    nativeHandler.done(player, now);
+                    try {
+                        nativeHandler.done(player, now);
+                    } finally {
+                        if (hold != null)
+                            for (var chunk : ready.values())
+                                level.getChunkSource().removeTicketWithRadius(hold, chunk.getPos(), 0);
+                    }
                 }
             }
         };
