@@ -1,0 +1,42 @@
+package me.bluefunny.atelier.client;
+
+import java.util.UUID;
+
+import com.google.gson.JsonObject;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+
+public final class HistoryProbe {
+    private final JsonObject point = new JsonObject();
+    private final ClientGameTestContext ctx;
+    private final AtelierSession session = AtelierClient.session();
+
+    public HistoryProbe(ClientGameTestContext ctx) {
+        this.ctx = ctx;
+        point.addProperty("marker", UUID.randomUUID().toString());
+        point.addProperty("conversation", session.scope);
+        var saved = ctx.computeOnClient(c -> session.link().call("rewind_mark", point));
+        ctx.waitFor(c -> saved.isDone(), 180);
+        if (saved.join().has("error"))
+            throw new AssertionError("Cannot create marker " + saved.join());
+    }
+
+    public void rewind(int expected) {
+        point.addProperty("request", UUID.randomUUID().toString());
+        var prepared = ctx.computeOnClient(c -> session.link().call("rewind_apply", point));
+        ctx.waitFor(c -> prepared.isDone(), 3600);
+        JsonObject report = prepared.join();
+        if (!report.has("planned") || report.get("planned").getAsInt() != expected)
+            throw new AssertionError("Unexpected rewind receipt " + report);
+        for (int n = 0; n < 12 && !report.get("phase").getAsString().equals("complete"); n++) {
+            var id = report.get("action").getAsString();
+            var finished = ctx.computeOnClient(c -> session.link().waitForAction(id));
+            ctx.waitFor(c -> finished.isDone(), 1800);
+            report = finished.join();
+            if (report.has("error") || report.get("skipped").getAsInt() != 0)
+                throw new AssertionError("Rewind interrupted " + report);
+        }
+        if (!"complete".equals(report.get("phase").getAsString()) || report.get("changed").getAsInt() != expected)
+            throw new AssertionError("Incomplete rewind " + report);
+    }
+}

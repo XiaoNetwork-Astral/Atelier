@@ -31,7 +31,7 @@ public final class RewindTest {
             var player = s.getPlayerList().getPlayers().getFirst();
             AccessTest.claim(site, player, first, UUID.randomUUID(), a, b);
             AccessTest.claim(site, player, second, UUID.randomUUID(), c);
-            site.rewind(player, "rewind_mark", point);
+            site.markRewind(player, point);
             submit(site, player, a, first, "Codex");
             submit(site, player, b, first, "Codex/worker-1");
             submit(site, player, c, second, "Codex");
@@ -62,7 +62,7 @@ public final class RewindTest {
             var level = player.level();
             require(level.getBlockState(a).isAir() && level.getBlockState(b).isAir()
                     && level.getBlockState(c).is(Blocks.STONE), "Cross-session rewind");
-            site.rewind(player, "rewind_mark", late);
+            site.markRewind(player, late);
             submit(site, player, a, first, "Codex");
             submit(site, player, b, first, "Codex/worker-1");
         });

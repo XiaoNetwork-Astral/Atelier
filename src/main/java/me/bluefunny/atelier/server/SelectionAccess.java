@@ -115,6 +115,12 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     boolean restricted(List<NativeBatch.Edit> edits) {
         if (hidden.isEmpty() && readOnly.isEmpty())
             return false;
+        if (edits instanceof me.bluefunny.atelier.edit.EditPages pages) {
+            var cells = new me.bluefunny.atelier.edit.SectionCells();
+            for (var page : pages.pages())
+                cells.add(page.section(), page.cells());
+            return hidden.stream().anyMatch(cells::overlaps) || readOnly.stream().anyMatch(cells::overlaps);
+        }
         for (var edit : edits) {
             for (var box : hidden)
                 if (box.contains(edit.pos()))

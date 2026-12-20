@@ -28,6 +28,20 @@ public final class SectionCells extends AbstractSet<BlockPos> {
         count = 0;
     }
 
+    boolean intersects(EditPages.Page page) {
+        var cells = sections.get(page.section());
+        return cells != null && cells.intersects(page.cells());
+    }
+
+    boolean covers(EditPages.Page page) {
+        var cells = sections.get(page.section());
+        if (cells == null)
+            return false;
+        var rest = (BitSet) page.cells().clone();
+        rest.andNot(cells);
+        return rest.isEmpty();
+    }
+
     public boolean intersects(EditPages other) {
         for (var page : other.pages()) {
             var cells = sections.get(page.section());

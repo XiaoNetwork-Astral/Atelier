@@ -54,12 +54,46 @@ final class Worksite {
 
     private final Map<String, Object> loadingRewinds = new HashMap<>();
 
+    JsonObject markRewind(ServerPlayer player, JsonObject args) {
+        requireBuild(player);
+        var marker = Values.id(args, "marker");
+        var conversation = Values.id(args, "conversation").toString();
+        var result = new JsonObject();
+        var offsets = new HashMap<UUID, Integer>();
+        var drafts = new HashMap<UUID, List<NativeBatch.Edit>>();
+        for (var a : history.pending()) {
+            if (!a.conversation().equals(conversation))
+                continue;
+            offsets.put(a.id(), a.changes().size());
+            if (a.staged() && !a.finished() && a.agent().endsWith("@" + conversation))
+                drafts.put(a.id(), a.draftSnapshot());
+        }
+        if (boundaries.size() >= 4096 && !boundaries.containsKey(marker))
+            boundaries.remove(boundaries.keySet().iterator().next());
+        boundaries.putIfAbsent(marker,
+                new Boundary(conversation, history, history.conversation(conversation).size(), offsets, drafts));
+        return result;
+    }
+
     CompletableFuture<JsonObject> prepareRewind(ServerPlayer player, JsonObject args) {
         requireBuild(player);
         var conversation = Values.id(args, "conversation").toString();
-        var point = boundaries.get(Values.id(args, "marker"));
-        if (point == null || !conversation.equals(point.conversation()) || point.project() != history)
+        var boundary = boundaries.get(Values.id(args, "marker"));
+        if (boundary == null || !conversation.equals(boundary.conversation()) || boundary.project() != history)
             throw new IllegalStateException("Unknown rewind point in this conversation");
+        if (planning.values().stream().anyMatch(plan -> plan.agent().endsWith("@" + conversation)))
+            throw new IllegalStateException("Wait for planning to finish");
+        UUID request = requestId(args);
+        if (history.contains(request)) {
+            var existing = history.get(request);
+            if (!existing.agent().equals("Player@" + conversation)
+                    || !existing.label().equals(args.has("compensate") ? "Rewind recovery" : "Rewind"))
+                throw new IllegalStateException("Rewind id already used");
+            access().checkRead(existing);
+            return CompletableFuture.completedFuture(receipt(existing));
+        }
+        if (book.contains(request) || planning.containsKey(request))
+            throw new IllegalStateException("Rewind id already used");
         var entries = history.conversation(conversation);
         if (args.has("compensate")) {
             var original = history.get(Values.id(args, "compensate"));
@@ -68,171 +102,156 @@ final class Worksite {
                     || !original.reason().equals("Rewind interrupted by a change") || original.changes().isEmpty())
                 throw new IllegalStateException("No interrupted rewind available for recovery");
         }
-        var positions = new HashSet<BlockPos>();
-        for (int i = 0; i < entries.size(); i++) {
+
+        var plan = new RewindPlan();
+        int count = entries.size();
+        for (int i = 0; i < count; i++) {
             var action = entries.get(i);
             if (args.has("compensate") && !action.id().equals(Values.id(args, "compensate")))
                 continue;
-            if (i < point.size() && !point.offsets().containsKey(action.id()))
+            if (i < boundary.size() && !boundary.offsets().containsKey(action.id()))
                 continue;
-            var changes = action.changes();
-            for (int j = point.offsets().getOrDefault(action.id(), 0); j < changes.size(); j++)
-                positions.add(changes.get(j).pos());
+            if (!action.finished() && !action.staged())
+                throw new IllegalStateException("Wait for construction to finish");
+            plan.add(action.changes(), boundary.offsets().getOrDefault(action.id(), 0));
         }
-        if (args.has("version"))
-            point.drafts().values().forEach(list -> list.forEach(edit -> positions.add(edit.pos())));
-        if (positions.stream().anyMatch(pos -> access().privateArea(BlockBox.of(pos))))
-            return CompletableFuture.completedFuture(conflicted(1));
-        if (positions.isEmpty())
-            return CompletableFuture.completedFuture(rewind(player, "rewind_apply", args));
         var token = new Object();
         if (loadingRewinds.putIfAbsent(conversation, token) != null)
             throw new IllegalStateException("Rewind in progress");
-        int count = entries.size();
         java.util.function.BooleanSupplier cancelled = () -> loadingRewinds.get(conversation) != token
-                || player.level() != level || player.isRemoved() || entries.size() != count;
+                || player.level() != level || player.isRemoved() || history != boundary.project()
+                || !NativeBatch.canBuild(player) || entries.size() != count
+                || planning.values().stream().anyMatch(a -> a.agent().endsWith("@" + conversation));
         try {
-            return WorldSurvey.readForBuild(player, BlockBox.of(positions.iterator().next()), cancelled, positions)
-                    .thenApply(view -> {
-                        if (cancelled.getAsBoolean())
-                            throw new IllegalStateException("Rewind cancelled");
-                        return rewind(player, "rewind_apply", args);
-                    }).whenComplete((v, e) -> loadingRewinds.remove(conversation, token));
+            return plan.prepare(slices, cancelled).thenCompose(edits -> {
+                try {
+                    if (cancelled.getAsBoolean())
+                        throw new IllegalStateException("Rewind cancelled");
+                    if (!plan.conflicts.isEmpty())
+                        return CompletableFuture.completedFuture(conflicted(plan.conflicts.size()));
+                    if (edits.isEmpty())
+                        return recoverDraft(player, args, boundary, cancelled);
+                    var action = new BuildAction(request, owner, "Player@" + conversation,
+                            args.has("compensate") ? "Rewind recovery" : "Rewind", 4096, edits, Map.of());
+                    return checkRewind(player, action, args, cancelled)
+                            .whenComplete((v, error) -> {
+                                if (!history.contains(request))
+                                    action.releaseStorage();
+                            });
+                } catch (RuntimeException failure) {
+                    if (edits instanceof EditPages pages)
+                        pages.close();
+                    throw failure;
+                } finally {
+                    if ((!plan.conflicts.isEmpty() || edits.isEmpty()) && edits instanceof EditPages pages)
+                        pages.close();
+                }
+            }).whenComplete((v, e) -> loadingRewinds.remove(conversation, token));
         } catch (RuntimeException failure) {
             loadingRewinds.remove(conversation, token);
             throw failure;
         }
     }
 
-    private boolean unchanged(NativeBatch.Edit edit) {
-        var pos = edit.pos();
-        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-        return chunk != null && edit.before().equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos));
+    private CompletableFuture<JsonObject> checkRewind(ServerPlayer player, BuildAction action, JsonObject args,
+            java.util.function.BooleanSupplier cancelled) {
+        var mask = access();
+        var protections = book.protections();
+        var edits = action.edits();
+        try {
+            checkAssignment(args, edits);
+            mask.checkWrite(edits);
+        } catch (IllegalStateException | IllegalArgumentException rejected) {
+            return CompletableFuture.completedFuture(conflicted(1));
+        }
+        var linked = new HashMap<BlockPos, NativeBatch.Edit>();
+        for (var e : action.linkedEdits())
+            if (me.bluefunny.atelier.edit.BlockLinks.partner(e) != null)
+                linked.put(e.pos(), e);
+        var conflicts = new SectionCells();
+        var scan = new EditScan(List.of(action), player, marks, scope, false);
+        return scan.run(slices, cancelled, Set.of(), (a, range, view, ignored) -> {
+            for (var e : range)
+                if (!NativeBatch.canRestore(player, e, linked) ||
+                        !e.before().equals(ObservedBlock.read(view.chunk(e.pos()), e.pos())) ||
+                        !protections.isEmpty() && protections.values().stream().anyMatch(box -> box.contains(e.pos())))
+                    conflicts.add(e.pos());
+        }, changed -> {
+            conflicts.addAll(changed);
+            if (!conflicts.isEmpty())
+                return conflicted(conflicts.size());
+            if (history.contains(action.id()) || book.contains(action.id()) || planning.containsKey(action.id()))
+                throw new IllegalStateException("Rewind id already used");
+            checkAssignment(args, edits);
+            if (!protections.equals(book.protections()))
+                return conflicted(1);
+            // Bridge the gap between the last read and first dispatch without reloading every chunk.
+            var watch = marks.new Inspection();
+            if (edits instanceof EditPages pages) {
+                for (var page : pages.pages())
+                    watch.read.add(page.section(), page.cells());
+            } else
+                for (var e : edits)
+                    watch.read.add(e.pos());
+            action.watchRestore(watch::close);
+            action.guardRestore(() -> watch.changed.isEmpty(),
+                    () -> mask.equals(access()) && protections.equals(book.protections()));
+            try {
+                action.start(level.getGameTime() + 1);
+                history.add(action);
+            } catch (RuntimeException failure) {
+                watch.close();
+                throw failure;
+            }
+            book.accept(action, args.deepCopy());
+            publish(action);
+            return receipt(action);
+        });
     }
 
-    JsonObject rewind(ServerPlayer player, String operation, JsonObject args) {
-        requireBuild(player);
-        var marker = Values.id(args, "marker");
-        var conversation = Values.id(args, "conversation").toString();
+    private CompletableFuture<JsonObject> recoverDraft(ServerPlayer player, JsonObject args, Boundary boundary,
+            java.util.function.BooleanSupplier cancelled) {
         var result = new JsonObject();
-        if (operation.equals("rewind_mark")) {
-            var offsets = new HashMap<UUID, Integer>();
-            var drafts = new HashMap<UUID, List<NativeBatch.Edit>>();
-            for (var a : history.pending()) {
-                if (!a.conversation().equals(conversation))
-                    continue;
-                offsets.put(a.id(), a.changes().size());
-                if (a.staged() && !a.finished() && a.agent().endsWith("@" + conversation))
-                    drafts.put(a.id(), a.draftSnapshot());
-            }
-            if (boundaries.size() >= 4096)
-                boundaries.remove(boundaries.keySet().iterator().next());
-            boundaries.putIfAbsent(marker,
-                    new Boundary(conversation, history, history.conversation(conversation).size(), offsets, drafts));
-            return result;
+        if (!args.has("version") || boundary.drafts().isEmpty())
+            return CompletableFuture.completedFuture(result);
+        UUID version = Values.id(args, "version");
+        var staged = history.pending().stream()
+                .filter(a -> a.staged() && !a.finished() && version.equals(a.design())
+                        && a.conversation().equals(boundary.conversation()))
+                .toList();
+        if (!staged.stream().map(BuildAction::id).toList().containsAll(boundary.drafts().keySet()))
+            throw new IllegalStateException("Previous draft is no longer available");
+        var snapshots = new ArrayList<BuildAction>();
+        for (var a : staged) {
+            var saved = boundary.drafts().getOrDefault(a.id(), List.of());
+            access().checkWrite(saved);
+            checkAssignment(args, saved);
+            if (!saved.isEmpty())
+                snapshots.add(new BuildAction(a.id(), owner, a.agent(), a.label(), 1, saved, Map.of()));
         }
-        var boundary = boundaries.get(marker);
-        if (boundary == null || boundary.project() != history || !boundary.conversation().equals(conversation))
-            throw new IllegalStateException("This rewind point is outside the current project");
-        if (planning.values().stream().anyMatch(plan -> plan.agent().endsWith("@" + conversation)))
-            throw new IllegalStateException("Wait for planning to finish");
-        UUID request = requestId(args);
-        if (history.contains(request)) {
-            var existing = history.get(request);
-            if (!existing.agent().equals("Player@" + conversation) || !existing.label().equals("Rewind"))
-                throw new IllegalStateException("Rewind id already used");
-            access().checkRead(existing);
-            return receipt(existing);
-        }
-        if (book.contains(request) || planning.containsKey(request))
-            throw new IllegalStateException("Rewind id already used");
-        var edits = new java.util.LinkedHashMap<BlockPos, NativeBatch.Edit>();
-        var conflicts = new HashSet<BlockPos>();
-        int index = 0;
-        for (var action : history.conversation(conversation)) {
-            boolean old = index++ < boundary.size();
-            if (args.has("compensate") && !action.id().equals(Values.id(args, "compensate")))
-                continue;
-            if (old && !boundary.offsets().containsKey(action.id()))
-                continue;
-            if (!action.finished() && !action.staged())
-                throw new IllegalStateException("Wait for construction to finish");
-            var changes = action.changes();
-            for (int i = boundary.offsets().getOrDefault(action.id(), 0); i < changes.size(); i++) {
-                var change = changes.get(i);
-                var pos = change.pos();
-                var previous = edits.get(pos);
-                if (previous != null && !previous.before().equals(change.before()))
-                    conflicts.add(pos);
-                edits.put(pos, new NativeBatch.Edit(pos, change.after(),
-                        previous == null ? change.before().image() : previous.target()));
-            }
-        }
-        var protections = book.protections();
-        var mask = access();
-        for (var e : edits.values()) {
-            var pos = e.pos();
-            if (mask.privateArea(BlockBox.of(pos)) || mask.readOnly().stream().anyMatch(box -> box.contains(pos))
-                    || protections.values().stream().anyMatch(box -> box.contains(pos))
-                    || !NativeBatch.canRestore(player, e, edits) || !unchanged(e))
-                conflicts.add(pos);
-        }
-        if (!conflicts.isEmpty())
-            return conflicted(conflicts.size());
-        edits.values().removeIf(e -> e.target().equals(e.before().image())
-                && me.bluefunny.atelier.edit.BlockLinks.partner(e.pos(), e.target().state()) == null);
-        if (edits.isEmpty()) {
-            if (args.has("version") && !boundary.drafts().isEmpty()) {
-                UUID version = Values.id(args, "version");
-                var staged = history.pending().stream()
-                        .filter(a -> a.staged() && !a.finished() && version.equals(a.design())
-                                && a.agent().endsWith("@" + conversation))
-                        .toList();
-                if (!staged.stream().map(BuildAction::id).toList().containsAll(boundary.drafts().keySet()))
-                    throw new IllegalStateException("Previous draft is no longer available");
-                for (var a : staged) {
-                    var saved = boundary.drafts().getOrDefault(a.id(), List.of());
-                    access().checkWrite(saved);
-                    checkAssignment(args, saved);
-                    for (var e : saved) {
-                        var pos = e.pos();
-                        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
-                        if (chunk == null
-                                || !e.before().equals(me.bluefunny.atelier.edit.ObservedBlock.read(chunk, pos)))
-                            conflicts.add(pos);
+        var conflicts = new SectionCells();
+        var revision = revisions.get(version);
+        return new EditScan(snapshots, player, marks, scope, false).run(slices, () -> cancelled.getAsBoolean()
+                || revision != revisions.get(version) || staged.stream().anyMatch(a -> a.finished() || !a.staged()),
+                Set.of(), (a, range, view, ignored) -> {
+                    for (var e : range)
+                        if (!e.before().equals(ObservedBlock.read(view.chunk(e.pos()), e.pos())))
+                            conflicts.add(e.pos());
+                }, changed -> {
+                    conflicts.addAll(changed);
+                    if (!conflicts.isEmpty())
+                        return conflicted(conflicts.size());
+                    for (var saved : snapshots)
+                        checkAssignment(args, saved.edits());
+                    reviews.remove(version);
+                    confirmations.remove(version);
+                    for (var a : staged) {
+                        a.restoreDraft(boundary.drafts().getOrDefault(a.id(), List.of()));
+                        project(player, a);
                     }
-                }
-                if (!conflicts.isEmpty()) {
-                    result.addProperty("conflict", conflicts.size());
+                    result.addProperty("restoredDraft", true);
                     return result;
-                }
-                reviews.remove(version);
-                confirmations.remove(version);
-                for (var a : staged) {
-                    a.restoreDraft(boundary.drafts().getOrDefault(a.id(), List.of()));
-                    project(player, a);
-                }
-                result.addProperty("restoredDraft", true);
-            }
-            return result;
-        }
-        var batch = List.copyOf(edits.values());
-        try {
-            checkAssignment(args, batch);
-            access().checkWrite(batch);
-        } catch (IllegalStateException | IllegalArgumentException rejected) {
-            return conflicted(1);
-        }
-        var action = new BuildAction(request, owner, "Player@" + conversation,
-                args.has("compensate") ? "Rewind recovery" : "Rewind", 256, batch, Map.of());
-        action.guardRestore(
-                () -> edits.values().stream().allMatch(e -> NativeBatch.canRestore(player, e, edits) && unchanged(e)),
-                () -> mask == access() && protections.equals(book.protections()));
-        history.add(action);
-        action.start(level.getGameTime() + 1);
-        book.accept(action, args.deepCopy());
-        publish(action);
-        return receipt(action);
+                });
     }
 
     private static JsonObject conflicted(int count) {

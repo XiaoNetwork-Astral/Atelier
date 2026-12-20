@@ -117,7 +117,7 @@ public final class BuildAction {
         if (edits instanceof EditPages pages) {
             if (updates.keySet().stream().noneMatch(pos -> pages.find(pos) != null))
                 return false;
-            replace(pages.rewrite(e -> updates.getOrDefault(e.pos(), e)));
+            replace(pages.rewrite(e -> updates.getOrDefault(e.pos(), e), updates.keySet(), false));
             return true;
         }
         boolean changed = false;
@@ -141,7 +141,7 @@ public final class BuildAction {
                     ? !bits.intersects(pages)
                     : positions.stream().noneMatch(pages::containsCell))
                 return false;
-            replace(pages.rewrite(e -> positions.contains(e.pos()) ? null : e));
+            replace(pages.rewrite(e -> positions.contains(e.pos()) ? null : e, positions, true));
             return true;
         }
         if (!edits.removeIf(e -> positions.contains(e.pos())))
@@ -271,7 +271,7 @@ public final class BuildAction {
                 ? new Edit(e.pos(), changes.get(e.pos()), e.target(), e.support(), e.pinned())
                 : e;
         if (edits instanceof EditPages pages)
-            replace(pages.rewrite(patch));
+            replace(pages.rewrite(patch, changes.keySet(), false));
         else {
             edits.replaceAll(patch);
             refreshBounds();
@@ -280,6 +280,18 @@ public final class BuildAction {
     private String reason = "";
     private java.util.function.BooleanSupplier restoreGuard;
     private java.util.function.BooleanSupplier beforeRestore;
+    private Runnable releaseRead;
+
+    public void watchRestore(Runnable release) {
+        releaseRead = release;
+    }
+
+    private void releaseRestore() {
+        if (releaseRead != null) {
+            releaseRead.run();
+            releaseRead = null;
+        }
+    }
 
     public void guardRestore(java.util.function.BooleanSupplier before, java.util.function.BooleanSupplier active) {
         this.beforeRestore = before;
@@ -549,7 +561,7 @@ public final class BuildAction {
             if (!pages.linked().isEmpty()) {
                 // Keep section-local order for ordinary edits. Move linked cells into the
                 // dispatch tail so no ordinary section write can split a group.
-                var ordered = pages.rewrite(e -> BlockLinks.partner(e) == null ? e : null);
+                var ordered = pages.detachLinked();
                 pages.close();
                 edits = ordered;
             }
@@ -624,6 +636,7 @@ public final class BuildAction {
                 return;
             }
             beforeRestore = null;
+            releaseRestore();
         }
         phase = Phase.RUNNING;
         if (dispatched < edits().size()) {
@@ -732,6 +745,7 @@ public final class BuildAction {
             archive();
             links.clear();
             beforeRestore = null;
+            releaseRestore();
             restoreGuard = null;
             dependencies = Map.of();
             approvedReferences = null;

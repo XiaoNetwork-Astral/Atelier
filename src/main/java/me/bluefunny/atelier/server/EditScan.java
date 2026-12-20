@@ -28,19 +28,25 @@ final class EditScan {
     private record Range(BuildAction action, List<Edit> edits, EditPages.Page page) {
     }
     private final ArrayDeque<Range> ranges = new ArrayDeque<>();
-    private final DraftProjection overlay = new DraftProjection();
+    private final DraftProjection overlay;
     private final SelectionAccess access;
     private final ServerPlayer player;
     private final SiteMarks marks;
     private final SiteMarks.Scope scope;
 
     EditScan(List<BuildAction> actions, ServerPlayer player, SiteMarks marks, SiteMarks.Scope scope) {
+        this(actions, player, marks, scope, true);
+    }
+
+    EditScan(List<BuildAction> actions, ServerPlayer player, SiteMarks marks, SiteMarks.Scope scope, boolean shapes) {
+        overlay = shapes ? new DraftProjection() : null;
         this.player = player;
         this.access = SelectionAccess.current(player);
         this.marks = marks;
         this.scope = scope;
         for (var action : actions) {
-            overlay.include(action);
+            if (overlay != null)
+                overlay.include(action);
             var edits = action.edits();
             int start = 0;
             if (action.pages() != null) {
@@ -99,7 +105,7 @@ final class EditScan {
         points.addAll(range.action().referencePositions());
         points.addAll(references);
         var page = range.page();
-        boolean shaped = page == null ? range.action().hasShapes() : page.shaped();
+        boolean shaped = overlay != null && (page == null ? range.action().hasShapes() : page.shaped());
         if (page != null)
             points.add(page.section(), page.cells());
         if (page == null || page.supported() || shaped) {
