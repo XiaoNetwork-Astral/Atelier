@@ -43,11 +43,11 @@ public final class ConversationStore {
 
     public record Chat(int number, String title, String draft, String model, String effort, String thread,
             UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused, String tier,
-            List<TaskPlan.Step> steps) {
+            List<TaskPlan.Step> steps, boolean hadClaims) {
         public Chat(int number, String title, String draft, String model, String effort, String thread,
                 UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused, String tier) {
             this(number, title, draft, model, effort, thread, bridge, throughTurn, messages, scope, paused, tier,
-                    List.of());
+                    List.of(), false);
         }
         public Chat(int number, String title, String draft, String model, String effort, String thread,
                 UUID bridge, String throughTurn, List<Message> messages, UUID scope, boolean paused) {

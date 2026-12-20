@@ -116,8 +116,12 @@ public final class AtelierSession {
     private UUID bridgeId;
     private String throughTurn = "";
 
+    // A tool-only MCP conversation may own server receipts without a single chat message.
+    private boolean hadClaims;
+
     boolean hasHistory() {
-        return !draft.isBlank() || title != null || lines.stream().anyMatch(AtelierSession::archivable);
+        return hadClaims || constructionPaused || !tasks.steps().isEmpty() || !draft.isBlank() || title != null
+                || lines.stream().anyMatch(AtelierSession::archivable);
     }
 
     private static boolean archivable(Line line) {
@@ -200,7 +204,7 @@ public final class AtelierSession {
                 .map(AtelierSession::archived).toList();
         return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
                 codex != null ? codex.throughTurn() : throughTurn, messages, UUID.fromString(scope),
-                constructionPaused, models == null ? savedTier : models.tier(), tasks.steps());
+                constructionPaused, models == null ? savedTier : models.tier(), tasks.steps(), hadClaims);
     }
 
     void restore(Chat chat, boolean online) {
@@ -208,8 +212,10 @@ public final class AtelierSession {
             scope = chat.scope().toString();
             resumeMessages.clear();
             constructionPaused = chat.paused();
-        } else if (chat.paused()) {
-            constructionPaused = true;
+            hadClaims = chat.hadClaims();
+        } else {
+            constructionPaused |= chat.paused();
+            hadClaims |= chat.hadClaims();
         }
         if (!online || tasks.steps().isEmpty())
             tasks.restore(chat.steps());
@@ -844,6 +850,7 @@ public final class AtelierSession {
         stopLine = -1;
         showStopInChat = false;
         scope = UUID.randomUUID().toString();
+        hadClaims = false;
         constructionPaused = false;
         resumeMessages.clear();
     }
@@ -2393,7 +2400,10 @@ public final class AtelierSession {
             if (op.equals("claim")) {
                 if (constructionPaused || design.reviewing() && !design.canReview())
                     return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
+                String claimingScope = scope;
                 return results.claim(args).thenApply(receipt -> {
+                    if (scope.equals(claimingScope))
+                        hadClaims = true;
                     for (var id : receipt.getAsJsonArray("regions"))
                         team.claimed(id.getAsInt());
                     return content(receipt);

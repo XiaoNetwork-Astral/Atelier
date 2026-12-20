@@ -28,6 +28,17 @@ final class ConversationStoreTest {
     private final List<Page> pages = List.of(new Page("CODEX", 0, List.of(chat)));
 
     @Test
+    void preservesToolOnlyOwnershipWithoutInventingChatMessages() throws IOException {
+        var storage = new ConversationStore(directory, player, "server:localhost:25565");
+        assertTrue(storage.read().isEmpty());
+        var toolOnly = new Chat(1, null, "", "", "", "", null, "", List.of(), UUID.randomUUID(), false,
+                "", List.of(), true);
+        var saved = List.of(new Page("MCP", 0, List.of(toolOnly)));
+        storage.write(saved);
+        assertEquals(saved, new ConversationStore(directory, player, "server:localhost:25565").read());
+    }
+
+    @Test
     void separatesPlayerWorldAndServerAndPersistsDeletion() throws IOException {
         var storage = new ConversationStore(directory, player, "server:localhost:25565");
         assertTrue(storage.read().isEmpty());
