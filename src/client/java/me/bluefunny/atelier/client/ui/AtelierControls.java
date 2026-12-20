@@ -167,13 +167,7 @@ public final class AtelierControls {
             }
             while (open.consumeClick()) {
                 if (client.player != null && client.level != null && client.screen == null) {
-                    var previous = session.workspace().focus();
-                    if (previous == null)
-                        client.setScreen(new AtelierScreen(session, anchors));
-                    else {
-                        client.setScreen(previous);
-                        previous.open(new AtelierScreen(session, anchors));
-                    }
+                    session.workspace().openChat(session, false);
                 }
             }
         });

@@ -127,6 +127,12 @@ public final class AtelierScreen extends Window {
         if (minecraft != null)
             rebuildWidgets();
     }
+    void showResult(AtelierSession target) {
+        select(target);
+        scroll = 0;
+        collapsed = false;
+        rebuildWidgets();
+    }
     private void agent(Team.Agent next) {
         if (worker == next)
             return;
@@ -182,6 +188,7 @@ public final class AtelierScreen extends Window {
     private final Anchors anchors;
     private final Workspace state;
     private EditBox input;
+    private final Map<Object, DraftField.History> histories = new java.util.WeakHashMap<>();
     private int left, top, panelWidth, panelHeight;
     private int scroll, maxScroll;
     private boolean ready, hasSelection, showGuide;
@@ -395,10 +402,9 @@ public final class AtelierScreen extends Window {
         });
     }
     private EditBox field(int x, int y, int w, String value, java.util.function.Consumer<String> change, String hint) {
-        var box = addRenderableWidget(
-                new Panel.Field(font, x, y, w, 25, Component.translatable("screen.atelier.input")));
-        box.setMaxLength(8192);
-        box.setValue(value);
+        Object owner = prompt != null && !collapsed ? prompt : session;
+        var box = addRenderableWidget(new DraftField(font, x, y, w,
+                histories.computeIfAbsent(owner, ignored -> new DraftField.History()), value));
         box.setResponder(change);
         box.setHint(Component.translatable(hint));
         setInitialFocus(box);

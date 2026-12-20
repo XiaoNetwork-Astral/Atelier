@@ -236,6 +236,9 @@ public final class AtelierSession {
     public Conversations conversations() {
         return conversations;
     }
+    public AtelierSession conversation() {
+        return assignment == null ? this : assignment.lead();
+    }
     public AtelierSession rootSession() {
         return root;
     }

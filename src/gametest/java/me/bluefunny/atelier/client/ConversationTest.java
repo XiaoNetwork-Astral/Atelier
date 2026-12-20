@@ -6,6 +6,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import org.lwjgl.glfw.GLFW;
+
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Minecraft;
@@ -264,15 +266,16 @@ public final class ConversationTest {
         });
         snap(context, "toasts");
         context.runOnClient(c -> {
-            var results = root.results();
+            var notices = root.workspace().notices();
             int width = c.screen.width;
-            require(results.noticeBounds(width).height() == 3 * 36, "Incorrect toast limit");
-            require(!results.dismiss(width, 0, 0) && results.dismiss(width, width - 36, 54), "Toast hit boxes");
+            require(notices.bounds(width).height() == 3 * 36, "Incorrect toast limit");
+            require(!notices.click(width, 0, 0) && notices.click(width, width - 14, 54), "Toast hit boxes");
         });
         context.waitTicks(6);
         context.runOnClient(
-                c -> require(root.results().noticeBounds(c.screen.width).height() == 2 * 36, "Toast did not dismiss"));
-        context.waitFor(c -> root.results().noticeBounds(c.screen.width) == null, 200);
+                c -> require(root.workspace().notices().bounds(c.screen.width).height() == 3 * 36,
+                        "Queued toast did not replace dismissed one"));
+        context.waitFor(c -> root.workspace().notices().bounds(c.screen.width) == null, 280);
         context.runOnClient(c -> {
             anchors.add(new BlockPos(10, 100, 2));
             c.screen.tick();
@@ -780,18 +783,83 @@ public final class ConversationTest {
         context.waitFor(c -> receipt.isDone(), 80);
         require(receipt.join().get("saved").getAsBoolean(), "Missing stash receipt");
         questionHistory(context, root);
+        notificationHistory(context, root);
+    }
+
+    private static void notificationHistory(ClientGameTestContext context, AtelierSession root) {
+        var book = root.conversations();
+        var other = context.computeOnClient(c -> book.all().getLast());
+        var notices = root.workspace().notices();
+        context.runOnClient(c -> {
+            c.setScreen(new AtelierScreen(root, root.anchors()));
+            notices.remove(root, false);
+            notices.remove(other, false);
+            other.results().notify("complete", "桥面施工完成");
+            root.results().notify("complete", "桥墩施工完成");
+        });
+        context.waitTicks(9);
+        snap(context, "other-toast");
+        context.runOnClient(c -> {
+            int width = c.screen.width;
+            require(notices.bounds(width).height() == 72 && book.active() == root, "Missing background card");
+            c.options.hideGui = true;
+            require(!notices.click(width, width - 36, 20), "Hidden card accepted a click");
+        });
+        context.waitTicks(106);
+        context.runOnClient(c -> c.options.hideGui = false);
+        context.waitTicks(4);
+        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier.focus"));
+        context.waitFor(c -> c.screen instanceof AtelierScreen, 40);
+        context.waitTicks(5);
+        context.runOnClient(c -> {
+            int width = c.screen.width;
+            require(notices.bounds(width) != null && notices.click(width, width - 36, 20) && book.active() == other,
+                    "Card expired or opened the wrong chat");
+            require(!notices.click(width, width - 14, 20), "Dismiss accepted a card that has not moved yet");
+        });
+        context.waitTicks(4);
+        context.runOnClient(c -> {
+            int width = c.screen.width;
+            require(notices.bounds(width).height() == 36 && notices.click(width, width - 14, 20)
+                    && book.active() == other && notices.bounds(width) == null, "Dismiss changed the chat");
+            c.setScreen(null);
+            book.select(root);
+        });
+    }
+
+    private static void editDraft(net.minecraft.client.Minecraft c, java.util.function.Supplier<String> draft) {
+        var box = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).findFirst()
+                .orElseThrow();
+        c.screen.setFocused(box);
+        box.setFocused(true);
+        String text = draft.get();
+        box.insertText("内容");
+        box.moveCursorTo(text.length(), true);
+        box.insertText("石砖");
+        require(c.screen.keyPressed(GLFW.GLFW_KEY_Z, 0, GLFW.GLFW_MOD_CONTROL)
+                && box.getHighlighted().equals("内容") && draft.get().equals(text + "内容"), "Selection undo");
+        require(c.screen.keyPressed(GLFW.GLFW_KEY_Y, 0, GLFW.GLFW_MOD_CONTROL) && draft.get().equals(text + "石砖"),
+                "Text redo");
+        box.deleteChars(-1);
+        require(draft.get().equals(text + "石"), "Delete did not update draft");
+        for (int i = 0; i < 4; i++)
+            require(c.screen.keyPressed(GLFW.GLFW_KEY_Z, 0, GLFW.GLFW_MOD_CONTROL), "Lost undo shortcut");
+        require(draft.get().equals(text), "Undo crossed draft boundary");
     }
 
     private static void questionHistory(ClientGameTestContext context, AtelierSession root) {
         var team = root.team();
         var question = context.computeOnClient(c -> {
             c.setScreen(new AtelierScreen(root, root.anchors()));
+            editDraft(c, root::draft);
             var result = team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
             require(root.lines().getLast().status().equals("question"), "Missing live question");
             return result;
         });
         snap(context, "optional-question");
         context.runOnClient(c -> {
+            editDraft(c, team.question()::draft);
+            require(root.draft().equals("继续修桥"), "Answer editing changed conversation draft");
             ConnectionScreenTest.press(c, "atelier.question.skip");
             require(question.join().get("skipped").getAsBoolean() && !question.join().has("allowed"),
                     "Skip conferred a permission");

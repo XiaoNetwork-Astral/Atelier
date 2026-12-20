@@ -279,7 +279,7 @@ final class RegionOverlay {
         var passive = chat == null
                 ? null
                 : new RegionCallout.Rect(chat.left(), chat.top(), chat.width(), chat.height());
-        reserve(placed, session.conversations().active().results().noticeBounds(w));
+        reserve(placed, session.workspace().notices().bounds(w));
         reserve(placed, SelectionTool.hintBounds());
         placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
         if (tipWidth > 0)

@@ -213,6 +213,27 @@ public final class Workspace {
         settings.setProperty(mode + ".effort", effort);
         save();
     }
+    private final WorkNotices notices = new WorkNotices(this);
+    public WorkNotices notices() {
+        return notices;
+    }
+
+    void openChat(me.bluefunny.atelier.client.AtelierSession target, boolean reveal) {
+        var client = Minecraft.getInstance();
+        var window = client.screen instanceof Window front ? front : focus();
+        if (window != null && client.screen != window)
+            client.setScreen(window);
+        var chat = window == null ? null : window.find(AtelierScreen.class);
+        if (chat == null)
+            chat = new AtelierScreen(target.rootSession(), target.anchors());
+        if (window == null)
+            client.setScreen(chat);
+        else
+            window.open(chat);
+        if (reveal)
+            chat.showResult(target);
+    }
+
     public int toastLimit() {
         try {
             return Math.clamp(Integer.parseInt(settings.getProperty("toastLimit", "3")), 1, 8);
@@ -265,14 +286,12 @@ public final class Workspace {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenEvents.afterRender(screen).register((view, graphics, x, y, delta) -> {
                 if (!client.options.hideGui && client.screen == view && client.level != null)
-                    me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
-                            .draw(graphics);
+                    notices.draw(graphics);
             });
             ScreenMouseEvents.allowMouseClick(screen)
                     .register((view, x, y, button) -> client.options.hideGui || button != 0 || client.screen != view
                             || client.level == null
-                            || !me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
-                                    .dismiss(view.width, x, y));
+                            || !notices.click(view.width, x, y));
         });
         HudElementRegistry.attachElementAfter(VanillaHudElements.SLEEP,
                 ResourceLocation.fromNamespaceAndPath("atelier", "chat_hidden"), (graphics, tick) -> {
@@ -294,8 +313,7 @@ public final class Workspace {
                             && mc.level != null && mc.player != null)
                         passive.hud(graphics);
                     if (mc.screen == null && mc.level != null)
-                        me.bluefunny.atelier.client.AtelierClient.session().conversations().active().results()
-                                .draw(graphics);
+                        notices.draw(graphics);
                 });
     }
 
@@ -305,6 +323,7 @@ public final class Workspace {
         passive = screen;
     }
     public void leave() {
+        notices.clear();
         exit = null;
         suspend(null);
     }

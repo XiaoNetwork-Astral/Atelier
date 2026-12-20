@@ -1,6 +1,5 @@
 package me.bluefunny.atelier.client;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,8 +13,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -33,29 +30,10 @@ public final class WorkResults {
     private final Map<Integer, Visit> visits = new HashMap<>();
     private final Map<Integer, Component> problems = new HashMap<>();
     private final Map<Integer, Set<BlockPos>> outstanding = new HashMap<>();
-    private final ArrayDeque<Toast> notices = new ArrayDeque<>();
     private Job current;
     private long nextTask;
     private final AtelierSession session;
     private int tick;
-    private static final long LIFETIME = 5_000_000_000L;
-    private static final long SLIDE = 160_000_000L;
-    private static final class Toast {
-        final String state;
-        final Component message;
-        final long start;
-        long end, frame;
-        double y = 7;
-        Toast(String state, Component message, long now) {
-            this.state = state;
-            this.message = message;
-            start = now;
-            end = now + LIFETIME;
-        }
-        void dismiss(long now) {
-            end = Math.min(end, now + SLIDE);
-        }
-    }
     private static final class Visit {
         final List<AABB> areas = new ArrayList<>();
         int nearby;
@@ -387,7 +365,7 @@ public final class WorkResults {
         jobs.forEach(this::release);
         jobs.clear();
         running.clear();
-        notices.clear();
+        session.workspace().notices().remove(session, false);
     }
     void receive(JsonObject event) {
         if (!Values.flag(event, "personal", false) || !event.has("action") || !event.has("bounds"))
@@ -765,104 +743,15 @@ public final class WorkResults {
                     visit.nearby = 0;
             }
         }
-        expire(System.nanoTime());
-    }
-
-    private void expire(long now) {
-        notices.removeIf(t -> now >= t.end);
     }
 
     public void clearReview() {
-        notices.removeIf(t -> t.state.equals("planning") || t.state.equals("blocked"));
+        session.workspace().notices().remove(session, true);
     }
     public void notify(String state, String message) {
         notify(state, Component.literal(message));
     }
     private void notify(String state, Component message) {
-        long now = System.nanoTime();
-        expire(now);
-        int limit = session.workspace().toastLimit();
-        while (notices.size() >= 2 * limit)
-            notices.removeFirst();
-        notices.addLast(new Toast(state, message, now));
-        trim(now);
-    }
-    private void trim(long now) {
-        int remaining = session.workspace().toastLimit();
-        for (var t : notices.reversed())
-            if (t.end - now > SLIDE && --remaining < 0)
-                t.dismiss(now);
-    }
-
-    public ScreenRectangle noticeBounds(int width) {
-        expire(System.nanoTime());
-        if (notices.isEmpty() || Minecraft.getInstance().options.hideGui)
-            return null;
-        int height = 0;
-        for (var toast : notices) {
-            height += 25 + 11 * lines(toast, width).size();
-        }
-        int w = Math.min(width - 12, 222);
-        return new ScreenRectangle(width - w - 6, 7, w, height);
-    }
-
-    public void draw(GuiGraphics g) {
-        layout(g, g.guiWidth(), -1, -1);
-    }
-
-    public boolean dismiss(int width, double x, double y) {
-        return layout(null, width, x, y);
-    }
-
-    private boolean layout(GuiGraphics g, int screenWidth, double mouseX, double mouseY) {
-        long now = System.nanoTime();
-        expire(now);
-        if (Minecraft.getInstance().options.hideGui)
-            return false;
-        trim(now);
-        int target = 7;
-        for (var toast : notices.reversed()) {
-            if (toast.frame == 0)
-                toast.y = target;
-            else
-                toast.y += (target - toast.y) * (1 - Math.pow(.5, (now - toast.frame) / 38_000_000d));
-            toast.frame = now;
-            target += 25 + 11 * lines(toast, screenWidth).size();
-        }
-        for (var toast : g == null ? notices.reversed() : notices) {
-            int y = (int) Math.round(toast.y);
-            var rows = lines(toast, screenWidth);
-            int w = width(toast, screenWidth), height = 21 + rows.size() * 11;
-            double slide = Math.max(0, 1 - Math.min(now - toast.start, toast.end - now) / (double) SLIDE);
-            int x = screenWidth - w - 6 + (int) ((w + 6) * slide * slide);
-            if (g != null)
-                drawToast(g, toast, x, y, w, height, rows, now);
-            else if (mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + height) {
-                toast.dismiss(now);
-                return true;
-            }
-        }
-        return false;
-    }
-    private static int width(Toast toast, int screenWidth) {
-        return Math.min(screenWidth - 12, Math.clamp(Minecraft.getInstance().font.width(toast.message) + 20, 128, 222));
-    }
-    private static List<net.minecraft.util.FormattedCharSequence> lines(Toast toast, int screenWidth) {
-        return Minecraft.getInstance().font.split(toast.message,
-                width(toast, screenWidth) - 17);
-    }
-    private void drawToast(GuiGraphics g, Toast toast, int x, int y, int w, int height,
-            List<net.minecraft.util.FormattedCharSequence> rows, long now) {
-        var font = Minecraft.getInstance().font;
-        int color = Anchors.tint(toast.state, false);
-        boolean error = toast.state.equals("failed") || toast.state.equals("conflict") || toast.state.equals("blocked");
-        String title = (error ? "!  " : "") + Anchors.state(toast.state);
-        g.fill(x, y, x + w, y + height, 0xf1101f2b);
-        g.fill(x, y, x + 2, y + height, color);
-        g.drawString(font, title, x + 9, y + 6, color, false);
-        for (int i = 0; i < rows.size(); i++)
-            g.drawString(font, rows.get(i), x + 9, y + 18 + i * 11, 0xffe9f4fa, false);
-        int remaining = (int) (w * (toast.end - now) / LIFETIME);
-        g.fill(x, y + height - 1, x + remaining, y + height, color);
+        session.workspace().notices().add(session, state, message);
     }
 }

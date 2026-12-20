@@ -698,6 +698,9 @@ public final class Team {
     }
 
     public final class Agent {
+        AtelierSession lead() {
+            return owner;
+        }
         Team ownerTeam() {
             return Team.this;
         }
