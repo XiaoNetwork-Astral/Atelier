@@ -312,6 +312,7 @@ final class Worksite {
         for (var a : actions) {
             access().checkRead(a);
             checkOwner(args, a);
+            a.checkInstruments(player);
             checkConstruction(Values.id(args, "conversation").toString(), a.edits());
         }
         var check = new Validation();
@@ -911,7 +912,7 @@ final class Worksite {
                 var overlay = projection(args);
                 var protections = book.protections();
                 var rules = access();
-                var links = args.has("parts")
+                var links = args.has("parts") || args.has("instrument")
                         ? new Connections.Plan(level, pos -> !rules.hiddenCell(pos), overlay::find,
                                 neighbors(player, args, plan))
                         : null;
@@ -995,6 +996,10 @@ final class Worksite {
                 draft.edits(), draft.dependencies());
         if (design != null)
             action.stage(design);
+        if (args.has("instrument")) {
+            action.instruments(me.bluefunny.atelier.axiom.AxiomCanvas.tools(args));
+            action.checkInstruments(player);
+        }
         action.recordPlan(draft, plan.feedback());
         access().checkRead(action);
         if (design != null) {

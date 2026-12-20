@@ -273,11 +273,37 @@ public final class AtelierServer {
                 yield CompletableFuture.completedFuture(reply);
             }
             case "selection_visit" -> CompletableFuture.completedFuture(SelectionVisit.teleport(player, args));
+            case "atelier_axiom" ->
+                CompletableFuture.completedFuture(me.bluefunny.atelier.axiom.AxiomTool.catalog(player, args));
+            case "axiom_scene" ->
+                me.bluefunny.atelier.axiom.AxiomCanvas.read(player, args, site(player).projection(args));
+            case "axiom_apply" -> {
+                var instrument = me.bluefunny.atelier.axiom.AxiomTool.check(args, true);
+                var data = Values.required(args, "data");
+                var revision = Values.required(args, "revision");
+                args.remove("data");
+                args.remove("revision");
+                if (args.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+                    throw new IllegalArgumentException("Too many Axiom parameters");
+                me.bluefunny.atelier.axiom.AxiomCanvas.tools(args).forEach(t -> t.require(player));
+                SelectionAccess.current(player).checkRead(Values.box(args));
+                args.addProperty("instrument", instrument.id());
+                yield site(player).submit(player, args,
+                        () -> CompletableFuture.completedFuture(BuildPlan.workspace(args, data, revision)));
+            }
             case "scene" -> SceneData.read(player, args, site(player).projection(args));
             case "atelier_scratch" -> scratch.call(player, site(player), args);
             case "atelier_survey" -> site(player).measure(player, args);
-            case "atelier_build" -> site(player).submit(player, args,
-                    () -> CompletableFuture.completedFuture(BuildPlan.request(player.level(), args)));
+            case "atelier_build" -> {
+                if (args.has("parts") && args.getAsJsonArray("parts").asList().stream()
+                        .anyMatch(part -> "native".equals(Values.text(part.getAsJsonObject(), "shape", "")))) {
+                    me.bluefunny.atelier.axiom.AxiomTool.SHAPE.require(player);
+                    args.addProperty("op", "shape");
+                    args.addProperty("instrument", "shape");
+                }
+                yield site(player).submit(player, args,
+                        () -> CompletableFuture.completedFuture(BuildPlan.request(player.level(), args)));
+            }
             case "atelier_stamp" ->
                 site(player).submit(player, args, () -> Stamp.plan(player, args, site(player).projection(args)));
             case "atelier_terrain" ->

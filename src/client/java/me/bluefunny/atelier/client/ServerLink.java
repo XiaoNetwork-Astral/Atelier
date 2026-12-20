@@ -369,7 +369,8 @@ public final class ServerLink {
             if (AtelierPackets.readOnly(tool, args))
                 return new ReceiptCheck(null, null, true);
             return switch (tool) {
-                case "atelier_build", "atelier_stamp", "atelier_terrain", "structure_import", "rewind_apply" ->
+                case "atelier_build", "atelier_stamp", "atelier_terrain", "axiom_apply", "structure_import",
+                        "rewind_apply" ->
                     newAction(args);
                 case "atelier_action" -> java.util.Set.of("undo", "redo").contains(text(args, "op"))
                         ? newAction(args)

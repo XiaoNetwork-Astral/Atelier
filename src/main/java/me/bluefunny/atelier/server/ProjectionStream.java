@@ -56,8 +56,21 @@ final class ProjectionStream {
             event.addProperty("action", action.id().toString());
             event.addProperty("stream", source.revision());
             event.addProperty("section", page.section());
-            if (add)
+            if (add) {
                 event.addProperty("runs", ProjectionWire.encode(source.pages(), page));
+                if (page.linked()) {
+                    var biomes = new JsonObject();
+                    for (int i = page.start(); i < page.start() + page.count(); i++) {
+                        var edit = source.pages().get(i);
+                        if (edit.changesBiome()
+                                && me.bluefunny.atelier.edit.BiomePatch.origin(edit.pos()).equals(edit.pos()))
+                            biomes.addProperty(Long.toString(edit.pos().asLong()),
+                                    edit.target().biome().location().toString());
+                    }
+                    if (!biomes.isEmpty())
+                        event.add("biomes", biomes);
+                }
+            }
             return event;
         }
     }

@@ -268,7 +268,9 @@ public final class BuildAction {
     }
     public void rebase(Map<BlockPos, ObservedBlock> changes) {
         java.util.function.UnaryOperator<Edit> patch = e -> changes.containsKey(e.pos())
-                ? new Edit(e.pos(), changes.get(e.pos()), e.target(), e.support(), e.pinned())
+                ? new Edit(e.pos(), changes.get(e.pos()), e.onlyBiome()
+                        ? changes.get(e.pos()).image().withBiome(e.target().biome())
+                        : e.target(), e.support(), e.pinned())
                 : e;
         if (edits instanceof EditPages pages)
             replace(pages.rewrite(patch, changes.keySet(), false));
@@ -620,7 +622,7 @@ public final class BuildAction {
             return;
         }
         if (player == null || player.level() != level || !player.getUUID().equals(owner)
-                || !NativeBatch.canBuild(player)) {
+                || !NativeBatch.canBuild(player) || !toolsAllowed(player)) {
             stop("Owner left the world or lost permission");
             return;
         }
@@ -672,8 +674,23 @@ public final class BuildAction {
         }
     }
 
+    private java.util.Set<me.bluefunny.atelier.axiom.AxiomTool> instruments = java.util.Set.of();
+    public void instruments(java.util.Set<me.bluefunny.atelier.axiom.AxiomTool> required) {
+        instruments = java.util.Set.copyOf(required);
+    }
+    public void checkInstruments(ServerPlayer player) {
+        instruments.forEach(t -> t.require(player));
+    }
+    private boolean toolsAllowed(ServerPlayer player) {
+        return instruments.isEmpty() || player != null && instruments.stream().allMatch(t -> t.allowed(player));
+    }
+
     boolean canWriteBatch(ServerLevel level) {
         if (phase != Phase.RUNNING) {
+            return false;
+        }
+        if (!instruments.isEmpty() && !toolsAllowed(level.getServer().getPlayerList().getPlayer(owner))) {
+            markStopping("Axiom tool permission revoked");
             return false;
         }
         if (restoreGuard != null && !restoreGuard.getAsBoolean()) {

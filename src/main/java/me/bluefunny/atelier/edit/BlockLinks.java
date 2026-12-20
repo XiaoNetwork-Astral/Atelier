@@ -22,12 +22,18 @@ public final class BlockLinks {
     }
 
     public static BlockPos partner(Edit edit) {
+        if (edit.changesBiome())
+            return BiomePatch.next(edit.pos());
         var original = partner(edit.pos(), edit.before().image().state());
         var next = partner(edit.pos(), edit.target().state());
         return original == null ? next : original;
     }
 
     public static void visit(Edit edit, java.util.function.Consumer<BlockPos> visit) {
+        if (edit.changesBiome())
+            visit.accept(BiomePatch.next(edit.pos()));
+        if (edit.onlyBiome())
+            return;
         var before = partner(edit.pos(), edit.before().image().state());
         var after = partner(edit.pos(), edit.target().state());
         if (before != null)
@@ -50,6 +56,13 @@ public final class BlockLinks {
     }
 
     public static boolean complete(Edit edit, Map<BlockPos, Edit> batch) {
+        if (edit.changesBiome()) {
+            var neighbor = batch.get(BiomePatch.next(edit.pos()));
+            if (neighbor == null || !neighbor.changesBiome() || neighbor.target().biome() != edit.target().biome())
+                return false;
+            if (edit.onlyBiome())
+                return true;
+        }
         var original = edit.before().image().state();
         var next = edit.target().state();
         var before = partner(edit.pos(), original);

@@ -114,7 +114,7 @@ public final class NativeBrush {
         }
     }
 
-    private static BrushShape create(String name, int radius, int height) {
+    public static BrushShape create(String name, int radius, int height) {
         return switch (name) {
             case "sphere" -> SphereBrushShape.create(radius);
             case "cube" -> CubeBrushShape.create(radius);

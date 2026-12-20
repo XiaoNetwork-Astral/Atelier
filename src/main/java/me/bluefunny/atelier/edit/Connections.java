@@ -104,7 +104,8 @@ public final class Connections implements BlockGetter {
                     if (state == edit.target().state())
                         continue;
                     var pos = edit.pos();
-                    var next = new Edit(pos, edit.before(), new BlockImage(state, edit.target().data()),
+                    var next = new Edit(pos, edit.before(),
+                            new BlockImage(state, edit.target().data(), edit.target().biome()),
                             edit.support(), edit.pinned());
                     view.cells.put(pos, next);
                     if (affected.containsKey(pos))
@@ -193,15 +194,26 @@ public final class Connections implements BlockGetter {
 
     private BlockState resolveAt(Edit edit) {
         var pos = edit.pos();
-        var initial = edit.target().state();
+        return resolve(this, pos, edit.target().state(), this::visible, edit.pinned());
+    }
+
+    public static BlockState update(BlockGetter view, BlockPos pos) {
+        var state = view.getBlockState(pos);
+        if (!PlacementRules.connected(state.getBlock()))
+            return state;
+        return resolve(view, pos, state, view::getBlockState, java.util.Set.of());
+    }
+
+    private static BlockState resolve(BlockGetter access, BlockPos pos, BlockState initial,
+            java.util.function.Function<BlockPos, BlockState> neighbors, java.util.Set<String> pinned) {
         var state = initial;
         var block = state.getBlock();
         if (block instanceof FenceGateBlock) {
-            if (edit.pinned().contains(FenceGateBlock.IN_WALL.getName()))
+            if (pinned.contains(FenceGateBlock.IN_WALL.getName()))
                 return state;
             var side = state.getValue(FenceGateBlock.FACING).getClockWise();
-            var a = visible(pos.relative(side));
-            var b = visible(pos.relative(side.getOpposite()));
+            var a = neighbors.apply(pos.relative(side));
+            var b = neighbors.apply(pos.relative(side.getOpposite()));
             return a == null || b == null
                     ? state
                     : state.setValue(FenceGateBlock.IN_WALL, a.is(BlockTags.WALLS) || b.is(BlockTags.WALLS));
@@ -211,12 +223,12 @@ public final class Connections implements BlockGetter {
         for (int i = 0; i < SIDES.length; i++) {
             var dir = SIDES[i];
             var neighbor = pos.relative(dir);
-            var other = visible(neighbor);
+            var other = neighbors.apply(neighbor);
             var name = dir.getName();
             var property = block.getStateDefinition().getProperty(name);
             if (property == null)
                 continue;
-            if (other == null || edit.pinned().contains(name)) {
+            if (other == null || pinned.contains(name)) {
                 if (wall != null) {
                     if (other == null)
                         return initial;
@@ -226,7 +238,7 @@ public final class Connections implements BlockGetter {
                 continue;
             }
             var face = dir.getOpposite();
-            boolean solid = other.isFaceSturdy(this, neighbor, face);
+            boolean solid = other.isFaceSturdy(access, neighbor, face);
             if (wall != null) {
                 sides[i] = wall.atelier$connects(other, solid, face);
                 continue;
@@ -238,15 +250,15 @@ public final class Connections implements BlockGetter {
                 state = state.setValue(prop, joins);
         }
         if (wall != null) {
-            var above = visible(pos.above());
+            var above = neighbors.apply(pos.above());
             if (above == null)
                 return initial;
-            var cap = above.getCollisionShape(this, pos.above()).getFaceShape(Direction.DOWN);
+            var cap = above.getCollisionShape(access, pos.above()).getFaceShape(Direction.DOWN);
             state = wall.atelier$sides(initial, sides[0], sides[1], sides[2], sides[3], cap);
             for (var key : state.getProperties())
-                if (edit.pinned().contains(key.getName()))
+                if (pinned.contains(key.getName()))
                     state = restore(state, initial, key);
-            if (!edit.pinned().contains("up"))
+            if (!pinned.contains("up"))
                 state = state.setValue(WallBlock.UP, wall.atelier$post(state, above, cap));
         }
         return state;

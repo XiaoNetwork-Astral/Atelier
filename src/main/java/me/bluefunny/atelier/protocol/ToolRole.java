@@ -16,11 +16,14 @@ public enum ToolRole {
         if (this == LEAD)
             return true;
         return switch (tool) {
-            case "atelier_context", "atelier_survey", "atelier_section", "atelier_capture" -> true;
+            case "atelier_axiom", "atelier_axiom_query", "atelier_context", "atelier_survey", "atelier_section",
+                    "atelier_capture" ->
+                true;
             case "atelier_action" -> operation == null || WORKER_QUERY.contains(operation);
             case "atelier_team" -> operation == null || WORKER_TEAM.contains(operation);
             case "atelier_scratch" -> this == BUILDER || !"export".equals(operation);
-            case "atelier_build", "atelier_shape", "atelier_terrain", "atelier_stamp" -> this == BUILDER;
+            case "atelier_axiom_edit", "atelier_build", "atelier_shape", "atelier_terrain", "atelier_stamp" ->
+                this == BUILDER;
             default -> false;
         };
     }
@@ -40,13 +43,13 @@ public enum ToolRole {
             var tool = item.getAsJsonObject();
             String name = tool.get("name").getAsString();
             var fields = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
-            if (fields.has("op"))
+            if (fields.has("op") && fields.getAsJsonObject("op").has("enum"))
                 fields.getAsJsonObject("op").getAsJsonArray("enum").asList()
                         .removeIf(op -> !allows(name, op.getAsString()));
             switch (name) {
                 case "atelier_context" -> {
                     fields.remove("message_id");
-                    tool.addProperty("description", "查当前分工和范围。help=工具短名查参数并加载。可查 scratch 草稿区试验。"
+                    tool.addProperty("description", "查当前分工和范围。help=工具短名查参数并加载。可查 axiom 原生工具、scratch 草稿区试验。"
                             + (this == BUILDER ? "另有 shape 造型、stamp 复制、terrain 地形。" : "仅观察，不能申请真实施工。"));
                 }
                 case "atelier_action" -> {

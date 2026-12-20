@@ -14,7 +14,9 @@ import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 
 /** A read-only overlay. Surveys typically touch only a small fraction of a staged design. */
-final class DraftProjection extends AbstractMap<BlockPos, BlockState> {
+final class DraftProjection extends AbstractMap<BlockPos, BlockState>
+        implements
+            me.bluefunny.atelier.survey.WorldSurvey.PlannedEdits {
     private final Map<BlockPos, Edit> small = new HashMap<>();
     private final Map<Long, java.util.List<EditPages>> large = new HashMap<>();
     private int size;
@@ -39,7 +41,8 @@ final class DraftProjection extends AbstractMap<BlockPos, BlockState> {
         var hit = find(pos);
         return hit == null ? null : hit.target().state();
     }
-    Edit find(BlockPos pos) {
+    @Override
+    public Edit find(BlockPos pos) {
         var state = small.get(pos);
         if (state != null)
             return state;

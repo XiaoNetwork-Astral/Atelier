@@ -77,11 +77,16 @@ public final class ActionReport {
                 entry.add("at", Values.point(edit.pos()));
                 entry.addProperty("from", BlockStateParser.serialize(edit.before().image().state()));
                 entry.addProperty("to", BlockStateParser.serialize(edit.target().state()));
+                if (edit.changesBiome())
+                    entry.addProperty("biome", edit.target().biome().location().toString());
             } else {
                 var change = action.changes().get(i);
                 entry.add("at", Values.point(change.pos()));
                 entry.addProperty("from", BlockStateParser.serialize(change.before().image().state()));
                 entry.addProperty("to", BlockStateParser.serialize(change.after().image().state()));
+                if (change.before().image().biome() != change.after().image().biome()
+                        && change.after().image().biome() != null)
+                    entry.addProperty("biome", change.after().image().biome().location().toString());
             }
             entries.add(entry);
         }
@@ -155,7 +160,7 @@ public final class ActionReport {
         int size = Math.min(count, 48);
         for (int i = 0; i < size; i++) {
             var change = written.get(previous + i * count / size);
-            if (action.skipped().containsKey(change.pos()))
+            if (action.skipped().containsKey(change.pos()) || change.before().image().sameBlock(change.after().image()))
                 continue;
             var point = Values.point(change.pos());
             point.add(Block.getId(change.after().image().state()));
@@ -219,6 +224,8 @@ public final class ActionReport {
             var point = Values.point(edit.pos());
             point.add(Block.getId(edit.target().state()));
             point.add(Block.getId(edit.before().image().state()));
+            if (edit.changesBiome())
+                point.add(edit.target().biome().location().toString());
             cells.add(point);
         }
         page.addProperty("offset", offset);

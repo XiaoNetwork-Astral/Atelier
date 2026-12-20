@@ -89,7 +89,8 @@ public final class AtelierPackets {
     public static boolean readOnly(String tool, JsonObject args) {
         String op = args.has("op") && args.get("op").isJsonPrimitive() ? args.get("op").getAsString() : "";
         return switch (tool) {
-            case "repair_page", "receipt_lookup", "selection_masks", "scene", "atelier_survey", "structure_export" ->
+            case "atelier_axiom", "axiom_scene", "repair_page", "receipt_lookup", "selection_masks", "scene",
+                    "atelier_survey", "structure_export" ->
                 true;
             case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait").contains(op);
             case "atelier_project" -> Set.of("", "resume", "list", "history", "projects", "get").contains(op);
@@ -102,7 +103,7 @@ public final class AtelierPackets {
             return 131072;
         if ("atelier_build".equals(tool))
             return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;
-        return "structure_import".equals(tool)
+        return "structure_import".equals(tool) || "axiom_apply".equals(tool)
                 ? MAX_ARGUMENTS_LENGTH + MAX_STRUCTURE_BYTES / 3 * 4 + 10
                 : MAX_ARGUMENTS_LENGTH;
     }

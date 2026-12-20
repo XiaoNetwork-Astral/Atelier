@@ -26,6 +26,17 @@ import me.bluefunny.atelier.edit.PlayerEdit;
 
 @Mixin(value = AxiomServerboundSetBuffer.class, remap = false)
 abstract class AxiomBatchMixin {
+    @WrapOperation(method = "applyBiomeBufferServer", at = @At(value = "INVOKE", target = "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider;request("
+            + "Ljava/util/UUID;ZLit/unimi/dsi/fastutil/longs/LongCollection;"
+            + "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider$ChunkProcessHandler;)Z"))
+    private static boolean applyAtelierBiomes(ServerChunkLoadProvider queue, UUID id, boolean cancelOnDisconnect,
+            LongCollection chunks, ChunkProcessHandler handler, Operation<Boolean> request,
+            com.moulberry.axiom.world_modification.BiomeBuffer buffer) {
+        return buffer instanceof me.bluefunny.atelier.edit.BiomePatch patch
+                ? patch.process(chunks, handler)
+                : request.call(queue, id, cancelOnDisconnect, chunks, handler);
+    }
+
     @WrapOperation(method = "applyBlockBufferServer", at = @At(value = "INVOKE", target = "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider;request("
             + "Ljava/util/UUID;ZLit/unimi/dsi/fastutil/longs/LongCollection;"
             + "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider$ChunkProcessHandler;)Z"))

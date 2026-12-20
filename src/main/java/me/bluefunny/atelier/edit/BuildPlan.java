@@ -54,6 +54,9 @@ public final class BuildPlan {
     private final Map<BlockPos, Part> targets = new LinkedHashMap<>();
     private final Map<BlockPos, NativeBatch.Support> supports = new HashMap<>();
     private final Map<BlockPos, NativeBatch.Support> stampAnchors = new HashMap<>();
+    private final List<BlockPos> workspaceChunks = new ArrayList<>();
+    private BlockBox workspace;
+    private String workspaceRevision;
     private final List<BlockPos> references = new ArrayList<>();
     private final BuildSelection protectedAreas = new BuildSelection();
     private final List<String> protectedMaterials = new ArrayList<>();
@@ -154,6 +157,26 @@ public final class BuildPlan {
             proposed = Math.addExact(proposed, targets.size());
         }
         return true;
+    }
+
+    public static BuildPlan workspace(JsonObject args, String data, String revision) {
+        var area = Values.box(args);
+        var biome = switch (Values.required(args, "op")) {
+            case "biome_painter", "set_biome" -> BiomePatch.key(args);
+            default -> null;
+        };
+        var plan = stamp(biome == null
+                ? me.bluefunny.atelier.axiom.AxiomCanvas.decode(area, data)
+                : BiomePatch.decode(area, data, biome), args);
+        if (biome != null)
+            plan.feedback.addProperty("biome", biome.location().toString());
+        plan.workspace = area;
+        plan.workspaceRevision = revision;
+        for (int x = area.min().getX() >> 4; x <= area.max().getX() >> 4; x++)
+            for (int z = area.min().getZ() >> 4; z <= area.max().getZ() >> 4; z++)
+                plan.workspaceChunks.add(new BlockPos(Math.max(area.min().getX(), x << 4), area.min().getY(),
+                        Math.max(area.min().getZ(), z << 4)));
+        return plan;
     }
 
     public static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
@@ -480,7 +503,7 @@ public final class BuildPlan {
                 addMargin(fringe, mask, player, pos.south(2));
         }
         return WorldSurvey.readWindow(player, bounds, cancelled, raster == null ? null : raster::upcoming,
-                cells, references, anchors, fringe.values());
+                cells, references, anchors, fringe.values(), workspaceChunks);
     }
 
     private static void addMargin(it.unimi.dsi.fastutil.longs.Long2ObjectMap<BlockPos> fringe,
@@ -495,8 +518,15 @@ public final class BuildPlan {
         return prepare(player, view, Map.of());
     }
     public Draft prepare(ServerPlayer player, WorldSurvey view, Map<String, BlockBox> projectProtections) {
+        if (workspace != null
+                && !workspaceRevision.equals(me.bluefunny.atelier.axiom.AxiomCanvas.revision(workspace, view)))
+            throw new IllegalStateException("Axiom workspace changed during calculation. Re-read and retry.");
         feedback.remove("alreadyMatched");
         var level = player.level();
+        if (feedback.has("biome") && !level.registryAccess()
+                .lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
+                .containsKey(net.minecraft.resources.ResourceLocation.parse(feedback.get("biome").getAsString())))
+            throw new IllegalArgumentException("Unknown biome");
         var keep = protectedMaterials.stream().map(name -> BuildMaterials.match(level, name)).toList();
         var checkedChunks = new LongOpenHashSet();
         var edits = new ArrayList<NativeBatch.Edit>();
@@ -527,6 +557,16 @@ public final class BuildPlan {
                 continue;
             }
             var target = part.material.apply(pos, visible);
+            var prior = view.planned(pos);
+            if (target.biome() != null) {
+                if (before.biome() == null)
+                    throw new IllegalArgumentException("No biome at this position");
+                target = (prior == null ? before : prior.target()).withBiome(target.biome());
+                if (prior == null && target.matches(before))
+                    continue;
+            } else if (prior != null && prior.changesBiome()) {
+                target = target.withBiome(prior.target().biome());
+            }
             if (target.matches(before) && part.mask.test(pos, visible)
                     && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)) {
                 continue;

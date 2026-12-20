@@ -476,5 +476,6 @@
   "atelier.task.paused": "Paused",
   "atelier.repair.renew": "After %s repair rounds, %s blocks still differ. Allow three more rounds?",
   "atelier.repair.extend": "Allow three more rounds",
-  "atelier.repair.stop": "Stop and mark remaining blocks"
+  "atelier.repair.stop": "Stop and mark remaining blocks",
+  "atelier.preview.biome": "Biome"
 }

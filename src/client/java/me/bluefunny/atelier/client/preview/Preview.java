@@ -102,6 +102,13 @@ final class Preview {
                     (local, target, prior) -> {
                         Cell cell = new Cell(section.relativeToBlockPos(local), Block.stateById(target), window.size());
                         cell.before = Block.stateById(prior);
+                        if (event.has("biomes")) {
+                            var origin = me.bluefunny.atelier.edit.BiomePatch.origin(cell.pos);
+                            var key = Long.toString(origin.asLong());
+                            var biomes = event.getAsJsonObject("biomes");
+                            if (biomes.has(key))
+                                cell.biome = biomes.get(key).getAsString();
+                        }
                         window.add(cell);
                         positions.put(cell.pos, cell);
                     });
@@ -114,6 +121,8 @@ final class Preview {
                 Cell cell = new Cell(position(entry), Block.stateById(entry.get(3).getAsInt()), start + i);
                 if (entry.size() > 4)
                     cell.before = Block.stateById(entry.get(4).getAsInt());
+                if (entry.size() > 5)
+                    cell.biome = entry.get(5).getAsString();
                 window.add(cell);
                 positions.put(cell.pos, cell);
             }
@@ -256,8 +265,10 @@ final class Preview {
                 for (int sideB = 0; sideB < 2; sideB++) {
                     Cell neighborA = positions.get(cell.pos.relative(a, sideA == 0 ? -1 : 1));
                     Cell neighborB = positions.get(cell.pos.relative(b, sideB == 0 ? -1 : 1));
-                    if ((neighborA == null || neighborA.removal() != cell.removal())
-                            && (neighborB == null || neighborB.removal() != cell.removal())) {
+                    if ((neighborA == null || neighborA.removal() != cell.removal()
+                            || !java.util.Objects.equals(neighborA.biome, cell.biome))
+                            && (neighborB == null || neighborB.removal() != cell.removal()
+                                    || !java.util.Objects.equals(neighborB.biome, cell.biome))) {
                         mask |= 1 << (axis * 4 + sideA * 2 + sideB);
                     }
                 }
@@ -299,6 +310,7 @@ final class Preview {
         final AABB box;
         final BlockState state;
         BlockState before;
+        String biome;
         AssemblyWave wave;
         boolean replacing;
         int hiddenFaces;
@@ -318,8 +330,12 @@ final class Preview {
             this.index = index;
         }
 
+        boolean biomeOnly() {
+            return biome != null && state == before;
+        }
+
         boolean removal() {
-            return state.isAir();
+            return state.isAir() && !biomeOnly();
         }
 
         boolean adjustment() {

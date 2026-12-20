@@ -106,7 +106,7 @@ final class RepairCycle {
             if (chunk == null)
                 throw new IllegalStateException("Verification unavailable");
             if (!reshaped.contains(pos) && e.target().state() == chunk.getBlockState(pos)
-                    && e.target().data() == null)
+                    && e.target().data() == null && !e.changesBiome())
                 continue;
             var current = ObservedBlock.read(chunk, pos);
             if (!reshaped.contains(pos) && e.target().matches(current.image()))
@@ -190,6 +190,10 @@ final class RepairCycle {
             item.add("at", Values.point(edit.pos()));
             item.addProperty("target", BlockStateParser.serialize(edit.target().state()));
             item.addProperty("actual", BlockStateParser.serialize(edit.before().image().state()));
+            if (edit.changesBiome()) {
+                item.addProperty("biome", edit.target().biome().location().toString());
+                item.addProperty("actualBiome", edit.before().image().biome().location().toString());
+            }
             if (blocked.contains(edit.pos()))
                 item.addProperty("requiresReplan", true);
             list.add(item);

@@ -16,6 +16,8 @@ final class ToolArguments {
     static void check(String tool, JsonObject args) {
         String op = Values.text(args, "op", "");
         switch (tool) {
+            case "axiom_query", "axiom_edit" ->
+                me.bluefunny.atelier.axiom.AxiomTool.check(args, tool.equals("axiom_edit"));
             case "survey" -> {
                 String mode = Values.text(args, "mode", "summary");
                 if ("section".equals(mode))
@@ -85,11 +87,12 @@ final class ToolArguments {
         if (tool.equals("survey") && opts.has("area") && !mode.equals("walk") && (args.has("from") || args.has("to")))
             throw new IllegalArgumentException("Choose survey.from/to or options.area.");
         boolean edit = switch (tool) {
-            case "build", "shape", "stamp", "terrain" -> true;
+            case "axiom_edit", "build", "shape", "stamp", "terrain" -> true;
             case "structure" -> "import".equals(op);
             default -> false;
         };
         Set<String> allowed = switch (tool) {
+            case "axiom_edit" -> Set.of();
             case "build" -> Set.of("only");
             case "shape" -> Set.of("only", "centerEvenDiameters", "ringH", "ringV", "thickness", "capHeight",
                     "coneRounding", "exponent");

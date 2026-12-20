@@ -71,6 +71,13 @@ public final class ToolCatalog {
                         + "默认按负载调度，仅玩家明确指定节奏时用 options.pace、options.interval。造型与蒙版见 help=build。",
                 object("parts", "parts", array(part), "label", text,
                         "inside", range, "protect", keep, "options", options));
+        add(tools, "axiom", "列出 Axiom 工具。传 op 查询单项参数与本人权限。独立选取不更改玩家选区或剪贴板。", object("", "op", axiomOptions(null)));
+        add(tools, "axiom_query", "Axiom 选取、标注和测量。from/to 是计算边界，config 放工具参数，selector 可再过滤。",
+                object("op from to", "op", axiomOptions(false), "from", point, "to", point, "config", range, "selector",
+                        range, "source", choices("design", "world")));
+        add(tools, "axiom_edit", "Axiom 笔刷、造型、变换、建造和选区操作。from/to 框内运算，config 放参数，selector 可过滤输出。先用 axiom 查 op。按普通方案提交。",
+                object("op from to", "op", axiomOptions(true), "from", point, "to", point, "config", range, "selector",
+                        range, "options", options));
         add(tools, "shape", "Axiom 原生造型。type 如 cylinder、cone、torus，size 为各轴直径或高度。详见 help=shape。",
                 object("type center size block", "type", text, "center", point, "size", vector(number),
                         "block", text, "hollow", flag, "yaw", number, "options", options));
@@ -178,6 +185,8 @@ public final class ToolCatalog {
                 if (tool != null)
                     active.add(tool);
             }
+        if (active.stream().anyMatch(name -> name.startsWith("axiom")))
+            active.addAll(java.util.Set.of("axiom", "axiom_query", "axiom_edit"));
         available.asList().removeIf(v -> {
             var t = v.getAsJsonObject();
             var name = t.get("name").getAsString().substring(8);
@@ -188,7 +197,7 @@ public final class ToolCatalog {
                 t.addProperty("description", t.get("description").getAsString().replace("options.image 可附图。", ""));
             if (name.equals("context") && messages != null)
                 t.addProperty("description", t.get("description").getAsString()
-                        + " 未加载时用 help 查短名，下轮可调用：mark 标记、shape 造型、stamp 复制、terrain 地形、structure 文件、project 项目、scratch 草稿区试验。");
+                        + " 未加载时用 help 查短名，下轮可调用：axiom 原生工具、mark 标记、shape 造型、stamp 复制、terrain 地形、structure 文件、project 项目、scratch 草稿区试验。");
             return false;
         });
         return available;
@@ -207,7 +216,8 @@ public final class ToolCatalog {
             if (receipt.has("tool") && receipt.has("usage")) {
                 String name = receipt.get("tool").getAsString();
                 return switch (name) {
-                    case "atelier_mark", "atelier_shape", "atelier_stamp", "atelier_terrain", "atelier_structure",
+                    case "atelier_axiom", "atelier_axiom_query", "atelier_axiom_edit", "atelier_mark", "atelier_shape",
+                            "atelier_stamp", "atelier_terrain", "atelier_structure",
                             "atelier_project", "atelier_scratch" ->
                         name.substring(8);
                     default -> null;
@@ -240,6 +250,11 @@ public final class ToolCatalog {
                         from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
                         """;
         String detail = switch (name) {
+            case "axiom", "axiom_edit", "axiom_query" ->
+                "先调用 atelier_axiom 列目录，指定 op 查参数与权限。atelier_axiom_query 测量与选取，atelier_axiom_edit 写入方案。两者都传 op、from、to、config。"
+                        + "框内最多 65536 格，修改最多 32768 格，框外按空气隔离。selector:{op,config,invert?} 是临时蒙版，不授予写权。"
+                        + "例：op=builder_clone，config={source:{from:[1,50,1],to:[5,55,5]},offset:[8,0,0]}，运算框必须同时包含源和目标。"
+                        + edit;
             case "section" -> "精确读取 from/to，超过每页 512 段用同样范围和 nextOffset 作为 offset 续读。source=world 读取真实世界。";
             case "scratch" ->
                 """
@@ -490,6 +505,11 @@ public final class ToolCatalog {
         var schema = type("array");
         schema.add("items", item);
         return schema;
+    }
+
+    private static JsonObject axiomOptions(Boolean edit) {
+        return choices(java.util.Arrays.stream(me.bluefunny.atelier.axiom.AxiomTool.values())
+                .filter(t -> edit == null || t.edit() == edit).map(t -> t.id()).toArray(String[]::new));
     }
 
     private static JsonObject choices(String... values) {

@@ -27,7 +27,7 @@ final class RegionCallout {
             lines = PreviewRenderer.projectionLines(cell);
         }
         var material = cell.removal() ? cell.before : cell.state;
-        String name = material.getBlock().getName().getString();
+        String name = cell.biomeOnly() ? I18n.get("atelier.preview.biome") : material.getBlock().getName().getString();
         update(context, cell.box, cell.removal() ? I18n.get("atelier.preview.remove", name) : name,
                 "", "", "", cell.removal() ? 0xffff6569 : 0xffffd449, true, now);
     }

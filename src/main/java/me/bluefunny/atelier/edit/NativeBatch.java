@@ -51,6 +51,12 @@ public final class NativeBatch implements Consumer<PositionSet> {
             this(pos, before, target, null);
         }
 
+        public boolean changesBiome() {
+            return target.biome() != null && target.biome() != before.image().biome();
+        }
+        public boolean onlyBiome() {
+            return changesBiome() && target.sameBlock(before.image());
+        }
         public Edit {
             pos = pos.immutable();
         }
@@ -90,7 +96,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
             }
             var target = edit.target;
             buffer.set(pos.getX(), pos.getY(), pos.getZ(), target.state());
-            if (target.data() != null) {
+            if (target.data() != null && !edit.onlyBiome()) {
                 buffer.putBlockEntity(pos.getX(), pos.getY(), pos.getZ(),
                         CompressedBlockEntity.compress(target.data(), bytes));
             }
@@ -210,7 +216,14 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 pending.keySet().forEach(pos -> skipped.putIfAbsent(pos, "rewind batch cancelled"));
                 pending.clear();
             } else if (!pending.isEmpty()) {
+                // Remove placeholder palette entries only once the guarded chunks have arrived.
+                for (var edit : pending.values())
+                    if (edit.onlyBiome()) {
+                        var p = edit.pos();
+                        buffer.remove(p.getX(), p.getY(), p.getZ());
+                    }
                 write.run();
+                BiomePatch.apply(player, chunks, pending.values());
             }
         } finally {
             for (var edit : pending.values()) {
@@ -267,12 +280,18 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     static String denied(ServerPlayer player, Edit edit) {
+        if (edit.changesBiome() && (!AxiomServer.canUseAxiom(player, AxiomPermission.TOOL_BIOMEPAINTER)
+                || !player.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
+                        .containsKey(edit.target().biome())))
+            return "biome not authorized or unavailable";
         if (edit.before.image().state().hasBlockEntity() && edit.before.image().data() == null) {
             return "missing block entity";
         }
         if (!mayEdit(player, edit.pos) || edit.target.state() == BlockBuffer.EMPTY_STATE) {
             return "outside build limits";
         }
+        if (edit.onlyBiome())
+            return null;
         if (!player.canUseGameMasterBlocks() && (edit.target.state().getBlock() instanceof GameMasterBlock
                 || edit.before.image().state().getBlock() instanceof GameMasterBlock)) {
             return "restricted block";

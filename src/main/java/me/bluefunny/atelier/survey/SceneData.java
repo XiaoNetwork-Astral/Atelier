@@ -49,7 +49,7 @@ public final class SceneData {
                 .thenApply(view -> encode(bounds, view.withProjection(projection)));
     }
 
-    private static JsonObject encode(BlockBox bounds, WorldSurvey view) {
+    public static JsonObject encode(BlockBox bounds, WorldSurvey view) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             int unknown = 0;

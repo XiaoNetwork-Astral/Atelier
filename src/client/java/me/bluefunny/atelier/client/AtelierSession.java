@@ -68,6 +68,19 @@ public final class AtelierSession {
     private final Workspace workspace;
     private final WorkResults results;
     private final Conversations conversations;
+    private final me.bluefunny.atelier.client.axiom.EditorOverlays overlays = new me.bluefunny.atelier.client.axiom.EditorOverlays(
+            this::playerImage);
+    private boolean playerImage(String url) {
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            var line = lines.get(i);
+            if (line.player())
+                return java.util.Arrays.asList(line.text().split("\\s+")).contains(url);
+        }
+        return false;
+    }
+    public me.bluefunny.atelier.client.axiom.EditorOverlays editorOverlays() {
+        return overlays;
+    }
     private final Team team;
     final NativeAgents<Team.Agent> nativeAgents = new NativeAgents<>(Team.Agent::complete);
     private final Team.Agent assignment;
@@ -857,7 +870,7 @@ public final class AtelierSession {
             assignment.role().scope(tools);
         for (var entry : tools) {
             var tool = entry.getAsJsonObject();
-            if (Set.of("atelier_context", "atelier_survey", "atelier_section")
+            if (Set.of("atelier_context", "atelier_survey", "atelier_section", "atelier_axiom", "atelier_axiom_query")
                     .contains(tool.get("name").getAsString())) {
                 var tags = new JsonObject();
                 tags.addProperty("readOnlyHint", true);
@@ -1273,6 +1286,7 @@ public final class AtelierSession {
     private boolean apiWorking;
     void tick() {
         link.tick();
+        overlays.tick(anchors, conversations.active() == this);
         if (recovery.take(System.nanoTime()) && world != null && root.usageAllowed
                 && workspace.selectedMode() == Mode.CODEX && !conversations.removed(this))
             autoAttach(launcher, lastThread);
@@ -1350,6 +1364,7 @@ public final class AtelierSession {
         disconnect(all, false);
     }
     private void disconnect(boolean all, boolean recovering) {
+        overlays.clear();
         rememberSettings();
         quota.clear();
         if (!recovering)
@@ -2358,7 +2373,22 @@ public final class AtelierSession {
                     throw new IllegalArgumentException("Images disabled. Use survey map or section.");
                 return pictures.capture(args, design.readVersion(args));
             }
-            case "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape", "atelier_terrain",
+            case "atelier_axiom" -> {
+                return link.call(tool, args).thenApply(AtelierSession::content);
+            }
+            case "atelier_axiom_query" -> {
+                String version = design.readVersion(args);
+                if (version != null)
+                    args.addProperty("review", version);
+                args.addProperty("conversation", scope);
+                long grant = authorization;
+                return me.bluefunny.atelier.client.axiom.AxiomRunner
+                        .query(link, args, overlays,
+                                () -> grant == authorization && ready() && (worker == null || worker.active()))
+                        .thenApply(AtelierSession::content);
+            }
+            case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape",
+                    "atelier_terrain",
                     "atelier_structure" -> {
                 if (tool.equals("atelier_action") && "resume".equals(Values.text(args, "op", ""))) {
                     if (codex != null || api != null) {
@@ -2402,10 +2432,14 @@ public final class AtelierSession {
                     String operation = tool;
                     return design
                             .submit(args,
-                                    () -> operation.equals("atelier_structure")
-                                            ? StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link,
-                                                    args, liveFile)
-                                            : link.call(operation, args))
+                                    () -> operation.equals("atelier_axiom_edit")
+                                            ? me.bluefunny.atelier.client.axiom.AxiomRunner.exchange(link, args, true,
+                                                    () -> liveFile.getAsBoolean() && !constructionPaused)
+                                            : operation.equals("atelier_structure")
+                                                    ? StructureFiles.exchange(FabricLoader.getInstance().getGameDir(),
+                                                            link,
+                                                            args, liveFile)
+                                                    : link.call(operation, args))
                             .thenApply(AtelierSession::content);
                 }
                 if (tool.equals("atelier_structure")) {
@@ -2525,7 +2559,7 @@ public final class AtelierSession {
     static boolean changesWorld(String tool, JsonObject args) {
         String op = Values.text(args, "op", "");
         return switch (tool) {
-            case "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;
+            case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;
             case "atelier_structure" -> "import".equals(op);
             case "atelier_action" -> switch (op) {
                 case "start", "replace_remaining", "undo", "redo" -> true;

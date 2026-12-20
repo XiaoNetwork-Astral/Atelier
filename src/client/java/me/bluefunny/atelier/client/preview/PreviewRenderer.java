@@ -345,6 +345,9 @@ public final class PreviewRenderer {
         PoseStack poses = context.matrixStack();
         poses.pushPose();
         poses.translate(-camera.x, -camera.y, -camera.z);
+        if (!client.options.hideGui)
+            me.bluefunny.atelier.client.AtelierClient.session().conversations().active().editorOverlays()
+                    .render(context, now);
         VertexConsumer lines = context.consumers().getBuffer(RenderType.secondaryBlockOutline());
         int visible = 0;
         for (Preview preview : previews.values()) {
@@ -374,7 +377,7 @@ public final class PreviewRenderer {
             for (Preview.Cell cell : preview.drawn) {
                 float height = thickness(preview, cell);
                 boolean cut = preview.projection && cell.pos.getY() + 1 >= cell.layer.ceiling;
-                if (!cell.removal() && (cell.hiddenFaces != 63 || cut)
+                if (!cell.biomeOnly() && !cell.removal() && (cell.hiddenFaces != 63 || cut)
                         && cell.distance + 1 <= reveal
                         && (preview.projection || cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED)) {
                     if (cell.state.getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
@@ -400,7 +403,7 @@ public final class PreviewRenderer {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 double fraction = Math.min(1, reveal - cell.distance);
-                if (!cell.removal() && fraction < 1) {
+                if (!cell.biomeOnly() && !cell.removal() && fraction < 1) {
                     float height = thickness(preview, cell);
                     if (height < 1) {
                         poses.pushPose();
@@ -466,9 +469,9 @@ public final class PreviewRenderer {
                 if (fraction >= 1 && height >= 1) {
                     drawEdges(poses, lines, cell);
                 } else {
-                    float r = cell.removal() ? .97f : 0.46f;
-                    float g = cell.removal() ? .51f : 0.76f;
-                    float b = cell.removal() ? .44f : 0.96f;
+                    float r = cell.biomeOnly() ? .32f : cell.removal() ? .97f : 0.46f;
+                    float g = cell.biomeOnly() ? .93f : cell.removal() ? .51f : 0.76f;
+                    float b = cell.biomeOnly() ? .68f : cell.removal() ? .44f : 0.96f;
                     ShapeRenderer.renderLineBox(poses, lines, first, r, g, b, 0.74f);
                     if (second != null) {
                         ShapeRenderer.renderLineBox(poses, lines, second, r, g, b, 0.74f);
@@ -580,6 +583,11 @@ public final class PreviewRenderer {
     static List<Component> projectionLines(Preview.Cell cell) {
         var lines = new java.util.ArrayList<Component>();
         lines.add(Component.translatable("atelier.preview.coords").append(RegionCoordinates.point(cell.pos)));
+        if (cell.biome != null) {
+            var id = net.minecraft.resources.ResourceLocation.parse(cell.biome);
+            var key = id.toLanguageKey("biome");
+            lines.add(Component.translatableWithFallback(key, cell.biome).withColor(0x86edae));
+        }
         var state = cell.state;
         if (state.isAir())
             return lines;
@@ -626,7 +634,7 @@ public final class PreviewRenderer {
     }
 
     private static void drawFill(PoseStack poses, VertexConsumer buffer, Preview.Cell cell, double fraction) {
-        float r = cell.removal() ? .97f : 0.46f;
+        float r = cell.biomeOnly() ? .32f : cell.removal() ? .97f : 0.46f;
         float g = cell.removal() ? 0.25f : 0.76f;
         float b = cell.removal() ? 0.27f : 0.96f;
         if (fraction >= 1) {
@@ -747,9 +755,9 @@ public final class PreviewRenderer {
         float x = cell.pos.getX();
         float y = cell.pos.getY();
         float z = cell.pos.getZ();
-        float r = cell.removal() ? .97f : 0.46f;
-        float g = cell.removal() ? .51f : 0.76f;
-        float blue = cell.removal() ? .44f : 0.96f;
+        float r = cell.biomeOnly() ? .32f : cell.removal() ? .97f : 0.46f;
+        float g = cell.biomeOnly() ? .93f : cell.removal() ? .51f : 0.76f;
+        float blue = cell.biomeOnly() ? .68f : cell.removal() ? .44f : 0.96f;
         for (int axis = 0; axis < 3; axis++) {
             for (int sideA = 0; sideA < 2; sideA++) {
                 for (int sideB = 0; sideB < 2; sideB++) {

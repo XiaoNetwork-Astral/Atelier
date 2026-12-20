@@ -476,5 +476,6 @@
   "atelier.task.paused": "已暂停",
   "atelier.repair.renew": "已补修 %s 轮，仍有 %s 格与方案不符。再给三轮机会吗？",
   "atelier.repair.extend": "再补修三轮",
-  "atelier.repair.stop": "结束补修并标出差异"
+  "atelier.repair.stop": "结束补修并标出差异",
+  "atelier.preview.biome": "生物群系"
 }
