@@ -19,6 +19,26 @@ final class ScratchTest {
     private static String waitRequest(String lease) {
         return "{\"lease\":\"" + lease + "\",\"op\":\"read\"}";
     }
+    private static void checkScratchParts(ClientGameTestContext context, StdioClient mcp, String id) {
+        var prefix = "{\"lease\":\"" + id + "\",\"op\":\"write\",\"parts\":[";
+        require(mcp.raw("scratch", prefix + """
+                {"block":"stone","from":[1,3,2],"width":3,"shape":"box"}]}
+                """).has("isError"), "Box silently ignored line width");
+        context.waitTicks(2);
+        var line = mcp.call("scratch", prefix + """
+                {"block":"stone","from":[1,3,2],"to":[3,3,2],"width":3,"height":2}]}
+                """);
+        require(!line.get("resultReady").getAsBoolean(), line);
+        context.waitTicks(2);
+        mcp.call("scratch", prefix + """
+                {"block":"glass","from":[1,3,1],"to":[1,3,3],"only":"stone"},
+                {"block":"glass","from":[2,3,2],"only":"air"}]}
+                """);
+        var data = mcp.call("scratch", waitRequest(id)).getAsJsonArray("blocks");
+        require(data.size() == 18 && data.asList().stream().filter(b -> b.getAsString().endsWith(":glass")).count() == 3
+                && data.toString().contains("2, 3, 2 minecraft:stone"), data);
+    }
+
     static JsonObject admin(ClientGameTestContext context, String op, String lease, JsonObject settings) {
         var payload = settings == null ? new JsonObject() : settings.deepCopy();
         payload.addProperty("op", op);
@@ -328,6 +348,7 @@ final class ScratchTest {
             require(admin(context, "get", null, null).has("limits"), "Node grant");
             context.runOnClient(c -> c.setScreen(null));
             admin(context, "resume", lease, null);
+            checkScratchParts(context, mcp, full.get("lease").getAsString());
             admin(context, "destroy", full.get("lease").getAsString(), null);
             admin(context, "destroy", right.get("lease").getAsString(), null);
             require(mcp.call("scratch", waitRequest(waiting)).get("state").getAsString().equals("ready"),
@@ -367,7 +388,8 @@ final class ScratchTest {
                     && test.toString().contains("lit=false"), test);
             require(test.toString().split("lit=true", -1).length == 3, test);
             var after = mcp.call("scratch", token + "\"op\":\"read\"}");
-            require(after.toString().contains("5, 1, 3 minecraft:stone"), after);
+            require(after.get("resultReady").getAsBoolean() && after.toString().contains("5, 1, 3 minecraft:stone"),
+                    after);
             var pos = new BlockPos(3, 192, 1);
             world.getServer().runOnServer(server -> {
                 var scratch = server.getLevel(ScratchSpace.KEY);
@@ -376,11 +398,18 @@ final class ScratchTest {
                         "Unowned write");
                 server.overworld().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
             });
-            mcp.call("scratch", token + "\"op\":\"import\",\"from\":[3,192,1],\"target\":[0,0,0]}");
+            var imported = mcp.call("scratch", token + "\"op\":\"import\",\"from\":[3,192,1],\"target\":[0,0,0]}");
+            require(!imported.get("resultReady").getAsBoolean() && imported.getAsJsonArray("updates").isEmpty(),
+                    imported);
             context.waitTicks(2);
             mcp.call("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"glass\",\"from\":[0,0,0]}]}");
             context.waitTicks(2);
             DesignTest.claimArea(context, mcp, pos, pos);
+            var stale = mcp.raw("scratch", token + """
+                    "op":"export","from":[0,0,0],"target":[3,192,1],"source":"result"}
+                    """);
+            require(stale.has("isError") && stale.toString().contains("Run a valid trial first"), stale);
+            context.waitTicks(2);
             var receipt = mcp.call("scratch", token + "\"op\":\"export\",\"from\":[0,0,0],\"target\":[3,192,1]}");
             require("preview".equals(receipt.get("phase").getAsString()), receipt);
             world.getServer().runOnServer(

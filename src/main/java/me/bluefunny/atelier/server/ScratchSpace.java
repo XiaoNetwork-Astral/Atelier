@@ -223,8 +223,12 @@ public final class ScratchSpace {
             if (!box.contains(area.min()) || !box.contains(area.max()))
                 throw new IllegalArgumentException("Outside scratch area");
         }
+        boolean resultReady() {
+            return snapshot != null && run == null && continuation == null && issue.isEmpty() && edits.isEmpty();
+        }
         JsonObject info() {
             var result = Values.box(box);
+            result.addProperty("resultReady", resultReady());
             result.addProperty("lease", id.toString());
             result.addProperty("ticks", frames);
             result.addProperty("elapsed", elapsed);
@@ -236,8 +240,8 @@ public final class ScratchSpace {
                         : "Inspect the snapshot and revise the design before running again, or release.");
             if (!issue.isEmpty())
                 result.addProperty("halted", issue);
-            result.add("updates", log.deepCopy());
-            if (players != null)
+            result.add("updates", edits.isEmpty() ? log.deepCopy() : new JsonArray());
+            if (players != null && edits.isEmpty())
                 result.add("players", players.results());
             return result;
         }
@@ -909,6 +913,7 @@ public final class ScratchSpace {
             var parts = args.getAsJsonArray("parts");
             if (parts == null || parts.size() > 128)
                 throw new IllegalArgumentException("Supply at most 128 parts");
+            me.bluefunny.atelier.protocol.ToolCatalog.checkBuildParts(args);
             var next = new LinkedHashMap<BlockPos, BlockState>();
             int[] count = {0};
             for (var item : parts) {
@@ -985,7 +990,7 @@ public final class ScratchSpace {
         var parts = new JsonArray();
         var result = new JsonObject();
         boolean live = "result".equals(Values.text(args, "source", "design"));
-        if (live && (t.snapshot == null || !t.issue.isEmpty() || !t.edits.isEmpty() || t.continuation != null))
+        if (live && !t.resultReady())
             throw new IllegalArgumentException("Run a valid trial first");
         for (var p : area) {
             var dest = target.offset(p.subtract(area.min()));
