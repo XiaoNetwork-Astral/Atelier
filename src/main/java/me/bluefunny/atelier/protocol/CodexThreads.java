@@ -49,7 +49,7 @@ public final class CodexThreads {
 
     private static JsonObject opened(JsonObject result) {
         var thread = result.getAsJsonObject("thread");
-        for (String key : List.of("model", "reasoningEffort"))
+        for (String key : List.of("model", "reasoningEffort", "serviceTier"))
             if (result.has(key))
                 thread.add(key, result.get(key));
         return thread;
@@ -64,7 +64,7 @@ public final class CodexThreads {
     public static String failureKey(Throwable error) {
         while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null)
             error = error.getCause();
-        return "atelier.codex.failure." + (error instanceof AttachFailure ? error.getMessage() : "port");
+        return "atelier.codex.failure." + (error instanceof AttachFailure ? error.getMessage() : "launch");
     }
 
     public static <T> CompletableFuture<T> stage(CompletableFuture<T> request, String stage) {

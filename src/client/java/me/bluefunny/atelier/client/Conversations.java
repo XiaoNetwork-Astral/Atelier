@@ -87,8 +87,23 @@ public final class Conversations {
         revision++;
     }
 
+    public void newAfterMissing() {
+        if (!root.missingThread() || root.connected() || opening)
+            return;
+        if (sessions.contains(root)) {
+            var copy = new AtelierSession(root, null);
+            copy.restore(root.snapshot(), false);
+            sessions.set(sessions.indexOf(root), copy);
+        }
+        root.clearConversation();
+        root.number = nextNumber();
+        sessions.add(root);
+        active = root;
+        provider = Mode.CODEX.name();
+        revision++;
+    }
     public String lastThread() {
-        if (!active.lastThread().isBlank())
+        if (Mode.CODEX.name().equals(provider) && !active.lastThread().isBlank())
             return active.lastThread();
         var page = archive.page("CODEX");
         return page == null ? "" : page.chats().get(page.selected()).thread();

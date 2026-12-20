@@ -20,7 +20,11 @@ import me.bluefunny.atelier.client.Team;
 
 public final class AtelierScreen extends Window {
     public record Line(String author, String text, String status, boolean player, int region, int worker,
-            boolean event, Component styled) {
+            boolean event, Component styled, boolean delivered) {
+        public Line(String author, String text, String status, boolean player, int region, int worker, boolean event,
+                Component styled) {
+            this(author, text, status, player, region, worker, event, styled, status.isEmpty());
+        }
         public Line(String author, String text, String status, boolean player, int region, int worker, boolean event) {
             this(author, text, status, player, region, worker, event, null);
         }

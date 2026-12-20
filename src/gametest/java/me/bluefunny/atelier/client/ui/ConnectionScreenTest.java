@@ -21,6 +21,7 @@ import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors.Permission;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.AtelierSession;
 
 public final class ConnectionScreenTest {
     private ConnectionScreenTest() {
@@ -101,22 +102,21 @@ public final class ConnectionScreenTest {
             client.setScreen(new AtelierScreen(session, session.anchors()));
             client.setScreen(new ConnectionScreen(client.screen, session, null,
                     Path.of(System.getProperty("atelier.test.jar"))));
-            press(client, "atelier.modes");
-            press(client, "atelier.harness");
-            session.workspace().set("codex.manual", true);
-            press(client, "atelier.codex.mode");
-            field(client, "atelier.codex.port").setValue(Integer.toString(port));
-            field(client, "atelier.codex.thread").setValue("invalid-test-id");
-            press(client, "atelier.codex.attach");
+            session.workspace().selectMode(AtelierSession.Mode.CODEX);
+            try {
+                session.connectCodex(java.net.URI.create("ws://127.0.0.1:" + port), "invalid-test-id",
+                        Path.of(System.getProperty("atelier.test.jar")));
+            } catch (java.io.IOException error) {
+                throw new AssertionError(error);
+            }
         });
         context.waitFor(client -> session.activeMode() == null, 300);
         context.waitTicks(7);
         context.takeScreenshot("atelier-codex-invalid");
         context.runOnClient(client -> {
-            require(session.badge().equals(Component.translatable("atelier.offline").getString()), "Error in badge");
-            require(field(client, "atelier.codex.thread").getValue().equals("invalid-test-id"),
-                    "Failed attach erased the player's ID");
-            require(reveal(client, "atelier.codex.attach").active, "Retry unavailable");
+            require(session.connectionFailure() != null && !session.connecting(), "Missing failed attachment status");
+            require(!visibleButton(client, "atelier.codex.attach") && reveal(client, "atelier.codex.retry").active,
+                    "Retry unavailable");
             client.setScreen(null);
         });
     }
@@ -436,7 +436,8 @@ public final class ConnectionScreenTest {
             resize(client);
             press(client, "atelier.modes");
             press(client, "atelier.harness");
-            press(client, "atelier.codex.mode");
+            // Never launch a user's local Codex profile in the fixture.
+            session.workspace().selectMode(AtelierSession.Mode.CODEX);
             require(!visibleButton(client, "atelier.codex.terminal")
                     && !visibleButton(client, "atelier.codex.copy_launch"), "Manual server controls remained");
             client.screen.onClose();

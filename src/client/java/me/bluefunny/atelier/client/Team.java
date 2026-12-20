@@ -103,7 +103,7 @@ public final class Team {
             if (a.client != null)
                 a.client.tick();
             if (a.active && (!owner.results().controls(a.region) || anchors.find(a.region) == null
-                    || a.started && a.client != null && !a.client.ready()))
+                    || a.started && a.client != null && !a.client.ready() && !a.client.connecting()))
                 a.complete(false);
         }
         announced.removeIf(id -> !owner.results().owns(id));

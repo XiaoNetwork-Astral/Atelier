@@ -75,6 +75,7 @@ final class ConversationArchive {
     void save(String provider, List<AtelierSession> sessions, AtelierSession active) {
         if (provider == null)
             return;
+        sessions = sessions.stream().filter(AtelierSession::hasHistory).toList();
         if (sessions.isEmpty()) {
             if (pages.remove(provider) == null)
                 return;

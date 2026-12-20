@@ -56,9 +56,13 @@ public final class LocalBridge implements AutoCloseable {
     private static final int STALE_PROBE_TIMEOUT_MILLIS = 500;
     private static final Pattern DESCRIPTOR = Pattern.compile(
             "\\s*\\{\\s*\\\"port\\\"\\s*:\\s*(\\d+)\\s*,\\s*\\\"token\\\"\\s*:\\s*\\\"([0-9a-f]{64})\\\"\\s*}\\s*");
-    private static final Outbound STOP = new Outbound(null, true);
+    private static final Outbound STOP = new Outbound(null, true, null);
 
-    private record Outbound(String value, boolean stop) {
+    private record Outbound(String value, boolean stop, java.util.function.Consumer<Boolean> receipt) {
+        void complete(boolean delivered) {
+            if (receipt != null)
+                receipt.accept(delivered);
+        }
     }
 
     public static final class Peer implements me.bluefunny.atelier.protocol.McpServer.Peer {
@@ -196,6 +200,9 @@ public final class LocalBridge implements AutoCloseable {
     }
 
     public boolean offerNotification(Peer peer, String line) {
+        return offerNotification(peer, line, null);
+    }
+    public boolean offerNotification(Peer peer, String line, java.util.function.Consumer<Boolean> receipt) {
         if (!channels || line == null || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
             return false;
         }
@@ -215,7 +222,7 @@ public final class LocalBridge implements AutoCloseable {
                 connection.inFlight.release();
                 return false;
             }
-            if (!connection.responses.offer(new Outbound(line, false))) {
+            if (!connection.responses.offer(new Outbound(line, false, receipt))) {
                 connection.releasePermit();
                 return false;
             }
@@ -457,7 +464,7 @@ public final class LocalBridge implements AutoCloseable {
             connection.releasePermit();
             return;
         }
-        Outbound response = new Outbound(value, false);
+        Outbound response = new Outbound(value, false, null);
         if (!connection.responses.offer(response)) {
             connection.releasePermit();
             connection.failed.set(true);
@@ -477,12 +484,15 @@ public final class LocalBridge implements AutoCloseable {
                 if (response.stop()) {
                     return;
                 }
+                boolean ok = false;
                 try {
                     output.write(response.value());
                     output.newLine();
                     output.flush();
+                    ok = true;
                 } finally {
                     connection.releasePermit();
+                    response.complete(ok);
                 }
             }
         } catch (InterruptedException interrupted) {
@@ -501,6 +511,7 @@ public final class LocalBridge implements AutoCloseable {
             while ((response = connection.responses.poll()) != null) {
                 if (!response.stop()) {
                     connection.releasePermit();
+                    response.complete(false);
                 }
             }
         }

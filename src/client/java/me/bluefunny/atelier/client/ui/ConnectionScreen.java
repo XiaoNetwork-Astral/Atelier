@@ -146,7 +146,7 @@ public final class ConnectionScreen extends Window {
 
     ConnectionScreen(Screen parent, AtelierSession session, Path registrationDirectory, Path packagedJar) {
         super(Component.translatable("screen.atelier.connections"), parent);
-        this.session = session;
+        this.session = session.rootSession();
         this.registrationDirectory = registrationDirectory;
         this.packagedJar = packagedJar;
     }
@@ -318,7 +318,19 @@ public final class ConnectionScreen extends Window {
                     option("atelier.subscription.sign_out", this::signOut);
                     option("atelier.model.settings", () -> configure(mode)).arrow();
                 } else if (active == null) {
-                    option("atelier.configure", () -> configure(mode)).arrow();
+                    if (mode == Mode.CODEX) {
+                        if (session.connectionFailure() != null) {
+                            notice = Component.translatable(session.connectionFailure());
+                            messageColor = Panel.RED;
+                        }
+                        option("atelier.codex.retry", this::codex);
+                        if (session.missingThread())
+                            option("atelier.conversation.new", () -> {
+                                session.conversations().newAfterMissing();
+                                startCodex("");
+                            });
+                    } else
+                        option("atelier.configure", () -> configure(mode)).arrow();
                 } else {
                     if (mode == Mode.CODEX && session.codexModels() != null)
                         option("atelier.model.settings", () -> show(View.MODELS)).arrow();
@@ -457,7 +469,8 @@ public final class ConnectionScreen extends Window {
                 show(View.HOME);
                 return;
             }
-            if (session.connected() || session.subscriptionLogin() != null) {
+            if (session.connected() || session.connecting() || session.connectionFailure() != null
+                    || session.subscriptionLogin() != null) {
                 if (!confirming && !net.minecraft.client.gui.screens.Screen.hasShiftDown()
                         && (session.ready() || session.busy() || !session.localMcp())) {
                     pending = mode;
@@ -544,10 +557,31 @@ public final class ConnectionScreen extends Window {
     }
 
     private void codex() {
+        startCodex(session.conversations().lastThread());
+    }
+
+    private void startCodex(String thread) {
         var path = jar();
-        if (path != null) {
-            edit(new CodexScreen(this, session, path));
+        if (path == null || session.connected())
+            return;
+        notice = Component.translatable("atelier.codex.connecting");
+        messageColor = Panel.MUTED;
+        try {
+            CodexScreen.connect(session, thread, path)
+                    .whenComplete((id, failure) -> {
+                        if (!present())
+                            return;
+                        notice = failure == null
+                                ? Component.empty()
+                                : Component.translatable(CodexThreads.failureKey(failure));
+                        messageColor = failure == null ? Panel.MUTED : Panel.RED;
+                        rebuildWidgets();
+                    });
+        } catch (IOException failure) {
+            notice = Component.translatable("atelier.codex.failure.launch");
+            messageColor = Panel.RED;
         }
+        rebuildWidgets();
     }
 
     private Path jar() {

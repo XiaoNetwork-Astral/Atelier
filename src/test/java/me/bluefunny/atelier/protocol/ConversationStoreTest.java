@@ -23,7 +23,8 @@ final class ConversationStoreTest {
     Path directory;
     private final UUID player = UUID.randomUUID();
     private final Chat chat = new Chat(1, "桥", "撤回前的草稿", "model", "high", "thread", UUID.randomUUID(), "turn",
-            List.of(new Message("You", "Hello", true), new Message("model", "你好", false)), UUID.randomUUID(), true);
+            List.of(new Message("You", "Hello", true), new Message("model", "你好", false)), UUID.randomUUID(), true,
+            "priority");
     private final List<Page> pages = List.of(new Page("CODEX", 0, List.of(chat)));
 
     @Test
