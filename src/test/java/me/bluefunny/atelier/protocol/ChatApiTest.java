@@ -418,6 +418,29 @@ final class ChatApiTest {
     }
 
     @Test
+    void rejectAmbiguousAndUnknownFieldsBeforeDispatch() {
+        for (String call : java.util.List.of(
+                "survey {'mode':'section'}", "survey {'mode':'terrain','options':{'image':true}}",
+                "survey {'mode':'summary','options':{'offset':1}}",
+                "capture {'camera':'A','save':'B'}", "capture {'camera':'A','options':{'fov':10}}",
+                "build {'options':{'onyl':'air'}}", "action {'op':'claim','options':{'offset':0}}",
+                "action {'op':'start'}", "structure {'op':'import','options':{'version':'1.12'}}",
+                "scratch {'op':'read','lease':'a','parts':[]}", "terrain {'op':'level','options':{'amplitude':2}}")) {
+            var split = call.split(" ", 2);
+            var input = com.google.gson.JsonParser.parseString(split[1]).getAsJsonObject();
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_" + split[0], input), call);
+        }
+        var approval = com.google.gson.JsonParser.parseString("{'op':'native_allow','request':'one'}")
+                .getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_team", approval);
+        var photo = com.google.gson.JsonParser.parseString("{'camera':'A','options':{'source':'world'}}")
+                .getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_capture", photo);
+        assertEquals("world", photo.get("source").getAsString());
+    }
+
+    @Test
     void misplacedBatchConstraintsNeverDisappearSilently() {
         var args = com.google.gson.JsonParser.parseString(
                 "{\"protect\":[],\"parts\":[{\"only\":\"stone\"},{}]}").getAsJsonObject();
@@ -435,6 +458,30 @@ final class ChatApiTest {
         part.add("options", options);
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.checkBuildParts(args));
+    }
+
+    @Test
+    void workersReceiveOnlyAssignableOperations() {
+        for (var role : ToolRole.values()) {
+            for (var raw : role.scope(ToolCatalog.managedTools(true))) {
+                var entry = raw.getAsJsonObject();
+                var name = entry.get("name").getAsString();
+                var fields = entry.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+                assertTrue(role.allows(name, null));
+                if (fields.has("op"))
+                    for (var op : fields.getAsJsonObject("op").getAsJsonArray("enum"))
+                        assertTrue(role.allows(name, op.getAsString()));
+                if (role == ToolRole.OBSERVER)
+                    assertFalse(fields.has("save"));
+            }
+        }
+        assertFalse(ToolRole.OBSERVER.allows("atelier_scratch", "export"));
+        assertFalse(ToolRole.OBSERVER.allows("atelier_build", null));
+        assertTrue(ToolRole.BUILDER.allows("atelier_build", null));
+        assertFalse(ToolRole.BUILDER.allows("atelier_team", "native_allow"));
+        assertFalse(ToolRole.BUILDER.allows("atelier_action", "present"));
+        assertTrue(ToolRole.BUILDER.allows("atelier_team", "report"));
+        assertFalse(ToolRole.BUILDER.allows("atelier_project", null));
     }
 
     @Test

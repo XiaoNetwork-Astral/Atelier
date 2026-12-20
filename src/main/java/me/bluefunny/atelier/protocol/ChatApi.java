@@ -81,8 +81,14 @@ public final class ChatApi implements ModelConnection {
 
     private volatile boolean detected;
 
+    private ToolRole role = ToolRole.LEAD;
+    @Override
+    public void role(ToolRole role) {
+        this.role = role;
+    }
+
     private void catalog(JsonArray messages) {
-        var definitions = ToolCatalog.direct(messages, vision);
+        var definitions = role.scope(ToolCatalog.direct(messages, vision));
         responses = options.format() == ApiOptions.Format.RESPONSES
                 ? new ResponsesJson(vision, false, definitions)
                 : null;

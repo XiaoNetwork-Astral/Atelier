@@ -274,7 +274,7 @@ final class Worksite {
 
     private JsonObject reread(java.util.Collection<BlockPos> positions) {
         var answer = Values.error(
-                "World changed since survey. No writes accepted. Read changes with atelier_survey (section, options.source=world), then resubmit affected parts.");
+                "World changed since survey. No writes accepted. Read changes with atelier_section (from, to, source=world), then resubmit affected parts.");
         var sample = new JsonArray();
         BlockBox bounds = null;
         for (var pos : positions) {

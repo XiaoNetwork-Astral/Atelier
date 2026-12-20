@@ -25,6 +25,8 @@ import me.bluefunny.atelier.protocol.ApiOptions;
 import me.bluefunny.atelier.protocol.LiveReply;
 import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ModelConnection;
+import me.bluefunny.atelier.protocol.ToolCatalog;
+import me.bluefunny.atelier.protocol.ToolRole;
 
 /** Calls OpenAI with the selected account's ChatGPT plan credential. */
 public final class PlanInference implements ModelConnection {
@@ -58,7 +60,7 @@ public final class PlanInference implements ModelConnection {
         this.model = model;
         this.effort = effort;
         this.vision = vision;
-        this.json = new ResponsesJson(vision);
+        this.json = definitions();
     }
 
     public String model() {
@@ -80,6 +82,17 @@ public final class PlanInference implements ModelConnection {
         return live;
     }
     private ResponsesJson json;
+    private ToolRole role = ToolRole.LEAD;
+
+    @Override
+    public void role(ToolRole role) {
+        this.role = role;
+        this.json = definitions();
+    }
+
+    private ResponsesJson definitions() {
+        return new ResponsesJson(vision, true, role.scope(ToolCatalog.direct(null, vision)));
+    }
     private final HttpClient http;
     private final Set<CompletableFuture<JsonObject>> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -96,7 +109,7 @@ public final class PlanInference implements ModelConnection {
         if (this.model.isEmpty()) {
             throw new IllegalArgumentException("Select a ChatGPT model");
         }
-        json = new ResponsesJson(vision);
+        json = definitions();
         http = client();
     }
 

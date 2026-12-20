@@ -260,15 +260,16 @@ public final class ToolCatalog {
                         constructionPaused 表示停工；lastStop 的 state、actions 与 cancelledPlans 记录最近停工回执，\
                         unconfirmedActions 列出尚未核实的动作，重试前先查状态。普通 MCP 闲置时不保证主动投递，消息通常随下次工具结果返回。
                         """;
-            case "capture" -> """
-                    示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。
-                    view 为 auto、overview、side、plan、detail 或 north/east/south/west（从该方向看）。
-                    options 可指定 focus:{from,to}、quality:auto/draft/detail、width、height。
-                    手动用 options.eye:[x,y,z] 配 target 或 rotation:[偏航,俯仰,横滚]，角度单位为度。
-                    偏航 0 朝南、90 朝西，俯仰正值向下。省略 eye 时自动计算距离。fov 为垂直视角，默认 46。
-                    orthoWidth 指定正交宽度。大范围按预算分块概览。options.regions 可传 1–8 个 {from,to} 替代 action/from/to。
-                    光照和流体简化，实体省略，未采样和缺失的数据不能当作没有遮挡。
-                    """;
+            case "capture" ->
+                """
+                        示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。复拍不可同时 save 或改变构图，允许 options.source 切换现场或设计。
+                        view 为 auto、overview、side、plan、detail 或 north/east/south/west（从该方向看）。
+                        options 可指定 focus:{from,to}、quality:auto/draft/detail、width、height。
+                        手动用 options.eye:[x,y,z] 配 target 或 rotation:[偏航,俯仰,横滚]，角度单位为度。
+                        偏航 0 朝南、90 朝西，俯仰正值向下。省略 eye 时自动计算距离。fov 为垂直视角，默认 46。
+                        orthoWidth 指定正交宽度。大范围按预算分块概览。options.regions 可传 1–8 个 {from,to} 替代 action/from/to。
+                        光照和流体简化，实体省略，未采样和缺失的数据不能当作没有遮挡。
+                        """;
             case "build" ->
                 """
                         parts 依次叠加。朝向按方块默认值或显式属性。需要自然凋落时指定 persistent=false。
@@ -331,13 +332,13 @@ public final class ToolCatalog {
                         unsampledColumns 和 volume.unsampled 表示未采样区域，volume.unknown 只计取样后不可读的格。统计和 rareMaterials 只代表采样列。超限按提示分区。
                         heightmap 默认在更短时返回 bands，每段 [x0,z0,x1,z1,topY,waterSurfaceY] 为绝对坐标闭区间，仅含 axes 实际采样点。
                         options.detail=true 返回原 topY 与 waterSurfaceY 矩阵；? 表示未知，null 表示已知没有。
-                        section 最多 512 个连续同状态段，runs 为 [x,y,z,length,state]，绝对起点按 y,z,x 连续遍历，? 表示未读。clearance 检查整个立方体。
+                        atelier_section 是独立精读工具，最多 512 个连续同状态段，runs 为 [x,y,z,length,state]，绝对起点按 y,z,x 连续遍历，? 表示未读。clearance 检查整个立方体。
                         match 配 block 列出差异，有属性时匹配完整状态。load=false 只查已加载区块。
                         walk 用顶层 from/to 指定脚下地面块，勿在 options 重复。默认水平外扩 4 格、高度上下各 2 层，另预留 2 格头顶净空。\
                         options.area:{from,to} 可限界，须包含端点及头顶净空。status 为 connected、disconnected 或 unknown。extraSteps 为相比水平网格距离多走的步数，pinchedSteps 是路径上两侧同高度均不可站立的步数，未知和边界不算。\
                         失败可能给 nearest、obstacles，options.detail=true 取明细。
                         walk 按四方向、1 格宽和 2 格净空搜索，相邻高度差最多 1 格，支持干燥整块和朝向匹配的直楼梯；门、水、梯子和半砖等按保守规则处理。这不是实际玩家移动模拟，unknown 不能视为走通或堵死。
-                        corridor 从下界测每列净空，可选 options.requiredHeight。terrain 估坡度和相对 referenceY 的填挖。
+                        corridor 从下界测每列净空，可选 options.requiredHeight。terrain 估坡度和相对 referenceY 的填挖。summary 与 terrain 的 topY 是最高非空气格，canopyY 是树叶，groundY 排除流体、原木和树叶，水面单列。
                         connectivity 以 options.start 和 end 检查框内六邻接空气，cavities 查空腔。options.detail=true 取明细。
                         作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。
                         """
@@ -348,7 +349,7 @@ public final class ToolCatalog {
                 """
                         禁访区外可自由观察。交稿前须用 claim 和 regions 数组接管覆盖全部改动的可写选区，可追加。无合适选区时用 mark 创建，只读时先用 team permission 申请可写。结束或放弃时用 finish 释放，待审方案用 present。
                         present 交付完整设计。awaitingPlayer 表示待确认，started 表示已获授权开工。修订仅提交变化部分，新材料替换旧投影，恢复现场材料可移除投影。
-                        list 查最近动作。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
+                        list 查最近动作，options.offset、limit 翻页。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
                         验收差异单的 ticket 仅本轮有效，repair_page 用 ticket 和 options.offset 续查。repair 传 ticket 获取全部可修目标的草稿，或加 positions 选子集。需要补支撑时可在同一草稿另用 build，不改原目标。确认修法后用 present 交稿，由模组处理权限与回读。不可行则用 repair_end 和 ticket 收尾并说明。
@@ -400,6 +401,7 @@ public final class ToolCatalog {
                             + " is invalid here. Use build." + target + " for the entire batch.");
                 }
             }
+            ToolArguments.part(part, i);
         }
     }
 
@@ -411,7 +413,10 @@ public final class ToolCatalog {
         for (var entry : tools(true)) {
             var tool = entry.getAsJsonObject();
             var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
-            fields.put(tool.get("name").getAsString(), Set.copyOf(properties.keySet()));
+            var keys = new java.util.HashSet<>(properties.keySet());
+            if (tool.get("name").getAsString().equals("atelier_team"))
+                keys.add("request");
+            fields.put(tool.get("name").getAsString(), Set.copyOf(keys));
         }
         return Map.copyOf(fields);
     }
@@ -431,6 +436,7 @@ public final class ToolCatalog {
                 throw new IllegalArgumentException("Unknown " + name + " field " + key + ". Check help=" + name
                         + " for supported fields and options.");
         }
+        ToolArguments.check(name, args);
         if (options != null) {
             var nested = options.getAsJsonObject();
             for (var key : nested.keySet()) {
@@ -443,6 +449,7 @@ public final class ToolCatalog {
                 if (name.equals("action") && (key.equals("area") || key.equals("block")))
                     throw new IllegalArgumentException("Remove options." + key + ". Check help=action.");
             }
+            ToolArguments.options(name, args, nested);
             args.remove("options");
             nested.entrySet().forEach(e -> args.add(e.getKey(), e.getValue()));
         }

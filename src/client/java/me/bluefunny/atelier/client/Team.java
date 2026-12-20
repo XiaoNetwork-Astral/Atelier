@@ -16,6 +16,7 @@ import net.minecraft.core.BlockBox;
 
 import me.bluefunny.atelier.client.ui.AtelierScreen.Line;
 import me.bluefunny.atelier.protocol.CodexRequests;
+import me.bluefunny.atelier.protocol.ToolRole;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Player decisions and temporary assignments live only as long as the owning conversation. */
@@ -815,19 +816,16 @@ public final class Team {
                 throw new IllegalStateException("Assignment expired");
             return owner.invoke(tool, args, this);
         }
+        ToolRole role() {
+            return read ? ToolRole.OBSERVER : ToolRole.BUILDER;
+        }
         void check(String tool, JsonObject args) {
             var a = anchors.find(region);
             if (!active || a == null || !owner.results().controls(region) || anchors.hidden(bounds))
                 throw new IllegalStateException("Assignment expired");
-            if (read && tool.equals("atelier_capture") && args.has("save"))
-                throw new IllegalArgumentException("Read-only assignment cannot save project cameras");
-            if (read && AtelierSession.changesWorld(tool, args))
-                throw new IllegalStateException("Read-only assignment");
-            if (tool.equals("atelier_action")
-                    && !Set.of("status", "wait", "details", "list").contains(Values.text(args, "op", ""))
-                    || Set.of("atelier_task", "atelier_project", "atelier_structure", "atelier_mark", "atelier_message")
-                            .contains(tool))
-                throw new IllegalArgumentException("Only the main agent can perform this operation");
+            role().check(tool, args);
+            if (tool.equals("atelier_context") && args.has("message_id"))
+                throw new IllegalArgumentException("Use your current assignment");
         }
     }
 }

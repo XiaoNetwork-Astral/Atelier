@@ -853,6 +853,8 @@ public final class AtelierSession {
     private JsonArray bridgeTools(boolean channel) {
         // The ordinary bridge can attach to Codex while its host keeps the initial tool schema.
         var tools = codexCatalog ? ToolCatalog.managedTools(!channel) : ToolCatalog.tools(!channel);
+        if (assignment != null)
+            assignment.role().scope(tools);
         for (var entry : tools) {
             var tool = entry.getAsJsonObject();
             if (Set.of("atelier_context", "atelier_survey", "atelier_section")
@@ -1101,6 +1103,8 @@ public final class AtelierSession {
         disconnect();
         long session = ++generation;
         selectDestination(UUID.randomUUID().toString(), null);
+        if (assignment != null)
+            provider.role(assignment.role());
         api = provider;
         loop = new AgentLoop(Minecraft.getInstance(), api::complete, (name, args) -> call(session, null, name, args),
                 body -> append(new Line(speaker(), body, "")),
@@ -1778,7 +1782,7 @@ public final class AtelierSession {
         design.describe(snapshot);
         snapshot.add("siteChange", issue);
         pendingRecheck = mailbox.submit(
-                "[Atelier 自动复核] 原方案尚未开工。请用 survey 的 options.source=world 重读 siteChange 中的变化位置，按原委托重新提交涉及的部分和完整投影。不要向玩家索要额外授权。",
+                "[Atelier 自动复核] 原方案尚未开工。请用 atelier_section 传顶层 source=world 重读 siteChange 中的变化位置，按原委托重新提交涉及的部分和完整投影。不要向玩家索要额外授权。",
                 snapshot, destination).id();
         outcome = RunState.WORKING;
         link.wake();
@@ -2298,6 +2302,9 @@ public final class AtelierSession {
         switch (tool) {
             case "atelier_context" -> {
                 if (args.has("help")) {
+                    String topic = Values.required(args, "help").replaceFirst("^atelier_", "");
+                    if (worker != null && !worker.role().allows("atelier_" + topic, null))
+                        throw new IllegalArgumentException("That operation belongs to the main agent.");
                     return CompletableFuture.completedFuture(
                             content(ToolCatalog.help(Values.required(args, "help"), vision(),
                                     managedModel())));

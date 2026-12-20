@@ -55,6 +55,8 @@ public final class PictureTools {
             throw new IllegalStateException("Capture requires a world on the client thread");
         }
         if (args.has("camera")) {
+            if (args.has("save"))
+                throw new IllegalArgumentException("Choose camera to reshoot or save to record a new view.");
             var query = new JsonObject();
             query.addProperty("kind", "camera");
             query.addProperty("op", "get");

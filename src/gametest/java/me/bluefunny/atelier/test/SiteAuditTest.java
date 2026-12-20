@@ -279,8 +279,8 @@ final class SiteAuditTest {
                     && level.getBlockState(later).is(Blocks.COPPER_BLOCK),
                     "The new world change was overwritten or the reread cell was not built");
         });
-        mcp.call("survey", """
-                {"from":[6,185,1],"mode":"section","load":false}
+        mcp.call("section", """
+                {"from":[6,185,1],"to":[6,185,1],"load":false}
                 """);
         finish(context, mcp, "build", """
                 {"parts":[{"from":[6,185,1],"block":"stone_bricks"}]}
@@ -300,9 +300,9 @@ final class SiteAuditTest {
             require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 0, "Wire started powered");
         });
         String section = """
-                {"from":[5,189,12],"to":[6,189,12],"mode":"section","load":false}
+                {"from":[5,189,12],"to":[6,189,12],"load":false}
                 """;
-        mcp.call("survey", section);
+        mcp.call("section", section);
         server.runOnServer(game -> {
             var level = game.overworld();
             var player = game.getPlayerList().getPlayers().getFirst();
@@ -315,7 +315,7 @@ final class SiteAuditTest {
         mcp.expectChanged("""
                 {"parts":[{"from":[6,189,12],"block":"stone_bricks"}]}
                 """, new BlockPos(6, 189, 12));
-        mcp.call("survey", section);
+        mcp.call("section", section);
         var refreshed = mcp.call("build", """
                 {"parts":[{"from":[5,189,12],"to":[6,189,12],"block":"stone_bricks"}]}
                 """);
@@ -343,9 +343,9 @@ final class SiteAuditTest {
         });
         try {
             String section = """
-                    {"from":%s,"to":%s,"mode":"section","load":false}
+                    {"from":%s,"to":%s,"load":false}
                     """.formatted(Values.point(oldFence), Values.point(newFence));
-            survey(mcp, section);
+            exact(mcp, section);
             String author = server.computeOnServer(game -> {
                 var level = game.overworld();
                 var player = game.getPlayerList().getPlayers().getFirst();
@@ -365,7 +365,7 @@ final class SiteAuditTest {
 
             requireProtectedPlacement(mcp, author, Set.of(newFence));
             requireFencePreview(mcp, oldFence, newFence, false);
-            survey(mcp, section);
+            exact(mcp, section);
             requireProtectedPlacement(mcp, author, Set.of(newFence));
             requireFencePreview(mcp, oldFence, newFence, true);
         } finally {
@@ -392,8 +392,8 @@ final class SiteAuditTest {
                     SlabType.BOTTOM), Block.UPDATE_CLIENTS);
         });
         try {
-            survey(mcp, """
-                    {"from":%s,"to":%s,"mode":"section","load":false}
+            exact(mcp, """
+                    {"from":%s,"to":%s,"load":false}
                     """.formatted(Values.point(door.below()), Values.point(slab.above())));
             String author = server.computeOnServer(game -> {
                 var level = game.overworld();
@@ -498,7 +498,7 @@ final class SiteAuditTest {
         var targets = Set.of(pickup, pour, flow);
         var fixture = BlockBox.of(pickup.offset(-1, -1, -1), flow.offset(1, 3, 1));
         var section = """
-                {"from":%s,"to":%s,"mode":"section","load":false}
+                {"from":%s,"to":%s,"load":false}
                 """.formatted(Values.point(pickup.below()), Values.point(flow));
         mcp.call("project", "{\"op\":\"select\",\"project\":\"bucket-audit-" + UUID.randomUUID() + "\"}");
         server.runOnServer(game -> {
@@ -521,7 +521,7 @@ final class SiteAuditTest {
                 level.setBlock(pickup, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL);
                 require(level.getFluidState(pickup).isSource(), "The pickup basin needs an isolated water source");
             });
-            survey(mcp, section);
+            exact(mcp, section);
             String author = server.computeOnServer(game -> {
                 var level = game.overworld();
                 var player = game.getPlayerList().getPlayers().getFirst();
@@ -542,7 +542,7 @@ final class SiteAuditTest {
                         "The basins did not retain the pickup gap, poured source and flowing neighbor");
             });
 
-            survey(mcp, section);
+            exact(mcp, section);
             requireProtectedPlacement(mcp, author, Set.of(pickup, pour));
 
             var bucketTargets = """
@@ -614,13 +614,16 @@ final class SiteAuditTest {
     }
 
     private static void survey(StdioClient mcp) {
-        survey(mcp, """
+        complete(mcp.call("survey", """
                 {"from":[5,180,1],"to":[7,190,12],"mode":"summary","load":true}
-                """);
+                """));
     }
 
-    private static void survey(StdioClient mcp, String args) {
-        var report = mcp.call("survey", args);
+    private static void exact(StdioClient mcp, String args) {
+        complete(mcp.call("section", args));
+    }
+
+    private static void complete(JsonObject report) {
         require(report.get("ok").getAsBoolean() && report.getAsJsonObject("volume").get("unknown").getAsInt() == 0,
                 "Survey incomplete: " + report);
     }

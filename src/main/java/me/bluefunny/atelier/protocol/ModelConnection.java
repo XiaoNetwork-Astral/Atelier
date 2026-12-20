@@ -13,6 +13,9 @@ public interface ModelConnection extends AutoCloseable {
         return false;
     }
 
+    default void role(ToolRole role) {
+    }
+
     default ModelConnection fork() {
         throw new IllegalStateException("This provider cannot start another conversation");
     }

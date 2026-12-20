@@ -49,29 +49,29 @@ public final class ConversationTest {
         });
         ctx.waitFor(c -> s.link().idle(), 80);
         claim(ctx, s, s.anchors().lastId());
-        String query = "{'from':[7,167,4],'mode':'section','options':{'source':'world'}}";
+        String query = "{'from':[7,167,4],'to':[7,167,4],'source':'world'}";
         String write = "{'parts':[{'from':[7,167,4],'to':[8,167,4],'block':'stone'}]}";
-        require(tool(ctx, s, "survey", query).toString().contains("air"), "Read fixture");
+        require(tool(ctx, s, "section", query).toString().contains("air"), "Read fixture");
         server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 2));
         var rejected = tool(ctx, s, "build", write);
         require(rejected.has("isError") && rejected.toString().contains("world_changed") && s.design().size() == 0,
                 "Partial stale draft " + rejected);
-        require(tool(ctx, s, "survey", query).toString().contains("gold_block"), "Read real change");
+        require(tool(ctx, s, "section", query).toString().contains("gold_block"), "Read real change");
         var dependent = write.replace("'parts'", "'options':{'depends':[[9,167,4]]},'parts'");
         require(!tool(ctx, s, "build", dependent).has("isError"), "Dependency refused");
         server.runOnServer(game -> game.overworld().setBlock(pos.east(2), Blocks.IRON_BLOCK.defaultBlockState(), 2));
         require(tool(ctx, s, "action", "{'op':'present'}").toString().contains("world_changed"), "Stale dependency");
         require(tool(ctx, s, "build", dependent).has("isError"), "Retry skipped dependency read");
-        require(tool(ctx, s, "survey", query.replace("[7,", "[9,")).toString().contains("iron_block"),
+        require(tool(ctx, s, "section", query.replace("[7,", "[9,")).toString().contains("iron_block"),
                 "Dependency read");
         require(!tool(ctx, s, "build", dependent).has("isError"), "Reread dependency still blocked");
         require(!tool(ctx, s, "build", write).has("isError") && s.design().size() == 2, "Re-read refused");
         server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GLASS.defaultBlockState(), 2));
         require(tool(ctx, s, "action", "{'op':'present'}").toString().contains("world_changed"), "Stale presentation");
-        require(tool(ctx, s, "survey", "{'from':[7,167,4],'mode':'section'}").toString().contains("stone"),
+        require(tool(ctx, s, "section", "{'from':[7,167,4],'to':[7,167,4]}").toString().contains("stone"),
                 "Lost projection");
         require(tool(ctx, s, "build", write).has("isError"), "Projection accepted as a real read");
-        tool(ctx, s, "survey", query);
+        tool(ctx, s, "section", query);
         require(!tool(ctx, s, "build", write.replace("'parts'", "'protect':['gold_block'],'parts'")).has("isError"),
                 "Revision failed");
         require(!tool(ctx, s, "action", "{'op':'present'}").has("isError"), "Presentation failed");
@@ -102,7 +102,7 @@ public final class ConversationTest {
         ctx.runOnClient(c -> model.turn.complete(data("{'role':'assistant','content':'已复核'}")));
         ctx.waitFor(c -> !s.busy(), 100);
         server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.GLASS.defaultBlockState(), 2));
-        tool(ctx, s, "survey", query);
+        tool(ctx, s, "section", query);
         require(!tool(ctx, s, "build", write).has("isError"), "Protected revision failed");
         require(!tool(ctx, s, "action", "{'op':'present'}").has("isError"), "Revised design presentation failed");
         server.runOnServer(game -> game.overworld().setBlock(pos, Blocks.COPPER_BLOCK.defaultBlockState(), 2));
@@ -613,9 +613,9 @@ public final class ConversationTest {
         var left = context.computeOnClient(c -> build(root, 13));
         var right = context.computeOnClient(c -> build(otherPlan, 18));
         context.waitFor(c -> left.isDone() && right.isDone(), 100);
-        String query = "{'mode':'section','from':[13,100,10],'to':[13,100,10]}";
-        var mine = context.computeOnClient(c -> root.invoke("atelier_survey", data(query)));
-        var theirs = context.computeOnClient(c -> otherPlan.invoke("atelier_survey", data(query)));
+        String query = "{'from':[13,100,10],'to':[13,100,10]}";
+        var mine = context.computeOnClient(c -> root.invoke("atelier_section", data(query)));
+        var theirs = context.computeOnClient(c -> otherPlan.invoke("atelier_section", data(query)));
         context.waitFor(c -> mine.isDone() && theirs.isDone(), 100);
         require(mine.join().toString().contains("stone") && theirs.join().toString().contains("air")
                 && !theirs.join().toString().contains("stone"), "Crossed survey projections");
