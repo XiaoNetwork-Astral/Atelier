@@ -476,5 +476,14 @@
   "atelier.management.empty": "没有其他在线玩家",
   "atelier.management.failed": "页面已变化，请重试",
   "atelier.management.limit": "每位玩家的 AI 主选区上限",
-  "atelier.management.children": "请先移除子选区"
+  "atelier.management.children": "请先移除子选区",
+  "atelier.question.skip": "跳过",
+  "atelier.question.skipped": "已跳过",
+  "atelier.decision.update": "调整联动范围",
+  "atelier.decision.resize": "调整选区范围",
+  "atelier.decision.permission": "申请选区写入权限",
+  "atelier.decision.stash": "暂存选区",
+  "atelier.decision.protection": "调整保护范围",
+  "atelier.decision.renewal": "追加补修次数",
+  "atelier.run.approval": "待批准"
 }

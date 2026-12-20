@@ -22,8 +22,14 @@ public final class ConversationStore {
     private final Path file;
     private boolean writable;
 
-    public record Message(String author, String text, boolean player) {
+    public record Message(String author, String text, boolean player, String card) {
+        public Message(String author, String text, boolean player) {
+            this(author, text, player, "");
+        }
         public Message {
+            card = card == null ? "" : card;
+            if (!card.isEmpty() && (player || !java.util.Set.of("answered", "skipped", "decision").contains(card)))
+                throw new IllegalArgumentException("Invalid conversation receipt");
             Objects.requireNonNull(author);
             Objects.requireNonNull(text);
         }

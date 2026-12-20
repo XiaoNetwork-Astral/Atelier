@@ -70,6 +70,16 @@ class CodexRequestsTest {
         assertEquals("accept", replies.get("5").get("action").getAsString());
     }
     @Test
+    void skipAnswersOnlyOrdinaryQuestions() {
+        send(1, "item/tool/requestUserInput", "{questions:[{id:'q',question:'Where?',options:[{label:'here'}]}]}");
+        active.complete(CodexRequests.Answer.skipped());
+        assertTrue(replies.get("1").getAsJsonObject("answers").getAsJsonObject("q")
+                .getAsJsonArray("answers").get(0).getAsString().contains("Skipped"));
+        send(2, "item/commandExecution/requestApproval", "{command:'pwd'}");
+        active.complete(CodexRequests.Answer.skipped());
+        assertEquals("decline", replies.get("2").get("decision").getAsString());
+    }
+    @Test
     void withdrawAndDoNotLeakAcrossTurns() {
         send(1, "item/tool/requestUserInput",
                 "{questions:[{id:'a',question:'where?'},{id:'b',question:'how?',options:[{label:'ok'}]}]}");

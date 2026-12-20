@@ -216,7 +216,7 @@ public final class StageTest {
             if (round == 2) {
                 ctx.waitFor(c -> session.team().question() != null, 120);
                 ctx.runOnClient(c -> {
-                    require(session.runState() == AtelierSession.RunState.QUESTION && !session.busy()
+                    require(session.runState() == AtelierSession.RunState.APPROVAL && !session.busy()
                             && anchors.hasLocks(),
                             "Review limits did not pause before renewal");
                     design.automatic(false);

@@ -16,6 +16,9 @@ public final class CodexRequests {
     public record Prompt(String type, String detail, List<String> choices, boolean free) {
     }
     public record Answer(int index, String text) {
+        public static Answer skipped() {
+            return new Answer(-2, "Skipped by the player. Continue without an answer.");
+        }
     }
     private record Pending(String turn, CompletableFuture<Answer> answer) {
     }
@@ -222,7 +225,9 @@ public final class CodexRequests {
             if (!pending.remove(id.toString(), entry))
                 return;
             try {
-                if (error != null || answer == null || answer.index < 0 && (!prompt.free || answer.text.isBlank()))
+                if (error != null || answer == null || (answer.index == -2
+                        ? !prompt.type.equals("input")
+                        : answer.index < 0 && (!prompt.free || answer.text.isBlank())))
                     throw new IllegalArgumentException();
                 collect.accept(step, answer);
                 if (step + 1 < steps.size())

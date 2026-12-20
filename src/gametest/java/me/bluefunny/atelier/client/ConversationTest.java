@@ -695,7 +695,7 @@ public final class ConversationTest {
             root.connectApi(local);
             if (!anchors.hasSelection())
                 anchors.add(new BlockPos(12, 100, 2));
-            require(root.lines().stream().map(AtelierScreen.Line::text).toList()
+            require(root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
                     .equals(java.util.List.of("继续下一阶段", "继续")),
                     "Earlier instruction and reply were not restored: " + root.lines());
             root.title("消息顺序");
@@ -703,22 +703,38 @@ public final class ConversationTest {
             c.setScreen(new AtelierScreen(root, anchors));
             require(root.send("第一条") && root.send("第二条") && root.send("第三条"), "Queue unavailable");
             require(root.runState() == AtelierSession.RunState.WORKING && root.queued().size() == 2
-                    && root.lines().size() == 3,
+                    && root.lines().stream().filter(l -> !l.event()).count() == 3,
                     "Expected one delivered message and two queued, got " + root.lines().size() + " / "
                             + root.queued().size() + " in " + root.runState());
         });
         snap(context, "queue");
+        context.runOnClient(c -> {
+            c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, 1);
+            c.screen.onClose();
+            require(c.screen == null, "Could not leave chat in the background");
+        });
         context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
         context.waitFor(c -> root.runState() == AtelierSession.RunState.COMPLETE, 80);
         context.runOnClient(c -> {
-            require(root.queued().isEmpty() && root.lines().stream().map(AtelierScreen.Line::text).toList()
-                    .equals(java.util.List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
+            require(root.queued().isEmpty()
+                    && root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
+                            .equals(java.util.List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
                     "Incorrect turn order");
             require(root.results().phase().equals("idle"), "Unexpected workspace activity");
         });
+        snap(context, "completed-passive");
+        context.runOnClient(
+                c -> require(root.runState() == AtelierSession.RunState.COMPLETE, "Passive chat consumed a result"));
+        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
+        context.waitFor(c -> c.screen instanceof AtelierScreen, 40);
         snap(context, "completed");
         context.runOnClient(c -> {
-            require(root.runState() == AtelierSession.RunState.COMPLETE, "Completion cleared without a click");
+            require(root.runState() == AtelierSession.RunState.COMPLETE, "Scrolled-away result marked read");
+            for (int i = 0; i < 32; i++)
+                c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, -1);
+        });
+        context.waitFor(c -> root.runState() == AtelierSession.RunState.IDLE, 40);
+        context.runOnClient(c -> {
             if (button(c, "消息顺序") == null)
                 ConnectionScreenTest.press(c, "atelier.conversations");
         });
@@ -763,6 +779,36 @@ public final class ConversationTest {
         });
         context.waitFor(c -> receipt.isDone(), 80);
         require(receipt.join().get("saved").getAsBoolean(), "Missing stash receipt");
+        questionHistory(context, root);
+    }
+
+    private static void questionHistory(ClientGameTestContext context, AtelierSession root) {
+        var team = root.team();
+        var question = context.computeOnClient(c -> {
+            c.setScreen(new AtelierScreen(root, root.anchors()));
+            var result = team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
+            require(root.lines().getLast().status().equals("question"), "Missing live question");
+            return result;
+        });
+        snap(context, "optional-question");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.question.skip");
+            require(question.join().get("skipped").getAsBoolean() && !question.join().has("allowed"),
+                    "Skip conferred a permission");
+            team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
+            team.question().answer(1);
+            var permissions = team.codexPrompt(new me.bluefunny.atelier.protocol.CodexRequests.Prompt("command",
+                    "sensitive-sample-command", java.util.List.of(), false), null);
+            team.question().skip();
+            require(root.runState() == AtelierSession.RunState.APPROVAL, "Approval indistinguishable from a question");
+            require(!permissions.isDone(), "Skipped native approval");
+            team.question().answer(1);
+            require(permissions.join().index() == 1 && !root.snapshot().toString().contains("sensitive-sample-command"),
+                    "Native payload in the saved conversation");
+            require(!root.lines().toString().contains("sensitive-sample-command"), "Command leaked to display history");
+        });
+        snap(context, "question-receipts");
+        context.runOnClient(c -> c.setScreen(null));
     }
 
     public static void restored(ClientGameTestContext context) {
@@ -775,10 +821,15 @@ public final class ConversationTest {
             require(!root.connected() && !root.busy() && root.queued().isEmpty(),
                     "Reconnected or replayed automatically");
             require(book.all().size() == 2 && book.active() == root && root.title().equals("消息顺序")
-                    && root.lines().size() == 7 && root.draft().equals("继续修桥"),
+                    && root.lines().stream().filter(l -> !l.event()).count() == 7 && root.draft().equals("继续修桥"),
                     "Did not restore primary chat: " + book.all().size() + "/" + root.title() + "/"
                             + root.lines().size());
             require(book.all().getLast().draft().equals("未发送"), "Did not restore secondary chat");
+            var cards = root.lines().stream().filter(AtelierScreen.Line::event).toList();
+            require(root.team().question() == null && cards.stream().filter(l -> l.text().equals("桥面材质？")).count() == 2
+                    && cards.stream().anyMatch(l -> l.status().equals("answered") && l.author().equals("石砖"))
+                    && cards.stream().anyMatch(l -> l.status().equals("skipped"))
+                    && cards.getLast().status().equals("decision"), "Lost or replayed decision cards " + cards);
             c.setScreen(new AtelierScreen(root, root.anchors()));
         });
         snap(context, "reopened");
@@ -786,7 +837,7 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             c.setScreen(null);
             root.connectApi(local);
-            require(root.lines().size() == 7 && !root.busy() && local.history == null,
+            require(root.lines().stream().filter(l -> !l.event()).count() == 7 && !root.busy() && local.history == null,
                     "Lost or replayed restored context");
             var other = book.all().getLast();
             book.select(other);
@@ -795,7 +846,9 @@ public final class ConversationTest {
                     && other.draft().equals("未发送"), "Second chat mixed with primary");
             book.select(root);
             require(root.send("下一条") && local.history.toString().contains("第三条")
-                    && !local.history.toString().contains("未发送"), "Wrong provider context");
+                    && local.history.toString().contains("桥面材质") && !local.history.toString().contains("未发送")
+                    && !local.history.toString().contains("sensitive-sample-command")
+                    && !local.history.toString().contains("在本机执行命令"), "Wrong provider context");
             local.turn.complete(data("{'role':'assistant','content':'继续'}"));
         });
         var check = context.computeOnClient(c -> {

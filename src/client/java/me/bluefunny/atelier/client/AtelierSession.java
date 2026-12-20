@@ -121,8 +121,20 @@ public final class AtelierSession {
     }
 
     private static boolean archivable(Line line) {
-        return !line.event() && line.delivered() && !line.author().equals("Atelier");
+        if (line.event())
+            return line.status().equals("answered") || line.status().equals("skipped")
+                    || line.status().equals("decision");
+        return line.delivered() && !line.author().equals("Atelier");
     }
+
+    private static Message archived(Line line) {
+        return new Message(line.author(), line.text(), line.player(), line.event() ? line.status() : "");
+    }
+    private static Line restoredLine(Message message) {
+        return new Line(message.author(), message.text(), message.card(), message.player(), 0, 0,
+                !message.card().isEmpty());
+    }
+
     Chat snapshot() {
         var models = codexModels();
         var options = chatApi() == null ? null : chatApi().options();
@@ -135,7 +147,7 @@ public final class AtelierSession {
         else if (plan != null)
             selection = new Workspace.Defaults(plan.model(), plan.effort());
         var messages = lines.stream().filter(AtelierSession::archivable)
-                .map(line -> new Message(line.author(), line.text(), line.player())).toList();
+                .map(AtelierSession::archived).toList();
         return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
                 codex != null ? codex.throughTurn() : throughTurn, messages, UUID.fromString(scope),
                 constructionPaused, models == null ? savedTier : models.tier(), tasks.steps());
@@ -167,7 +179,7 @@ public final class AtelierSession {
         }
         lines.clear();
         for (var message : chat.messages())
-            lines.add(new Line(message.author(), message.text(), "", message.player()));
+            lines.add(restoredLine(message));
         visible = null;
         if (online && loop != null)
             loop.restore(chat.messages());
@@ -252,9 +264,10 @@ public final class AtelierSession {
         return title == null;
     }
     public enum RunState {
-        QUESTION("question", 0xffffda67), REVIEW("review", 0xffff96d5), IDLE("idle", 0xff91a9b6), WORKING("working",
-                0xff66ccff), COMPLETE("complete",
-                        0xff57efa5), INTERRUPTED("interrupted", 0xffff6574);
+        QUESTION("question", 0xffffda67), APPROVAL("approval", 0xffffbc66), REVIEW("review", 0xffff96d5), IDLE("idle",
+                0xff91a9b6), WORKING("working",
+                        0xff66ccff), COMPLETE("complete",
+                                0xff57efa5), INTERRUPTED("interrupted", 0xffff6574);
 
         private final String key;
         public final int color;
@@ -277,7 +290,7 @@ public final class AtelierSession {
 
     public RunState runState() {
         if (team.question() != null)
-            return RunState.QUESTION;
+            return team.question().approval() ? RunState.APPROVAL : RunState.QUESTION;
         if (design.ready())
             return RunState.REVIEW;
         if (team.working() || !outbox.isEmpty() || busy() || mailbox.executing() || results.active() || tasks.running())
@@ -529,7 +542,7 @@ public final class AtelierSession {
 
     public String activityLabel() {
         if (team.question() != null)
-            return RunState.QUESTION.label();
+            return runState().label();
         if (design.ready())
             return RunState.REVIEW.label();
         if (stopNotice != null && lastStop != null && "unknown".equals(Values.text(lastStop, "state", "")))
@@ -1057,7 +1070,7 @@ public final class AtelierSession {
             if (previousView == null && recorded != null
                     && view.transcript.rememberThrough(thread, recorded.throughTurn()))
                 for (var message : recorded.messages())
-                    append(new Line(message.author(), message.text(), "", message.player()));
+                    append(restoredLine(message));
             codex.prompts(new me.bluefunny.atelier.protocol.CodexRequests(
                     prompt -> (assignment == null ? team : assignment.ownerTeam()).codexPrompt(prompt, assignment),
                     socket::respond));

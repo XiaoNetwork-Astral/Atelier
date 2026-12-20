@@ -147,10 +147,20 @@ public final class Team {
         private final String requestId = java.util.UUID.randomUUID().toString();
         private boolean detached, requestedDuringTurn;
         private Line entry;
+        private final String summary;
+        public boolean represents(Line line) {
+            return entry == line;
+        }
+        public boolean skippable() {
+            return !approval && region == 0;
+        }
         private void record(String status, String response) {
-            if (nativeRequest())
-                return;
-            var next = new Line(response, text, status, false, 0, 0, true, label());
+            // The full native approval payload exists only in the live prompt.
+            String title = summary == null ? text : summary;
+            var display = approval && nativeRequest() ? net.minecraft.network.chat.Component.literal(title) : label();
+            if (summary != null && status.equals("answered"))
+                status = "decision";
+            var next = new Line(response, title, status, false, 0, 0, true, display);
             owner.questionLine(entry, next);
             if (worker != null && worker.client != null)
                 worker.client.questionLine(entry, next);
@@ -161,7 +171,7 @@ public final class Team {
         private boolean approval, renewal;
         private java.util.function.Supplier<CompletableFuture<JsonObject>> changeProtection;
         public boolean approval() {
-            return approval;
+            return approval || region != 0;
         }
         public boolean free() {
             return free;
@@ -178,6 +188,7 @@ public final class Team {
             update = false;
             free = prompt.free();
             approval = !prompt.type().equals("input");
+            summary = approval ? I18n.get("atelier.prompt." + prompt.type()) : null;
             nativeReply = new CompletableFuture<>();
             text = I18n.get("atelier.prompt." + prompt.type()) + "\n" + prompt.detail();
             if (prompt.type().equals("input")) {
@@ -202,6 +213,7 @@ public final class Team {
             requestedDuringTurn = targetSession.busy();
             this.worker = worker;
             boolean resize = op.equals("resize");
+            summary = op.equals("ask") ? null : I18n.get("atelier.decision." + op);
             renewal = op.equals("renewal");
             region = renewal || op.equals("ask") || op.equals("protection")
                     ? 0
@@ -334,19 +346,27 @@ public final class Team {
             else
                 reply.complete(Values.error("The question has expired. Refresh context."));
         }
+        public void skip() {
+            if (skippable())
+                resolve(-1, true);
+        }
         public void answer(int index) {
+            resolve(index, false);
+        }
+        private void resolve(int index, boolean skipped) {
             if (this != question())
                 return;
             if (!valid()) {
                 cancel();
                 return;
             }
-            if (index >= choices.size() || index < 0 && (!free || region != 0 || draft.isBlank()))
+            if (!skipped && (index >= choices.size()
+                    || index < 0 && (index != -1 || !free || !skippable() || draft.isBlank())))
                 return;
-            var text = index < 0 ? draft.strip() : choices.get(index);
+            var text = skipped ? I18n.get("atelier.question.skipped") : index < 0 ? draft.strip() : choices.get(index);
             questions.remove(this);
             revision++;
-            record("answered", text);
+            record(skipped ? "skipped" : "answered", text);
             if (renewal) {
                 var decision = new JsonObject();
                 decision.addProperty("extend", index == 0);
@@ -370,11 +390,15 @@ public final class Team {
                 });
             }
             if (nativeReply != null) {
-                nativeReply.complete(new CodexRequests.Answer(index, text));
+                nativeReply.complete(skipped ? CodexRequests.Answer.skipped() : new CodexRequests.Answer(index, text));
                 return;
             }
             var answer = new JsonObject();
             answer.addProperty("answer", text);
+            if (skipped) {
+                answer.addProperty("skipped", true);
+                answer.addProperty("next", "Continue without an answer. No permission has been granted.");
+            }
             if (changeProtection != null) {
                 if (index != 0) {
                     answer.addProperty("allowed", false);
@@ -691,8 +715,9 @@ public final class Team {
         private boolean detached;
 
         public AtelierSession.RunState runState() {
-            if (waitingForPlayer())
-                return AtelierSession.RunState.QUESTION;
+            for (var q : questions)
+                if (q.worker == this)
+                    return q.approval() ? AtelierSession.RunState.APPROVAL : AtelierSession.RunState.QUESTION;
             return active
                     ? AtelierSession.RunState.WORKING
                     : success ? AtelierSession.RunState.COMPLETE : AtelierSession.RunState.INTERRUPTED;

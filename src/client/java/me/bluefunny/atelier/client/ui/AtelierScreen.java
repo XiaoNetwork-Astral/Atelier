@@ -111,7 +111,6 @@ public final class AtelierScreen extends Window {
         return worker == null ? session : worker;
     }
     void select(AtelierSession target) {
-        target.viewed();
         if (target == session && worker == null)
             return;
         refreshContent();
@@ -532,9 +531,18 @@ public final class AtelierScreen extends Window {
                     : !q.approval() || index != 0 || promptSeen;
             y += row;
         }
+        int skip = q != null && q.skippable() ? 44 : 0;
+        int submit = q == null ? 21 : 48;
+        if (skip > 0) {
+            int offset = q.free() ? w - skip - submit : 0;
+            addRenderableWidget(Panel.button(x + offset, y + 2, q.free() ? skip - 4 : w,
+                    Component.translatable("atelier.question.skip"), () -> {
+                        q.skip();
+                        rebuildWidgets();
+                    }));
+        }
         if (!auth && (q == null || q.free())) {
-            int submit = q == null ? 21 : 48;
-            input = field(x, y, w - submit - 6, q == null ? session.draft() : q.draft(),
+            input = field(x, y, w - skip - submit - 6, q == null ? session.draft() : q.draft(),
                     q == null ? session::draft : q::draft,
                     q == null ? "atelier.design.revise" : "atelier.team.write");
             addRenderableWidget((q == null
@@ -900,13 +908,17 @@ public final class AtelierScreen extends Window {
         Panel.frame(g, left, top, panelWidth, panelHeight, opacity);
         g.fill(left + 10, top + 27, right - 10, top + 28, Panel.alpha(0x606fa7be, opacity));
         boolean scheduled = !session.tasks().steps().isEmpty();
-        String badge = Panel.fit(font, session.badge(), panelWidth - (scheduled ? 210 : 150));
+        var waiting = session.waitingForPlayer() ? session.runState() : null;
+        String badge = Panel.fit(font, waiting == null ? session.badge() : waiting.label(),
+                panelWidth - (scheduled ? 210 : 150));
         int end = right - (passive ? 12 : 58), start = end - font.width(badge);
         g.fill(start - 10, top + 12, start - 6, top + 16,
                 Panel.alpha(session.ready() ? Panel.GREEN : Panel.RED, opacity));
         CodexScreen.allowance(g, font, session.allowance(), start - 23, top + 14, mx, my, opacity,
                 !covered && !passive);
-        g.drawString(font, badge, start, top + 10, muted, false);
+        g.drawString(font, badge, start, top + 10, waiting == null
+                ? muted
+                : Panel.alpha(waiting.color, Math.max(opacity, .8f)), false);
         g.drawString(font, "Atelier", left + 11, top + 10, ink, false);
         if (scheduled && passive)
             g.drawString(font, TaskScreen.progress(session.tasks()), left + 19 + font.width("Atelier"), top + 10,
@@ -991,6 +1003,9 @@ public final class AtelierScreen extends Window {
             maxScroll = Math.max(0, wrappedRows.size() - visibleRows);
             scroll = Math.clamp(scroll, 0, maxScroll);
             int first = maxScroll - scroll;
+            if (!passive && worker == null && exposed() && slide == 0 && !current.isEmpty()
+                    && scroll == 0 && rewindLine == null && System.nanoTime() - footerChange >= 160_000_000L)
+                session.viewed();
             if (current.isEmpty() && wrappedRows.isEmpty() && session.queued().isEmpty()) {
                 String prompt = Panel.fit(font, Component.translatable("atelier.empty_chat").getString(), wrapWidth);
                 g.drawString(font, prompt, body + (right - body - font.width(prompt)) / 2, (startY + limit) / 2 - 4,
@@ -1066,7 +1081,9 @@ public final class AtelierScreen extends Window {
             return Panel.Icon.ROBOT;
         if (line.status().equals("permission") || line.status().equals("question") || line.status().equals("expired"))
             return Panel.Icon.QUESTION;
-        if (line.status().equals("answered"))
+        if (line.status().equals("skipped"))
+            return Panel.Icon.NEXT;
+        if (line.status().equals("answered") || line.status().equals("decision"))
             return Panel.Icon.CHECK;
         return line.region() != 0 ? Panel.Icon.BOX : Panel.Icon.SEND;
     }
@@ -1075,7 +1092,7 @@ public final class AtelierScreen extends Window {
         if (passiveRows || worker != null || !line.event())
             return false;
         if (prompt != null)
-            return line.status().equals("question") && prompt.text().equals(line.text());
+            return prompt.represents(line);
         return review && line.text()
                 .equals(Component.translatable("atelier.design.ready").getString());
     }
@@ -1143,11 +1160,13 @@ public final class AtelierScreen extends Window {
                     ? Panel.RED
                     : line.status().equals("question")
                             ? Panel.WARN
-                            : line.status().equals("answered")
-                                    ? 0xff84d5ab
-                                    : line.worker() != 0
-                                            ? Anchors.AI_COLOR
-                                            : line.region() != 0 ? 0xff87bdf8 : Panel.AQUA;
+                            : line.status().equals("skipped")
+                                    ? Panel.MUTED
+                                    : line.status().equals("answered") || line.status().equals("decision")
+                                            ? 0xff84d5ab
+                                            : line.worker() != 0
+                                                    ? Anchors.AI_COLOR
+                                                    : line.region() != 0 ? 0xff87bdf8 : Panel.AQUA;
             int width = Math.max(8, wrapWidth - 26);
             for (var part : font.split(line.styled() == null ? Component.literal(line.text()) : line.styled(), width))
                 rows.add(new Row(part, color, false, line));

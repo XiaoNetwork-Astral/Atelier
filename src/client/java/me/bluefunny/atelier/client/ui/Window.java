@@ -199,6 +199,11 @@ abstract class Window extends Screen {
         }
     }
 
+    protected final boolean exposed() {
+        return minecraft.screen == this && !minecraft.options.hideGui && menu == null && closingMenu.isEmpty()
+                && System.nanoTime() - opened >= OPEN_NS;
+    }
+
     protected final boolean present() {
         return !windows.isEmpty() && (minecraft.screen == windows.getLast()
                 || AtelierClient.session().workspace().suspended(windows.getLast())) && windows.contains(this);

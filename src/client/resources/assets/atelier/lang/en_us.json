@@ -476,5 +476,14 @@
   "atelier.management.empty": "No other players online",
   "atelier.management.failed": "Page changed. Try again.",
   "atelier.management.limit": "AI parent selections per player",
-  "atelier.management.children": "Remove child selections first"
+  "atelier.management.children": "Remove child selections first",
+  "atelier.question.skip": "Skip",
+  "atelier.question.skipped": "Skipped",
+  "atelier.decision.update": "Update area",
+  "atelier.decision.resize": "Resize selection",
+  "atelier.decision.permission": "Request write access",
+  "atelier.decision.stash": "Save selection",
+  "atelier.decision.protection": "Change protection",
+  "atelier.decision.renewal": "Extend repairs",
+  "atelier.run.approval": "Awaiting approval"
 }

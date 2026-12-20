@@ -55,6 +55,16 @@ public final class AgentLoop {
         if (history.size() != 1 || busy())
             throw new IllegalStateException("Conversation already started");
         for (var entry : messages) {
+            if (entry.card().equals("decision"))
+                continue;
+            if (!entry.card().isEmpty()) {
+                var answer = new JsonObject();
+                answer.addProperty("question", entry.text());
+                answer.addProperty("answer", entry.author());
+                answer.addProperty("skipped", entry.card().equals("skipped"));
+                history.add(message("assistant", answer.toString()));
+                continue;
+            }
             if (entry.player()) {
                 var input = new JsonObject();
                 input.addProperty("text", entry.text());
