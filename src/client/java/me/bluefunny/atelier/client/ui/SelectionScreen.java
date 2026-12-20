@@ -25,9 +25,10 @@ public final class SelectionScreen extends ManagementPage {
     private int generation;
     private boolean loading, submitting;
     private java.util.List<Integer> locked = List.of();
-    private int confirming;
+    private int confirming, statusColumn;
     private boolean visiting;
     private String error = "";
+    private List<SelectionPanelData.Group> groups = List.of();
     private List<Anchors.Anchor> entries = List.of();
 
     public SelectionScreen(Screen parent, Anchors anchors, Consumer<String> insert) {
@@ -56,7 +57,10 @@ public final class SelectionScreen extends ManagementPage {
     protected void init() {
         header();
         boolean stacked = w < 385;
-        entries = filtered();
+        groups = delegated() ? List.of() : SelectionPanelData.groups(anchors, search.query());
+        entries = delegated()
+                ? remote.values().stream().map(SelectionPanelData::unpack).toList()
+                : groups.stream().map(SelectionPanelData.Group::root).toList();
         locked = lockedIds();
         if (locked.contains(confirming))
             confirming = 0;
@@ -72,30 +76,25 @@ public final class SelectionScreen extends ManagementPage {
         coordinates = new RegionCoordinates(font, entries);
         boolean references = !delegated() && insert != null && find(AtelierScreen.class) != null;
         int offset = delegated() ? 0 : page * rows;
-        var visible = new LinkedHashMap<Integer, Row>();
+        statusColumn = 0;
         for (int i = offset; i < Math.min(entries.size(), offset + rows); i++) {
             var a = entries.get(i);
             int top = y + 31 + (badges ? 16 : 0) + (i - offset) * stride;
             boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
-            Row parent = visible.get(parent(a));
-            int inset = parent == null ? 0 : parent.getX() + 15 - (x + 10);
-            // A page may begin halfway down a tree. Never sacrifice the row to off-page indentation.
-            if (inset > 30 || w - inset < 260) {
-                parent = null;
-                inset = 0;
-            }
             int right = x + w - 10;
             int count = references ? 4 : 3;
             int step = stacked
-                    ? Math.min((w - 20 - inset) / count,
-                            (w - 34 - inset - font.width(Component.translatable("atelier.remove_confirm")))
+                    ? Math.min((w - 20) / count,
+                            (w - 34 - font.width(Component.translatable("atelier.remove_confirm")))
                                     / (count - 1))
                     : 51;
             int removeWidth = Math.max(step, font.width(Component.translatable("atelier.remove_confirm")) + 14);
             int buttons = right - removeWidth - step * (count - 1);
             int actionY = top + (stacked ? 28 : 4);
-            var row = new Row(a, parent, x + 10 + inset, top, (stacked ? w - 20 : buttons - x - 14) - inset);
-            visible.put(a.id(), addRenderableWidget(row));
+            int children = delegated()
+                    ? Values.integer(remote.get(a.id()), "descendants", 0, 0, Integer.MAX_VALUE)
+                    : groups.get(i).descendants();
+            addRenderableWidget(new Row(a, children, x + 10, top, stacked ? w - 20 : buttons - x - 14));
             int start = references ? buttons + step : buttons;
             addRenderableWidget(Panel.button(start, actionY, step - 3, Component.translatable("atelier.jump"),
                     () -> visit(a))).active = !visiting;
@@ -121,34 +120,16 @@ public final class SelectionScreen extends ManagementPage {
         footer();
     }
 
-    private int parent(Anchors.Anchor a) {
-        return delegated() ? Values.integer(remote.get(a.id()), "parent", 0, 0, Integer.MAX_VALUE) : anchors.parent(a);
-    }
-    private String parentCaption(Anchors.Anchor a) {
-        int id = parent(a);
-        if (id == 0)
-            return "";
-        var data = remote.get(a.id());
-        var ancestor = delegated() ? null : anchors.find(id);
-        String name = delegated() ? Values.text(data, "parentTitle", "") : ancestor == null ? "" : ancestor.title();
-        int depth = delegated() ? Values.integer(data, "depth", 0, 0, 8) : anchors.depth(a);
-        return name.isEmpty() ? "" : Component.translatable("atelier.region.upstream", depth, name).getString();
-    }
-
     private boolean locked(Anchors.Anchor a) {
         return delegated() ? Values.flag(remote.get(a.id()), "locked", true) : anchors.locked(a);
-    }
-    private List<Anchors.Anchor> filtered() {
-        if (delegated())
-            return remote.values().stream().map(SelectionPanelData::unpack).toList();
-        return search.filter(anchors.managed(), SelectionPanelData::search);
     }
     private List<Integer> lockedIds() {
         return entries.stream().filter(this::locked).map(Anchors.Anchor::id).toList();
     }
     @Override
     protected void update() {
-        if (!delegated() && (!entries.equals(filtered()) || !locked.equals(lockedIds())))
+        if (!delegated()
+                && (!groups.equals(SelectionPanelData.groups(anchors, search.query())) || !locked.equals(lockedIds())))
             rebuildWidgets();
         if (minecraft.screen != this || loading || submitting || System.nanoTime() < refresh)
             return;
@@ -334,59 +315,69 @@ public final class SelectionScreen extends ManagementPage {
 
     private final class Row extends Button {
         private final Anchors.Anchor a;
-        private final Row parent;
-        private final String upstream;
-        private final int stemHeight;
-        private int branchEnd;
+        private final String children;
 
-        Row(Anchors.Anchor anchor, Row parent, int x, int y, int width) {
+        Row(Anchors.Anchor anchor, int count, int x, int y, int width) {
             super(x, y, width, 28, Component.literal(anchor.title()), btn -> details(anchor, false), DEFAULT_NARRATION);
             a = anchor;
-            this.parent = parent;
-            upstream = parent == null ? Panel.fit(font, parentCaption(a), w - 36) : "";
-            branchEnd = y + getHeight() + (w < 385 ? 21 : 0) + (a.ai() ? 5 : 0);
-            stemHeight = parent == null ? 0 : y - parent.branchEnd;
-            if (parent != null)
-                parent.branchEnd = y + getHeight() / 2 + 1;
+            children = count == 0 ? "" : Component.translatable("atelier.region.children", count).getString();
+            statusColumn = Math.max(statusColumn,
+                    Math.max(font.width(children), font.width(Anchors.state(activity()))));
+        }
+
+        private String activity() {
+            return delegated()
+                    ? Values.text(remote.get(a.id()), "activity", "idle")
+                    : anchors.activity(a, System.nanoTime());
+        }
+        private String linkedTitle() {
+            if (delegated())
+                return ManagedSelection.link(remote.get(a.id()));
+            var session = AtelierClient.session().conversations().linked(a.id());
+            return session == null ? "" : session.title();
         }
 
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int left = getX(), top = getY(), right = left + getWidth();
-            if (parent != null) {
-                int stem = parent.getX() + 1, join = top + getHeight() / 2;
-                g.fill(stem, top - stemHeight, stem + 1, join, tint(Panel.MUTED));
-                g.fill(stem, join, left - (a.ai() ? 6 : 0), join + 1, tint(Panel.MUTED));
-            }
             if (a.ai()) {
                 g.renderOutline(left - 6, top - 5, w - 8 - (left - x - 10), w < 385 ? 59 : 38, tint(Anchors.AI_COLOR));
                 g.fill(left - 6, top - 15, left + 14, top - 4, tint(Anchors.AI_COLOR));
                 g.drawString(font, "AI", left - 1, top - 13, tint(0xff171229), false);
-                if (!upstream.isEmpty())
-                    g.drawString(font, upstream, left + 19, top - 15, tint(Panel.MUTED), false);
             }
-            String activity = delegated()
-                    ? Values.text(remote.get(a.id()), "activity", "idle")
-                    : anchors.activity(a, System.nanoTime());
+            String activity = activity();
             boolean working = !activity.equals("idle");
             int accent = tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity));
             if (working || isHoveredOrFocused()) {
                 g.fill(left, top, right, top + 28, isHoveredOrFocused() ? tint(0xbb274655) : tint(0x70254656));
                 g.fill(left, top, left + 2, top + 28, accent);
             }
-            int end = right - 20;
-            Panel.Icon.NEXT.draw(g, right - 10, top + 14, isHoveredOrFocused() ? tint(Panel.AQUA) : tint(Panel.MUTED));
-            String tag = Anchors.state(activity);
-            var linked = delegated() ? null : AtelierClient.session().conversations().linked(a.id());
-            int limit = Math.max(0, (end - left) / 3);
-            var title = linked == null ? "" : Panel.fit(font, linked.title(), Math.max(0, limit - 14));
-            g.drawString(font, tag, end - font.width(tag), top + (linked == null ? 10 : 4), accent, false);
-            if (!title.isEmpty()) {
-                int pos = end - font.width(title);
-                Panel.Icon.LINK.draw(g, pos - 9, top + 20, tint(Panel.MUTED));
-                g.drawString(font, title, pos, top + 16, tint(Panel.MUTED), false);
+            int center = top + getHeight() / 2;
+            Panel.Icon.NEXT.draw(g, right - 10, center - 1,
+                    isHoveredOrFocused() ? tint(Panel.AQUA) : tint(Panel.MUTED));
+            String state = Anchors.state(activity);
+            int statusRight = right - 20;
+            int statusWidth = Math.max(font.width(state), statusColumn);
+            int statusX = statusRight - statusWidth;
+            g.drawString(font, state, statusX + (statusWidth - font.width(state)) / 2,
+                    center - (children.isEmpty() ? 4 : 10), accent, false);
+            if (!children.isEmpty())
+                g.drawString(font, children, statusX + (statusWidth - font.width(children)) / 2, center + 2,
+                        tint(Panel.MUTED), false);
+
+            int end = statusX;
+            String link = linkedTitle();
+            if (!link.isEmpty()) {
+                int space = Math.min(getWidth() / 4, statusX - left - 105);
+                String title = space >= font.width("…") ? Panel.fit(font, link, space) : "";
+                int pos = statusX - 10 - font.width(title);
+                if (!title.isEmpty())
+                    g.drawString(font, title, pos, center - 4, tint(Panel.MUTED), false);
+                Panel.Icon.LINK.draw(g, pos - 9, center - 1, tint(Panel.MUTED));
+                if (!link.equals(title) && mx >= pos - 15 && mx < statusX && my >= top && my < top + 28)
+                    g.setTooltipForNextFrame(font, Component.literal(link), mx, my);
+                end = pos - 15;
             }
-            end -= Math.max(font.width(tag), title.isEmpty() ? 0 : font.width(title) + 16);
             String name = a.title();
             if (!anchors.here(a))
                 name += "  [" + a.worldName() + "]";

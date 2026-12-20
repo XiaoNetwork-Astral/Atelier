@@ -322,18 +322,39 @@ public final class Anchors {
         return args;
     }
     public List<Anchor> managed() {
-        if (parents.isEmpty())
-            return List.copyOf(anchors);
-        var ordered = new ArrayList<Anchor>();
-        appendChildren(ordered, 0);
-        return List.copyOf(ordered);
+        return parents.isEmpty() ? List.copyOf(anchors) : subtree(0);
     }
-    private void appendChildren(List<Anchor> ordered, int id) {
-        for (var a : anchors)
-            if (parent(a) == id) {
-                ordered.add(a);
-                appendChildren(ordered, a.id());
-            }
+    List<Anchor> family(int id) {
+        if (!parents.containsKey(id) && !parents.containsValue(id))
+            return List.of();
+        while (parents.containsKey(id))
+            id = parents.get(id);
+        return subtree(id);
+    }
+
+    // Iterative preorder keeps transient agent families together even for wide projects.
+    private List<Anchor> subtree(int root) {
+        var children = new HashMap<Integer, List<Anchor>>();
+        for (var a : anchors) {
+            int parent = parent(a);
+            if (parent != 0 || root == 0)
+                children.computeIfAbsent(parent, k -> new ArrayList<>()).add(a);
+        }
+        var stack = new java.util.ArrayDeque<Anchor>();
+        if (root == 0)
+            stack.addAll(children.getOrDefault(0, List.of()));
+        else
+            stack.push(find(root));
+        var ordered = new ArrayList<Anchor>();
+        while (!stack.isEmpty()) {
+            var a = stack.pop();
+            ordered.add(a);
+            var direct = children.get(a.id());
+            if (direct != null)
+                for (var child : direct.reversed())
+                    stack.push(child);
+        }
+        return List.copyOf(ordered);
     }
     public Anchor pointed(Vec3 eye, Vec3 end) {
         var hits = pointedRegions(eye, end);

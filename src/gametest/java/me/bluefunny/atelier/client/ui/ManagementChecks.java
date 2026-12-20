@@ -52,6 +52,39 @@ public final class ManagementChecks {
                 && d.children().stream().noneMatch(Panel.Field.class::isInstance), 80);
         if (!local.equals(layout(ctx)))
             throw new AssertionError("Saving a name changed the panel layout");
-        ctx.runOnClient(c -> c.setScreen(null));
+        var release = ctx.computeOnClient(c -> {
+            c.options.guiScale().set(1);
+            c.resizeDisplay();
+            return me.bluefunny.atelier.client.ConversationTest.managedTree(
+                    me.bluefunny.atelier.client.AtelierClient.session().anchors());
+        });
+        ctx.waitFor(c -> c.screen instanceof SelectionDetails
+                && c.screen.children().stream().anyMatch(SelectionTree.class::isInstance), 140);
+        ctx.runOnClient(c -> {
+            var tree = (SelectionTree) c.screen.children().stream().filter(SelectionTree.class::isInstance).findFirst()
+                    .orElseThrow();
+            int x = tree.getX() + tree.getWidth() / 2, y = tree.getY() + tree.getHeight() / 2 + 23;
+            c.screen.mouseClicked(x, y, 0);
+            c.screen.mouseReleased(x, y, 0);
+        });
+        ctx.waitFor(c -> c.screen instanceof SelectionDetails details && details.delegated() &&
+                c.screen.children().stream().anyMatch(b -> b instanceof PermissionSlider slider &&
+                        slider.getMessage().getString().equals(net.minecraft.network.chat.Component
+                                .translatable("atelier.permission",
+                                        net.minecraft.network.chat.Component
+                                                .translatable(me.bluefunny.atelier.client.Anchors.Permission.READ.key))
+                                .getString())),
+                100);
+        ctx.waitTicks(5);
+        ctx.takeScreenshot("atelier-selection-delegated-tree");
+        ctx.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.rename");
+            if (c.screen.children().stream().noneMatch(w -> w instanceof Panel.Field f && "外廊".equals(f.getValue())))
+                throw new AssertionError("Managed diagram switched to wrong selection");
+            c.setScreen(null);
+            release.run();
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
+        });
     }
 }

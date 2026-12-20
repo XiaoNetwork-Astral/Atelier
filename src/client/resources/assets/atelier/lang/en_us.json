@@ -492,7 +492,6 @@
   "atelier.copy.http_done": "Copied. Copy again after restarting.",
   "atelier.copy.failed": "Could not copy. Check the bridge file.",
   "atelier.config.tip": "[Atelier] Tip  Use %s to open Atelier settings",
-  "atelier.region.upstream": "Level %s    Parent  %s",
   "atelier.tips.skip": "Skip",
   "atelier.tips.connect": "Choose how to connect. In Codex mode the local service starts when you join a world.",
   "atelier.tips.access": "Set access for new regions here. Open a region to adjust its existing permissions.",
@@ -508,5 +507,9 @@
   "atelier.tips.pending": "Search pending requests. Select one to return to its conversation.",
   "atelier.tips.model": "Rename this chat here. Model and reasoning settings only affect this conversation.",
   "atelier.tips.rules": "Add a placement rule to specify which block properties to keep.",
-  "atelier.tips.plan": "Check the current stage and upcoming work here. Go back to ask the AI to revise the plan."
+  "atelier.tips.plan": "Check the current stage and upcoming work here. Go back to ask the AI to revise the plan.",
+  "atelier.region.children": "+ %s children",
+  "atelier.region.tree": "Selection tree",
+  "atelier.region.tree_open": "Show selection tree",
+  "atelier.region.tree_close": "Hide selection tree"
 }

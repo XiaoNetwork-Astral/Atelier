@@ -230,39 +230,88 @@ public final class ConversationTest {
             }
         });
     }
+    private static void selectNode(Minecraft c, int dx, int dy) {
+        var graph = button(c, "atelier.region.tree");
+        int px = graph.getX() + graph.getWidth() / 2 + dx, py = graph.getY() + dy;
+        require(c.screen.mouseClicked(px, py, 0), "Tree did not receive click");
+        c.screen.mouseReleased(px, py, 0);
+    }
+
+    private static String detailName(Minecraft c) {
+        button(c, "atelier.rename").onPress();
+        String value = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                .findFirst().orElseThrow().getValue();
+        button(c, "gui.cancel").onPress();
+        return value;
+    }
+
+    public static Runnable managedTree(Anchors tree) {
+        var root = tree.managed().stream().filter(a -> a.name().equals("Bridge B")).findFirst().orElseThrow();
+        var task = new Anchors.Task(109, 909);
+        tree.lock(task, root.id(), "survey");
+        var child = tree.child(root, root.bounds(), "外廊", true);
+        tree.lock(task, child.id(), "building");
+        return () -> {
+            tree.discardChild(task, child.id());
+            tree.release(task);
+        };
+    }
     private static void deepTree(ClientGameTestContext context) {
         context.runOnClient(c -> {
             var tree = new Anchors();
             tree.add(new BlockPos(1, 80, 1));
+            tree.rename(0, "主灯塔");
             var first = tree.find(tree.lastId());
             var parent = first;
             for (int i = 1; i <= 8; i++) {
                 tree.lock(new Anchors.Task(1, i), parent.id(), "survey");
                 parent = tree.child(parent, parent.bounds(), "灯室 " + i, true);
             }
-            require(tree.depth(parent) == 8, "Lost ancestry");
             tree.child(first, first.bounds(), "旁支", true);
+            require(SelectionPanelData.groups(tree, "灯室 8").getFirst().descendants() == 9, "Incomplete root count");
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
             c.setScreen(new me.bluefunny.atelier.client.ui.SelectionScreen(null, tree, null));
             c.screen.resize(c, 320, 180);
-            for (int page = 0; page < 8; ++page)
-                require(c.screen.mouseScrolled(160, 90, 0, -1), "Could not scroll through nested selections");
-            require(button(c, "灯室 8").getWidth() >= 260, "Hidden ancestors squeezed the row");
+            require(button(c, "灯室 8") == null && button(c, "主灯塔").getWidth() >= 260, "A child occupied its own row");
+            button(c, "主灯塔").onPress();
+            c.screen.resize(c, 320, 180);
+            require(button(c, "atelier.visit").getWidth() == 284, "Detail width lost to tree");
+            button(c, "atelier.region.tree_open").onPress();
+            require(button(c, "atelier.visit") == null, "Narrow view drew details under graph");
+            var graph = button(c, "atelier.region.tree");
+            require(c.screen.mouseScrolled(graph.getX() + 10, graph.getY() + 10, 0, -12),
+                    "Scroll did not reach diagram");
         });
         snap(context, "tree-narrow");
         context.runOnClient(c -> {
-            c.screen.resize(c, 432, 260);
-            for (int i = 0; i < 4 && button(c, "atelier.previous").active; ++i)
-                button(c, "atelier.previous").onPress();
-            button(c, "atelier.next").onPress();
-            button(c, "atelier.next").onPress();
-            require(button(c, "灯室 8").getX() - button(c, "灯室 6").getX() == 30,
-                    "Depth must start at the first visible row");
+            selectNode(c, -64, button(c, "atelier.region.tree").getHeight() - 20);
+            require(detailName(c).equals("灯室 8"), "Wrong deep selection");
+            c.options.guiScale().set(1);
+            c.resizeDisplay();
+            if (button(c, "atelier.region.tree_open") != null)
+                button(c, "atelier.region.tree_open").onPress();
+            var graph = button(c, "atelier.region.tree");
+            require(graph != null && graph.getWidth() > 300 && button(c, "atelier.visit").getWidth() == 320
+                    && graph.getX() > button(c, "atelier.visit").getX() + 320, "Wide view squeezed original form");
+            c.screen.mouseScrolled(graph.getX() + 10, graph.getY() + 10, 0, 12);
+            selectNode(c, 64, 66);
+            require(detailName(c).equals("旁支"), "Selection did not switch to sibling");
+            int origin = button(c, "atelier.visit").getX();
+            button(c, "atelier.region.tree_close").onPress();
+            require(button(c, "atelier.region.tree") == null && button(c, "atelier.visit").getX() == origin
+                    && button(c, "atelier.visit").getWidth() == 320, "Collapsing changed details");
+            button(c, "atelier.region.tree_open").onPress();
         });
         snap(context, "tree-deep");
         context.runOnClient(c -> {
-            button(c, "atelier.next").onPress();
-            require(button(c, "旁支") != null && button(c, "灯室 8") == null, "Sibling attached to the wrong branch");
+            var graph = button(c, "atelier.region.tree");
+            c.screen.mouseScrolled(graph.getX() + 10, graph.getY() + 10, 0, 12);
+            selectNode(c, -64, 66);
+            require(detailName(c).equals("灯室 1"), "Normal branch did not update details");
             c.setScreen(null);
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
         });
     }
     public static void run(ClientGameTestContext context, TestServerContext server) {
@@ -524,23 +573,27 @@ public final class ConversationTest {
             var tower = button(c, "旧塔与礁岸");
             var lamp = button(c, "灯室");
             var child = button(c, "核对尺寸");
-            require(tower != null && lamp != null && child != null && lamp.getX() - tower.getX() == 15
-                    && child.getX() - lamp.getX() == 15, "Incorrect visible parent branch");
-
+            require(tower != null && lamp == null && child == null, "Family occupied more than one row");
             var search = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
                     .findFirst().orElseThrow();
             search.setValue("核对尺寸");
-            require(button(c, "核对尺寸").getX() == tower.getX(), "Dangling branch after filtering");
+            require(button(c, "核对尺寸") == null && button(c, "旧塔与礁岸") != null, "Missing parent when searching child");
             search.setValue("无匹配");
             require(button(c, "旧塔与礁岸") == null, "Unfiltered selections");
             search.setValue("礁岸");
             require(c.screen.getFocused() == search && button(c, "引桥落点") == null, "Lost search focus or leaked rows");
             ConnectionScreenTest.press(c, "旧塔与礁岸");
-            require(button(c, "atelier.conversation.open") != null, "Missing backlink");
+            require(button(c, "atelier.conversation.open") != null &&
+                    button(c, "atelier.conversation.open").getY() == button(c, "screen.atelier.close").getY(),
+                    "Missing header backlink");
+            c.options.guiScale().set(1);
+            c.resizeDisplay();
         });
         snap(context, "management");
         var delegated = context.computeOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.open");
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
             require(c.screen instanceof AtelierScreen, "Backlink didn't raise chat");
             return root.team().call(null, data("{'op':'delegate','region':" + first
                     + ",'name':'核对岸线','selection':'外侧','area':{'from':[20,100,3],'to':[21,101,4]},'task':'检查外侧'}"));

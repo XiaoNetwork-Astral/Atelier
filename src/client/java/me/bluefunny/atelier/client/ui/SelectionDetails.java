@@ -1,19 +1,28 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.List;
+
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.SelectionPanelData;
+import me.bluefunny.atelier.client.SelectionPanelData.Node;
 import me.bluefunny.atelier.protocol.Values;
 
 final class SelectionDetails extends Window {
     private final Anchors anchors;
-    private int id, x, y, w, h;
+    private int id, x, y, w, h, fullWidth, titleEnd;
+    private SelectionTree tree;
+    private boolean collapsed, treeOnly;
+    private List<Node> family = List.of();
+    private String sessionTitle = "";
     private boolean editing, confirming, visiting;
     private Panel.Field field;
     private String error = "";
@@ -78,8 +87,15 @@ final class SelectionDetails extends Window {
         if (!delegated() && this.id == id && this.source == source)
             return;
         managed = null;
-        this.id = id;
         this.source = source;
+        collapsed = false;
+        tree = null;
+        switched(id);
+    }
+    void switched(int id) {
+        this.id = id;
+        if (treeOnly)
+            collapsed = true;
         editing = confirming = false;
         error = "";
         field = null;
@@ -88,10 +104,37 @@ final class SelectionDetails extends Window {
     private Anchors.Anchor anchor() {
         if (delegated())
             return managed.anchor;
-        for (var a : anchors.managed())
-            if (a.id() == id)
-                return a;
-        return null;
+        return anchors.find(id);
+    }
+    private List<Node> nodes() {
+        return delegated() ? managed.family() : SelectionPanelData.family(anchors, id);
+    }
+    private void choose(int selected) {
+        if (visiting || editing)
+            return;
+        if (delegated() && managed.navigating()) {
+            managed.select(this, selected);
+            return;
+        }
+        if (selected == id) {
+            if (treeOnly)
+                toggleTree();
+        } else if (delegated())
+            managed.select(this, selected);
+        else if (anchors.find(selected) != null)
+            switched(selected);
+    }
+    void diagramChanged() {
+        rebuildWidgets();
+    }
+    private void toggleTree() {
+        collapsed = tree != null;
+        confirming = false;
+        rebuildWidgets();
+    }
+    @Override
+    protected boolean scroll(double mx, double my, double dx, double dy) {
+        return tree != null && tree.scroll(mx, my, dx, dy);
     }
     @Override
     protected void update() {
@@ -102,7 +145,8 @@ final class SelectionDetails extends Window {
         var current = anchor();
         if (current == null || source != null && !source.conversations().all().contains(source))
             onClose();
-        else if (!editing && (linked != association() || locked != anchors.locked(current)
+        else if (!family.equals(nodes()) || !editing && (!sessionTitle.equals(linkedTitle()) || linked != association()
+                || locked != anchors.locked(current)
                 || problem == (linked == null ? AtelierClient.session() : linked).results().problem(current).isEmpty()))
             rebuildWidgets();
     }
@@ -140,22 +184,52 @@ final class SelectionDetails extends Window {
     @Override
     protected void init() {
         linked = association();
-        if (embedded()) {
-            var body = find(AtelierScreen.class).detailBounds(width, height);
-            w = body.width();
-            h = body.height();
-            place(w, h, body.left(), body.top());
-        } else {
-            w = Math.min(width - 16, 340);
-            h = Math.min(height - topMargin() - 8, linkedTitle().isEmpty() ? 196 : 208);
-            place(w, h);
-        }
-        addRenderableWidget(source == null
-                ? Panel.icon(x + w - 27, y + 4, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose)
-                : Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
+        sessionTitle = linkedTitle();
+        family = nodes();
+        var body = embedded() ? find(AtelierScreen.class).detailBounds(width, height) : null;
+        w = embedded() ? body.width() : Math.min(width - 16, 340);
+        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 196);
+        int available = width - w - (embedded() ? body.left() + 4 : 16);
+        boolean wide = available >= 170;
+        boolean expanded = !family.isEmpty() && !collapsed && (wide || treeOnly);
+        treeOnly = expanded && !wide;
+        fullWidth = w + (expanded && wide ? Math.min(w, available) : 0);
+        if (embedded())
+            place(fullWidth, h, body.left(), body.top());
+        else
+            place(fullWidth, h);
+
         var a = anchor();
         if (a == null)
             return;
+        if (expanded) {
+            int edge = treeOnly ? x : x + w;
+            int span = x + fullWidth - edge;
+            tree = addRenderableWidget(
+                    new SelectionTree(edge + 6, y + 29, span - 12, h - 35, family, id, this::choose, tree));
+            tree.active = !editing && !visiting;
+            addRenderableWidget(Panel.icon(x + fullWidth - 27, y + 4, "atelier.region.tree_close", Panel.Icon.BACK,
+                    this::toggleTree));
+            if (treeOnly)
+                return;
+        } else
+            tree = null;
+        addRenderableWidget(source == null
+                ? Panel.icon(x + w - 27, y + 4, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose)
+                : Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
+        titleEnd = w - (embedded() ? 9 : 30);
+        if (!sessionTitle.isEmpty()) {
+            int size = Math.min(w / 2, 24 + font.width(sessionTitle));
+            titleEnd -= size;
+            addRenderableWidget(new SessionLink(x + titleEnd, y + 4, size)).active = !delegated() && !embedded();
+        }
+        if (!expanded && !family.isEmpty()) {
+            titleEnd -= 24;
+            addRenderableWidget(Panel.icon(x + titleEnd, y + 4, "atelier.region.tree_open", Panel.Icon.TREE, () -> {
+                treeOnly = true;
+                toggleTree();
+            }).selected(true));
+        }
         int line = y + actionsTop(), half = (w - 26) / 2;
         int actions = line - y + (embedded() ? 26 : 24);
         if (editing) {
@@ -194,10 +268,8 @@ final class SelectionDetails extends Window {
                 button("atelier.visit", 16 + half, actions, half, () -> visit(a)).active = !visiting;
                 return;
             }
-            button("atelier.visit", 10, line - y + 24, linkedTitle().isEmpty() ? w - 20 : half,
+            button("atelier.visit", 10, line - y + 24, w - 20,
                     () -> visit(a)).active = !visiting;
-            if (!linkedTitle().isEmpty())
-                button("atelier.conversation.open", 16 + half, actions, half, this::openLinked).active = !delegated();
             button("atelier.rename", 10, line - y + 48, half, this::rename);
             button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half,
                     line - y + 48, half, () -> {
@@ -217,6 +289,29 @@ final class SelectionDetails extends Window {
                     }).danger(confirming).confirm(confirming).active = !locked;
         }
     }
+    private final class SessionLink extends Button {
+        SessionLink(int x, int y, int width) {
+            super(x, y, width, 21,
+                    source == null
+                            ? Component.translatable("atelier.conversation.open")
+                            : Component.translatable("atelier.conversation.linked", sessionTitle),
+                    b -> openLinked(), DEFAULT_NARRATION);
+        }
+        @Override
+        protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
+            String name = Panel.fit(font, sessionTitle, getWidth() - 22);
+            boolean hover = isHoveredOrFocused() && active;
+            int ink = tint(hover ? Panel.AQUA : Panel.MUTED);
+            int sx = getX() + getWidth() - 5 - font.width(name);
+            if (hover)
+                g.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), tint(0xff294757));
+            Panel.Icon.LINK.draw(g, sx - 9, getY() + 10, ink);
+            g.drawString(font, name, sx, getY() + 6, ink, false);
+            if (isHovered() && (active || !sessionTitle.equals(name)))
+                g.setTooltipForNextFrame(font,
+                        !sessionTitle.equals(name) ? Component.literal(sessionTitle) : getMessage(), mx, my);
+        }
+    }
     private int actionsTop() {
         return embedded() ? Math.min(122, h - 66) : h - 91;
     }
@@ -224,6 +319,8 @@ final class SelectionDetails extends Window {
         return addRenderableWidget(Panel.button(x + dx, y + dy, width, Component.translatable(key), run));
     }
     void rename() {
+        if (delegated() && managed.navigating())
+            return;
         editing = true;
         confirming = false;
         error = "";
@@ -290,6 +387,10 @@ final class SelectionDetails extends Window {
     }
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
+        if (treeOnly && key == GLFW.GLFW_KEY_ESCAPE) {
+            toggleTree();
+            return true;
+        }
         if (editing && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
             save();
             return true;
@@ -306,18 +407,31 @@ final class SelectionDetails extends Window {
         if (a == null)
             return;
         if (embedded())
-            g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
+            g.fill(x, y, x + fullWidth, y + h, Panel.alpha(0xff101f2b, opacity));
         else
-            Panel.frame(g, x, y, w, h, opacity);
-        g.drawString(font, Panel.fit(font, a.title(), w - 88), x + (source == null ? 11 : 30), y + 10, tint(Panel.AQUA),
-                false);
+            Panel.frame(g, x, y, fullWidth, h, opacity);
         if (delegated())
-            ManagementPage.ownerFrame(g, font, x, y, w, h, managed.owner.name(), opacity);
-        if (locked(a))
-            Panel.Icon.LOCK.draw(g, x + w - (source == null ? 38 : 16), y + 14, tint(Panel.MUTED));
+            ManagementPage.ownerFrame(g, font, x, y, fullWidth, h, managed.owner.name(), opacity);
+        if (tree != null) {
+            int edge = treeOnly ? x : x + w;
+            if (!treeOnly)
+                g.fill(edge, y + 1, edge + 1, y + h, tint(0xff3f6374));
+            g.fill(edge + 5, y + 29, x + fullWidth - 5, y + h - 5, tint(0xa2081720));
+            g.drawString(font, Component.translatable("atelier.region.tree"), edge + 10, y + 10, tint(Panel.AQUA),
+                    false);
+            if (treeOnly) {
+                widgets(g, mx, my, delta);
+                return;
+            }
+        }
+        int start = embedded() ? 30 : 11;
+        String title = Panel.fit(font, a.title(), titleEnd - start - (a.ai() ? 24 : 5));
+        g.drawString(font, title, x + start, y + 10, tint(Panel.AQUA), false);
         if (a.ai())
-            g.drawString(font, "AI", x + w - (source == null ? 62 : 40), y + 10, tint(Anchors.AI_COLOR), false);
-        int rows = linkedTitle().isEmpty() ? 5 : 6;
+            g.drawString(font, "AI", x + start + font.width(title) + 7, y + 10, tint(Anchors.AI_COLOR), false);
+        if (!title.equals(a.title()) && mx >= x + start && mx < x + titleEnd && my >= y + 4 && my < y + 25)
+            g.setTooltipForNextFrame(font, Component.literal(a.title()), mx, my);
+        int rows = 5;
         int area = actionsTop();
         int first = y + Math.min(28, Math.max(20, area - rows * 10));
         int step = Math.min(13, (area - (first - y) - 10) / (rows - 1));
@@ -350,12 +464,6 @@ final class SelectionDetails extends Window {
         g.drawString(font, state, begin, statusY, tint(Panel.MUTED), false);
         g.drawString(font, Anchors.state(activity), begin + font.width(state), statusY,
                 tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity)), false);
-        if (!linkedTitle().isEmpty()) {
-            int sx = compact ? begin + w / 3 : begin;
-            g.drawString(font, Panel.fit(font,
-                    Component.translatable("atelier.conversation.linked", linkedTitle()).getString(), x + w - 10 - sx),
-                    sx, compact ? statusY : statusY + step, tint(Panel.MUTED), false);
-        }
         var problem = problem(a);
         if (error.isEmpty() && !problem.getString().isEmpty()) {
             var text = Component.literal("! ").append(problem);

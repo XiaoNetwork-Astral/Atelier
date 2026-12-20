@@ -492,7 +492,6 @@
   "atelier.copy.http_done": "已复制，重启服务后需重新复制",
   "atelier.copy.failed": "复制失败，请检查桥接文件",
   "atelier.config.tip": "[Atelier] 提示  输入 %s 打开 Atelier 设置",
-  "atelier.region.upstream": "第 %s 层    上级  %s",
   "atelier.tips.skip": "跳过",
   "atelier.tips.connect": "在这里选择 AI 的连接方式。使用 Codex 时，进入世界后会自动启动本机服务。",
   "atelier.tips.access": "这里设置新选区的默认权限。已有选区可以在各自的详情里调整。",
@@ -508,5 +507,9 @@
   "atelier.tips.pending": "搜索等待你处理的事项，点一条回到对应的会话。",
   "atelier.tips.model": "在这里改会话名。模型和思考等级等设置也只影响当前会话。",
   "atelier.tips.rules": "从这里添加放置规则，指定需要保留的方块属性。",
-  "atelier.tips.plan": "这里显示当前阶段和后续任务。返回对话就能告诉 AI 怎样调整计划。"
+  "atelier.tips.plan": "这里显示当前阶段和后续任务。返回对话就能告诉 AI 怎样调整计划。",
+  "atelier.region.children": "+ %s 个子选区",
+  "atelier.region.tree": "选区关系",
+  "atelier.region.tree_open": "展开选区关系",
+  "atelier.region.tree_close": "收起选区关系"
 }

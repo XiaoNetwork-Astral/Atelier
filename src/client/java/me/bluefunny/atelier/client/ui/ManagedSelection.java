@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.List;
+
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
@@ -17,7 +19,9 @@ final class ManagedSelection {
     private JsonObject row;
     private long refresh;
     private int sequence;
-    private boolean writing;
+    private boolean writing, checking;
+    private int queued, inspecting;
+    private List<SelectionPanelData.Node> family = List.of();
     private String seen = "";
     Anchors.Anchor anchor;
 
@@ -25,7 +29,7 @@ final class ManagedSelection {
         this.owner = owner;
         this.refreshList = refreshList;
         set(row);
-        refresh = System.nanoTime() + 2_000_000_000L;
+        refresh = row.has("descendants") ? 0 : System.nanoTime() + 2_000_000_000L;
     }
     private void set(JsonObject entry) {
         var next = SelectionPanelData.unpack(entry);
@@ -47,6 +51,9 @@ final class ManagedSelection {
         return Values.text(row, "activity", "idle");
     }
     String link() {
+        return link(row);
+    }
+    static String link(JsonObject row) {
         return row.has("linkNumber")
                 ? Component.translatable("atelier.conversation", row.get("linkNumber").getAsInt()).getString()
                 : "";
@@ -58,27 +65,59 @@ final class ManagedSelection {
     void acknowledge() {
         seen = Values.text(row, "problem", "");
     }
+    List<SelectionPanelData.Node> family() {
+        return family;
+    }
+    boolean navigating() {
+        return checking && (queued != 0 || inspecting != anchor.id());
+    }
+    void select(SelectionDetails screen, int id) {
+        if (writing || family.stream().noneMatch(n -> n.id() == id))
+            return;
+        if (checking)
+            queued = id;
+        else
+            request(screen, "inspect", "", id);
+    }
     void check(SelectionDetails screen) {
-        if (!writing && System.nanoTime() >= refresh)
+        if (!writing && !checking && System.nanoTime() >= refresh)
             request(screen, "inspect", "");
     }
     void request(SelectionDetails screen, String op, String value) {
-        if (writing)
+        request(screen, op, value, anchor.id());
+    }
+    private void request(SelectionDetails screen, String op, String value, int id) {
+        if (writing || navigating())
             return;
-        writing = !op.equals("inspect");
+        inspecting = id;
+        checking = op.equals("inspect");
+        writing = !checking;
+        boolean switching = id != anchor.id();
+        queued = 0;
         refresh = Long.MAX_VALUE;
         int version = ++sequence;
         var args = new JsonObject();
         args.addProperty("owner", owner.id().toString());
         args.addProperty("op", op);
         args.addProperty("value", value);
-        args.add("expected", row);
+        if (checking) {
+            var expected = new JsonObject();
+            expected.addProperty("id", id);
+            args.add("expected", expected);
+        } else
+            args.add("expected", row);
         AtelierClient.management(args).whenComplete((result, failure) -> Minecraft.getInstance().execute(() -> {
             if (!op.equals("inspect"))
                 refreshList.run();
             if (version != sequence || !screen.showing(this))
                 return;
-            writing = false;
+            writing = checking = false;
+            if (queued != 0) {
+                int next = queued;
+                queued = 0;
+                select(screen, next);
+                return;
+            }
             refresh = System.nanoTime() + 2_000_000_000L;
             if (failure != null || result == null || result.has("allowed")) {
                 screen.onClose();
@@ -100,11 +139,31 @@ final class ManagedSelection {
                             case "remove" -> screen.onClose();
                             default -> {
                                 var next = result.getAsJsonObject("entry");
+                                var diagram = op.equals("inspect") ? SelectionPanelData.nodes(result, id) : family;
+                                if (switching) {
+                                    var selected = SelectionPanelData.unpack(next);
+                                    if (selected.id() != id || diagram.isEmpty()
+                                            || diagram.getFirst().id() != family.getFirst().id()) {
+                                        screen.onClose();
+                                        return;
+                                    }
+                                    anchor = selected;
+                                    row = next;
+                                    family = diagram;
+                                    seen = "";
+                                    screen.switched(id);
+                                    return;
+                                }
                                 boolean changed = !row.equals(next);
+                                boolean redraw = !family.equals(diagram);
+                                family = diagram;
                                 if (changed || !op.equals("inspect")) {
                                     set(next);
                                     screen.refreshed(op.equals("inspect"));
-                                }
+                                    if (!op.equals("inspect"))
+                                        refresh = 0;
+                                } else if (redraw)
+                                    screen.diagramChanged();
                             }
                         }
                     }
