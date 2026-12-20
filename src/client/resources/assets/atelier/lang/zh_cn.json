@@ -51,6 +51,8 @@
   "atelier.team.claim": "正在控制选区 %s",
   "atelier.team.control": "子代理正在控制选区 %s",
   "atelier.team.delegate": "已派发子代理 %s",
+  "atelier.protection.none": "移除",
+  "atelier.protection.confirm": "允许修改长期保护「%s」？\n原范围 %s\n调整后 %s",
   "atelier.team.allow": "允许所有 AI 读写",
   "atelier.prompt.command": "Codex · 在本机执行命令",
   "atelier.prompt.file": "Codex · 修改本机文件",

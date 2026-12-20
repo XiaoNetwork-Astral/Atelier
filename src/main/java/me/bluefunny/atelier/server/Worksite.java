@@ -28,6 +28,7 @@ import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
@@ -876,38 +877,74 @@ final class Worksite {
         return result;
     }
 
+    private static JsonObject projectList(List<ProjectRegions.Group> groups) {
+        var result = new JsonObject();
+        var projects = new JsonArray();
+        groups.forEach(group -> projects.add(group.metadata()));
+        result.add("projects", projects);
+        result.addProperty("hint", "Use a parent region id for details. Overlapping selections form one project.");
+        return result;
+    }
+
     JsonObject project(ServerPlayer player, JsonObject args) {
         if (!WorldSurvey.canRead(player)) {
             throw new IllegalStateException("Axiom world access is required");
         }
         String op = Values.text(args, "op", "resume");
+        ProjectRegions.Group group = null;
+        if (args.has("area"))
+            access().checkRead(Values.box(args.getAsJsonObject("area")));
+        if (args.has("projectRoots")) {
+            if (op.equals("select") || args.has("project"))
+                throw new IllegalArgumentException("Projects follow selections automatically");
+            var groups = ProjectRegions.groups(ProjectRegions.decode(args.getAsJsonArray("projectRoots")).stream()
+                    .filter(root -> !access().privateArea(root.area())).toList());
+            if (op.equals("projects"))
+                return projectList(groups);
+            int region = Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+            var controlled = controlled(Values.text(args, "conversation", ""));
+            BlockBox area = args.has("area") ? Values.box(args.getAsJsonObject("area")) : null;
+            var matching = groups.stream().filter(item -> region == 0 || item.has(region))
+                    .filter(item -> area == null || item.touches(area)).toList();
+            if (matching.size() > 1 && region == 0 && !controlled.isEmpty())
+                matching = matching.stream().filter(item -> controlled.stream().anyMatch(item::touches)).toList();
+            if (matching.size() != 1) {
+                if (op.equals("resume") && region == 0)
+                    return projectList(groups);
+                throw new IllegalArgumentException(
+                        "Use projects then specify one visible parent region touching the requested area.");
+            }
+            group = matching.getFirst();
+        }
         boolean selecting = op.equals("select");
-        var query = selecting || op.equals("resume") || op.equals("list")
+        var query = selecting || op.equals("resume") || op.equals("list") || op.equals("history")
                 ? ProjectBook.Overview.parse(args, selecting)
                 : null;
         boolean switching = selecting && !book.selected().equals(query.project());
         if (switching && (!planning.isEmpty() || history.pending().stream().anyMatch(action -> !action.finished()))) {
             throw new IllegalStateException("Finish or stop pending actions before switching projects");
         }
-        if (!access().hidden().isEmpty()) {
-            if (args.has("area"))
-                access().checkRead(Values.box(args.getAsJsonObject("area")));
-            if (query == null && !op.equals("projects")) {
-                book.checkAccess(args, access());
-            }
+        boolean record = query == null && !op.equals("projects");
+        var storage = record ? book.resolve(args, group, access()) : book.selected();
+        var recordScope = new SiteMarks.Scope(owner, storage);
+        if (record) {
+            book.checkAccess(args, access(), storage);
+            var confirmation = book.protectionDecision(storage, args, op);
+            if (confirmation != null)
+                return confirmation;
         }
         if (op.equals("ack")) {
-            var result = book.command(args, op);
+            var result = book.command(args, op, storage);
             String key = Values.required(result, "kind") + "/" + Values.required(result, "name");
-            marks.ackReview(new SiteMarks.ReviewKey(scope, key));
+            marks.ackReview(new SiteMarks.ReviewKey(recordScope, key));
             return result;
         }
         marks.flushReviews(scope, book);
         if (op.equals("put") && "protect".equals(Values.text(args, "kind", ""))) {
             var box = Values.box(args.getAsJsonObject("area"));
             available(Values.text(args, "conversation", ""), box);
-            var result = book.command(args, op);
-            marks.protection(scope, Values.required(result, "name"), box);
+            var result = book.command(args, op, storage);
+            marks.protection(recordScope, Values.required(result, "name"), box);
             for (var action : List.copyOf(history.pending())) {
                 if (action.bounds() != null && action.bounds().aabb().intersects(box.aabb())
                         && action.edits().stream().skip(action.processed())
@@ -923,12 +960,17 @@ final class Worksite {
             marks.flushReviews(scope, book);
         }
         if (query != null) {
-            var result = book.overview(query, history, access());
+            var result = book.overview(query, history, access(), group, op.equals("history"));
+            if (op.equals("history"))
+                return result;
+            var view = group;
             if (query.offset() > 0) {
                 return result;
             }
             var sample = new ArrayList<BlockPos>();
             int count = marks.visitChanges(scope, query.area(), pos -> {
+                if (view != null && !view.contains(pos))
+                    return false;
                 if (access().hidden().stream().anyMatch(box -> box.contains(pos)))
                     return false;
                 if (sample.size() < 32)
@@ -956,18 +998,18 @@ final class Worksite {
             }
             return result;
         }
-        var result = book.command(args, op);
+        var result = book.command(args, op, storage);
         if (op.equals("put") || op.equals("remove")) {
             String kind = Values.required(result, "kind");
             String name = Values.required(result, "name");
             if (op.equals("remove") && kind.equals("protect")) {
-                marks.protection(scope, name, null);
+                marks.protection(recordScope, name, null);
                 return result;
             }
             var area = op.equals("put") ? ProjectBook.ReviewArea.of(result) : null;
-            boolean watching = marks.watchReview(level, new SiteMarks.ReviewKey(scope, kind + "/" + name), area);
+            boolean watching = marks.watchReview(level, new SiteMarks.ReviewKey(recordScope, kind + "/" + name), area);
             if (kind.equals("task")) {
-                marks.task(scope, name, watching && area != null ? area.bounds() : null);
+                marks.task(recordScope, name, watching && area != null ? area.bounds() : null);
             }
             if (!watching) {
                 result.addProperty("reviewUnavailable", "area exceeds the world coordinate limits");

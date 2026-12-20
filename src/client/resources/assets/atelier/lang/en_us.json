@@ -51,6 +51,8 @@
   "atelier.team.claim": "Controlling %s",
   "atelier.team.control": "Subagent controlling %s",
   "atelier.team.delegate": "Delegated to %s",
+  "atelier.protection.none": "Remove",
+  "atelier.protection.confirm": "Change protection “%s”?\nCurrent range %s\nNew range %s",
   "atelier.team.allow": "Allow all AI to read and write",
   "atelier.prompt.command": "Codex · Local command",
   "atelier.prompt.file": "Codex · Local file change",

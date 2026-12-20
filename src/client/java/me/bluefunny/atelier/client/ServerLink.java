@@ -76,7 +76,14 @@ public final class ServerLink {
         }
 
         // Include secondary calls (status polling, screenshots and receipt recovery) in the same scope.
-        if (conversation != null && (tool.equals("atelier_action") || tool.equals("scene"))) {
+        if (tool.equals("atelier_project")) {
+            if (arguments.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+                return failed("Shorten the project record");
+            arguments = arguments.deepCopy();
+            arguments.add("projectRoots", AtelierClient.session().anchors().projectData());
+        }
+        if (conversation != null
+                && (tool.equals("atelier_action") || tool.equals("scene") || tool.equals("atelier_project"))) {
             if (!conversation.get().equals(ReceiptCheck.text(arguments, "conversation"))) {
                 arguments = arguments.deepCopy();
                 arguments.addProperty("conversation", conversation.get());

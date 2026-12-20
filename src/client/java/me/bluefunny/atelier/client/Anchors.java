@@ -18,6 +18,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class Anchors {
@@ -177,11 +178,33 @@ public final class Anchors {
     }
     private final Map<Integer, java.util.UUID> stashKeys = new HashMap<>();
 
+    private final long openedAt = System.currentTimeMillis();
+    private final Map<Integer, Long> restoredOrder = new HashMap<>();
+
+    private long creation(Anchor anchor) {
+        return restoredOrder.getOrDefault(anchor.id(), (openedAt << 20) + anchor.id());
+    }
+
+    private List<ProjectRegions.Root> projectRoots() {
+        return entries().stream().filter(a -> parent(a) == 0 && !hidden(a.bounds()))
+                .sorted(java.util.Comparator.comparingLong(this::creation))
+                .map(a -> new ProjectRegions.Root(a.id(),
+                        stashKeys.computeIfAbsent(a.id(), ignored -> java.util.UUID.randomUUID()), a.bounds()))
+                .toList();
+    }
+
+    JsonArray projectData() {
+        var data = new JsonArray();
+        projectRoots().forEach(root -> data.add(root.encode()));
+        return data;
+    }
+
     JsonObject stash(Anchor a) {
         if (!canStash(a))
             throw new IllegalArgumentException("Choose a visible, stable parent selection in this dimension");
         var saved = new JsonObject();
         saved.addProperty("key", stashKeys.computeIfAbsent(a.id(), ignored -> java.util.UUID.randomUUID()).toString());
+        saved.addProperty("created", Long.toString(creation(a)));
         saved.addProperty("name", a.name());
         saved.addProperty("number", a.number());
         saved.addProperty("ai", a.ai());
@@ -203,8 +226,10 @@ public final class Anchors {
         var names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (var a : anchors)
             numbers.add(a.number());
-        for (var item : entries.asMap().values()) {
-            var saved = item.getAsJsonObject();
+        var keys = new HashMap<Integer, java.util.UUID>();
+        var order = new HashMap<Integer, Long>();
+        for (var item : entries.entrySet()) {
+            var saved = item.getValue().getAsJsonObject();
             var from = Values.point(saved, "from");
             var to = Values.point(saved, "to");
             var name = Values.text(saved, "name", "");
@@ -220,12 +245,16 @@ public final class Anchors {
                     number++;
             }
             int id = nextId + restored.size();
+            keys.put(id, java.util.UUID.fromString(item.getKey()));
+            order.put(id, saved.has("created") ? saved.get("created").getAsLong() : (long) id);
             restored.add(new Anchor(id, from, to, box, name, number, Values.flag(saved, "ai", false), dimension));
             if (Values.flag(saved, "readOnly", true))
                 readOnly.add(id);
         }
         nextId += restored.size();
         anchors.addAll(restored);
+        stashKeys.putAll(keys);
+        restoredOrder.putAll(order);
         readOnly.forEach(id -> permissions.put(id, Permission.READ));
     }
 
@@ -734,6 +763,7 @@ public final class Anchors {
         var removed = anchors.remove(index);
         boolean child = parents.remove(removed.id()) != null;
         stashKeys.remove(removed.id());
+        restoredOrder.remove(removed.id());
         revisions.remove(removed.id());
         results.remove(removed.id());
         this.removed.accept(removed.id());
@@ -754,6 +784,7 @@ public final class Anchors {
         boolean notify = !permissions.isEmpty();
         permissions.clear();
         stashKeys.clear();
+        restoredOrder.clear();
         parents.clear();
         revisions.clear();
         results.clear();
@@ -795,8 +826,17 @@ public final class Anchors {
         snapshot.addProperty("pitch", client.player.getXRot());
         JsonArray points = new JsonArray();
         var visible = entries().stream().filter(a -> !hidden(a.bounds())).toList();
-        for (var anchor : visible)
-            points.add(describe(anchor));
+        var leaders = new HashMap<Integer, Integer>();
+        for (var group : ProjectRegions.groups(projectRoots()))
+            for (var root : group.members())
+                leaders.put(root.id(), group.leader().id());
+        for (var anchor : visible) {
+            var point = describe(anchor);
+            Integer region = leaders.get(parent(anchor) == 0 ? anchor.id() : parent(anchor));
+            if (region != null)
+                point.addProperty("projectRegion", region);
+            points.add(point);
+        }
         snapshot.add("points", points);
         var playerAnchors = visible.stream().filter(a -> !a.ai()).toList();
         if (!hasHidden() && playerAnchors.size() == 2 && playerAnchors.getFirst().isPoint()

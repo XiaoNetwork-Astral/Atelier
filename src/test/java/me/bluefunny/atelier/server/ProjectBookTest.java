@@ -15,11 +15,75 @@ import com.mojang.serialization.JsonOps;
 
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.saveddata.SavedData;
 
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.protocol.ProjectRegions;
+import me.bluefunny.atelier.protocol.Values;
 
 final class ProjectBookTest {
+    private static ProjectRegions.Root region(int id, int from, int to) {
+        return new ProjectRegions.Root(id, UUID.randomUUID(),
+                BlockBox.of(new BlockPos(from, 64, 0), new BlockPos(to, 65, 0)));
+    }
+
+    @Test
+    void joiningAndSplittingFollowsCellsAndCreationOrder() {
+        var oldest = region(9, 20, 30);
+        var left = region(1, -10, 5);
+        var bridge = region(5, 5, 20);
+        var adjacent = region(6, 31, 41);
+        var joined = ProjectRegions.groups(List.of(oldest, left, bridge, adjacent));
+        assertEquals(2, joined.size());
+        assertEquals(oldest, joined.getFirst().leader());
+        assertEquals(List.of(oldest, left, bridge), joined.getFirst().members());
+        assertEquals(3, ProjectRegions.groups(List.of(oldest, left, adjacent)).size());
+        var gap = new ProjectRegions.Root(5, bridge.key(), region(5, 6, 19).area());
+        assertEquals(4, ProjectRegions.groups(List.of(oldest, left, gap, adjacent)).size());
+        var data = new com.google.gson.JsonArray();
+        data.add(bridge.encode());
+        assertEquals(List.of(bridge), ProjectRegions.decode(data));
+        data.add(bridge.encode());
+        assertThrows(IllegalArgumentException.class, () -> ProjectRegions.decode(data));
+    }
+
+    @Test
+    void regionalNotesFollowTheirSourceAndSpatialRecordsFollowTheirArea() {
+        var codec = ProjectBook.type(UUID.randomUUID()).codec().apply(new SavedData.Context(null, 0));
+        var book = codec.parse(JsonOps.INSTANCE, JsonParser.parseString("{\"records\":{}}")).result().orElseThrow();
+        var left = region(1, -10, 5);
+        var right = region(2, 20, 30);
+        var groups = ProjectRegions.groups(List.of(left, right));
+        var joined = ProjectRegions.groups(List.of(left, right, region(3, 5, 20))).getFirst();
+        var access = new SelectionAccess(List.of(), List.of());
+        var query = ProjectBook.Overview.parse(new JsonObject(), false);
+        var note = JsonParser.parseString("{\"kind\":\"goal\",\"name\":\"goal\"}").getAsJsonObject();
+        for (var group : groups)
+            book.command(note, "put", book.resolve(note, group, access));
+        assertThrows(IllegalArgumentException.class, () -> book.resolve(note, joined, access));
+        var protect = JsonParser.parseString("{\"kind\":\"protect\",\"name\":\"well\"}").getAsJsonObject();
+        protect.add("area", Values.box(right.area()));
+        String scope = book.resolve(protect, joined, access);
+        book.command(protect, "put", scope);
+        assertEquals(3, book.overview(query, null, access, joined, false).getAsJsonArray("entries").size());
+        assertEquals(1, book.overview(query, null, access, groups.getFirst(), false).getAsJsonArray("entries").size());
+        assertEquals(2, book.overview(query, null, access, groups.getLast(), false).getAsJsonArray("entries").size());
+        var masked = new SelectionAccess(List.of(right.area()), List.of());
+        assertEquals(1, book.overview(query, null, masked, groups.getLast(), false).getAsJsonArray("entries").size());
+        assertEquals(scope, book.resolve(protect, groups.getLast(), access));
+        assertTrue(book.protections().containsValue(right.area()));
+        assertEquals(null, book.protectionDecision(scope, protect, "put"));
+        protect.add("area", Values.box(BlockBox.of(right.area().min())));
+        var approval = book.protectionDecision(scope, protect, "put");
+        assertTrue(approval.has("previous"));
+        protect.add("protectionVersion", approval.get("protectionVersion"));
+        assertEquals(null, book.protectionDecision(scope, protect, "put"));
+        book.command(protect, "put", scope);
+        assertThrows(IllegalStateException.class, () -> book.protectionDecision(scope, protect, "remove"));
+    }
+
     @Test
     void minimalNoteIsAvailableOnResumeAndUnknownKindExplainsChoices() {
         var saved = new JsonObject();

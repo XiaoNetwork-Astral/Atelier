@@ -18,6 +18,7 @@ import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class AccessTest {
@@ -98,12 +99,43 @@ public final class AccessTest {
             SelectionAccess.leave(player.getUUID());
             claim(site, player, second, task, target);
             read(site, player, second, target);
+            verifyProjects(site, player, second, target, Values.id(sparseDraft, "action"));
             verifyStops(site, player, second, target);
             verifyReads(site, player, first, second, target);
         } finally {
             SelectionAccess.leave(player.getUUID());
             site.stop("End test");
         }
+    }
+
+    private static void verifyProjects(Worksite site, ServerPlayer player, UUID caller, BlockPos target, UUID sparse) {
+        var roots = new JsonArray();
+        var args = new JsonObject();
+        args.addProperty("conversation", caller.toString());
+        args.addProperty("op", "history");
+        args.add("projectRoots", roots);
+        roots.add(new ProjectRegions.Root(42, UUID.randomUUID(), BlockBox.of(target)).encode());
+        roots.add(new ProjectRegions.Root(3, UUID.randomUUID(), BlockBox.of(target.west())).encode());
+        args.addProperty("region", 42);
+        require(!site.project(player, args).toString().contains(sparse.toString()),
+                "Sparse hole counted as construction");
+        args.addProperty("region", 3);
+        var result = site.project(player, args);
+        require(result.toString().contains(sparse.toString()) && !result.toString().contains("agent"),
+                "Missing shared receipt or leaked agent");
+        roots.add(new ProjectRegions.Root(13, UUID.randomUUID(), BlockBox.of(target.west(), target)).encode());
+        var merged = site.project(player, args);
+        require(merged.getAsJsonObject("project").get("region").getAsInt() == 42, "Wrong project leader");
+        args.addProperty("op", "put");
+        args.addProperty("kind", "protect");
+        args.addProperty("name", "watch");
+        args.add("area", Values.box(BlockBox.of(target.west())));
+        site.project(player, args);
+        args.addProperty("op", "remove");
+        var request = site.project(player, args);
+        require(request.has("protectionVersion") && !request.has("removed"), "Silent removal");
+        args.add("protectionVersion", request.get("protectionVersion"));
+        require(Values.flag(site.project(player, args), "removed", false), "Approval did not apply");
     }
 
     private static void verifyStops(Worksite site, ServerPlayer player, UUID conversation, BlockPos target) {

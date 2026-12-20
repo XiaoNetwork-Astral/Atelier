@@ -85,6 +85,8 @@ public final class AtelierPackets {
     }
 
     public static int argumentLimit(String tool) {
+        if ("atelier_project".equals(tool))
+            return 131072;
         if ("atelier_build".equals(tool))
             return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;
         return "structure_import".equals(tool)

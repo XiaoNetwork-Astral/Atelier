@@ -437,8 +437,8 @@ final class SiteMarks extends SavedData {
 
     void flushReviews(Scope owner, ProjectBook book) {
         for (var watch : reviews.values()) {
-            if (watch.pending && !watch.reported && watch.key.owner().equals(owner)) {
-                book.reviewChange(owner.project(), watch.key.name());
+            if (watch.pending && !watch.reported && watch.key.owner().player().equals(owner.player())) {
+                book.reviewChange(watch.key.owner().project(), watch.key.name());
                 watch.reported = true;
             }
         }

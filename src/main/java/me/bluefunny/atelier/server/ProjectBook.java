@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -93,6 +94,8 @@ public final class ProjectBook extends SavedData {
         var name = Values.text(args, "name", "");
         if (name.length() > 36 || name.codePoints().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("Invalid selection name");
+        if (args.has("created"))
+            selection.addProperty("created", Long.toString(args.get("created").getAsLong()));
         selection.addProperty("name", name);
         selection.addProperty("number", Values.integer(args, "number", 0, 0, 1_000_000));
         for (String flag : List.of("box", "ai", "readOnly"))
@@ -167,7 +170,82 @@ public final class ProjectBook extends SavedData {
         setDirty();
     }
 
+    private static String namespace(String key) {
+        return key.substring("entry/".length(), key.indexOf('/', "entry/".length()));
+    }
+
+    private static boolean belongs(ProjectRegions.Group group, String key, JsonObject entry) {
+        return entry.has("area")
+                ? group.touches(Values.box(entry.getAsJsonObject("area")))
+                : group.owns(namespace(key));
+    }
+
+    // Keep records in their original namespace. Merging/splitting changes only their visibility.
+    String resolve(JsonObject args, ProjectRegions.Group group, SelectionAccess access) {
+        if (group == null)
+            return selected;
+        String suffix = "/" + name(args, "kind") + "/" + name(args, "name");
+        String source = Values.text(args, "source", "");
+        String found = null;
+        for (var key : entries) {
+            if (!key.endsWith(suffix))
+                continue;
+            var entry = read(key);
+            if (!belongs(group, key, entry)
+                    || entry.has("area") && access.privateArea(Values.box(entry.getAsJsonObject("area"))))
+                continue;
+            if (!source.isEmpty() && !namespace(key).equals(source))
+                continue;
+            if (found != null)
+                throw new IllegalArgumentException("Several matching records. Use list then pass source.");
+            found = namespace(key);
+        }
+        if (found != null)
+            return found;
+        if (!source.isEmpty())
+            throw new IllegalArgumentException("Unknown record source");
+        int region = Values.integer(args, "region", group.leader().id(), 1, Integer.MAX_VALUE);
+        var target = group.members().stream().filter(root -> root.id() == region).findFirst().orElseThrow().key()
+                .toString();
+        if (records.containsKey("entry/" + target + suffix))
+            throw new IllegalArgumentException("Choose a different record name");
+        return target;
+    }
+
+    JsonObject protectionDecision(String storage, JsonObject args, String op) {
+        if (!"protect".equals(Values.text(args, "kind", "")) || !Set.of("put", "remove").contains(op))
+            return null;
+        var key = "entry/" + storage + "/protect/" + name(args, "name");
+        var old = records.get(key);
+        if (old == null) {
+            if (args.has("protectionVersion"))
+                throw new IllegalArgumentException("Protection changed. Inspect it again.");
+            return null;
+        }
+        var previous = Values.box(read(key).getAsJsonObject("area"));
+        var next = op.equals("put") ? Values.box(args.getAsJsonObject("area")) : null;
+        String version = storage + "/" + Values.text(read(key), "revision",
+                "legacy-" + previous.min().asLong() + "-" + previous.max().asLong());
+        if (args.has("protectionVersion")) {
+            if (!version.equals(Values.required(args, "protectionVersion")))
+                throw new IllegalStateException("Protection changed. Inspect it again.");
+            return null;
+        }
+        if (next != null && next.contains(previous.min()) && next.contains(previous.max()))
+            return null;
+        var request = new JsonObject();
+        request.addProperty("protectionVersion", version);
+        request.add("previous", Values.box(previous));
+        if (next != null)
+            request.add("proposed", Values.box(next));
+        return request;
+    }
+
     JsonObject command(JsonObject args, String op) {
+        return command(args, op, selected);
+    }
+
+    JsonObject command(JsonObject args, String op, String storage) {
         if (op.equals("projects")) {
             var result = new JsonObject();
             result.addProperty("current", selected);
@@ -189,7 +267,7 @@ public final class ProjectBook extends SavedData {
                     + ") and name; put can also include note (protect needs area)");
         }
         String name = name(args, "name");
-        String key = "entry/" + selected + "/" + kind + "/" + name;
+        String key = "entry/" + storage + "/" + kind + "/" + name;
         return switch (op) {
             case "get" -> read(key);
             case "ack" -> {
@@ -216,6 +294,8 @@ public final class ProjectBook extends SavedData {
                 var entry = new JsonObject();
                 entry.addProperty("kind", kind);
                 entry.addProperty("name", name);
+                if (kind.equals("protect"))
+                    entry.addProperty("revision", UUID.randomUUID().toString());
                 if (args.has("area")) {
                     entry.add("area", Values.box(Values.box(args.getAsJsonObject("area"))));
                 } else if (kind.equals("protect")) {
@@ -240,10 +320,14 @@ public final class ProjectBook extends SavedData {
 
     Map<String, BlockBox> protections() {
         var areas = new LinkedHashMap<String, BlockBox>();
-        String prefix = "entry/" + selected + "/protect/";
         for (var key : entries) {
+            String prefix = "entry/" + namespace(key) + "/protect/";
             if (key.startsWith(prefix)) {
-                areas.put(key.substring(prefix.length()), Values.box(read(key).getAsJsonObject("area")));
+                String name = key.substring(prefix.length());
+                String distinct = name;
+                for (int i = 2; areas.containsKey(distinct); i++)
+                    distinct = name + " (" + i + ")";
+                areas.put(distinct, Values.box(read(key).getAsJsonObject("area")));
             }
         }
         return areas;
@@ -264,8 +348,8 @@ public final class ProjectBook extends SavedData {
         return areas;
     }
 
-    void checkAccess(JsonObject args, SelectionAccess access) {
-        String key = "entry/" + selected + "/" + name(args, "kind") + "/" + name(args, "name");
+    void checkAccess(JsonObject args, SelectionAccess access, String storage) {
+        String key = "entry/" + storage + "/" + name(args, "kind") + "/" + name(args, "name");
         if (records.containsKey(key)) {
             var entry = read(key);
             if (entry.has("area"))
@@ -278,8 +362,46 @@ public final class ProjectBook extends SavedData {
     }
 
     JsonObject overview(Overview query, BuildHistory history, SelectionAccess access) {
+        return overview(query, history, access, null, false);
+    }
+
+    private List<UUID> visibleReceipts(ProjectRegions.Group group, SelectionAccess access) {
+        if (group == null && access.hidden().isEmpty())
+            return actions.getOrDefault(selected, List.of());
+        var matches = new ArrayList<JsonObject>();
+        for (var page : actions.entrySet()) {
+            if (group == null && !page.getKey().equals(selected))
+                continue;
+            for (var id : page.getValue()) {
+                var receipt = read("receipt/" + id);
+                if (!receipt.has("bounds"))
+                    continue;
+                var bounds = Values.box(receipt.getAsJsonObject("bounds"));
+                if (!access.privateArea(bounds)
+                        && (group == null || ActionFootprint.matches(records, id, group, bounds)))
+                    matches.add(receipt);
+            }
+        }
+        matches.sort(Comparator.comparingLong(item -> item.get("sequence").getAsLong()));
+        return matches.stream().map(item -> Values.id(item, "action")).toList();
+    }
+
+    private JsonObject summary(UUID id, BuildHistory history) {
+        var item = history != null && history.contains(id)
+                ? ActionReport.summary(history.get(id))
+                : archived(read("receipt/" + id));
+        item.remove("agent");
+        item.remove("project");
+        return item;
+    }
+
+    JsonObject overview(Overview query, BuildHistory history, SelectionAccess access, ProjectRegions.Group group,
+            boolean log) {
         var result = new JsonObject();
-        result.addProperty("project", selected);
+        if (group == null)
+            result.addProperty("project", selected);
+        else
+            result.add("project", group.metadata());
         String filter = query.kind();
         var area = query.area() == null ? null : query.area().aabb();
         int offset = query.offset();
@@ -288,14 +410,29 @@ public final class ProjectBook extends SavedData {
         int count = 0;
         var entries = new JsonArray();
         String prefix = "entry/" + selected + "/";
-        var receipts = actions.getOrDefault(selected, List.of());
+        var receipts = visibleReceipts(group, access);
+        if (log) {
+            var page = new JsonArray();
+            for (int i = receipts.size() - 1 - offset; i >= 0 && page.size() < PAGE_SIZE; i--)
+                page.add(summary(receipts.get(i), history));
+            result.add("history", page);
+            result.addProperty("actionCount", receipts.size());
+            if (receipts.size() - offset > page.size())
+                result.addProperty("nextOffset", offset + page.size());
+            return result;
+        }
         var tasks = new JsonArray();
         var reviews = new JsonArray();
         for (var key : this.entries) {
-            if (!key.startsWith(prefix)) {
+            if (group == null && !key.startsWith(prefix))
                 continue;
-            }
             var entry = read(key);
+            if (group != null) {
+                if (!belongs(group, key, entry))
+                    continue;
+                entry.addProperty("source", namespace(key));
+                entry.remove("revision");
+            }
             String kind = entry.get("kind").getAsString();
             if (!filter.isEmpty() && !filter.equals(kind)) {
                 continue;
@@ -334,23 +471,21 @@ public final class ProjectBook extends SavedData {
         if (firstPage) {
             var recent = new JsonArray();
             for (var id : recentIds) {
-                if (!access.hidden().isEmpty()
-                        && (!history.contains(id) || access.privateArea(history.get(id).bounds())))
-                    continue;
-                recent.add(history.contains(id) ? ActionReport.summary(history.get(id)) : previous(id));
+                recent.add(summary(id, history));
             }
             result.add("recent", recent);
             result.addProperty("actionCount", receipts.size());
         }
-        boolean moreUnresolved = appendUnresolved(result, recentIds, offset);
+        boolean moreUnresolved = appendUnresolved(result, recentIds, offset, new java.util.HashSet<>(receipts));
         if (moreUnresolved || count - offset > entries.size()) {
             result.addProperty("nextOffset", offset + PAGE_SIZE);
         }
         return result;
     }
 
-    private boolean appendUnresolved(JsonObject result, List<UUID> recent, int offset) {
-        var receipts = unresolved.getOrDefault(selected, List.of());
+    private boolean appendUnresolved(JsonObject result, List<UUID> recent, int offset, Set<UUID> visible) {
+        var receipts = unresolved.values().stream().flatMap(List::stream)
+                .filter(receipt -> visible.contains(receipt.id())).toList();
         int end = receipts.size();
         while (end > 0 && recent.contains(receipts.get(end - 1).id())) {
             end--;
@@ -388,6 +523,7 @@ public final class ProjectBook extends SavedData {
         receipt.addProperty("agent", action.agent());
         actions.computeIfAbsent(selected, key -> new ArrayList<>()).add(action.id());
         records.put("receipt/" + action.id(), receipt.toString());
+        ActionFootprint.save(records, action);
         saveExceptions(action.id(), "excluded", action.excluded());
         records.put("parameters/" + action.id(), parameters.toString());
         setDirty();
@@ -406,23 +542,19 @@ public final class ProjectBook extends SavedData {
         }
         if (action.finished() && !FINISHED_PHASES.contains(old.get("phase").getAsString())
                 && !action.changes().isEmpty()) {
-            markAffected(level, old.get("project").getAsString(), action);
+            markAffected(level, action);
         }
         setDirty();
     }
 
-    private void markAffected(ServerLevel level, String project, BuildAction action) {
-        String prefix = "entry/" + project + "/";
+    private void markAffected(ServerLevel level, BuildAction action) {
         for (var key : entries) {
-            if (!key.startsWith(prefix)) {
-                continue;
-            }
             var entry = read(key);
             if (entry.has("review")) {
                 continue;
             }
             var area = ReviewArea.of(entry);
-            boolean camera = key.startsWith(prefix + "camera/");
+            boolean camera = "camera".equals(Values.required(entry, "kind"));
             if (area != null && SiteMarks.validReview(level, area.bounds())
                     && area.bounds().aabb().intersects(action.bounds().aabb())
                     && action.changes().stream().anyMatch(change -> area.contains(change.pos())
@@ -573,6 +705,7 @@ public final class ProjectBook extends SavedData {
     }
 
     void amend(ServerLevel level, BuildAction action) {
+        ActionFootprint.save(records, action);
         int last = action.revisions().size() - 1;
         records.put("revision/" + action.id() + "/" + last, action.revisions().get(last).toString());
         progress(level, action);

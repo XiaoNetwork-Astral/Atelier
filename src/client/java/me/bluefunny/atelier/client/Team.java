@@ -157,6 +157,7 @@ public final class Team {
         private CompletableFuture<CodexRequests.Answer> nativeReply;
         private boolean free = true;
         private boolean approval;
+        private java.util.function.Supplier<CompletableFuture<JsonObject>> changeProtection;
         public boolean approval() {
             return approval;
         }
@@ -199,13 +200,23 @@ public final class Team {
             requestedDuringTurn = targetSession.busy();
             this.worker = worker;
             boolean resize = op.equals("resize");
-            region = op.equals("ask") ? 0 : Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
+            region = op.equals("ask") || op.equals("protection")
+                    ? 0
+                    : Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
             var target = anchors.find(region);
             revisionAtRequest = target == null ? 0 : anchors.revision(target);
             bounds = target == null ? null : target.bounds();
             proposed = resize ? adjustedBounds(bounds, args) : null;
             stash = op.equals("stash") ? target : null;
             update = op.equals("update");
+            if (op.equals("protection")) {
+                free = false;
+                approval = true;
+                text = Values.required(args, "question");
+                choices.add(I18n.get("atelier.prompt.accept"));
+                choices.add(I18n.get("atelier.prompt.deny"));
+                return;
+            }
             if (update) {
                 if (!valid())
                     throw new IllegalStateException("Live update area changed");
@@ -347,6 +358,16 @@ public final class Team {
             }
             var answer = new JsonObject();
             answer.addProperty("answer", text);
+            if (changeProtection != null) {
+                if (index != 0) {
+                    answer.addProperty("allowed", false);
+                    reply.complete(answer);
+                } else {
+                    changeProtection.get().whenComplete((receipt, failure) -> reply
+                            .complete(failure == null ? receipt : Values.error(AtelierSession.describe(failure))));
+                }
+                return;
+            }
             if (update) {
                 if (index != 0) {
                     answer.addProperty("allowed", false);
@@ -419,6 +440,19 @@ public final class Team {
     }
     private static int amount(JsonObject faces, String key) {
         return Values.integer(faces, key, 0, -60000000, 60000000);
+    }
+
+    CompletableFuture<JsonObject> confirmProtection(String name, JsonObject request,
+            java.util.function.Supplier<CompletableFuture<JsonObject>> apply) {
+        var args = new JsonObject();
+        var old = Question.range(Values.box(request.getAsJsonObject("previous"))).getString();
+        var next = request.has("proposed")
+                ? Question.range(Values.box(request.getAsJsonObject("proposed"))).getString()
+                : I18n.get("atelier.protection.none");
+        args.addProperty("question", I18n.get("atelier.protection.confirm", name, old, next));
+        var pending = ask(null, args, "protection");
+        questions.getLast().changeProtection = apply;
+        return pending;
     }
 
     private CompletableFuture<JsonObject> ask(Agent worker, JsonObject args, String op) {

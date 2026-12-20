@@ -2125,7 +2125,24 @@ public final class AtelierSession {
                     return reply;
                 });
             }
-            case "atelier_project" -> args.addProperty("conversation", scope);
+            case "atelier_project" -> {
+                args.remove("projectRoots");
+                args.remove("protectionVersion");
+                args.addProperty("conversation", scope);
+                String origin = scope;
+                long lease = authorization;
+                return link.call(tool, args).thenCompose(result -> {
+                    if (!result.has("protectionVersion"))
+                        return CompletableFuture.completedFuture(result);
+                    return team.confirmProtection(Values.required(args, "name"), result, () -> {
+                        if (lease != authorization || constructionPaused || !origin.equals(scope))
+                            return CompletableFuture.completedFuture(Values
+                                    .error("Protection unchanged. Do not repeat without a new player instruction."));
+                        args.add("protectionVersion", result.get("protectionVersion"));
+                        return link.call("atelier_project", args);
+                    });
+                }).thenApply(AtelierSession::content);
+            }
             default -> throw new IllegalArgumentException("Unknown Atelier tool");
         }
         return link.call(tool, args).thenApply(AtelierSession::content);

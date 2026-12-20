@@ -84,10 +84,12 @@ public final class ToolCatalog {
                                 "finish"),
                         "action", text, "ticket", text, "positions", array(point), "regions", array(integer), "options",
                         options));
-        add(tools, "project", "resume 续建。get/put/remove/ack 需 kind、name，put 可附 note。"
-                + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
-                object("op", "op", choices("resume", "projects", "select", "list", "get", "put", "remove", "ack"),
-                        "project", text, "name", text, "kind", choices(PROJECT_KINDS.toArray(String[]::new)), "note",
+        add(tools, "project",
+                "projects 查看相交选区自动组成的工程。传父选区 region，resume 续建，history 分页查施工。get/put/remove/ack 需 kind、name，同名附 list 返回的 source，put 可附 note。"
+                        + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
+                object("op", "op", choices("resume", "projects", "history", "list", "get", "put", "remove", "ack"),
+                        "region", integer, "source", text, "name", text, "kind",
+                        choices(PROJECT_KINDS.toArray(String[]::new)), "note",
                         text, "state", text, "area", range,
                         "data", type("object"), "offset", integer));
         add(tools, "capture",
@@ -343,7 +345,7 @@ public final class ToolCatalog {
                         """;
             case "project" ->
                 """
-                        projects 列出工程，select 用 project 选择或创建。resume 返回近期工作，换会话后先核对现场。
+                        工程由相交父选区自动归组。projects 列出工程，传 region 查 resume 或 history。换会话后先核对现场。
                         resume 的 openTasks 和 review 最多各列 6 项。\
                         changedPositions 与 changedBy 是玩家修改的最多 32 个样本，changedStates 为当前状态，unknown 表示不可读取。\
                         playerChanges 是玩家修改总数，重读对应现场后可重新提交。观察到变化时重读现场，不能凭样本推断全部。

@@ -223,7 +223,11 @@ public final class AtelierServer {
                         () -> CompletableFuture.completedFuture(Structures.importPlan(player, args)));
             }
             case "atelier_action" -> CompletableFuture.completedFuture(site(player).action(player, args));
-            case "atelier_project" -> CompletableFuture.completedFuture(site(player).project(player, args));
+            case "atelier_project" -> {
+                if (!args.has("projectRoots") || args.has("project") || "select".equals(Values.text(args, "op", "")))
+                    throw new IllegalArgumentException("Projects follow visible selections. Use projects and region.");
+                yield CompletableFuture.completedFuture(site(player).project(player, args));
+            }
             default -> throw new IllegalArgumentException("The server does not support this tool");
         };
     }
