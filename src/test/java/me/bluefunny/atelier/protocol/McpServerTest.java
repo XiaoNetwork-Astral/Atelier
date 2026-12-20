@@ -21,6 +21,24 @@ final class McpServerTest {
     private static final String TOOL = "{\"name\":\"survey\",\"inputSchema\":{\"type\":\"object\"}}";
 
     @Test
+    void callerComesOnlyFromTransportMetadata() {
+        var seen = new java.util.ArrayList<McpServer.Caller>();
+        var server = new McpServer(() -> ToolCatalog.managedTools(true), (name, args, caller) -> {
+            seen.add(caller);
+            return CompletableFuture.completedFuture(toolResult());
+        }, false);
+        server.handle(request("1", "tools/call", """
+                {"name":"atelier_context","arguments":{"threadId":"forged","_meta":{"threadId":"other"}}}
+                """)).join();
+        server.handle(request("2", "tools/call",
+                """
+                        {"name":"atelier_context","arguments":{"threadId":"forged"},"_meta":{"threadId":"lead","sessionId":"run","itemId":"1"}}
+                        """))
+                .join();
+        assertEquals(List.of(new McpServer.Caller("", "", ""), new McpServer.Caller("lead", "run", "1")), seen);
+    }
+
+    @Test
     void projectSchemaListsRecordKindsAndExplainsMinimalPut() {
         var project = ToolCatalog.tools().asList().stream().map(element -> element.getAsJsonObject())
                 .filter(tool -> tool.get("name").getAsString().equals("atelier_project")).findFirst().orElseThrow();

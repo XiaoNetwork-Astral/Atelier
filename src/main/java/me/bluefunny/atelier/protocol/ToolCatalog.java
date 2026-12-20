@@ -136,11 +136,20 @@ public final class ToolCatalog {
             var properties = t.getAsJsonObject("inputSchema").getAsJsonObject("properties");
             properties.remove("worker");
             if (name.equals("atelier_team")) {
+                if (codexSnapshots) {
+                    var ops = properties.getAsJsonObject("op").getAsJsonArray("enum");
+                    ops.add("native_allow");
+                    ops.add("native_deny");
+                    properties.add("request", type("string"));
+                }
                 properties.remove("text");
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
                         .remove(new com.google.gson.JsonPrimitive("report"));
                 t.addProperty("description",
-                        "title 用 name 为新会话命名，ask 提问，permission 申请写权，resize 传最终 area 或 faces 多面有符号偏移调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。");
+                        "title 用 name 为新会话命名，ask 提问，permission 申请写权，resize 传最终 area 或 faces 多面有符号偏移调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。"
+                                + (codexSnapshots
+                                        ? "仅收到原生子代理申请时用 native_allow（request 和 delegate 参数）或 native_deny（request）。"
+                                        : ""));
             } else if (name.equals("atelier_action")) {
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
                         .remove(new com.google.gson.JsonPrimitive("resume"));

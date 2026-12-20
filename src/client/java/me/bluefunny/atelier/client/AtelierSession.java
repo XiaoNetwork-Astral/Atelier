@@ -46,6 +46,7 @@ import me.bluefunny.atelier.protocol.Mailbox;
 import me.bluefunny.atelier.protocol.McpServer;
 import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ModelConnection;
+import me.bluefunny.atelier.protocol.NativeAgents;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.subscription.PlanInference;
@@ -68,6 +69,7 @@ public final class AtelierSession {
     private final WorkResults results;
     private final Conversations conversations;
     private final Team team;
+    final NativeAgents<Team.Agent> nativeAgents = new NativeAgents<>(Team.Agent::complete);
     private final Team.Agent assignment;
     private URI endpoint;
     private Path launcher;
@@ -735,7 +737,7 @@ public final class AtelierSession {
         var client = Minecraft.getInstance();
         bridge = LocalBridge.open(file,
                 (peer, line) -> new McpServer(() -> bridgeTools(channel),
-                        (tool, args) -> call(session, peer, tool, args),
+                        (tool, args, caller) -> call(session, peer, tool, args, caller),
                         channel, "atelier_message").handle(line),
                 channel,
                 peer -> client.execute(() -> {
@@ -869,6 +871,7 @@ public final class AtelierSession {
             }
             if (codex != null) {
                 quota.event(Values.text(event, "method", ""), System.currentTimeMillis() / 1000);
+                nativeEvent(event);
                 codex.event(event);
                 if ("item/completed".equals(Values.text(event, "method", ""))) {
                     var p = event.getAsJsonObject("params");
@@ -1228,6 +1231,7 @@ public final class AtelierSession {
                 assignment.complete(completion == null || "completed".equals(completion));
             return;
         }
+        nativeAgents.tick(System.nanoTime(), Team.Agent::active);
         team.tick();
         if (completion != null) {
             finishRun("completed".equals(completion));
@@ -1273,6 +1277,7 @@ public final class AtelierSession {
             if (!dimensionChange)
                 conversations.codex.close();
         }
+        nativeAgents.reset();
         if (!recovering)
             team.reset();
         generation++;
@@ -1770,6 +1775,7 @@ public final class AtelierSession {
             return;
         }
         authorization++;
+        nativeAgents.reset();
         team.cancel();
         if (retained == null) {
             design.reset();
@@ -1906,7 +1912,41 @@ public final class AtelierSession {
         }
     }
 
+    private void nativeEvent(JsonObject event) {
+        if (!event.has("params") || !event.get("params").isJsonObject())
+            return;
+        var p = event.getAsJsonObject("params");
+        switch (Values.text(event, "method", "")) {
+            case "thread/closed", "thread/archived" -> nativeAgents.end(Values.text(p, "threadId", ""), false);
+            case "turn/completed" -> nativeAgents.end(Values.text(p, "threadId", ""),
+                    p.has("turn") && "completed".equals(Values.text(p.getAsJsonObject("turn"), "status", "")));
+            default -> {
+            }
+        }
+    }
+
+    private CompletableFuture<Boolean> verifyNative(McpServer.Peer peer, String thread) {
+        var main = Minecraft.getInstance();
+        var connection = socket;
+        var lead = codex.thread();
+        String expected = nativeAgents.challenge(peer, thread);
+        var params = new JsonObject();
+        params.addProperty("threadId", thread);
+        params.addProperty("includeTurns", false);
+        return connection.request("thread/read", params).thenComposeAsync(answer -> {
+            var child = answer.getAsJsonObject("thread");
+            if (connection != socket || !NativeAgents.directChild(child, thread, lead)
+                    || !expected.equals(nativeAgents.challenge(peer, thread)))
+                return CompletableFuture.completedFuture(false);
+            return CodexThreads.verify(connection, child, expected).thenApply(verified -> true);
+        }, main).handleAsync((ok, error) -> error == null && Boolean.TRUE.equals(ok) && socket == connection, main);
+    }
+
     private CompletableFuture<JsonObject> call(long session, McpServer.Peer peer, String tool, JsonObject args) {
+        return call(session, peer, tool, args, new McpServer.Caller("", "", ""));
+    }
+    private CompletableFuture<JsonObject> call(long session, McpServer.Peer peer, String tool, JsonObject args,
+            McpServer.Caller caller) {
         var client = Minecraft.getInstance();
         var result = new CompletableFuture<JsonObject>();
         client.execute(() -> {
@@ -1930,6 +1970,42 @@ public final class AtelierSession {
                 }
                 return;
             }
+            if (codex != null && peer != null && !codex.thread().equals(caller.thread())) {
+                var thread = caller.thread();
+                if ("atelier_context".equals(tool) && "connection".equals(Values.text(args, "help", ""))) {
+                    var proof = nativeAgents.challenge(peer, thread);
+                    if (proof != null) {
+                        var info = new JsonObject();
+                        info.addProperty("connection", proof);
+                        info.addProperty("peer", "child");
+                        result.complete(content(info));
+                    } else
+                        result.complete(error("No pending child connection."));
+                    return;
+                }
+                if (assignment != null || constructionPaused || !ready() || args.has("worker") || thread.isEmpty()) {
+                    result.complete(error("Unverified Atelier caller. Return the task to the verified lead."));
+                    return;
+                }
+                long lease = authorization;
+                int privacy = root.privacyVersion;
+                nativeAgents.request(peer, thread, () -> verifyNative(peer, thread),
+                        request -> continueQuestion("[Atelier] 原生子代理 " + thread + " 申请调用 " + tool +
+                                "。由你决定，不要问玩家。30 秒内用 atelier_team 传 request=" + request +
+                                "，拒绝用 op=native_deny，允许用 op=native_allow 并附 delegate 的 name、task、region、可选 area、readOnly。只授权你明确委派的工作。"),
+                        System.nanoTime()).whenCompleteAsync((child, failure) -> {
+                            if (failure != null || generation != session || lease != authorization
+                                    || world != client.level
+                                    || privacy != root.privacyVersion || !root.usageAllowed || !peer.isOpen()
+                                    || !child.active() || !ready() || constructionPaused) {
+                                result.complete(
+                                        error("Child access denied or expired. Return the task to the verified lead."));
+                                return;
+                            }
+                            dispatch(session, peer, tool, args, result, child);
+                        }, client);
+                return;
+            }
             if (peer != null) {
                 if (activePeer != null && !activePeer.isOpen()) {
                     peerDisconnected(session, activePeer);
@@ -1947,66 +2023,77 @@ public final class AtelierSession {
                     return;
                 }
             }
-            long lease = authorization;
-            long id = mailbox.beginTool();
-            int originalPrivacy = root.privacyVersion;
-            CompletableFuture<JsonObject> work;
-            try {
-                if (root.access.isDone()) {
-                    root.access.join();
-                    work = invoke(tool, args);
-                } else {
-                    work = root.access.thenCompose(ignored -> {
-                        if (session != generation || world != client.level || originalPrivacy != root.privacyVersion
-                                || lease != authorization)
-                            throw new IllegalStateException("Selection access changed. Retry.");
-                        return invoke(tool, args);
-                    });
-                }
-            } catch (RuntimeException failure) {
-                work = CompletableFuture.failedFuture(failure);
-            }
-            work.whenCompleteAsync((output, failure) -> {
-                mailbox.finishTool(id);
-                var cause = failure == null ? null : unwrap(failure);
-                if (generation != session || authorization != lease || world != client.level
-                        || (peer != null && !peer.isOpen())) {
-                    result.complete(cause instanceof ServerLink.UnconfirmedReply unknown
-                            ? content(unknown.result())
-                            : error("The world or connection changed. Check the action before retrying."));
-                    return;
-                }
-                if (originalPrivacy != root.privacyVersion) {
-                    deliver();
-                    result.complete(error(
-                            "Selection access changed after dispatch. Inspect the result. Do not repeat the write."));
-                    return;
-                }
-                deliver();
-                var messages = bridge != null && codex == null && !connecting ? takePlayerMessages() : null;
-                var response = cause == null
-                        ? output
-                        : cause instanceof ServerLink.UnconfirmedReply unknown
-                                ? content(unknown.result())
-                                : error(describe(cause));
-                if (cause == null && "atelier_context".equals(tool) && !args.has("help") && !args.has("message_id")) {
-                    output.addProperty("constructionPaused", constructionPaused);
-                    response = content(output);
-                }
-                if (messages != null) {
-                    response.getAsJsonArray("content").add(text(messages.toString()));
-                }
-                // The tool response already carries a precise diagnostic to the caller.
-                result.complete(response);
-            }, client);
+            dispatch(session, peer, tool, args, result, null);
         });
         return result;
     }
 
+    private void dispatch(long session, McpServer.Peer peer, String tool, JsonObject args,
+            CompletableFuture<JsonObject> result, Team.Agent child) {
+        var client = Minecraft.getInstance();
+        long lease = authorization;
+        long id = mailbox.beginTool();
+        int originalPrivacy = root.privacyVersion;
+        CompletableFuture<JsonObject> work;
+        try {
+            if (root.access.isDone()) {
+                root.access.join();
+                work = invokeCaller(tool, args, child);
+            } else {
+                work = root.access.thenCompose(ignored -> {
+                    if (session != generation || world != client.level || originalPrivacy != root.privacyVersion
+                            || lease != authorization)
+                        throw new IllegalStateException("Selection access changed. Retry.");
+                    return invokeCaller(tool, args, child);
+                });
+            }
+        } catch (RuntimeException failure) {
+            work = CompletableFuture.failedFuture(failure);
+        }
+        work.whenCompleteAsync((output, failure) -> {
+            mailbox.finishTool(id);
+            var cause = failure == null ? null : unwrap(failure);
+            if (generation != session || authorization != lease || world != client.level
+                    || (peer != null && !peer.isOpen())) {
+                result.complete(cause instanceof ServerLink.UnconfirmedReply unknown
+                        ? content(unknown.result())
+                        : error("The world or connection changed. Check the action before retrying."));
+                return;
+            }
+            if (originalPrivacy != root.privacyVersion) {
+                deliver();
+                result.complete(error(
+                        "Selection access changed after dispatch. Inspect the result. Do not repeat the write."));
+                return;
+            }
+            deliver();
+            var messages = bridge != null && codex == null && !connecting ? takePlayerMessages() : null;
+            var response = cause == null
+                    ? output
+                    : cause instanceof ServerLink.UnconfirmedReply unknown
+                            ? content(unknown.result())
+                            : error(describe(cause));
+            if (cause == null && "atelier_context".equals(tool) && !args.has("help") && !args.has("message_id")) {
+                output.addProperty("constructionPaused", constructionPaused);
+                response = content(output);
+            }
+            if (messages != null) {
+                response.getAsJsonArray("content").add(text(messages.toString()));
+            }
+            // The tool response already carries a precise diagnostic to the caller.
+            result.complete(response);
+        }, client);
+    }
+
     CompletableFuture<JsonObject> invoke(String tool, JsonObject args) {
+        return invokeCaller(tool, args, null);
+    }
+    private CompletableFuture<JsonObject> invokeCaller(String tool, JsonObject args, Team.Agent child) {
         ToolCatalog.expandOptions(tool, args);
         if (tool.equals("atelier_build"))
             ToolCatalog.checkBuildParts(args);
+        if (child != null)
+            return child.invoke(tool, args);
         if (assignment != null)
             return assignment.invoke(tool, args);
         return invoke(tool, args, team.external(args));

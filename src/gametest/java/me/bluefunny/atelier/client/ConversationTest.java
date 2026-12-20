@@ -22,6 +22,15 @@ import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.ModelConnection;
 
 public final class ConversationTest {
+    // A simulated client reconnect keeps the server and its original access epoch alive.
+    public static void rejoin(net.minecraft.client.multiplayer.ClientLevel level) {
+        var s = AtelierClient.session();
+        long serial = s.accessGeneration();
+        s.leave();
+        s.join(level);
+        s.usage(true, serial);
+    }
+
     private static JsonObject tool(ClientGameTestContext ctx, AtelierSession s, String name, String payload) {
         var future = ctx.computeOnClient(c -> s.invoke("atelier_" + name, data(payload)));
         ctx.waitFor(c -> future.isDone(), 100);

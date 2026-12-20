@@ -179,8 +179,7 @@ final class CodexGameTest {
                         require(lines.stream().anyMatch(line -> line.event() && line.text().equals(I18n.get(key))),
                                 "Missing design notification " + key);
                     var total = lines.stream().filter(line -> !line.event()).toList();
-                    session.leave();
-                    session.join(client.level);
+                    me.bluefunny.atelier.client.ConversationTest.rejoin(client.level);
                     return total;
                 });
                 context.waitTicks(10);
@@ -365,6 +364,16 @@ final class CodexGameTest {
 
     private static void edit(ClientGameTestContext context, CodexSocket client, JsonObject tool) {
         var pos = new BlockPos(11, 110, 4);
+        int region = context.computeOnClient(game -> {
+            var session = AtelierClient.session();
+            session.anchors().add(pos);
+            session.design().automatic(false);
+            return session.anchors().lastId();
+        });
+        tool.addProperty("tool", "atelier_action");
+        tool.add("arguments", JsonParser.parseString("{\"op\":\"claim\",\"regions\":[" + region + "]}"));
+        var claimed = StdioClient.read(await(context, client.request("mcpServer/tool/call", tool)), 0);
+        require(claimed.has("regions"), "No claim: " + claimed);
         tool.addProperty("tool", "atelier_build");
         tool.add("arguments", JsonParser.parseString("""
                 {"parts":[{"from":[11,110,4],"block":"polished_andesite"}]}
@@ -374,7 +383,8 @@ final class CodexGameTest {
         tool.addProperty("tool", "atelier_action");
         tool.add("arguments", JsonParser.parseString("{\"op\":\"present\"}"));
         var review = StdioClient.read(await(context, client.request("mcpServer/tool/call", tool)), 0);
-        require(review.get("awaitingPlayer").getAsBoolean(), "No player confirmation for Codex");
+        require(review.has("awaitingPlayer") && review.get("awaitingPlayer").getAsBoolean(),
+                "No player confirmation for Codex: " + review);
         var session = AtelierClient.session();
         context.runOnClient(game -> {
             require(game.level.getBlockState(pos).isAir(), "Codex wrote before approval");

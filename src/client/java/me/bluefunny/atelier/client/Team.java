@@ -517,6 +517,18 @@ public final class Team {
             case "permission", "resize", "ask", "stash" -> {
                 return ask(worker, args, op);
             }
+            case "native_allow", "native_deny" -> {
+                if (worker != null)
+                    throw new IllegalArgumentException("Lead only");
+                var child = owner.nativeAgents.decide(Values.required(args, "request"),
+                        op.equals("native_allow")
+                                ? () -> delegate(null, args, true)
+                                        .thenApply(reply -> agent(reply.get("worker").getAsInt())).join()
+                                : null,
+                        System.nanoTime());
+                if (child != null)
+                    return CompletableFuture.completedFuture(child.info());
+            }
             case "delegate" -> {
                 return delegate(worker, args);
             }
@@ -543,11 +555,14 @@ public final class Team {
         int id = Values.integer(args, "worker", 0, 1, Integer.MAX_VALUE);
         args.remove("worker");
         var a = agent(id);
-        if (a == null || !a.active || a.client != null)
+        if (a == null || !a.active || a.client != null || a.nativeWorker)
             throw new IllegalArgumentException("Unknown external worker");
         return a;
     }
     private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args) {
+        return delegate(worker, args, false);
+    }
+    private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args, boolean nativeWorker) {
         var state = owner.workspace();
         int depth = worker == null ? 1 : worker.depth + 1;
         if (depth > state.limit(true) || agents.stream().filter(a -> a.active).count() >= state.limit(false))
@@ -572,7 +587,7 @@ public final class Team {
         if (!anchors.availableName(label))
             throw new IllegalArgumentException("Use a unique child selection name");
         if (!parent.bounds().contains(bounds.min()) || !parent.bounds().contains(bounds.max())) {
-            if (worker != null)
+            if (worker != null || nativeWorker)
                 throw new IllegalArgumentException("A worker cannot expand its assignment");
             for (var existing : anchors.entries())
                 if (anchors.foreign(existing, owner.identity) && existing.bounds().aabb().intersects(bounds.aabb()))
@@ -597,12 +612,13 @@ public final class Team {
         var child = anchors.child(parent, bounds, label, read);
         owner.results().attach(child.id());
         var agent = new Agent(worker, name, task, child, depth);
+        agent.nativeWorker = nativeWorker;
         agents.add(agent);
         revision++;
         owner.event(I18n.get("atelier.team.delegate", name), 0, agent.id);
         if (worker != null)
             worker.clientEvent(I18n.get("atelier.team.delegate", name), 0, agent.id);
-        if (!owner.managedModel())
+        if (nativeWorker || !owner.managedModel())
             return CompletableFuture.completedFuture(agent.info());
         agent.client = new AtelierSession(owner, agent);
         try {
@@ -646,7 +662,7 @@ public final class Team {
         private final List<Line> history = new ArrayList<>();
         private final CompletableFuture<JsonObject> reply = new CompletableFuture<>();
         private AtelierSession client;
-        private boolean started, active = true, success, hidden;
+        private boolean started, active = true, success, hidden, nativeWorker;
         private long finishedAt;
         private final long since = System.nanoTime();
         private boolean detached;

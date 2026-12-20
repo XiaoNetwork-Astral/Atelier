@@ -30,7 +30,22 @@ public final class McpServer {
     private final boolean claudeChannel;
     private final Supplier<JsonArray> tools;
     private final Set<String> retainedToolNames;
-    private final BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke;
+    public record Caller(String thread, String session, String item) {
+        static Caller from(JsonObject params) {
+            var value = params.get("_meta");
+            var meta = value != null && value.isJsonObject() ? value.getAsJsonObject() : new JsonObject();
+            return new Caller(id(meta, "threadId"), id(meta, "sessionId"), id(meta, "itemId"));
+        }
+        private static String id(JsonObject meta, String key) {
+            String id = stringValue(meta.get(key));
+            return id != null && id.matches("[A-Za-z0-9_.:-]{1,160}") ? id : "";
+        }
+    }
+    @FunctionalInterface
+    public interface ToolHandler {
+        CompletableFuture<JsonObject> call(String name, JsonObject arguments, Caller caller);
+    }
+    private final ToolHandler invoke;
 
     public McpServer(JsonArray tools, BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke) {
         this(tools, invoke, false);
@@ -43,6 +58,11 @@ public final class McpServer {
 
     public McpServer(Supplier<JsonArray> tools, BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke,
             boolean claudeChannel, String... retainedToolNames) {
+        this(tools, (tool, args, caller) -> invoke.apply(tool, args), claudeChannel, retainedToolNames);
+    }
+
+    public McpServer(Supplier<JsonArray> tools, ToolHandler invoke, boolean claudeChannel,
+            String... retainedToolNames) {
         this.retainedToolNames = Set.of(retainedToolNames);
         this.claudeChannel = claudeChannel;
         this.tools = Objects.requireNonNull(tools, "tools");
@@ -257,7 +277,8 @@ public final class McpServer {
 
         CompletableFuture<JsonObject> invocation;
         try {
-            invocation = Objects.requireNonNull(invoke.apply(name, arguments.deepCopy()), "invoke future");
+            invocation = Objects.requireNonNull(invoke.call(name, arguments.deepCopy(), Caller.from(params)),
+                    "invoke future");
         } catch (RuntimeException failure) {
             return completed(error(id, -32603, "Tool invocation failed"));
         }
