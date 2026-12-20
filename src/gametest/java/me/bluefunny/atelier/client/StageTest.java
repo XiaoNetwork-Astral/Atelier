@@ -32,6 +32,10 @@ public final class StageTest {
         test.modeChanges();
         test.schedule();
         test.stalled();
+        test.repairs();
+        test.protectedRepairs();
+        test.independentChecks();
+        test.declineRenewal();
         ctx.runOnClient(c -> test.session.disconnect());
     }
     private static final class Model implements ModelConnection {
@@ -145,6 +149,159 @@ public final class StageTest {
         complete();
         ctx.waitFor(c -> session.tasks().paused() && !anchors.hasLocks() && !session.busy(), 120);
         ctx.runOnClient(c -> require(model.turns.size() == before + 2, "Stalled task loop"));
+    }
+    private void damage(BlockPos min, BlockPos max, net.minecraft.world.level.block.Block material) {
+        ctx.waitFor(
+                c -> !session.results().building() && !design.hasDraft() && c.level.getBlockState(max).is(Blocks.STONE),
+                500);
+        server.runOnServer(s -> {
+            for (var pos : BlockPos.betweenClosed(min, max))
+                s.overworld().setBlock(pos.immutable(), material.defaultBlockState(), 2);
+        });
+    }
+    private String repairTicket(int count) {
+        ctx.waitFor(c -> session.busy() && model.response != null && !model.response.isDone(), 160);
+        return ctx.computeOnClient(c -> {
+            var entry = model.turns.getLast().asList().getLast().getAsJsonObject();
+            var input = com.google.gson.JsonParser.parseString(entry.get("content").getAsString()).getAsJsonObject();
+            String prompt = input.get("text").getAsString();
+            require(prompt.contains("自动验收"), "Expected a repair report: " + prompt);
+            var report = com.google.gson.JsonParser.parseString(prompt.substring(prompt.indexOf('{')))
+                    .getAsJsonObject();
+            require(report.get("remaining").getAsInt() == count, "Wrong defect count");
+            return report.get("ticket").getAsString();
+        });
+    }
+    private void repairs() {
+        var min = new BlockPos(0, 165, 0);
+        var max = new BlockPos(16, 165, 18);
+        startTurn();
+        claim();
+        ok("task", "{'op':'set','steps':[{'id':'verify','title':'修复施工'}]}");
+        ok("build", "{'parts':[{'from':[0,165,0],'to':[16,165,18],'block':'stone'}]}");
+        action("present");
+        complete();
+        ctx.waitFor(c -> design.canApprove(), 80);
+        ctx.runOnClient(c -> design.approve());
+        damage(min, max, Blocks.AIR);
+        String previous = "";
+        for (int round = 0; round < 4; round++) {
+            int count = round == 0 ? 323 : 1;
+            String ticket = repairTicket(count);
+            require(!ticket.equals(previous), "Reused repair ticket");
+            previous = ticket;
+            if (round == 0) {
+                var tail = ok("action", "{'op':'repair_page','ticket':'" + ticket + "','options':{'offset':320}}");
+                require(tail.toString().contains("minecraft:stone") && !tail.toString().contains("nextOffset"),
+                        "Missing last page " + tail);
+            }
+            ok("action", "{'op':'repair','ticket':'" + ticket + "'}");
+            ctx.runOnClient(c -> require(design.size() == count && !design.ready(), "Missing repair preview"));
+            var receipt = action("present");
+            complete();
+            if (round == 0 || round == 3) {
+                ctx.waitFor(c -> design.canApprove(), 80);
+                ctx.runOnClient(c -> {
+                    require(c.level.isEmptyBlock(min) && design.projectionVisible(), "Repair before review");
+                    design.approve();
+                });
+            } else
+                require(receipt.toString().contains("started") && !receipt.toString().contains("awaitingPlayer"),
+                        "Auto repair waited");
+            if (round != 3) {
+                damage(min, min, Blocks.AIR);
+                if (round == 0)
+                    ctx.runOnClient(c -> design.automatic(true));
+            }
+            if (round == 2) {
+                ctx.waitFor(c -> session.team().question() != null, 120);
+                ctx.runOnClient(c -> {
+                    require(session.runState() == AtelierSession.RunState.QUESTION && !session.busy()
+                            && anchors.hasLocks(),
+                            "Review limits did not pause before renewal");
+                    design.automatic(false);
+                    session.team().question().answer(0);
+                });
+            }
+        }
+        ctx.waitFor(c -> session.busy() && session.tasks().completed() == 1, 160);
+        complete();
+        ctx.waitFor(c -> !session.busy() && !anchors.hasLocks(), 120);
+        ctx.runOnClient(
+                c -> require(session.results().residuals().isEmpty() && c.level.getBlockState(max).is(Blocks.STONE),
+                        "False residual after repairs"));
+    }
+
+    private void protectedRepairs() {
+        for (int i = 0; i < 2; i++) {
+            var min = new BlockPos(0, 169 + i, 0);
+            var max = new BlockPos(16, 169 + i, 18);
+            startTurn();
+            claim();
+            ctx.runOnClient(c -> design.automatic(true));
+            String guard = i == 0 ? "'protect':['gold_block']" : "'options':{'depends':[[20,170,20]]}";
+            ok("build", "{" + guard + ",'parts':[{'from':[0," + min.getY() + ",0],'to':[16," + min.getY()
+                    + ",18],'block':'stone'}]}");
+            action("present");
+            complete();
+            damage(min, max, i == 0 ? Blocks.GOLD_BLOCK : Blocks.AIR);
+            if (i == 1)
+                server.runOnServer(s -> s.overworld().setBlock(new BlockPos(20, 170, 20),
+                        Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+            ctx.waitFor(c -> !anchors.hasLocks(), 160);
+            int residuals = 323 * (i + 1);
+            ctx.runOnClient(c -> require(
+                    !session.busy() && !design.hasDraft() && session.results().residuals().size() == residuals,
+                    "Repaired through protection or dependency, residuals " + session.results().residuals().size()));
+        }
+    }
+    private void independentChecks() {
+        startTurn();
+        claim();
+        for (int i = 0; i < 2; i++) {
+            ok("build", "{'parts':[{'from':[" + i + ",174,0],'block':'stone'}]}");
+            action("present");
+        }
+        complete();
+        var min = new BlockPos(0, 174, 0);
+        damage(min, min.east(), Blocks.AIR);
+        var first = repairTicket(1);
+        ok("action", "{'op':'repair_end','ticket':'" + first + "'}");
+        complete();
+        var second = repairTicket(1);
+        require(!first.equals(second), "Two verifications fused");
+        ok("action", "{'op':'repair','ticket':'" + second + "'}");
+        ok("build", "{'parts':[{'from':[1,173,0],'block':'cobblestone'}]}");
+        action("present");
+        complete();
+        ctx.waitFor(c -> !anchors.hasLocks(), 180);
+        ctx.runOnClient(c -> {
+            var missed = session.results().residuals();
+            require(missed.contains(min) && !missed.contains(min.east())
+                    && c.level.getBlockState(min.east().below()).is(Blocks.COBBLESTONE),
+                    "Independent stages lost outcomes");
+        });
+    }
+    private void declineRenewal() {
+        var min = new BlockPos(0, 177, 0);
+        startTurn();
+        claim();
+        ok("build", "{'parts':[{'from':[0,177,0],'block':'stone'}]}");
+        action("present");
+        complete();
+        for (int i = 0; i < 3; i++) {
+            damage(min, min, Blocks.AIR);
+            var ticket = repairTicket(1);
+            ok("action", "{'op':'repair','ticket':'" + ticket + "'}");
+            action("present");
+            complete();
+        }
+        damage(min, min, Blocks.AIR);
+        ctx.waitFor(c -> session.team().question() != null, 160);
+        ctx.runOnClient(c -> session.team().question().answer(1));
+        ctx.waitFor(c -> !anchors.hasLocks() && !session.busy(), 120);
+        ctx.runOnClient(c -> require(c.level.isEmptyBlock(min) && session.results().residuals().contains(min)
+                && !session.tasks().running(), "Declining renewal did not stop work"));
     }
     private void modeChanges() {
         var pos = new BlockPos(1, 161, 2);

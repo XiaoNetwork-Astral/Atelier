@@ -80,9 +80,10 @@ public final class ToolCatalog {
                 object("op", "op", choices("get", "set"), "steps",
                         array(object("id title", "id", text, "title", text, "done", flag))));
         add(tools, "action",
-                "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。仅收到补修单时用 repair，传 ticket 与原目标坐标数组 positions，可分轮先修基础。",
+                "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。补修单用 repair 传 ticket 默认取全部可修项，可选 positions。补修设计完成后 present。repair_page 查差异，repair_end 结束补修。",
                 object("op", "op",
-                        choices("repair", "list", "status", "wait", "details", "parameters", "stop", "resume", "claim",
+                        choices("repair", "repair_page", "repair_end", "list", "status", "wait", "details",
+                                "parameters", "stop", "resume", "claim",
                                 "present",
                                 "finish"),
                         "action", text, "ticket", text, "positions", array(point), "regions", array(integer), "options",
@@ -350,6 +351,7 @@ public final class ToolCatalog {
                         list 查最近动作。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
+                        验收差异单的 ticket 仅本轮有效，repair_page 用 ticket 和 options.offset 续查。repair 传 ticket 获取全部可修目标的草稿，或加 positions 选子集。需要补支撑时可在同一草稿另用 build，不改原目标。确认修法后用 present 交稿，由模组处理权限与回读。不可行则用 repair_end 和 ticket 收尾并说明。
                         parameters 取原始输入。stop 不回滚。
                         改口涉及已写入的格子时，先用原动作 details 核对位置和材料，\
                         再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，遇到现场变化先重读实际世界再修订。

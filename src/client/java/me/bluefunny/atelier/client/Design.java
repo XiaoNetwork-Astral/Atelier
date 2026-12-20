@@ -25,6 +25,7 @@ public final class Design {
         show = display;
     }
     private String version;
+    private String repair;
     private boolean presenting, ready, approving, failed, reviseAfterPresent;
     private int pending;
     private String confirmation;
@@ -199,6 +200,8 @@ public final class Design {
             return;
         var args = request();
         session.tasks().pause("discarded");
+        if (repair != null)
+            session.results().discardRepair(repair);
         session.results().cancelDraft();
         reset();
         session.link().call("design_discard", args);
@@ -209,7 +212,7 @@ public final class Design {
         confirmation = null;
         reviewingChanges = false;
         overrideStarted = false;
-        version = null;
+        version = repair = null;
         resumeWhenIdle = null;
         revisingReview = announced = delivered = reminded = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
@@ -241,8 +244,23 @@ public final class Design {
                                         : automatic ? "auto_on_present" : "player_on_present");
     }
 
+    CompletableFuture<JsonObject> repair(String original, JsonObject request) {
+        if (version != null)
+            throw new IllegalStateException("A design is already pending");
+        repair = original;
+        try {
+            return submit(request, () -> session.link().call("repair_apply", request)).whenComplete((result, error) -> {
+                if (original.equals(repair) && actions.isEmpty() && (error != null || result.has("error")))
+                    reset();
+            });
+        } catch (RuntimeException ex) {
+            reset();
+            throw ex;
+        }
+    }
+
     CompletableFuture<JsonObject> submit(JsonObject args, Supplier<CompletableFuture<JsonObject>> submit) {
-        if (session.tasks().awaitingVerification() && !session.tasks().owns(version))
+        if (session.tasks().awaitingVerification() && !session.tasks().owns(repair == null ? version : repair))
             throw new IllegalStateException("Wait for the current stage readback. Do not submit a second design.");
         boolean repairing = canReview() && !presenting && !approving;
         if (ready && !repairing || presenting || approving)
@@ -354,7 +372,7 @@ public final class Design {
         }).thenCompose(answer -> {
             if (!current.equals(version) || !ready)
                 return CompletableFuture.completedFuture(answer);
-            if (explicit)
+            if (explicit && repair == null)
                 session.tasks().begin(current);
             if (automatic) {
                 if (!explicit || session.constructionPaused()) {
@@ -412,7 +430,7 @@ public final class Design {
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
-                session.results().approved(current);
+                session.results().approved(current, repair);
                 reset();
                 overrideStarted = force;
                 return answer;

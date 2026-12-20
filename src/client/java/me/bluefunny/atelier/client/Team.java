@@ -79,7 +79,8 @@ public final class Team {
         for (var q : List.copyOf(questions))
             if (!q.valid())
                 q.cancel();
-            else if (!q.nativeRequest() && !q.reply.isDone() && System.nanoTime() - q.since > 180_000_000_000L) {
+            else if (!q.renewal && !q.nativeRequest() && !q.reply.isDone()
+                    && System.nanoTime() - q.since > 180_000_000_000L) {
                 var pending = new JsonObject();
                 pending.addProperty("waitingForPlayer", true);
                 pending.addProperty("question", q.requestId);
@@ -156,7 +157,7 @@ public final class Team {
         }
         private CompletableFuture<CodexRequests.Answer> nativeReply;
         private boolean free = true;
-        private boolean approval;
+        private boolean approval, renewal;
         private java.util.function.Supplier<CompletableFuture<JsonObject>> changeProtection;
         public boolean approval() {
             return approval;
@@ -200,7 +201,8 @@ public final class Team {
             requestedDuringTurn = targetSession.busy();
             this.worker = worker;
             boolean resize = op.equals("resize");
-            region = op.equals("ask") || op.equals("protection")
+            renewal = op.equals("renewal");
+            region = renewal || op.equals("ask") || op.equals("protection")
                     ? 0
                     : Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
             var target = anchors.find(region);
@@ -209,6 +211,14 @@ public final class Team {
             proposed = resize ? adjustedBounds(bounds, args) : null;
             stash = op.equals("stash") ? target : null;
             update = op.equals("update");
+            if (renewal) {
+                free = false;
+                approval = true;
+                text = Values.required(args, "question");
+                choices.add(I18n.get("atelier.repair.extend"));
+                choices.add(I18n.get("atelier.repair.stop"));
+                return;
+            }
             if (op.equals("protection")) {
                 free = false;
                 approval = true;
@@ -336,6 +346,12 @@ public final class Team {
             questions.remove(this);
             revision++;
             record("answered", text);
+            if (renewal) {
+                var decision = new JsonObject();
+                decision.addProperty("extend", index == 0);
+                reply.complete(decision);
+                return;
+            }
             if (!nativeRequest()) {
                 var target = worker != null && worker.client != null ? worker.client : owner;
                 boolean resume = detached || requestedDuringTurn && target.managedModel() && !target.busy();
@@ -453,6 +469,12 @@ public final class Team {
         var pending = ask(null, args, "protection");
         questions.getLast().changeProtection = apply;
         return pending;
+    }
+
+    CompletableFuture<JsonObject> renewRepairs(int rounds, int count) {
+        var args = new JsonObject();
+        args.addProperty("question", I18n.get("atelier.repair.renew", rounds, count));
+        return ask(null, args, "renewal");
     }
 
     private CompletableFuture<JsonObject> ask(Agent worker, JsonObject args, String op) {

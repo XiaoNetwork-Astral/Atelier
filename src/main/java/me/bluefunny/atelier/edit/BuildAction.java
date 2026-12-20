@@ -47,6 +47,14 @@ public final class BuildAction {
     private final JsonArray revisions = new JsonArray();
     private Phase phase = Phase.PREVIEW;
     private UUID design;
+    private UUID repair;
+    public void stageRepair(UUID version, UUID source) {
+        stage(version);
+        repair = source;
+    }
+    public UUID repair() {
+        return repair;
+    }
     private boolean committed;
     public void stage(UUID version) {
         design = version;
@@ -90,7 +98,7 @@ public final class BuildAction {
 
     // A later part may place a block used as a reference by an earlier part. Only
     // verified writes from this one approval can advance its expected revision.
-    public static void approveDesign(List<BuildAction> actions, long tick) {
+    public static Map<BlockPos, ObservedBlock> approveDesign(List<BuildAction> actions, long tick) {
         var first = actions.getFirst();
         var references = new java.util.HashMap<BlockPos, ObservedBlock>();
         for (var action : actions) {
@@ -104,6 +112,18 @@ public final class BuildAction {
             action.committed = true;
             action.start(tick);
         }
+        return Collections.unmodifiableMap(references);
+    }
+
+    public boolean protectedAt(BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+        return protectedTarget.test(pos, state);
+    }
+
+    public void applyProtections(List<BuildAction> original) {
+        var rules = original.stream().map(a -> a.protectedTarget).distinct().toList();
+        var own = protectedTarget;
+        protectedTarget = (pos, state) -> own.test(pos, state)
+                || rules.stream().anyMatch(rule -> rule.test(pos, state));
     }
 
     private void verified(Change change) {

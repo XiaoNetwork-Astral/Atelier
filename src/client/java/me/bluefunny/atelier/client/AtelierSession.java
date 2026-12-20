@@ -430,6 +430,7 @@ public final class AtelierSession {
     private String displayDestination;
     private String pendingDestination;
     private boolean constructionPaused;
+    private final Set<Long> continuations = new HashSet<>();
     private final Set<Long> resumeMessages = new HashSet<>();
     private long stopSequence;
     private int stopLine = -1;
@@ -631,6 +632,7 @@ public final class AtelierSession {
         for (var item : conversations.clients()) {
             item.pictures.clear();
             item.cancelRecheck();
+            item.cancelContinuations();
             item.mailbox.redact(anchors::redact);
         }
     }
@@ -722,6 +724,7 @@ public final class AtelierSession {
         tasks.restore(List.of());
         results.reset();
         mailbox.clear();
+        continuations.clear();
         outbox.clear();
         outcome = RunState.IDLE;
         pendingLines.clear();
@@ -1508,7 +1511,7 @@ public final class AtelierSession {
             return false;
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         design.describe(snapshot);
-        mailbox.submit(task, snapshot, destination);
+        continuations.add(mailbox.submit(task, snapshot, destination).id());
         outcome = RunState.WORKING;
         link.wake();
         deliver();
@@ -1743,6 +1746,14 @@ public final class AtelierSession {
                 });
     }
 
+    private void cancelContinuations() {
+        for (long id : continuations) {
+            mailbox.withdraw(id);
+            if (loop != null)
+                loop.withdraw(id);
+        }
+        continuations.clear();
+    }
     void cancelRecheck() {
         if (pendingRecheck == 0)
             return;
@@ -1883,6 +1894,7 @@ public final class AtelierSession {
         }
         authorization++;
         nativeAgents.reset();
+        cancelContinuations();
         team.cancel();
         tasks.pause(source);
         if (retained == null) {
@@ -2247,7 +2259,7 @@ public final class AtelierSession {
         }
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
-            if (op.equals("repair")) {
+            if (Set.of("repair", "repair_page", "repair_end").contains(op)) {
                 if (worker != null || constructionPaused || !access.isDone() || access.isCompletedExceptionally())
                     throw new IllegalStateException("Repair unavailable");
                 return results.repair(args).thenApply(AtelierSession::content);
@@ -2469,6 +2481,7 @@ public final class AtelierSession {
     private JsonObject contextSnapshot() {
         var snapshot = anchors.snapshot(Minecraft.getInstance());
         design.describe(snapshot);
+        results.describe(snapshot);
         snapshot.addProperty("mode", codex != null ? "Codex" : api == null ? "MCP" : apiMode());
         snapshot.addProperty("delivery", claudeChannel
                 ? "channel or next tool result"
@@ -2559,6 +2572,7 @@ public final class AtelierSession {
     }
 
     private Line mark(long id, String status) {
+        continuations.remove(id);
         var queued = outbox.remove(id);
         var index = pendingLines.remove(id);
         if (queued == null && index == null)

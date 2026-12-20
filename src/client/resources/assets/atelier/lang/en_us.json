@@ -473,5 +473,8 @@
   "atelier.run.verifying": "Verifying",
   "atelier.task.stalled": "Work paused with unfinished steps. Send a message to continue.",
   "atelier.task.title": "Tasks",
-  "atelier.task.paused": "Paused"
+  "atelier.task.paused": "Paused",
+  "atelier.repair.renew": "After %s repair rounds, %s blocks still differ. Allow three more rounds?",
+  "atelier.repair.extend": "Allow three more rounds",
+  "atelier.repair.stop": "Stop and mark remaining blocks"
 }

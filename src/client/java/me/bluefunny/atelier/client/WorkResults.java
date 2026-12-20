@@ -65,7 +65,8 @@ public final class WorkResults {
         final Set<String> actions = new HashSet<>();
         String ticket;
         int waitUntil, failedRepairs, checks;
-        boolean checking;
+        boolean checking, staged;
+        int remaining;
         Verification(String id) {
             this.id = id;
         }
@@ -330,8 +331,17 @@ public final class WorkResults {
     boolean verifying() {
         return jobs.stream().anyMatch(j -> !j.checks.isEmpty());
     }
-    void approved(String version) {
+    void approved(String version, String repair) {
         var job = job("building");
+        if (repair != null) {
+            var check = job.checks.computeIfAbsent(repair, Verification::new);
+            check.ticket = null;
+            check.staged = false;
+            check.checking = false;
+            check.failedRepairs = 0;
+            job.quiet = tick;
+            return;
+        }
         job.checks.computeIfAbsent(version, Verification::new);
         job.quiet = tick;
         job.sealed = true;
@@ -370,6 +380,7 @@ public final class WorkResults {
         outstanding.clear();
     }
     void reset() {
+        lastVerification = null;
         current = null;
         jobs.forEach(this::release);
         jobs.clear();
@@ -492,26 +503,126 @@ public final class WorkResults {
         args.addProperty("conversation", session.scope);
         return args;
     }
+    private JsonObject ticket(Verification check) {
+        var request = verification(check);
+        request.addProperty("ticket", check.ticket);
+        return request;
+    }
+
+    private boolean live(Job job, Verification check) {
+        return jobs.contains(job) && job.next() == check && !job.stopped && !job.disconnected;
+    }
+
     CompletableFuture<JsonObject> repair(JsonObject args) {
-        var ticket = Values.required(args, "ticket");
-        var job = jobs.stream().filter(j -> j.next() != null && ticket.equals(j.next().ticket)).findFirst()
+        String token = Values.required(args, "ticket");
+        var job = jobs.stream().filter(j -> j.next() != null && token.equals(j.next().ticket)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Expired ticket"));
         var check = job.next();
-        var request = verification(check);
-        request.addProperty("ticket", ticket);
+        if (!live(job, check) || check.checking || check.staged)
+            throw new IllegalStateException("Wait for review");
+        var request = ticket(check);
+        String op = Values.required(args, "op");
+        if (op.equals("repair_page")) {
+            request.addProperty("offset", Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE));
+            return session.link().call("repair_page", request);
+        }
+        if (op.equals("repair_end")) {
+            residuals(job, check, 0);
+            var result = new JsonObject();
+            result.addProperty("stopped", true);
+            return CompletableFuture.completedFuture(result);
+        }
         session.team().guard(null, request);
-        request.add("positions", args.getAsJsonArray("positions"));
-        check.ticket = null;
+        if (args.has("positions"))
+            request.add("positions", args.getAsJsonArray("positions"));
+        var result = session.design().repair(check.id, request);
         check.checking = true;
-        return session.link().call("repair_apply", request).whenComplete((receipt, error) -> {
+        return result.whenComplete((receipt, error) -> {
             check.checking = false;
-            job.quiet = tick;
-            if (error != null || receipt.has("error"))
+            if (!live(job, check))
+                return;
+            if (error != null || receipt.has("error")) {
                 check.failedRepairs++;
+                check.waitUntil = tick + 400;
+            } else {
+                check.staged = true;
+                phase("inspect");
+            }
         });
     }
 
+    void discardRepair(String id) {
+        for (var job : List.copyOf(jobs)) {
+            var check = job.next();
+            if (check != null && check.id.equals(id) && check.ticket != null && !check.checking) {
+                check.staged = false;
+                residuals(job, check, 0);
+            }
+        }
+    }
+
+    // The model receives a bounded sample. If work stops, fetch every marker without expanding
+    // the model's context or putting a million coordinates into a single network frame.
+    private void residuals(Job job, Verification check, int offset) {
+        check.checking = true;
+        var args = ticket(check);
+        args.addProperty("points", true);
+        args.addProperty("offset", offset);
+        session.link().call("repair_page", args).whenComplete((page, error) -> {
+            if (!live(job, check))
+                return;
+            if (error != null || !page.has("points")) {
+                job.unknown += Math.max(0, check.remaining - offset);
+                failed(job, check);
+                return;
+            }
+            for (var cell : page.getAsJsonArray("points"))
+                job.missed.add(BlockPos.of(cell.getAsLong()));
+            if (page.has("nextOffset"))
+                residuals(job, check, page.get("nextOffset").getAsInt());
+            else
+                failed(job, check);
+        });
+    }
+
+    private void renew(Job job, Verification check, int rounds) {
+        check.checking = true;
+        session.team().renewRepairs(rounds, check.remaining).whenComplete((answer, error) -> {
+            if (!live(job, check) || session.constructionPaused())
+                return;
+            if (error != null || !Values.flag(answer, "extend", false)) {
+                residuals(job, check, 0);
+                return;
+            }
+            session.link().call("repair_extend", ticket(check)).whenComplete((ack, failed) -> {
+                if (!live(job, check))
+                    return;
+                if (failed != null || !ack.has("additional")) {
+                    residuals(job, check, 0);
+                    return;
+                }
+                check.ticket = null;
+                check.failedRepairs = 0;
+                check.checking = false;
+                job.quiet = tick;
+            });
+        });
+    }
+
+    private JsonObject lastVerification;
+    void describe(JsonObject snapshot) {
+        if (lastVerification != null)
+            snapshot.add("lastVerification", lastVerification.deepCopy());
+    }
+    private void recordVerification(Verification check, boolean verified) {
+        lastVerification = new JsonObject();
+        lastVerification.addProperty("stage", check.id);
+        lastVerification.addProperty("verified", verified);
+        if (verified || check.remaining > 0)
+            lastVerification.addProperty("remaining", verified ? 0 : check.remaining);
+    }
     private void verified(Job job, Verification check) {
+        recordVerification(check, true);
         job.checks.remove(check.id);
         job.quiet = tick;
         boolean advance = session.tasks().verified(check.id);
@@ -525,6 +636,7 @@ public final class WorkResults {
         }
     }
     private void failed(Job job, Verification check) {
+        recordVerification(check, false);
         job.checks.remove(check.id);
         if (session.tasks().owns(check.id))
             session.tasks().pause("verification");
@@ -548,18 +660,22 @@ public final class WorkResults {
                 verified(job, check);
                 return;
             }
-            if (report.has("ticket") && check.failedRepairs < 2) {
-                check.ticket = Values.required(report, "ticket");
-                check.waitUntil = tick + 3600;
-                if (session.continueQuestion(
-                        "[Atelier 自动验收] 以下位置落地后仍有差异。先判断支撑与更新顺序，仅用 atelier_action op=repair ticket 和 positions 按原目标补修，之后自动回读。不可行时说明原因，不扩大任务。"
-                                + report))
-                    return;
+            check.remaining = report.get("remaining").getAsInt();
+            check.checks = 0;
+            check.ticket = Values.required(report, "ticket");
+            if (report.get("blocked").getAsInt() >= check.remaining || check.failedRepairs >= 2) {
+                residuals(job, check, 0);
+                return;
             }
-            for (var item : report.getAsJsonArray("differences"))
-                job.missed.add(Values.point(item.getAsJsonObject(), "at"));
-            job.unknown += report.get("remaining").getAsInt() - report.getAsJsonArray("differences").size();
-            failed(job, check);
+            if (report.get("roundsLeft").getAsInt() == 0) {
+                renew(job, check, report.get("rounds").getAsInt());
+                return;
+            }
+            check.waitUntil = tick + 3600;
+            if (!session.continueQuestion(
+                    "[Atelier 自动验收] 核对支撑与更新顺序。atelier_action op=repair 加 ticket 准备补修草稿，默认覆盖全部可修目标，可传 positions 选子集。可用 repair_page 和 options.offset 查其余差异，需要增补支撑时可在草稿内追加 build。最后 present 交付本轮补修，将自动回读。不能修则用 repair_end 和 ticket 结束并说明。"
+                            + report))
+                residuals(job, check, 0);
         });
     }
     private void finish(Job job) {
@@ -611,7 +727,8 @@ public final class WorkResults {
                 continue;
             var check = job.next();
             if (check != null && !job.stopped && !job.disconnected) {
-                if (check.checking || tick - job.quiet < 20 || check.ticket != null && tick < check.waitUntil)
+                if (check.checking || check.staged || tick - job.quiet < 20
+                        || check.ticket != null && (busy || tick < check.waitUntil))
                     continue;
                 if (check.ticket != null) {
                     check.failedRepairs = 2;
