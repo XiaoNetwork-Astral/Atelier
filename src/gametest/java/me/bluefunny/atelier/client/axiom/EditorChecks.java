@@ -35,7 +35,8 @@ public final class EditorChecks {
             case PAINTER, FREEHAND_DRAW, ROCK -> BRUSH + "," + BLOCK;
             case NOISE_PAINTER -> BRUSH + "," + COLORS;
             case GRADIENT_PAINTER -> BRUSH + "," + COLORS + ",'start':[0,120,0],'end':[3,120,0]";
-            case SCRIPT_BRUSH -> BRUSH + ",'script':'return blocks.gold_block'";
+            case SCRIPT_BRUSH -> BRUSH + "," + BLOCK
+                    + ",'script':'if player_x and player_y and player_z and player_yaw and player_pitch then return activeBlockState end'";
             case MELT -> BRUSH + ",'smoothThreshold':0.8";
             case SHATTER -> BRUSH + ",'width':70";
             case ELEVATION, SLOPE -> BRUSH + ",'height':2";

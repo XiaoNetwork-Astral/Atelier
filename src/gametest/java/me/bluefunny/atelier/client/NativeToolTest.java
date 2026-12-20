@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.client;
 
+import java.util.List;
+
 import com.google.gson.JsonParser;
 import com.moulberry.axiom.buildertools.BuilderToolManager;
 import com.moulberry.axiom.clipboard.Clipboard;
@@ -7,6 +9,7 @@ import com.moulberry.axiom.tools.ToolManager;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SnowLayerBlock;
@@ -106,7 +109,24 @@ public final class NativeToolTest {
         check(!scene.join().has("error"), scene.join());
         var list = ConversationTest.tool(ctx, session, "axiom", "{}");
         check(!list.has("isError") && list.toString().contains("script_brush"), list);
-        ctx.runOnClient(game -> EditorChecks.check(scene.join()));
+        ctx.runOnClient(game -> {
+            EditorChecks.check(scene.join());
+            var brush = AxiomTool.SCRIPT_BRUSH;
+            var input = EditorChecks.example(brush);
+            var config = input.getAsJsonObject("config");
+            config.remove("block");
+            config.addProperty("script",
+                    "if not (player_x or player_y or player_z or player_yaw or player_pitch or activeBlockState) then return blocks.gold_block end");
+            var anchors = session.anchors();
+            check(anchors.external(List.of(BlockBox.of(game.player.blockPosition()))), "Expected unmasked test player");
+            try {
+                var changes = EditorChecks.expected(scene.join(), brush, input);
+                check(!changes.isEmpty() && changes.values().stream().allMatch(i -> i.state().is(Blocks.GOLD_BLOCK)),
+                        "Lua context exposed hidden player or implicit material");
+            } finally {
+                anchors.external(List.of());
+            }
+        });
         var select = "'selector':{'op':'box_select','config':{'box':{'from':[0,120,0],'to':[0,120,0]}}}";
         var query = ConversationTest.tool(ctx, session, "axiom_query",
                 "{'op':'analyze'," + bounds + "," + select + "}");

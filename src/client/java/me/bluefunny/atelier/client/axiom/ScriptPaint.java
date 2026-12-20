@@ -23,9 +23,12 @@ import org.luaj.vm2.compiler.LuaC;
 import org.luaj.vm2.lib.DebugLib;
 import org.luaj.vm2.lib.VarArgFunction;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
 /**
@@ -69,6 +72,17 @@ final class ScriptPaint {
             if (cfg.has("variables"))
                 cfg.getAsJsonObject("variables").entrySet().forEach(e -> vars.set(e.getKey(),
                         LuaValue.valueOf(Canvas.number(e.getValue(), e.getKey(), -1e9, 1e9))));
+            var player = Minecraft.getInstance().player;
+            var active = cfg.has("block") ? Canvas.block(cfg) : null;
+            if (player != null && !AtelierClient.session().anchors().hidden(BlockBox.of(player.blockPosition()))) {
+                EditorInput.run(c, active == null ? Canvas.AIR : active, null, () -> {
+                    LuaHelper.updateExtraVariables(environment);
+                    return null;
+                });
+            }
+            environment.set("activeBlockState", active == null
+                    ? LuaValue.NIL
+                    : LuaValue.valueOf(LuaHelper.stateToInternalId(active)));
             environment.set("variables", vars);
             environment.set("math", math(Canvas.random(cfg)));
             // Debug hooks are host-only. Expose no debug table to the script.

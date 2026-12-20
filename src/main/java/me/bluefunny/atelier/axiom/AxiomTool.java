@@ -41,7 +41,7 @@ public enum AxiomTool {
     GRADIENT_PAINTER(Kind.EDITOR, AxiomPermission.TOOL_GRADIENTPAINTER, "定向渐变",
             "stroke paint start end gradientShape:linear/radial/cylinder clampToEdge copyProperties typeReplace"),
     SCRIPT_BRUSH(Kind.EDITOR, AxiomPermission.TOOL_SCRIPTBRUSH, "脚本笔刷",
-            "stroke script variables seed"),
+            "stroke script variables seed block"),
     FREEHAND_DRAW(Kind.EDITOR, AxiomPermission.TOOL_FREEHANDDRAW, "自由绘制",
             "stroke block"),
     SCULPT_DRAW(Kind.EDITOR, AxiomPermission.TOOL_SCULPTDRAW, "推拉雕刻",
@@ -278,7 +278,7 @@ public enum AxiomTool {
                         "scale 为整数或 [x,y,z]，thresholds 为 0 到 1 递增分界。或 probabilities 每个材料一份相对权重。weights 指三个 Worley 权重。");
             if (tool == SCRIPT_BRUSH)
                 answer.addProperty("script",
-                        "局部 Lua 表达式，用 x/y/z、blocks、getBlock、getBlockState、getBlockProperty、withBlockProperty、isSolid、isSelected、getHighestBlockYAt、setBlock 和 math。示例 return blocks.stone。仅数值变量，不允许外部库、文件、网络、动态加载或无界循环。");
+                        "局部 Lua 表达式，用 x/y/z、blocks、getBlock、getBlockState、getBlockProperty、withBlockProperty、isSolid、isSelected、getHighestBlockYAt、setBlock 和 math。示例 return blocks.stone。config.block 指定 activeBlockState，未指定时为 nil。玩家位置可见时提供 player_x、player_y、player_z、player_yaw、player_pitch。variables 仅数值，不允许外部库、文件、网络、动态加载或无界循环。");
             if (tool == BIOME_PAINTER || tool == SET_BIOME)
                 answer.addProperty("cell", "使用完整 4×4×4 生物群系格，格子原点为坐标向下对齐 4 的倍数，所有格都须符合权限。");
             if (tool == REBUILD)
