@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -26,6 +28,32 @@ final class ConversationStoreTest {
             List.of(new Message("You", "Hello", true), new Message("model", "你好", false)), UUID.randomUUID(), true,
             "priority");
     private final List<Page> pages = List.of(new Page("CODEX", 0, List.of(chat)));
+
+    @AfterEach
+    void checkArchiveCleanup() throws IOException, InterruptedException {
+        Path folder = directory.resolve("conversations");
+        if (Files.notExists(folder))
+            return;
+        Path archive;
+        try (var files = Files.list(folder)) {
+            var paths = files.toList();
+            assertEquals(1, paths.size(), "Unexpected archive or temporary file left behind");
+            archive = paths.getFirst();
+            assertTrue(archive.getFileName().toString().endsWith(".json"));
+        }
+        Files.delete(archive);
+        // Windows may temporarily retain the directory entry after the file has been unlinked.
+        for (int retry = 0;; retry++) {
+            try {
+                Files.delete(folder);
+                return;
+            } catch (DirectoryNotEmptyException pending) {
+                if (retry >= 25)
+                    throw pending;
+                Thread.sleep(10);
+            }
+        }
+    }
 
     @Test
     void preservesToolOnlyOwnershipWithoutInventingChatMessages() throws IOException {
