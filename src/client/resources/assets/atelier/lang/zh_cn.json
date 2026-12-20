@@ -485,5 +485,10 @@
   "atelier.decision.stash": "暂存选区",
   "atelier.decision.protection": "调整保护范围",
   "atelier.decision.renewal": "追加补修次数",
-  "atelier.run.approval": "待批准"
+  "atelier.run.approval": "待批准",
+  "atelier.conversation.branch_title": "%s · 分支",
+  "atelier.conversation.branch": "分支到新聊天",
+  "atelier.conversation.rename": "重命名",
+  "atelier.conversation.copy": "复制消息",
+  "atelier.conversation.copied": "已复制消息"
 }

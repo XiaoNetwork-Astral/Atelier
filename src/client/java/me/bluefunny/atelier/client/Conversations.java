@@ -256,7 +256,20 @@ public final class Conversations {
         if (opening || !active.ready() || !root.anchors().hasSelection())
             return;
         syncInitial();
-        var source = active;
+        open(active, null, active);
+    }
+    public boolean canBranch(AtelierSession source, me.bluefunny.atelier.client.ui.AtelierScreen.Line selected) {
+        return !opening && sessions.contains(source) && (source.ready() || canResume(source))
+                && source.branchPoint(selected) != null;
+    }
+    public boolean branch(AtelierSession source, me.bluefunny.atelier.client.ui.AtelierScreen.Line selected) {
+        if (!canBranch(source, selected))
+            return false;
+        return open(source, source.branchPoint(selected), source.ready() ? source : sourceFor(source));
+    }
+    private boolean open(AtelierSession source, me.bluefunny.atelier.client.ui.AtelierScreen.Line answer,
+            AtelierSession host) {
+        var previous = active;
         var next = new AtelierSession(source, null);
         next.number = nextNumber();
         sessions.add(next);
@@ -265,11 +278,12 @@ public final class Conversations {
         opening = true;
         revision++;
         try {
-            source.fork(next).whenComplete((ignored, error) -> {
+            var action = answer == null ? source.fork(next) : host.branch(source, answer, next);
+            action.whenComplete((ignored, error) -> {
                 if (!sessions.contains(next))
                     return;
                 if (error != null)
-                    failed(source, next);
+                    failed(previous, next);
                 else {
                     pending = null;
                     opening = false;
@@ -277,8 +291,9 @@ public final class Conversations {
                 }
             });
         } catch (IOException | RuntimeException failure) {
-            failed(source, next);
+            failed(previous, next);
         }
+        return sessions.contains(next);
     }
     private void failed(AtelierSession source, AtelierSession next) {
         if (active == next)

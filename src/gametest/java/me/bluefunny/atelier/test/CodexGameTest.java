@@ -196,6 +196,35 @@ final class CodexGameTest {
                                 + session.codexModels().effort() + " draft " + session.draft().length() + " busy "
                                 + session.busy() + " requests " + (fixture.requests() - beforeReopen)));
                 LOGGER.info("Codex thread and MCP restored after clearing the client session");
+                var book = session.conversations();
+                context.runOnClient(client -> {
+                    require(book.branch(session, session.lines().get(3)),
+                            "Cannot branch restored turn " + session.lines().get(3).turn());
+                    require(book.active() != session, "Did not switch to new branch");
+                });
+                context.waitFor(client -> !book.opening(), 600);
+                var forkId = context.computeOnClient(client -> {
+                    var branch = book.active();
+                    require(branch != session && branch.ready() && !id.equals(branch.connectedThread()),
+                            "No fresh Codex thread");
+                    require(branch.lines().equals(messages.subList(0, 4)) && branch.draft().isEmpty()
+                            && book.removable(branch), "Incorrect branch context");
+                    require(session.lines().equals(messages) && session.draft().equals("Do not send")
+                            && id.equals(session.connectedThread()), "Fork changed original");
+                    require(beforeReopen == fixture.requests(), "Fork started another model turn");
+                    return branch.connectedThread();
+                });
+                var check = new JsonObject();
+                check.addProperty("threadId", forkId);
+                check.addProperty("includeTurns", true);
+                var nativeTurns = await(context, external.request("thread/read", check)).getAsJsonObject("thread")
+                        .getAsJsonArray("turns");
+                require(nativeTurns.size() == 2 && nativeTurns.toString().contains("Inspect the river")
+                        && !nativeTurns.toString().contains("换成深色木板"), "Provider forked through wrong turn");
+                context.runOnClient(client -> {
+                    require(book.remove(book.active()) && book.active() == session, "Could not close branch");
+                });
+                LOGGER.info("Codex branch copied exactly two turns into an independent verified thread");
                 boolean strict = Boolean.getBoolean("atelier.test.promptRead");
                 for (String action : strict
                         ? List.of("rejectRead", "context", "survey", "deny", "allow")

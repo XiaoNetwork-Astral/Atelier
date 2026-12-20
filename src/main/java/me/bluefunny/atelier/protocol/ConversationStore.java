@@ -22,12 +22,18 @@ public final class ConversationStore {
     private final Path file;
     private boolean writable;
 
-    public record Message(String author, String text, boolean player, String card) {
+    public record Message(String author, String text, boolean player, String card, String turn) {
+        public Message(String author, String text, boolean player, String card) {
+            this(author, text, player, card, "");
+        }
         public Message(String author, String text, boolean player) {
             this(author, text, player, "");
         }
         public Message {
             card = card == null ? "" : card;
+            turn = turn == null ? "" : turn;
+            if (!turn.isEmpty() && (player || !card.isEmpty()))
+                throw new IllegalArgumentException("Only answers can end a turn");
             if (!card.isEmpty() && (player || !java.util.Set.of("answered", "skipped", "decision").contains(card)))
                 throw new IllegalArgumentException("Invalid conversation receipt");
             Objects.requireNonNull(author);

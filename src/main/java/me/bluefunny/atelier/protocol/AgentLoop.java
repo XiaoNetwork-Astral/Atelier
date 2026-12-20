@@ -24,6 +24,11 @@ public final class AgentLoop {
     private final Consumer<String> visible;
     private final Consumer<String> failed;
     private final Consumer<List<Mailbox.Message>> playerInput;
+    private Runnable answered = () -> {
+    };
+    public void answered(Runnable listener) {
+        answered = listener;
+    }
     private final JsonArray history = new JsonArray();
     private final List<Mailbox.Message> waiting = new ArrayList<>();
     private CompletableFuture<JsonObject> thinking;
@@ -180,6 +185,7 @@ public final class AgentLoop {
                 throw new IllegalArgumentException("Empty response");
             }
             visible.accept(content);
+            answered.run();
             history.add(reply.deepCopy());
             resumeQueued();
             return;

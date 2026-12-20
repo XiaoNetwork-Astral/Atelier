@@ -155,10 +155,15 @@ public final class CodexTranscript {
      */
     public List<Entry> history(JsonObject thread) {
         List<Entry> entries = new ArrayList<>();
+        history(thread, entries::add, ignored -> {
+        });
+        return List.copyOf(entries);
+    }
+    void history(JsonObject thread, java.util.function.Consumer<Entry> output,
+            java.util.function.Consumer<String> answered) {
         JsonArray turns = array(thread, "turns");
-        if (turns == null) {
-            return entries;
-        }
+        if (turns == null)
+            return;
         for (JsonElement turnElement : turns) {
             if (!turnElement.isJsonObject()) {
                 continue;
@@ -169,13 +174,19 @@ public final class CodexTranscript {
             if (items == null) {
                 continue;
             }
+            boolean reply = false;
             for (JsonElement itemElement : items) {
-                if (itemElement.isJsonObject()) {
-                    accept(itemElement.getAsJsonObject(), model).ifPresent(entries::add);
+                if (!itemElement.isJsonObject())
+                    continue;
+                var entry = accept(itemElement.getAsJsonObject(), model);
+                if (entry.isPresent()) {
+                    output.accept(entry.get());
+                    reply = !entry.get().user();
                 }
             }
+            if (reply && "completed".equals(string(turn, "status")))
+                answered.accept(string(turn, "id"));
         }
-        return List.copyOf(entries);
     }
 
     /** A resumed thread can coalesce steers. Keep the player's exact lines through the last completed turn. */

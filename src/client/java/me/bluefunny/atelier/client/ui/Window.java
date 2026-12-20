@@ -356,16 +356,24 @@ abstract class Window extends Screen {
 
     final void choices(AbstractWidget anchor, List<Component> labels, int selected,
             java.util.function.IntConsumer select) {
+        choices(anchor.getX() + anchor.getWidth(), anchor.getY(), anchor.getY() + anchor.getHeight(), labels, selected,
+                select);
+    }
+    final void popup(double x, double y, List<Component> labels, java.util.function.IntConsumer select) {
+        choices((int) x + 94, (int) y, (int) y, labels, -1, select);
+    }
+    private void choices(int right, int top, int bottom, List<Component> labels, int selected,
+            java.util.function.IntConsumer select) {
         if (labels.isEmpty())
             return;
-        int above = anchor.getY() - frameY - 5;
-        int below = frameY + frameHeight - anchor.getY() - anchor.getHeight() - 5;
+        int above = top - frameY - 5;
+        int below = frameY + frameHeight - bottom - 5;
         boolean up = below < labels.size() * 20 && above > below;
         menuRows = Math.min(labels.size(), Math.max(1, (up ? above : below) / 20));
-        menuY = up ? anchor.getY() - 2 - menuRows * 20 : anchor.getY() + anchor.getHeight() + 2;
+        menuY = up ? top - 2 - menuRows * 20 : bottom + 2;
         int widest = labels.stream().mapToInt(font::width).max().orElse(0) + 38;
         int width = Math.min(frameWidth - 14, Math.max(108, widest));
-        int left = Math.clamp(anchor.getX() + anchor.getWidth() - width, frameX + 7, frameX + frameWidth - width - 7);
+        int left = Math.clamp(right - width, frameX + 7, frameX + frameWidth - width - 7);
         for (var child : children())
             if (child instanceof AbstractWidget widget)
                 widget.active = false;
@@ -447,7 +455,11 @@ abstract class Window extends Screen {
             grabY = y - frameY;
             return true;
         }
-        return button == 0 && contentClick(x, y) || super.mouseClicked(x, y, button);
+        return button == 0 && contentClick(x, y) || button == 1 && contextClick(x, y)
+                || super.mouseClicked(x, y, button);
+    }
+    protected boolean contextClick(double x, double y) {
+        return false;
     }
     protected boolean contentClick(double x, double y) {
         return false;

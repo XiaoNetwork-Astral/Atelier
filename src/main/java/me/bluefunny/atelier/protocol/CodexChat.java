@@ -137,6 +137,12 @@ public final class CodexChat {
         transcript.addSelections(context, messageId);
     }
 
+    private Consumer<String> answered = ignored -> {
+    };
+    private String replyTurn;
+    public void answered(Consumer<String> listener) {
+        answered = listener;
+    }
     public void history(JsonObject history) {
         models.attached(history);
         turnModel = models.model();
@@ -153,7 +159,7 @@ public final class CodexChat {
                     throughTurn = text(previous, "id");
             }
         }
-        transcript.history(history).forEach(entry -> show(entry, true));
+        transcript.history(history, entry -> show(entry, true), answered);
     }
 
     public void event(JsonObject event) {
@@ -188,6 +194,8 @@ public final class CodexChat {
                     var completed = params.getAsJsonObject("turn");
                     throughTurn = turn;
                     completion = text(completed, "status");
+                    if ("completed".equals(completion) && turn.equals(replyTurn))
+                        answered.accept(turn);
                     failureKey = "failed".equals(completion) ? failedTurn(completed) : null;
                     endTurn();
                     deliver();
@@ -211,6 +219,8 @@ public final class CodexChat {
                 }
                 transcript.accept(item).ifPresent(entry -> {
                     String eventTurn = text(params, "turnId");
+                    if (eventTurn.equals(turn))
+                        replyTurn = entry.user() ? null : turn;
                     if (show(entry, turn == null || eventTurn.equals(turn))
                             && eventTurn.equals(turn) && !eventTurn.equals(interruptedTurn)) {
                         externalInput.run();
@@ -413,6 +423,7 @@ public final class CodexChat {
     }
 
     private void endTurn() {
+        replyTurn = null;
         if (inbox != null)
             inbox.expireExcept(null);
         turnEvents++;

@@ -485,5 +485,10 @@
   "atelier.decision.stash": "Save selection",
   "atelier.decision.protection": "Change protection",
   "atelier.decision.renewal": "Extend repairs",
-  "atelier.run.approval": "Awaiting approval"
+  "atelier.run.approval": "Awaiting approval",
+  "atelier.conversation.branch_title": "%s · Branch",
+  "atelier.conversation.branch": "Branch in new chat",
+  "atelier.conversation.rename": "Rename",
+  "atelier.conversation.copy": "Copy message",
+  "atelier.conversation.copied": "Message copied"
 }

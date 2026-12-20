@@ -125,6 +125,25 @@ final class ConversationManager extends Window {
                     () -> move(1))).active = page + 1 < pages;
         }
     }
+    @Override
+    protected boolean contextClick(double mx, double my) {
+        if (pending || mx < x + 9 || mx >= x + w - 9 || my < y + 34 || my >= y + 34 + rows * 26)
+            return false;
+        int row = (int) my - y - 34;
+        int index = page * rows + row / 26;
+        if (index >= entries.size() || row % 26 >= 20)
+            return false;
+        ConversationMenu.show(this, chat, entries.get(index).session(), mx, my);
+        return true;
+    }
+    void requestRemoval(AtelierSession target) {
+        for (int i = 0; i < entries.size(); i++)
+            if (entries.get(i).session() == target) {
+                page = i / rows;
+                remove(target);
+                return;
+            }
+    }
     private void remove(AtelierSession target) {
         if (confirming == target || net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
             book.remove(target);

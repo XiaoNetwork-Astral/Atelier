@@ -125,12 +125,13 @@ public final class ConversationTest {
     }
     private static final class Local implements ModelConnection {
         private JsonArray history;
+        private Local child;
         private final CompletableFuture<JsonObject> turn = new CompletableFuture<>();
         public String provider() {
             return "Local";
         }
         public ModelConnection fork() {
-            return new Local();
+            return child = new Local();
         }
         public CompletableFuture<JsonObject> complete(JsonArray history) {
             this.history = history;
@@ -742,6 +743,7 @@ public final class ConversationTest {
                 ConnectionScreenTest.press(c, "atelier.conversations");
         });
         snap(context, "completed-sidebar");
+        branchChoices(context, root, local);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "消息顺序");
             require(root.runState() == AtelierSession.RunState.IDLE, "Viewing did not clear completion");
@@ -784,6 +786,92 @@ public final class ConversationTest {
         require(receipt.join().get("saved").getAsBoolean(), "Missing stash receipt");
         questionHistory(context, root);
         notificationHistory(context, root);
+    }
+
+    private static void branchChoices(ClientGameTestContext context, AtelierSession root, Local local) {
+        var book = root.conversations();
+        var before = context.computeOnClient(c -> root.lines());
+        context.runOnClient(c -> {
+            var title = button(c, "消息顺序");
+            require(c.screen.mouseClicked(title.getX() + 12, title.getY() + 5, 1)
+                    && button(c, "atelier.conversation.branch") != null, "No sidebar actions");
+        });
+        snap(context, "sidebar-actions");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.conversation.branch");
+            var branch = book.active();
+            require(branch != root && branch.ready() && !branch.scope.equals(root.scope) && !branch.design().automatic()
+                    && branch.team().question() == null && branch.tasks().steps().isEmpty()
+                    && !branch.results().claimed()
+                    && branch.lines().stream().filter(l -> !l.event()).count() == 7 && local.child.history == null,
+                    "Branch copied live state or started work");
+        });
+        context.waitTicks(7);
+        context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.conversation.manage"));
+        context.waitTicks(7);
+        context.runOnClient(c -> {
+            var row = button(c, book.active().title());
+            require(row != null && c.screen.mouseClicked(row.getX() + 12, row.getY() + 6, 1),
+                    "No right click in full list");
+            ConnectionScreenTest.press(c, "atelier.conversation.rename");
+            var field = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                    .findFirst().orElseThrow();
+            field.setValue("西侧分支");
+            c.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+            require(book.active().title().equals("西侧分支") && root.title().equals("消息顺序"),
+                    "Rename targeted the wrong session");
+        });
+        snap(context, "renamed");
+        context.runOnClient(c -> {
+            var branch = book.active();
+            var row = button(c, branch.title());
+            require(c.screen.mouseClicked(row.getX() + 12, row.getY() + 6, 1), "No delete menu");
+            var remove = c.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                    .filter(b -> b.visible && b.active
+                            && b.getMessage().getString()
+                                    .equals(Component.translatable("atelier.conversation.delete").getString()))
+                    .findFirst().orElseThrow();
+            require(c.screen.mouseClicked(remove.getX() + 6, remove.getY() + 6, 0),
+                    "Context delete missed its hit box");
+            require(button(c, "atelier.conversation.confirm_delete") != null && book.active() == branch,
+                    "Delete bypassed confirmation");
+        });
+        context.waitTicks(9);
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.conversation.confirm_delete");
+            ConnectionScreenTest.press(c, "消息顺序");
+            var earlier = before.stream().filter(l -> l.text().equals("已收到")).findFirst().orElseThrow();
+            require(book.active() == root && book.all().size() == 2 && book.branch(root, earlier),
+                    "Earlier answer not branchable");
+            var first = book.active();
+            require(first.send("分支独立消息") && local.child.history.toString().contains("第一条") &&
+                    !local.child.history.toString().contains("第二条"), "Earlier branch included subsequent input");
+            local.child.turn.complete(data("{'role':'assistant','content':'新分支回答'}"));
+        });
+        context.waitFor(c -> !book.active().busy(), 80);
+        context.runOnClient(c -> {
+            var branch = book.active();
+            book.select(root);
+            require(book.remove(branch) && root.lines().equals(before) && root.design().automatic()
+                    && !local.history.toString().contains("分支独立消息"), "Branch changed original");
+        });
+        context.waitTicks(8);
+        context.runOnClient(c -> {
+            for (int i = 0; i < 50; i++)
+                c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, -1);
+        });
+        context.waitTicks(8);
+        context.runOnClient(c -> {
+            for (int y = c.screen.height - 4; y >= 60; y -= 6) {
+                c.screen.mouseClicked(c.screen.width / 2, y, 1);
+                if (button(c, "atelier.conversation.copy") != null)
+                    break;
+            }
+            require(button(c, "atelier.conversation.copy") != null && button(c, "atelier.conversation.branch") != null,
+                    "Message has no menu");
+        });
+        snap(context, "message-actions");
+        context.runOnClient(c -> c.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0));
     }
 
     private static void notificationHistory(ClientGameTestContext context, AtelierSession root) {

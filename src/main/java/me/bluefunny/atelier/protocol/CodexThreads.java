@@ -83,6 +83,10 @@ public final class CodexThreads {
     }
 
     public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server) {
+        return open(socket, existing, server, "");
+    }
+    public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server,
+            String lastTurn) {
         return socket.request("config/read", new JsonObject()).thenCompose(result -> {
             var inherited = result.getAsJsonObject("config").get("mcp_servers");
             var servers = new JsonObject();
@@ -94,12 +98,12 @@ public final class CodexThreads {
                     servers.add(name, disabled);
                 }
             }
-            return open(socket, existing, server, servers);
+            return open(socket, existing, server, servers, lastTurn);
         });
     }
 
     private static CompletableFuture<JsonObject> open(CodexSocket socket, String existing,
-            JsonObject server, JsonObject servers) {
+            JsonObject server, JsonObject servers, String lastTurn) {
         var entry = server.deepCopy();
         entry.addProperty("enabled", true);
         entry.addProperty("required", true);
@@ -114,13 +118,20 @@ public final class CodexThreads {
         }
         params.addProperty("threadId", existing);
         params.addProperty("excludeTurns", true);
-        return socket.request("thread/resume", params).thenCompose(result -> {
+        boolean fork = !lastTurn.isBlank();
+        if (fork)
+            params.addProperty("lastTurnId", lastTurn);
+        return socket.request(fork ? "thread/fork" : "thread/resume", params).thenCompose(result -> {
             var thread = opened(result);
-            if (!existing.equals(thread.get("id").getAsString())) {
-                throw new IllegalStateException("App Server returned a different thread");
+            String id = thread.get("id").getAsString();
+            if (existing.equals(id) == fork) {
+                throw new IllegalStateException("App Server returned the wrong thread");
             }
             var recent = new ArrayList<JsonElement>();
-            return history(socket, existing, null, HISTORY_PAGES, recent).thenApply(ignored -> {
+            return history(socket, id, null, HISTORY_PAGES, recent).thenApply(ignored -> {
+                if (fork && (recent.isEmpty()
+                        || !lastTurn.equals(recent.getFirst().getAsJsonObject().get("id").getAsString())))
+                    throw new IllegalStateException("Unexpected fork boundary");
                 var turns = new JsonArray();
                 for (var turn : recent.reversed()) {
                     turns.add(turn);

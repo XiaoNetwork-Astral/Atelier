@@ -128,13 +128,63 @@ public final class AtelierSession {
     }
 
     private static Message archived(Line line) {
-        return new Message(line.author(), line.text(), line.player(), line.event() ? line.status() : "");
+        return new Message(line.author(), line.text(), line.player(), line.event() ? line.status() : "", line.turn());
     }
     private static Line restoredLine(Message message) {
         return new Line(message.author(), message.text(), message.card(), message.player(), 0, 0,
-                !message.card().isEmpty());
+                !message.card().isEmpty()).completed(message.turn());
     }
 
+    private void answered(String turn) {
+        if (turn == null || turn.isBlank())
+            return;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            var line = lines.get(i);
+            if (line.event() || !archivable(line))
+                continue;
+            if (!line.player() && line.turn().isEmpty()) {
+                lines.set(i, line.completed(turn));
+                visible = null;
+            }
+            return;
+        }
+    }
+
+    public Line branchPoint(Line selected) {
+        if (assignment != null || connecting() || restoring)
+            return null;
+        if (selected == null) {
+            for (var line : lines.reversed())
+                if (!line.turn().isEmpty())
+                    return line;
+            return null;
+        }
+        boolean found = false;
+        for (var line : lines) {
+            if (line == selected)
+                found = true;
+            else if (found && line.player())
+                return null;
+            if (found && !line.turn().isEmpty())
+                return line;
+        }
+        return null;
+    }
+
+    private Chat through(Line answer, AtelierSession next) {
+        var kept = new ArrayList<Message>();
+        for (var line : lines) {
+            if (archivable(line) && !"decision".equals(line.status()))
+                kept.add(archived(line));
+            if (line == answer) {
+                var source = snapshot();
+                return new Chat(next.number, I18n.get("atelier.conversation.branch_title", title()), "",
+                        source.model(), source.effort(), source.thread(), null, answer.turn(), kept,
+                        UUID.fromString(next.scope), false, source.tier());
+            }
+        }
+        throw new IllegalStateException("The selected answer is no longer available");
+    }
     Chat snapshot() {
         var models = codexModels();
         var options = chatApi() == null ? null : chatApi().options();
@@ -186,10 +236,21 @@ public final class AtelierSession {
     }
 
     CompletableFuture<Void> resume(AtelierSession next) throws IOException {
-        var chat = next.snapshot();
-        if (codex != null)
-            return next.connectCodex(endpoint, chat.thread(), launcher).thenAccept(id -> {
-            });
+        return connectHistory(next, next.snapshot(), false);
+    }
+
+    CompletableFuture<Void> branch(AtelierSession source, Line answer, AtelierSession next) throws IOException {
+        return connectHistory(next, source.through(answer, next), true);
+    }
+
+    private CompletableFuture<Void> connectHistory(AtelierSession next, Chat chat, boolean branch) throws IOException {
+        if (codex != null) {
+            if (branch && (chat.thread().isEmpty() || chat.throughTurn().isBlank()))
+                throw new IllegalStateException("Missing source turn");
+            return next.connectCodex(endpoint, branch ? "" : chat.thread(), launcher, branch ? chat : null)
+                    .thenAccept(id -> {
+                    });
+        }
         if (api != null) {
             var provider = api.fork();
             if (provider instanceof ChatApi direct && !chat.model().isBlank()
@@ -959,6 +1020,10 @@ public final class AtelierSession {
     }
 
     public CompletableFuture<String> connectCodex(URI endpoint, String existing, Path jar) throws IOException {
+        return connectCodex(endpoint, existing, jar, null);
+    }
+    private CompletableFuture<String> connectCodex(URI endpoint, String existing, Path jar, Chat branch)
+            throws IOException {
         if (!root.usageAllowed)
             throw new IOException("Atelier access required");
         if (!CodexSocket.LOCAL.equals(endpoint) || !existing.equals(lastThread))
@@ -967,7 +1032,7 @@ public final class AtelierSession {
         this.launcher = jar;
         boolean shared = canAttach() && !existing.isBlank();
         var previousView = codexViews.get(codexDestination(endpoint, existing));
-        var recorded = conversations.thread(existing);
+        var recorded = branch != null ? branch : conversations.thread(existing);
         UUID descriptorId = shared
                 ? null
                 : previousView != null
@@ -1020,8 +1085,10 @@ public final class AtelierSession {
             }
             socket = connection;
             return CodexThreads.stage(CodexThreads.initialize(connection), "handshake")
-                    .thenCompose(ignored -> CodexThreads.stage(CodexThreads.open(connection, existing, launch),
-                            existing.isBlank() ? "start" : "resume"))
+                    .thenCompose(ignored -> CodexThreads.stage(
+                            CodexThreads.open(connection, branch != null ? branch.thread() : existing, launch,
+                                    branch != null ? branch.throughTurn() : ""),
+                            branch != null ? "fork" : existing.isBlank() ? "start" : "resume"))
                     .thenCompose(
                             thread -> CodexThreads.stage(CodexThreads.verify(connection, thread, expected), "mcp"));
         }, client).thenApplyAsync(thread -> {
@@ -1077,12 +1144,13 @@ public final class AtelierSession {
             codex.prompts(new me.bluefunny.atelier.protocol.CodexRequests(
                     prompt -> (assignment == null ? team : assignment.ownerTeam()).codexPrompt(prompt, assignment),
                     socket::respond));
+            codex.answered(this::answered);
             codex.history(thread);
             if (this == root)
                 conversations.attached(Mode.CODEX.name(), id);
             if (retained != null && assignment == null)
                 restore(retained, true);
-            if (existing.isBlank() && assignment == null) {
+            if (branch == null && existing.isBlank() && assignment == null) {
                 var models = codex.models();
                 var defaults = workspace.defaults(Mode.CODEX, models.model(), models.effort());
                 models.prefer(defaults.model(), defaults.effort(), workspace.codexTier());
@@ -1154,6 +1222,7 @@ public final class AtelierSession {
                         setNotice("");
                     }
                 });
+        loop.answered(() -> answered("local"));
         if (this == root)
             conversations.attached(provider instanceof ChatApi direct
                     ? "API:" + ConversationStore.key(direct.options().format() + ":" + direct.endpoint())
@@ -2336,8 +2405,10 @@ public final class AtelierSession {
                     if (!design.locked())
                         design.discard();
                 }
-                if (!managedModel())
+                if (!managedModel()) {
+                    answered("local");
                     finishRun(true);
+                }
                 if (!design.hasDraft())
                     results.seal();
                 return CompletableFuture.completedFuture(content(new JsonObject()));
@@ -2394,8 +2465,10 @@ public final class AtelierSession {
                     throw new IllegalArgumentException("Send a shorter message");
                 }
                 append(new Line(speaker(), text, ""));
-                if (!managedModel())
+                if (!managedModel()) {
+                    answered("local");
                     finishRun(true);
+                }
                 var reply = new JsonObject();
                 reply.addProperty("displayed", true);
                 return CompletableFuture.completedFuture(content(reply));

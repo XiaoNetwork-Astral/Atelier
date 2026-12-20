@@ -20,7 +20,14 @@ import me.bluefunny.atelier.client.Team;
 
 public final class AtelierScreen extends Window {
     public record Line(String author, String text, String status, boolean player, int region, int worker,
-            boolean event, Component styled, boolean delivered) {
+            boolean event, Component styled, boolean delivered, String turn) {
+        public Line(String author, String text, String status, boolean player, int region, int worker, boolean event,
+                Component styled, boolean delivered) {
+            this(author, text, status, player, region, worker, event, styled, delivered, "");
+        }
+        public Line completed(String id) {
+            return new Line(author, text, status, player, region, worker, event, styled, delivered, id);
+        }
         public Line(String author, String text, String status, boolean player, int region, int worker, boolean event,
                 Component styled) {
             this(author, text, status, player, region, worker, event, styled, status.isEmpty());
@@ -95,6 +102,39 @@ public final class AtelierScreen extends Window {
         }
     }
     private final Map<Integer, Line> hits = new HashMap<>();
+    private final Map<Integer, Line> messageRows = new HashMap<>();
+    private final Map<Integer, Line> messageHits = new HashMap<>();
+    private long copiedUntil;
+    private int copiedX, copiedY;
+    @Override
+    protected boolean contextClick(double x, double y) {
+        if (getChildAt(x, y).orElse(null) instanceof SessionRow row) {
+            ConversationMenu.show(this, this, row.target, x, y);
+            return true;
+        }
+        if (x < bodyLeft() + 9 || x >= bodyRight() - 9 || y < top + 62
+                || y >= top + panelHeight - footer - queueHeight() || rewindLine != null)
+            return false;
+        var line = messageHits.get(((int) y - top - 62) / 12);
+        if (line == null)
+            return false;
+        var options = new ArrayList<Component>();
+        options.add(Component.translatable("atelier.conversation.copy"));
+        var target = session;
+        var book = target.conversations();
+        if (worker == null && book.canBranch(target, line))
+            options.add(Component.translatable("atelier.conversation.branch"));
+        popup(x, y, options, index -> {
+            if (index == 0) {
+                minecraft.keyboardHandler.setClipboard(line.text());
+                copiedUntil = System.nanoTime() + 1_300_000_000L;
+                copiedX = (int) x;
+                copiedY = (int) y;
+            } else
+                book.branch(target, line);
+        });
+        return true;
+    }
     private int bodyLeft() {
         return left + rail;
     }
@@ -289,7 +329,13 @@ public final class AtelierScreen extends Window {
         if (root.conversations().active() != session) {
             offsets.put(view(), scroll);
             session = root.conversations().active();
+            int activeIndex = root.conversations().all().indexOf(session);
+            if (activeIndex >= 0 && rail >= 55)
+                leftStart = Math.clamp(leftStart, Math.max(0, activeIndex - sideRows() + 1), activeIndex);
             worker = null;
+            rewindLine = null;
+            restoring = false;
+            messageHits.clear();
             scroll = offsets.getOrDefault(session, 0);
             cachedLines = null;
             collapsed = false;
@@ -896,6 +942,8 @@ public final class AtelierScreen extends Window {
             return;
         }
         widgets(g, mx, my, delta);
+        if (System.nanoTime() < copiedUntil && minecraft.screen == this)
+            g.setTooltipForNextFrame(font, Component.translatable("atelier.conversation.copied"), copiedX, copiedY);
         float progress = Math.clamp((System.nanoTime() - footerChange) / 160_000_000f, 0, 1);
         if (progress < 1 && !showGuide && worker == null) {
             g.nextStratum();
@@ -995,6 +1043,7 @@ public final class AtelierScreen extends Window {
             int wrapWidth = right - body - 42;
             hits.clear();
             rewindHits.clear();
+            messageHits.clear();
             if ((worker == null ? current != cachedLines : !current.equals(cachedLines)) || wrapWidth != cachedWrapWidth
                     || !cachedLive.equals(partial)
                     || !cachedActivity.equals(activity) || !cachedSpeaker.equals(speaker))
@@ -1023,6 +1072,8 @@ public final class AtelierScreen extends Window {
                     && mx >= body + 10 && mx < right - 10 ? wrappedRows.get(first + hoveredRow).event() : null;
             for (int i = first; i < Math.min(wrappedRows.size(), first + visibleRows); i++) {
                 var row = wrappedRows.get(i);
+                if (!passive && messageRows.containsKey(i))
+                    messageHits.put(i - first, messageRows.get(i));
                 int y = startY + (i - first) * 12;
                 if (row.player() || row.event() != null) {
                     boolean link = row.event() != null
@@ -1108,6 +1159,7 @@ public final class AtelierScreen extends Window {
         Map<Line, List<Row>> previous = sameWidth ? wrappedByLine : Map.of();
         Map<Line, List<Row>> current = new java.util.IdentityHashMap<>();
         playerRows.clear();
+        messageRows.clear();
         for (Line line : lines) {
             if (line == lines.getLast() && shownInFooter(line))
                 continue;
@@ -1119,6 +1171,9 @@ public final class AtelierScreen extends Window {
                 rows.add(new Row(FormattedCharSequence.EMPTY, Panel.INK, false));
             if (line.player())
                 playerRows.put(rows.size(), line);
+            if (!line.event() && !line.text().isBlank())
+                for (int j = 0; j < lineRows.size(); j++)
+                    messageRows.put(rows.size() + j, line);
             rows.addAll(lineRows);
         }
         if (!partial.isBlank() || !activity.isBlank()) {
