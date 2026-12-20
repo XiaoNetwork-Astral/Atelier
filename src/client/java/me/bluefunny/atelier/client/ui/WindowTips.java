@@ -2,14 +2,15 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.List;
 
+import org.lwjgl.glfw.GLFW;
+
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 
-/** First-visit hints use live widget bounds and leave normal window focus and shortcuts intact. */
+/** Compact first-visit pages anchored to the live control, including after a resize. */
 final class WindowTips {
     private record Step(String control, String body) {
         AbstractWidget target(Window window) {
@@ -30,7 +31,8 @@ final class WindowTips {
             case SelectionScreen selections -> new WindowTips(workspace, "regions",
                     new Step("atelier.search", "regions"), new Step("atelier.management.players", "owner"));
             case SelectionDetails details -> new WindowTips(workspace, "access",
-                    new Step("atelier.permission", "permission"));
+                    new Step("atelier.permission", "permission"), new Step("atelier.region.tree_open", "tree"),
+                    new Step("atelier.region.tree", "graph"));
             case ScratchScreen scratch -> new WindowTips(workspace, "drafts",
                     new Step("atelier.search", "drafts"), new Step("atelier.jump", "visit"));
             case ManagedPlayers players -> new WindowTips(workspace, "owners",
@@ -52,6 +54,7 @@ final class WindowTips {
     private final String topic;
     private final List<Step> steps;
     private int index, x, y, w, h;
+    private int previous, following;
     private final Panel.Action skip, back, next;
     private boolean showing;
 
@@ -61,78 +64,161 @@ final class WindowTips {
         this.steps = List.of(steps);
         index = workspace.tipStep(topic);
         skip = Panel.action(Component.translatable("atelier.tips.skip"), button -> go(steps.length));
-        back = Panel.action(CommonComponents.GUI_BACK, button -> go(index - 1));
-        next = Panel.action(CommonComponents.GUI_CONTINUE, button -> go(index + 1));
+        back = Panel.icon(0, 0, "atelier.previous", Panel.Icon.BACK, () -> go(previous));
+        next = Panel.icon(0, 0, "atelier.next", Panel.Icon.NEXT, () -> go(following));
     }
 
     private void go(int step) {
-        showing = false;
-        index = Math.clamp(step, 0, steps.size());
+        if (step < 0 || step == index)
+            return;
+        index = Math.min(step, steps.size());
         workspace.tipStep(topic, index);
+        showing = index < steps.size();
     }
 
-    boolean click(double mouseX, double mouseY, int button) {
+    boolean visible() {
+        return showing;
+    }
+
+    boolean key(int key) {
         if (!showing)
             return false;
-        if (mouseX < x || mouseY < y || mouseX >= x + w || mouseY >= y + h) {
-            // Keep the current step for the next visit when the player starts working.
-            showing = false;
-            index = steps.size();
-            return false;
+        switch (key) {
+            case GLFW.GLFW_KEY_ESCAPE -> go(steps.size());
+            case GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_UP -> go(previous);
+            case GLFW.GLFW_KEY_PAGE_DOWN, GLFW.GLFW_KEY_RIGHT, GLFW.GLFW_KEY_DOWN, GLFW.GLFW_KEY_ENTER,
+                    GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_KEY_SPACE ->
+                go(following);
+            default -> {
+            }
         }
+        return true;
+    }
+
+    boolean scroll(double dy) {
+        if (!showing)
+            return false;
+        if (dy > 0)
+            go(previous);
+        else if (dy < 0 && following < steps.size())
+            go(following);
+        return true;
+    }
+
+    boolean click(double mx, double my, int button) {
+        if (!showing)
+            return false;
         if (button == 0) {
-            if (next.isMouseOver(mouseX, mouseY))
+            if (next.isMouseOver(mx, my))
                 next.onPress();
-            else if (skip.isMouseOver(mouseX, mouseY))
+            else if (skip.isMouseOver(mx, my))
                 skip.onPress();
-            else if (index > 0 && back.isMouseOver(mouseX, mouseY))
+            else if (back.active && back.isMouseOver(mx, my))
                 back.onPress();
         }
         return true;
     }
 
-    void render(Window window, GuiGraphics graphics, Font font, int mx, int my, float delta) {
+    /** Prefer unoccupied space near the target. Never put the card on top of the highlight. */
+    private boolean place(Window window, int l, int t, int r, int b) {
+        int maxX = window.width - w - 6, maxY = window.height - h - 6;
+        if (maxX < 6 || maxY < 6)
+            return false;
+        long best = Long.MAX_VALUE;
+        int midX = (l + r) / 2, midY = (t + b) / 2;
+        int[] xs = {midX - w / 2, r + 14, l - w - 14, 9, maxX - 3};
+        var ys = new java.util.LinkedHashSet<>(List.of(midY - h / 2, b + 8, t - h - 8, 9, maxY - 3));
+        for (var child : window.children())
+            if (child instanceof AbstractWidget other && other.visible && window.overlaps(other)) {
+                ys.add(other.getY() + other.getHeight() + 7);
+                ys.add(other.getY() - h - 7);
+            }
+        for (int xx : xs)
+            for (int yy : ys) {
+                int px = Math.clamp(xx, 6, maxX), py = Math.clamp(yy, 6, maxY);
+                if (px < r + 5 && px + w > l - 5 && py < b + 5 && py + h > t - 5)
+                    continue;
+                long score = Math.max(0, Math.abs(midX - px - w / 2) - w / 2) + Math.abs(midY - py - h / 2);
+                for (var child : window.children()) {
+                    if (child instanceof AbstractWidget other && other.visible && window.overlaps(other)) {
+                        int dx = Math.min(px + w + 3, other.getX() + other.getWidth()) - Math.max(px - 3, other.getX());
+                        int dy = Math.min(py + h + 3, other.getY() + other.getHeight())
+                                - Math.max(py - 3, other.getY());
+                        if (dx > 0 && dy > 0)
+                            score += dx * dy;
+                    }
+                }
+                if (score < best) {
+                    best = score;
+                    x = px;
+                    y = py;
+                }
+            }
+        return best != Long.MAX_VALUE;
+    }
+    void render(Window window, GuiGraphics g, Font font, int mx, int my, float delta) {
         showing = false;
         if (index >= steps.size())
             return;
         var step = steps.get(index);
-        var anchor = step.target(window);
-        if (anchor == null)
+        var target = step.target(window);
+        if (target == null)
             return;
-        int ax = anchor.getX(), ay = anchor.getY(), aw = anchor.getWidth(), ah = anchor.getHeight();
-        w = Math.min(226, window.width - 12);
-        var lines = font.split(Component.translatable("atelier.tips." + step.body), w - 18);
-        h = lines.size() * 11 + 40;
-        int mid = ax + aw / 2;
-        x = Math.clamp(mid - w / 2, 6, window.width - w - 6);
-        if (window.height < h + 10 || w < 206)
-            return;
-        if (ax + aw + w + 16 <= window.width || ax >= w + 16) {
-            x = ax + aw + w + 16 <= window.width ? ax + aw + 10 : ax - w - 10;
-            y = Math.clamp(ay + ah / 2 - h / 2, 5, window.height - h - 5);
-        } else if (ay + ah + h + 14 <= window.height) {
-            y = ay + ah + 8;
-        } else if (ay >= h + 14) {
-            y = ay - h - 8;
-        } else {
-            return;
+        previous = -1;
+        following = steps.size();
+        int number = 1, total = 1;
+        for (int i = 0; i < steps.size(); i++) {
+            if (i == index || steps.get(i).target(window) == null)
+                continue;
+            total++;
+            if (i < index) {
+                previous = i;
+                number++;
+            } else if (following == steps.size())
+                following = i;
         }
+        boolean search = step.control().equals("atelier.search");
+        int l = Math.max(1, target.getX() - (search ? 22 : 2)), t = Math.max(1, target.getY() - 2);
+        int r = Math.min(window.width - 1, target.getX() + target.getWidth() + (search ? 7 : 2));
+        int b = Math.min(window.height - 1, target.getY() + target.getHeight() + 2);
+        if (l >= r || t >= b)
+            return;
+        var body = Component.translatable("atelier.tips." + step.body());
+        w = Math.min(window.width - 12, Math.clamp(font.width(body) + 16, 134, 162));
+        var lines = font.split(body, w - 16);
+        h = lines.size() * 11 + 30;
+        if (!place(window, l, t, r, b))
+            return;
         showing = true;
-        graphics.nextStratum();
-        graphics.renderOutline(ax - 2, ay - 2, aw + 4, ah + 4, Panel.AQUA);
-        graphics.fill(x, y, x + w, y + h, 0xfc10212d);
-        graphics.fill(x, y, x + 2, y + h, Panel.AQUA);
-        int lineY = y + 8;
+        g.nextStratum();
+        int shade = 0x99020d16;
+        g.fill(0, 0, window.width, t, shade);
+        g.fill(0, b, window.width, window.height, shade);
+        g.fill(0, t, l, b, shade);
+        g.fill(r, t, window.width, b, shade);
+        g.renderOutline(l - 1, t - 1, r - l + 2, b - t + 2, 0x7075dbe8);
+        g.renderOutline(l, t, r - l, b - t, Panel.AQUA);
+        g.fill(x + 1, y + 2, x + w + 1, y + h + 2, 0x66000509);
+        g.fill(x, y, x + w, y + h, 0xff132936);
+        g.fill(x, y, x + 2, y + h, Panel.AQUA);
+        int lineY = y + 6;
         for (var line : lines) {
-            graphics.drawString(font, line, x + 9, lineY, Panel.INK, false);
+            g.drawString(font, line, x + 8, lineY, Panel.INK, false);
             lineY += 11;
         }
-        int row = y + h - 24;
-        skip.bounds(x + 8, row, 58, 18).render(graphics, mx, my, delta);
-        if (index > 0)
-            back.bounds(x + w - 136, row, 60, 18).render(graphics, mx, my, delta);
-        boolean last = index + 1 == steps.size() || steps.get(index + 1).target(window) == null;
-        next.setMessage(last ? CommonComponents.GUI_DONE : CommonComponents.GUI_CONTINUE);
-        next.bounds(x + w - 72, row, 64, 18).selected(true).render(graphics, mx, my, delta);
+        int row = y + h - 20;
+        skip.bounds(x + 6, row, Math.max(31, font.width(skip.getMessage()) + 10), 16).render(g, mx, my, delta);
+        int right = x + w - 4;
+        boolean last = following >= steps.size();
+        next.icon(last ? "gui.done" : "atelier.next", last ? Panel.Icon.CHECK : Panel.Icon.NEXT);
+        if (total > 1) {
+            String pages = number + " / " + total;
+            int start = right - 22 - font.width(pages);
+            g.drawString(font, pages, start, row + 4, Panel.MUTED, false);
+            back.active = previous >= 0;
+            back.bounds(start - 22, row, 18, 16).render(g, mx, my, delta);
+        } else
+            back.active = false;
+        next.bounds(right - 18, row, 18, 16).selected(true).render(g, mx, my, delta);
     }
 }

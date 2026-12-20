@@ -57,6 +57,18 @@ final class TutorialChecks {
         ctx.waitTicks(9);
         ctx.takeScreenshot("atelier-help-settings");
         ctx.runOnClient(client -> {
+            checkMask(client, "atelier.tab.ai");
+            require(client.screen.mouseScrolled(9, 9, 0, -1), "Guide wheel fell through");
+            require(AtelierClient.session().workspace().tipStep("settings") == 1, "Wheel did not advance");
+        });
+        ctx.waitTicks(4);
+        ctx.runOnClient(client -> {
+            checkMask(client, "atelier.selections");
+            require(client.screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT, 0, 0), "Arrow key was ignored");
+            require(AtelierClient.session().workspace().tipStep("settings") == 0, "Arrow did not return");
+        });
+        ctx.waitTicks(4);
+        ctx.runOnClient(client -> {
             click(client, "next");
             require(AtelierClient.session().workspace().tipStep("settings") == 1, "Step not saved");
             client.screen.onClose();
@@ -73,6 +85,7 @@ final class TutorialChecks {
         ctx.waitTicks(4);
         ctx.takeScreenshot("atelier-help-compact");
         ctx.runOnClient(client -> {
+            checkMask(client, "atelier.tab.ai");
             click(client, "skip");
             require(AtelierClient.session().workspace().tipStep("settings") == 3, "Guide did not skip");
             client.screen.onClose();
@@ -113,6 +126,23 @@ final class TutorialChecks {
         require(axiom == expected && atelier == axiom, "Unexpected config hints " + axiom + "/" + atelier);
     }
 
+    private static void checkMask(Minecraft client, String key) {
+        var tips = field(Window.class, client.screen, "tips");
+        int x = (int) field(WindowTips.class, tips, "x"), y = (int) field(WindowTips.class, tips, "y");
+        int w = (int) field(WindowTips.class, tips, "w"), h = (int) field(WindowTips.class, tips, "h");
+        var anchor = client.screen.children().stream().filter(AbstractWidget.class::isInstance)
+                .map(AbstractWidget.class::cast)
+                .filter(item -> item.getMessage()
+                        .getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents label
+                        && label.getKey().equals(key))
+                .findFirst().orElseThrow();
+        require((boolean) field(WindowTips.class, tips, "showing") && w <= 162 && h <= 74 && x >= 0 && y >= 0
+                && x + w <= client.screen.width && y + h <= client.screen.height, "Hint clipped or too large");
+        require(x + w < anchor.getX() || x > anchor.getX() + anchor.getWidth() || y + h < anchor.getY()
+                || y > anchor.getY() + anchor.getHeight(), "Tutorial obscured the highlighted control");
+        require(client.screen.mouseClicked(1, 1, 0), "Outside click escaped tutorial");
+        client.screen.mouseReleased(1, 1, 0);
+    }
     private static void click(Minecraft client, String name) {
         var tips = field(Window.class, client.screen, "tips");
         require(tips != null && (boolean) field(WindowTips.class, tips, "showing"), "No tip on " + client.screen);

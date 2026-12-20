@@ -403,7 +403,18 @@ abstract class Window extends Screen {
     }
 
     @Override
+    public boolean charTyped(char ch, int mods) {
+        return guiding() || super.charTyped(ch, mods);
+    }
+
+    protected final boolean guiding() {
+        return menu == null && tips != null && tips.visible() && !minecraft.options.hideGui;
+    }
+
+    @Override
     public boolean keyPressed(int key, int scan, int mods) {
+        if (guiding() && tips.key(key))
+            return true;
         if (menu != null) {
             if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE)
                 return closeMenu();
@@ -420,7 +431,7 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseClicked(double x, double y, int button) {
-        if (menu == null && tips != null && tips.click(x, y, button))
+        if (guiding() && tips.click(x, y, button))
             return true;
         if (menu != null) {
             for (var entry : menu)
@@ -504,6 +515,8 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseScrolled(double x, double y, double dx, double dy) {
+        if (guiding() && tips.scroll(dy))
+            return true;
         if (menu != null) {
             moveMenu(menuStart - (int) Math.signum(dy));
             return true;
@@ -556,7 +569,10 @@ abstract class Window extends Screen {
         }
         float fade = Math.clamp((System.nanoTime() - raised) / OPEN_NS, 0f, 1f);
         opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
-        reveal(g, mx, my, delta);
+        if (guiding())
+            reveal(g, -1, -1, delta);
+        else
+            reveal(g, mx, my, delta);
         opacity = 1;
         var workspace = AtelierClient.session().workspace();
         workspace.renderExit(g);

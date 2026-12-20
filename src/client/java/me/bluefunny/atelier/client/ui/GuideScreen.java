@@ -2,6 +2,8 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.List;
 
+import org.lwjgl.glfw.GLFW;
+
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
@@ -79,6 +81,28 @@ public final class GuideScreen extends Window {
             rebuildWidgets();
     }
 
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        switch (key) {
+            case GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_LEFT -> {
+                if (index > 0)
+                    turn(-1);
+            }
+            case GLFW.GLFW_KEY_PAGE_DOWN, GLFW.GLFW_KEY_RIGHT -> turn(1);
+            default -> {
+                return super.keyPressed(key, scan, mods);
+            }
+        }
+        return true;
+    }
+    @Override
+    protected boolean scroll(double x, double y, double dx, double dy) {
+        if (dy > 0 && index > 0)
+            turn(-1);
+        if (dy < 0 && index + 1 < pages.size())
+            turn(1);
+        return true;
+    }
     private void turn(int step) {
         if (index + step < 0 || index + step == pages.size()) {
             if (pages != CHAT)
@@ -134,9 +158,14 @@ public final class GuideScreen extends Window {
         int x = left + w / 2;
         float t = Math.clamp((System.nanoTime() - entered) / 290_000_000f, 0f, 1f);
         float eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        if (minecraft.screen == this)
+            g.fill(0, 0, width, height, tint(0x82030d16));
         Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
         g.fill(left + 14, top + 31, left + w - 14, top + 32, tint(0x55568396));
+        g.fill(left + 14, top + 31, left + 14 + track * (index + 1) / pages.size(), top + 32, tint(Panel.AQUA));
+        String counter = (index + 1) + " / " + pages.size();
+        g.drawString(font, counter, left + w - 14 - font.width(counter), top + 12, tint(Panel.MUTED), false);
         int offset = Math.round(direction * 13 * (1 - eased));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
         int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);

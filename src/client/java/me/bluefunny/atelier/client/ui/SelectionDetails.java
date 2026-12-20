@@ -387,6 +387,8 @@ final class SelectionDetails extends Window {
     }
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
+        if (guiding())
+            return super.keyPressed(key, scan, mods);
         if (treeOnly && key == GLFW.GLFW_KEY_ESCAPE) {
             toggleTree();
             return true;
