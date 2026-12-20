@@ -63,6 +63,18 @@ public final class EditorChecks {
         return JsonParser.parseString("{" + LO + ",'op':'" + tool.id() + "','config':{" + cfg + "}}").getAsJsonObject();
     }
 
+    public static JsonObject example(AxiomTool tool) {
+        if (tool == AxiomTool.FLUID_BALL)
+            return input(tool, "'block':'water','points':[[0,120,-1]],'radius':1,'flowLength':0,'fillEdges':false");
+        return input(tool, args(tool));
+    }
+
+    public static java.util.Map<net.minecraft.core.BlockPos, me.bluefunny.atelier.edit.BlockImage> expected(
+            JsonObject scene, AxiomTool tool, JsonObject input) {
+        var output = AxiomRunner.calculate(scene, tool, input);
+        return AxiomCanvas.decode(Values.box(input), output.get("data").getAsString());
+    }
+
     public static void check(JsonObject scene) {
         var errors = new LinkedHashMap<String, Throwable>();
         for (var tool : AxiomTool.values()) {
