@@ -18,6 +18,7 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
@@ -51,55 +52,60 @@ final class PreviewTest {
 
     static void materialize(ClientGameTestContext context, TestServerContext server) {
         context.runOnClient(client -> PreviewMotionChecks.run());
-        var cells = new JsonArray();
-        var state = Blocks.SPRUCE_PLANKS.defaultBlockState();
         server.runOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
             player.getAbilities().flying = true;
             player.onUpdateAbilities();
-            player.teleportTo(.5, 156, -6.5);
+            player.teleportTo(.5, 156, -5.5);
             player.setDeltaMovement(Vec3.ZERO);
-            for (int x = -6; x <= 6; x++)
-                for (int y = 154; y <= 160; y++) {
-                    var pos = new BlockPos(x, y, 4);
-                    var placed = y == 160 ? Blocks.SPRUCE_STAIRS.defaultBlockState() : state;
-                    game.overworld().setBlockAndUpdate(pos, placed);
-                    var row = new JsonArray();
-                    row.add(x);
-                    row.add(y);
-                    row.add(4);
-                    row.add(net.minecraft.world.level.block.Block.getId(placed));
-                    cells.add(row);
-                }
         });
-        context.waitFor(mc -> mc.level.getBlockState(new BlockPos(6, 154, 4)).equals(state) && mc.player.getY() > 155,
-                100);
-        look(context, new Vec3(.5, 157, 4.5));
-        context.waitTicks(10);
-        var event = new JsonObject();
-        event.addProperty("action", "wall");
-        event.addProperty("planned", cells.size());
-        event.addProperty("phase", "preview");
-        event.add("cells", cells);
-        context.runOnClient(mc -> {
-            try {
-                var renderer = liveRenderer();
-                renderer.receive(event);
-                event.remove("cells");
-                event.addProperty("phase", "complete");
-                event.addProperty("processed", cells.size());
-                event.addProperty("changed", cells.size());
-                renderer.receive(event);
-            } catch (ReflectiveOperationException e) {
-                throw new AssertionError(e);
+        context.waitFor(mc -> mc.player.getY() > 155, 100);
+        var session = AtelierClient.session();
+        var renderer = context.computeOnClient(client -> WindowTest.renderer());
+        try (var mcp = new StdioClient(context, ChannelTest.connect(context, false))) {
+            mcp.call("context", "{}");
+            var pos = new BlockPos(0, 157, 0);
+            look(context, Vec3.atCenterOf(pos));
+            context.waitTicks(10);
+            DesignTest.claimArea(context, mcp, new BlockPos(-6, 154, 0), new BlockPos(6, 160, 4));
+            for (var state : List.of(Blocks.SPRUCE_PLANKS, Blocks.STONE_BRICKS, Blocks.AIR)) {
+                String block = BuiltInRegistries.BLOCK.getKey(state).getPath();
+                boolean replacing = state == Blocks.STONE_BRICKS;
+                var receipt = mcp.call("build", """
+                        {"parts":[{"from":[0,157,0],"block":"%s"}]}
+                        """.formatted(block));
+                DesignTest.present(context, mcp);
+                context.runOnClient(c -> require(!c.level.getBlockState(pos).is(state),
+                        "Single edit leaked before approval"));
+                DesignTest.approvePresented(context);
+                context.waitFor(c -> c.level.getBlockState(pos).is(state)
+                        && PreviewMotionChecks.playing(renderer, pos, state, replacing), 80);
+                context.waitTicks(3);
+                context.takeScreenshot("atelier-single-" + block);
+                await(context, mcp, receipt.get("action").getAsString(), 1);
+                HistoryProbe.awaitVerified(context);
+                context.waitFor(c -> !PreviewMotionChecks.playing(renderer, pos, state, replacing), 40);
+                context.takeScreenshot("atelier-single-" + block + "-end");
+                DesignTest.reclaim(context, mcp);
+                mcp.reread(pos, pos);
             }
-        });
-        for (int i = 0; i < 6; i++) {
-            context.waitTicks(3);
-            context.takeScreenshot("atelier-materialize-" + i);
+            look(context, new Vec3(.5, 157, 4.5));
+            var wall = mcp.call("build", """
+                    {"parts":[{"from":[-6,154,4],"to":[6,159,4],"block":"spruce_planks"},
+                    {"from":[-6,160,4],"to":[6,160,4],"block":"spruce_stairs"}]}
+                    """);
+            DesignTest.approve(context, mcp);
+            for (int i = 0; i < 6; i++) {
+                context.waitTicks(3);
+                context.takeScreenshot("atelier-materialize-" + i);
+            }
+            await(context, mcp, wall.get("action").getAsString(), 91);
+            HistoryProbe.awaitVerified(context);
+            DesignTest.release(context, mcp);
+            context.takeScreenshot("atelier-materialize-final");
+        } finally {
+            context.runOnClient(c -> session.disconnect());
         }
-        context.waitTicks(38);
-        context.takeScreenshot("atelier-materialize-final");
     }
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {

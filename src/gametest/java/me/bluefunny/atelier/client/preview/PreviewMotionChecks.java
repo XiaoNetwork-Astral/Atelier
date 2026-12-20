@@ -28,6 +28,23 @@ public final class PreviewMotionChecks {
         distinguishesSeparatedParts();
     }
 
+    public static boolean playing(PreviewRenderer renderer, BlockPos pos, Block block, boolean replacing) {
+        try {
+            var field = PreviewRenderer.class.getDeclaredField("effects");
+            field.setAccessible(true);
+            var effects = (ConstructionEffects) field.get(renderer);
+            var found = new boolean[1];
+            effects.visit((cell, time) -> {
+                if (cell.pos.equals(pos) && cell.state.is(block) && cell.removal() == (block == Blocks.AIR)
+                        && cell.adjustment() == replacing)
+                    found[0] = true;
+            });
+            return found[0];
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static void stableCallouts() {
         var first = new RegionCallout();
         var second = new RegionCallout();
