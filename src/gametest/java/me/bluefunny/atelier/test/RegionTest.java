@@ -385,7 +385,7 @@ final class RegionTest {
             context.waitTicks(10);
             context.takeScreenshot("atelier-reach-" + distance);
             context.runOnClient(c -> anchors.clear());
-            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.select"));
+            context.runOnClient(c -> BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null));
             context.waitFor(c -> anchors.size() == 1 && anchors.entries().getFirst().from().equals(second), 20);
             context.runOnClient(c -> {
                 anchors.clear();
@@ -463,7 +463,8 @@ final class RegionTest {
             BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
             require(a.size() == 0 && !a.dragging(), "Miss created an air selection");
         });
-        context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.select"));
+        context.runOnClient(c -> require(java.util.Arrays.stream(c.options.keyMappings)
+                .noneMatch(k -> k.getName().equals("key.axiom_atelier.select")), "Retired key remains registered"));
         context.waitTicks(2);
         int alt = context.computeOnClient(c -> com.moulberry.axiom.ClientEvents.contextMenuKeyBind
                 .matches(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_ALT, 0)
@@ -570,8 +571,22 @@ final class RegionTest {
         });
         context.getInput().holdControl();
         try {
-            context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.select"));
-            context.waitFor(c -> a.size() == 0, 10);
+            context.getInput().pressKey(org.lwjgl.glfw.GLFW.GLFW_KEY_J);
+            context.waitTicks(2);
+            context.runOnClient(c -> {
+                require(a.size() == 1, "Retired clear shortcut still changes the world");
+                var tool = new SelectionTool();
+                c.options.hideGui = true;
+                try {
+                    tool.leftClick(null);
+                    tool.rightClick(null);
+                    require(!tool.scroll(1) && !tool.setPos1(c.player.blockPosition())
+                            && !tool.setPos2(c.player.blockPosition()) && a.size() == 1, "Invisible scene edits");
+                } finally {
+                    c.options.hideGui = false;
+                }
+                a.remove(0);
+            });
         } finally {
             context.getInput().releaseControl();
         }

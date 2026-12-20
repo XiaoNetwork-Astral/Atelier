@@ -20,6 +20,49 @@ final class SelectionDetails extends Window {
     private boolean problem, locked;
     private AtelierSession source;
     private AtelierSession linked;
+    private ManagedSelection managed;
+
+    void owner(ManagementPage.Owner owner, com.google.gson.JsonObject row, Runnable refresh) {
+        managed = new ManagedSelection(owner, row, refresh);
+    }
+    boolean delegated() {
+        return managed != null;
+    }
+    boolean showing(ManagedSelection target) {
+        return managed == target && present();
+    }
+    @Override
+    protected int topMargin() {
+        return delegated() ? ManagementPage.OWNER_TOP : super.topMargin();
+    }
+    private boolean locked(Anchors.Anchor a) {
+        return delegated() ? managed.locked() : anchors.locked(a);
+    }
+    private Anchors.Permission permission(Anchors.Anchor a) {
+        return delegated() ? managed.permission() : anchors.permission(a);
+    }
+    private Component problem(Anchors.Anchor a) {
+        return delegated()
+                ? managed.problem()
+                : (linked == null ? AtelierClient.session() : linked).results().problemLabel(a);
+    }
+    private String linkedTitle() {
+        return delegated() ? managed.link() : linked == null ? "" : linked.title();
+    }
+    void failed(String why) {
+        error = why;
+        visiting = confirming = false;
+        rebuildWidgets();
+    }
+    void refreshed(boolean background) {
+        if (background && (confirming || editing)) {
+            cancel();
+            failed("atelier.management.failed");
+        } else if (background)
+            rebuildWidgets();
+        else
+            cancel();
+    }
 
     SelectionDetails(Screen parent, Anchors anchors, int id) {
         this(parent, anchors, id, null);
@@ -32,8 +75,9 @@ final class SelectionDetails extends Window {
     }
 
     void select(int id, AtelierSession source) {
-        if (this.id == id && this.source == source)
+        if (!delegated() && this.id == id && this.source == source)
             return;
+        managed = null;
         this.id = id;
         this.source = source;
         editing = confirming = false;
@@ -42,6 +86,8 @@ final class SelectionDetails extends Window {
         rebuildWidgets();
     }
     private Anchors.Anchor anchor() {
+        if (delegated())
+            return managed.anchor;
         for (var a : anchors.managed())
             if (a.id() == id)
                 return a;
@@ -49,6 +95,10 @@ final class SelectionDetails extends Window {
     }
     @Override
     protected void update() {
+        if (delegated()) {
+            managed.check(this);
+            return;
+        }
         var current = anchor();
         if (current == null || source != null && !source.conversations().all().contains(source))
             onClose();
@@ -57,6 +107,8 @@ final class SelectionDetails extends Window {
             rebuildWidgets();
     }
     private AtelierSession association() {
+        if (delegated())
+            return null;
         var current = AtelierClient.session().conversations().linked(id);
         return current == null ? source : current;
     }
@@ -95,7 +147,7 @@ final class SelectionDetails extends Window {
             place(w, h, body.left(), body.top());
         } else {
             w = Math.min(width - 16, 340);
-            h = Math.min(height - 12, linked == null ? 196 : 208);
+            h = Math.min(height - topMargin() - 8, linkedTitle().isEmpty() ? 196 : 208);
             place(w, h);
         }
         addRenderableWidget(source == null
@@ -117,35 +169,45 @@ final class SelectionDetails extends Window {
             button("gui.done", 10, actions, half, this::save);
             button("gui.cancel", 16 + half, actions, half, this::cancel);
         } else {
-            locked = anchors.locked(a);
+            locked = locked(a);
             if (locked)
                 confirming = false;
-            var results = (linked == null ? AtelierClient.session() : linked).results();
-            problem = !results.problem(a).isEmpty();
+            problem = !problem(a).getString().isEmpty();
             if (problem)
                 button("atelier.ack", w - 55, h - 20, 45, () -> {
-                    results.acknowledge(a);
+                    if (delegated())
+                        managed.acknowledge();
+                    else
+                        (linked == null ? AtelierClient.session() : linked).results().acknowledge(a);
                     rebuildWidgets();
                 }).bounds(x + w - 55, y + h - 20, 45, 16);
-            addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, anchors.permission(a), value -> {
-                anchors.permission(a, value);
-                cancel();
-            })).active = !locked && source == null && anchors.parent(a) == 0;
+            addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, permission(a), value -> {
+                if (delegated())
+                    managed.request(this, "permission", value.name());
+                else {
+                    anchors.permission(a, value);
+                    cancel();
+                }
+            })).active = !locked && source == null && (delegated() ? managed.parent() : anchors.parent(a)) == 0;
             if (source != null) {
                 button("atelier.rename", 10, actions, half, this::rename);
                 button("atelier.visit", 16 + half, actions, half, () -> visit(a)).active = !visiting;
                 return;
             }
-            button("atelier.visit", 10, line - y + 24, linked == null ? w - 20 : half,
+            button("atelier.visit", 10, line - y + 24, linkedTitle().isEmpty() ? w - 20 : half,
                     () -> visit(a)).active = !visiting;
-            if (linked != null)
-                button("atelier.conversation.open", 16 + half, actions, half, this::openLinked);
+            if (!linkedTitle().isEmpty())
+                button("atelier.conversation.open", 16 + half, actions, half, this::openLinked).active = !delegated();
             button("atelier.rename", 10, line - y + 48, half, this::rename);
             button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half,
                     line - y + 48, half, () -> {
                         if (!confirming && !Screen.hasShiftDown()) {
                             confirming = true;
                             rebuildWidgets();
+                            return;
+                        }
+                        if (delegated()) {
+                            managed.request(this, "remove", "");
                             return;
                         }
                         int i = anchors.managed().indexOf(a);
@@ -170,6 +232,12 @@ final class SelectionDetails extends Window {
     }
 
     private void visit(Anchors.Anchor a) {
+        if (delegated())
+            managed.request(this, "visit", "");
+        else
+            travel(a);
+    }
+    void travel(Anchors.Anchor a) {
         visiting = true;
         error = "";
         rebuildWidgets();
@@ -202,6 +270,10 @@ final class SelectionDetails extends Window {
     }
 
     private void save() {
+        if (delegated()) {
+            managed.request(this, "rename", field.getValue());
+            return;
+        }
         int i = anchors.managed().indexOf(anchor());
         if (i >= 0 && anchors.rename(i, field.getValue()))
             cancel();
@@ -239,11 +311,13 @@ final class SelectionDetails extends Window {
             Panel.frame(g, x, y, w, h, opacity);
         g.drawString(font, Panel.fit(font, a.title(), w - 88), x + (source == null ? 11 : 30), y + 10, tint(Panel.AQUA),
                 false);
-        if (anchors.locked(a))
+        if (delegated())
+            ManagementPage.ownerFrame(g, font, x, y, w, h, managed.owner.name(), opacity);
+        if (locked(a))
             Panel.Icon.LOCK.draw(g, x + w - (source == null ? 38 : 16), y + 14, tint(Panel.MUTED));
         if (a.ai())
             g.drawString(font, "AI", x + w - (source == null ? 62 : 40), y + 10, tint(Anchors.AI_COLOR), false);
-        int rows = linked == null ? 5 : 6;
+        int rows = linkedTitle().isEmpty() ? 5 : 6;
         int area = actionsTop();
         int first = y + Math.min(28, Math.max(20, area - rows * 10));
         int step = Math.min(13, (area - (first - y) - 10) / (rows - 1));
@@ -253,7 +327,7 @@ final class SelectionDetails extends Window {
         }
         g.drawString(font,
                 Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
-                        minecraft.player.getName().getString()),
+                        delegated() ? managed.owner.name() : minecraft.player.getName().getString()),
                 x + 11,
                 first, tint(Panel.INK), false);
         String dim = a.worldName().equals(a.dimension()) ? a.dimension() : a.worldName() + " (" + a.dimension() + ")";
@@ -267,22 +341,22 @@ final class SelectionDetails extends Window {
         boolean compact = first - y + step * (rows - 1) + 10 > area;
         if (!compact)
             g.drawString(font,
-                    Component.translatable("atelier.permission", Component.translatable(anchors.permission(a).key)),
+                    Component.translatable("atelier.permission", Component.translatable(permission(a).key)),
                     begin,
                     first + step * 3, tint(Panel.MUTED), false);
         String state = Component.translatable("atelier.state").getString();
-        String activity = anchors.activity(a, System.nanoTime());
+        String activity = delegated() ? managed.activity() : anchors.activity(a, System.nanoTime());
         int statusY = first + step * (compact ? 3 : 4);
         g.drawString(font, state, begin, statusY, tint(Panel.MUTED), false);
         g.drawString(font, Anchors.state(activity), begin + font.width(state), statusY,
-                tint(anchors.color(a, activity)), false);
-        if (linked != null) {
+                tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity)), false);
+        if (!linkedTitle().isEmpty()) {
             int sx = compact ? begin + w / 3 : begin;
             g.drawString(font, Panel.fit(font,
-                    Component.translatable("atelier.conversation.linked", linked.title()).getString(), x + w - 10 - sx),
+                    Component.translatable("atelier.conversation.linked", linkedTitle()).getString(), x + w - 10 - sx),
                     sx, compact ? statusY : statusY + step, tint(Panel.MUTED), false);
         }
-        var problem = (linked == null ? AtelierClient.session() : linked).results().problemLabel(a);
+        var problem = problem(a);
         if (error.isEmpty() && !problem.getString().isEmpty()) {
             var text = Component.literal("! ").append(problem);
             var clipped = font.substrByWidth(text, w - 74);

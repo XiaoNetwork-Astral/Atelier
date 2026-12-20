@@ -66,8 +66,8 @@ final class ConversationManager extends Window {
         w = area.width();
         h = area.height();
         place(w, h, area.left(), area.top());
-        addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
-        addRenderableWidget(search.field(this, font, x + w / 2, y + 4, w - w / 2 - 9, () -> {
+        addRenderableWidget(Panel.icon(x + 5, y + 7, "gui.back", Panel.Icon.BACK, this::onClose));
+        addRenderableWidget(search.field(this, font, x + w / 2, y + 7, w - w / 2 - 9, () -> {
             page = 0;
             confirming = null;
             rebuildWidgets();
@@ -75,7 +75,7 @@ final class ConversationManager extends Window {
         entries = filtered();
         if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable()))
             confirming = null;
-        rows = Math.max(1, (h - 59) / 26);
+        rows = Math.max(1, (h - 63) / 26);
         pages = (entries.size() + rows - 1) / rows;
         page = Math.clamp(page, 0, Math.max(0, pages - 1));
         int first = page * rows;
@@ -83,7 +83,7 @@ final class ConversationManager extends Window {
         for (int i = first; i < Math.min(first + rows, entries.size()); i++) {
             var row = entries.get(i);
             var session = row.session();
-            int top = y + 30 + (i - first) * 26;
+            int top = y + 34 + (i - first) * 26;
             int edge = end;
             if (!pending) {
                 boolean confirm = confirming == session;
@@ -108,7 +108,7 @@ final class ConversationManager extends Window {
             if (!pending) {
                 selected = book.active().anchors().hasSelection();
                 canCreate = selected && !book.opening() && book.active().ready();
-                addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 4,
+                addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 7,
                         selected ? "atelier.conversation.new" : "atelier.need_selection", Panel.Icon.ADD, () -> {
                             book.create();
                             onClose();
@@ -158,7 +158,7 @@ final class ConversationManager extends Window {
         g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
         g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
                 x + 30,
-                y + 10,
+                y + 14,
                 Panel.alpha(Panel.AQUA, opacity), false);
         if (entries.isEmpty()) {
             String message = Component.translatable(!search.empty()
@@ -172,6 +172,6 @@ final class ConversationManager extends Window {
                     false);
         }
         widgets(g, mx, my, delta);
-        paintRefresh(g, x + 8, y + 29, w - 16, h - 56);
+        paintRefresh(g, x + 8, y + 33, w - 16, h - 60);
     }
 }

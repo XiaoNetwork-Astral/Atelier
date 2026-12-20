@@ -121,7 +121,7 @@ public final class GuideScreen extends Window {
                     key("axiom.keybind.builder_tool_slot"), key("axiom.keybind.context"), key("key.atelier.details"));
             case CONNECT ->
                 Component.translatable(ready ? "atelier.guide.connected" : "atelier.guide.connect.body", open);
-            case REFERENCE -> Component.translatable("atelier.guide.reference.body", key("key.axiom_atelier.select"));
+            case REFERENCE -> Component.translatable("atelier.guide.reference.body", key("key.atelier.manage"));
             case SEND -> Component.translatable("atelier.guide.send.body");
             case FOCUS -> Component.translatable("atelier.guide.focus.body", open);
             case FINISH -> Component.translatable("atelier.guide.finish.body", open);

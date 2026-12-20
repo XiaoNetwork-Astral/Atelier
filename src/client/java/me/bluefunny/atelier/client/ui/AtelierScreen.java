@@ -861,7 +861,8 @@ public final class AtelierScreen extends Window {
             pendingButton.selected(manager != null && manager.pending());
             manageButton.selected(manager != null && !manager.pending());
         }
-        drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false, false);
+        var page = activePage();
+        drawPanel(g, mx, my, opacity * (1 - (1 - fromOpacity) * (1 - t) * (1 - t)), false, page != null);
         for (var widget : children())
             if (widget instanceof net.minecraft.client.gui.components.AbstractWidget control) {
                 float a = t * opacity;
@@ -873,6 +874,13 @@ public final class AtelierScreen extends Window {
                 }
                 control.setAlpha(a);
             }
+        if (page != null) {
+            for (var widget : children())
+                if (widget instanceof net.minecraft.client.gui.components.AbstractWidget control
+                        && !page.overlaps(control))
+                    control.render(g, -1, -1, delta);
+            return;
+        }
         widgets(g, mx, my, delta);
         float progress = Math.clamp((System.nanoTime() - footerChange) / 160_000_000f, 0, 1);
         if (progress < 1 && !showGuide && worker == null) {
@@ -903,7 +911,7 @@ public final class AtelierScreen extends Window {
         if (scheduled && passive)
             g.drawString(font, TaskScreen.progress(session.tasks()), left + 19 + font.width("Atelier"), top + 10,
                     Panel.alpha(Panel.AQUA, opacity), false);
-        if (covered)
+        if (covered && passive)
             return;
         int body = passive ? left : bodyLeft();
         if (!passive && (session.ready() || rail + tree > 0)) {
@@ -912,7 +920,7 @@ public final class AtelierScreen extends Window {
                 g.fill(body - 1, top + 28, body, bottom, 0x606fa7be);
                 g.drawString(font, Component.translatable("atelier.conversations"), left + 11, top + 42, muted, false);
             }
-            if (tree >= 55) {
+            if (tree >= 55 && !(activePage() instanceof ConversationManager)) {
                 g.fill(right, top + 28, right + 1, bottom, 0x606fa7be);
                 g.drawString(font, Component.translatable("atelier.agents"), right + 9, top + 42, muted, false);
                 var agents = session.team().agents();
@@ -931,6 +939,8 @@ public final class AtelierScreen extends Window {
                     g.fill(tx - 6, ty, tx, ty + 1, muted);
                 }
             }
+            if (covered)
+                return;
             int tx = body + (worker == null && rail != 0 ? 10 : 32);
             int room = right - tx - (worker == null ? 75 + Math.min(90, (right - body - 9) / 3 + 4) : 53);
             String label = root.conversations().all().isEmpty() ? "" : worker == null ? session.title() : worker.name();
@@ -938,6 +948,8 @@ public final class AtelierScreen extends Window {
             if (mx >= tx && mx < tx + room && my >= top + 34 && my < top + 58 && font.width(label) > room)
                 g.setTooltipForNextFrame(font, Component.literal(label), mx, my);
         }
+        if (covered)
+            return;
         boolean empty = session.ready() && showGuide;
         if (!session.ready() && session.lines().isEmpty() || empty) {
             int cx = (body + right) / 2, cy = top + panelHeight / 2;
@@ -1018,7 +1030,7 @@ public final class AtelierScreen extends Window {
                         if (over)
                             g.setTooltipForNextFrame(font, Component.translatable("atelier.rewind.title"), mx, my);
                     }
-                    if (link && (i + 1 == wrappedRows.size() || wrappedRows.get(i + 1).event() != row.event()))
+                    if (link && firstPart)
                         (foldable.contains(row.event())
                                 ? expandedFailure == row.event() ? Panel.Icon.FOLD : Panel.Icon.UNFOLD
                                 : Panel.Icon.NEXT).draw(g, right - 21, y + 4, muted);

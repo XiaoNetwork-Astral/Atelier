@@ -746,24 +746,19 @@ final class CreativeTest {
             for (int i = 0; i < points.length; i++) {
                 var point = points[i];
                 aim(point);
-                context.getInput().pressKey(GLFW.GLFW_KEY_J);
+                context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
                 int selected = i + 1;
                 context.waitFor(client -> session.anchors().all().size() == selected, 20);
                 context.runOnClient(client -> require(session.anchors().all().getLast().min().equals(point),
-                        "J selected a different block than the synthetic player was pointing to"));
+                        "Selection tool selected a different block than the synthetic player was pointing to"));
             }
         }
 
         private void selectBox(BlockBox box) {
             select(box.min());
             aim(box.max());
-            context.getInput().holdShift();
-            try {
-                context.getInput().pressKey(GLFW.GLFW_KEY_J);
-                context.waitFor(client -> AtelierClient.session().anchors().all().equals(List.of(box)), 20);
-            } finally {
-                context.getInput().releaseShift();
-            }
+            context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().rightClick(null));
+            context.waitFor(client -> AtelierClient.session().anchors().all().equals(List.of(box)), 20);
         }
 
         private void aim(BlockPos point) {

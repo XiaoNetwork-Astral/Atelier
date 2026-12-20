@@ -117,6 +117,8 @@ public final class SelectionTool implements BuilderTool {
 
     public static ScreenRectangle hintBounds() {
         var mc = Minecraft.getInstance();
+        if (mc.options.hideGui)
+            return null;
         if (mc.level != null && mc.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
             return mc.screen == null && !mc.options.hideGui ? hints : null;
         return BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
@@ -161,14 +163,15 @@ public final class SelectionTool implements BuilderTool {
     }
     @Override
     public boolean setPos1(BlockPos pos) {
-        if (!AtelierControls.inReach(pos))
+        if (Minecraft.getInstance().options.hideGui || !AtelierControls.inReach(pos))
             return false;
         AtelierClient.session().anchors().add(pos);
         return true;
     }
     @Override
     public boolean setPos2(BlockPos pos) {
-        return AtelierControls.inReach(pos) && AtelierClient.session().anchors().extend(pos);
+        return !Minecraft.getInstance().options.hideGui && AtelierControls.inReach(pos)
+                && AtelierClient.session().anchors().extend(pos);
     }
     @Override
     public boolean scroll(int amount) {
@@ -176,7 +179,7 @@ public final class SelectionTool implements BuilderTool {
     }
 
     public static boolean active(Minecraft mc) {
-        return mc.screen == null && BuilderToolManager.isToolSlotActive()
+        return !mc.options.hideGui && mc.screen == null && BuilderToolManager.isToolSlotActive()
                 && BuilderToolManager.selectedToolIs(SelectionTool.class)
                 && !ContextMenuManager.getInstance().isActive();
     }
@@ -251,8 +254,6 @@ public final class SelectionTool implements BuilderTool {
             if (!air && anchors.sizing())
                 hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.stretch"));
             hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.alt", airKey()));
-            hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.ctrl",
-                    net.minecraft.network.chat.Component.keybind("key.axiom_atelier.select").getString()));
         } else {
             var h = handle(mc);
             inline(graphics, width, hintHeight, row++,

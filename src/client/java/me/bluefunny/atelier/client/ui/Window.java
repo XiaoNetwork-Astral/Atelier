@@ -34,8 +34,12 @@ abstract class Window extends Screen {
 
     final void suspend() {
         var workspace = AtelierClient.session().workspace();
-        if (workspace.flag("closeOnEscape") || minecraft.level == null)
-            return;
+        if (!workspace.flag("closeOnEscape") && minecraft.level != null)
+            hideForHud();
+    }
+
+    final void hideForHud() {
+        var workspace = AtelierClient.session().workspace();
         for (var window : windows) {
             window.blurred = System.nanoTime();
             window.dragging = false;
@@ -53,9 +57,10 @@ abstract class Window extends Screen {
     }
 
     final void hud(GuiGraphics g) {
-        boolean covered = !minecraft.options.hideGui && windows.stream().anyMatch(Window::embedded);
+        var page = activePage();
+        boolean covered = !minecraft.options.hideGui && page != null;
         for (var window : List.copyOf(windows)) {
-            if (minecraft.options.hideGui && !(window instanceof AtelierScreen))
+            if (minecraft.options.hideGui && !(window instanceof AtelierScreen) || window.embedded() && window != page)
                 continue;
             if (window.width != g.guiWidth() || window.height != g.guiHeight())
                 window.resize(minecraft, g.guiWidth(), g.guiHeight());
@@ -155,7 +160,27 @@ abstract class Window extends Screen {
         next.raise();
     }
 
+    // A page replaces the chat body even while a separate floating window has focus.
+    final Window activePage() {
+        for (var candidate : windows.reversed()) {
+            if (candidate.embedded())
+                return candidate;
+            if (candidate instanceof AtelierScreen)
+                break;
+        }
+        return null;
+    }
+
+    final boolean overlaps(AbstractWidget widget) {
+        return widget.getX() < frameX + frameWidth && widget.getX() + widget.getWidth() > frameX
+                && widget.getY() < frameY + frameHeight && widget.getY() + widget.getHeight() > frameY;
+    }
+
     private void raise() {
+        if (this instanceof AtelierScreen)
+            for (var window : List.copyOf(windows))
+                if (window.embedded())
+                    window.dismiss(false);
         if (this == net.minecraft.client.Minecraft.getInstance().screen)
             return;
         var current = windows.getLast();
@@ -186,7 +211,7 @@ abstract class Window extends Screen {
     protected final void dismiss(boolean animate) {
         if (!windows.remove(this))
             return;
-        if (animate && minecraft.screen == this && frameWidth > 0) {
+        if (animate && !embedded() && minecraft.screen == this && frameWidth > 0) {
             refreshed = 0;
             long now = System.nanoTime();
             float t = Math.clamp((now - opened) / OPEN_NS, 0f, 1f);
@@ -264,7 +289,8 @@ abstract class Window extends Screen {
 
     private void move(int x, int y) {
         frameX = Math.clamp(x, 4, Math.max(4, width - frameWidth - 4));
-        frameY = Math.clamp(y, 4, Math.max(4, height - frameHeight - 4));
+        int margin = topMargin();
+        frameY = Math.clamp(y, margin, Math.max(margin, height - frameHeight - 4));
         positioned(frameX, frameY);
     }
 
@@ -273,6 +299,10 @@ abstract class Window extends Screen {
     protected final void resetPosition() {
         frameX = -1;
         rebuildWidgets();
+    }
+
+    protected int topMargin() {
+        return 4;
     }
 
     protected int grip() {
@@ -383,9 +413,10 @@ abstract class Window extends Screen {
             return closeMenu();
         }
         if (!contains(x, y)) {
+            var page = activePage();
             for (int i = windows.size() - 2; i >= 0; i--) {
                 var target = windows.get(i);
-                if (target.contains(x, y)) {
+                if ((!target.embedded() || target == page) && target.contains(x, y)) {
                     if (embedded() && target instanceof AtelierScreen && button == 0
                             && y < target.frameY + target.grip() && target.getChildAt(x, y).isEmpty()) {
                         dragParent = target;
@@ -459,7 +490,7 @@ abstract class Window extends Screen {
         }
         for (int i = windows.size() - 1; i >= 0; i--) {
             var window = windows.get(i);
-            if (window.contains(x, y))
+            if ((!window.embedded() || window == activePage()) && window.contains(x, y))
                 return window.scroll(x, y, dx, dy);
         }
         return false;
@@ -483,8 +514,9 @@ abstract class Window extends Screen {
 
     @Override
     public final void render(GuiGraphics g, int mx, int my, float delta) {
+        var page = activePage();
         for (var window : windows) {
-            if (window != this) {
+            if (window != this && (!window.embedded() || window == page)) {
                 if (window.width != width || window.height != height)
                     window.resize(minecraft, width, height);
                 if (embedded() && window instanceof AtelierScreen)

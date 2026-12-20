@@ -62,6 +62,15 @@ public final class AnchorsTest {
         var current = a.find(box.id());
         require(current.from().equals(box.from()) && current.to().getY() == 72 && current.name().equals("Glass"),
                 "Thickness or identity");
+        require(a.beginEdit(current, current.from(), false) && a.movingCorner(current, true)
+                && !a.movingCorner(current, false), "First grip");
+        a.scroll(net.minecraft.core.Direction.WEST, 2);
+        a.scroll(up, 1);
+        a.scroll(net.minecraft.core.Direction.SOUTH, -20);
+        var changed = a.find(current.id());
+        require(changed.to().equals(current.to()) && changed.from().equals(new BlockPos(7, 69, 1)),
+                "Old grip, reversed look, axis change and thin layer " + changed);
+        a.cancelDrag();
         require(a.beginEdit(current, current.from(), false), "First corner");
         a.drag(current.from().east());
         a.drag(current.from().east(2));

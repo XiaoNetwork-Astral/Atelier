@@ -297,6 +297,48 @@ public final class ConnectionScreenTest {
         c.screen.mouseDragged(end, y, 0, end - x, 0);
         c.screen.mouseReleased(end, y, 0);
     }
+    public static void stackedPages(ClientGameTestContext context) {
+        var page = context.computeOnClient(c -> (ConversationManager) c.screen);
+        var chat = context.computeOnClient(c -> page.find(AtelierScreen.class));
+        context.runOnClient(c -> {
+            c.options.guiScale().set(1);
+            c.resizeDisplay();
+            page.mouseClicked(0, 0, 0);
+        });
+        context.waitFor(c -> c.screen == null, 40);
+        context.getInput().pressKey(binding(context, "key.atelier.manage"));
+        context.waitFor(c -> c.screen instanceof SelectionScreen, 40);
+        var front = context.computeOnClient(c -> (Window) c.screen);
+        context.waitTicks(9);
+        context.runOnClient(
+                c -> require(front.activePage() == page && chat.activePage() == page, "Lost embedded manager"));
+        context.takeScreenshot("atelier-session-floating");
+        context.runOnClient(c -> c.options.hideGui = true);
+        context.waitFor(c -> c.screen == null, 40);
+        for (var key : List.of("key.atelier.focus", "key.axiom_atelier.open", "key.atelier.manage"))
+            context.getInput().pressKey(binding(context, key));
+        context.waitTicks(4);
+        context.runOnClient(c -> c.options.hideGui = false);
+        context.waitTicks(4);
+        context.runOnClient(c -> require(c.screen == null, "Executed a deferred F1 shortcut"));
+        context.getInput().pressKey(binding(context, "key.atelier.focus"));
+        context.waitFor(c -> c.screen == front, 40);
+        context.runOnClient(c -> {
+            require(front.activePage() == page, "Focus lost the active page");
+            front.onClose();
+            require(c.screen == page, "Lost manager when closing selection list");
+            page.mouseClicked(0, 0, 0);
+        });
+        context.getInput().pressKey(binding(context, "key.axiom_atelier.open"));
+        context.waitFor(c -> c.screen == chat && chat.activePage() == null, 40);
+        context.runOnClient(c -> {
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
+        });
+        context.waitTicks(8);
+        context.runOnClient(c -> press(c, "atelier.conversation.manage"));
+    }
+
     public static void inspectNearby(ClientGameTestContext context) {
         context.getInput().pressKey(GLFW.GLFW_KEY_K);
         context.waitForScreen(SelectionDetails.class);

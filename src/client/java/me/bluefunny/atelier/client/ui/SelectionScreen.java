@@ -41,6 +41,11 @@ public final class SelectionScreen extends ManagementPage {
         generation++;
         error = "";
         confirming = 0;
+        if (switched) {
+            var details = find(SelectionDetails.class);
+            if (details != null && details.delegated())
+                details.dismiss(false);
+        }
         if (switched || delegated()) {
             remote.clear();
             refresh = 0;
@@ -294,8 +299,14 @@ public final class SelectionScreen extends ManagementPage {
     private void details(Anchors.Anchor a, boolean rename) {
         confirming = 0;
         if (delegated()) {
-            var row = remote.get(a.id());
-            open(new SelectionEditor(this, ownerName(), row, (op, value) -> modify(row, op, value)));
+            var details = find(SelectionDetails.class);
+            if (details != null)
+                details.dismiss(false);
+            var next = new SelectionDetails(this, anchors, a.id());
+            next.owner(owner(), remote.get(a.id()), () -> refresh = 0);
+            open(next);
+            if (rename)
+                next.rename();
             return;
         }
         var previous = find(SelectionDetails.class);

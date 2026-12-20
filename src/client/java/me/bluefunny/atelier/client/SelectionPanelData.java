@@ -19,6 +19,9 @@ public final class SelectionPanelData {
             throw new IllegalArgumentException("Invalid selection header");
         Anchors.Permission.valueOf(Values.required(data, "permission"));
         Values.flag(data, "locked", true);
+        Values.integer(data, "linkNumber", 0, 0, Integer.MAX_VALUE);
+        if (Values.text(data, "problem", "").length() > 512)
+            throw new IllegalArgumentException("Invalid problem label");
         Values.integer(data, "parent", 0, 0, Integer.MAX_VALUE);
         return new Anchor(Values.integer(data, "id", -1, 1, Integer.MAX_VALUE), Values.point(data, "from"),
                 Values.point(data, "to"), Values.flag(data, "box", true), Values.text(data, "name", ""),
@@ -41,6 +44,13 @@ public final class SelectionPanelData {
         row.addProperty("activity", anchors.activity(a, System.nanoTime()));
         row.addProperty("locked", anchors.locked(a) || anchors.dragging(a));
         row.addProperty("revision", anchors.revision(a));
+        var root = AtelierClient.session();
+        var linked = root.conversations().linked(a.id());
+        if (linked != null)
+            row.addProperty("linkNumber", linked.number);
+        String problem = (linked == null ? root : linked).results().problem(a);
+        if (!problem.isEmpty())
+            row.addProperty("problem", problem);
         return row;
     }
 
@@ -68,7 +78,14 @@ public final class SelectionPanelData {
         }
         var before = command.getAsJsonObject("expected");
         var target = anchors.find(Values.integer(before, "id", -1, 1, Integer.MAX_VALUE));
-        if (target == null || !pack(anchors, target).equals(before))
+        if (target == null)
+            return Values.error("removed");
+        var current = pack(anchors, target);
+        if (op.equals("inspect")) {
+            data.add("entry", current);
+            return data;
+        }
+        if (!current.equals(before))
             return Values.error("changed");
         if (op.equals("visit")) {
             data.addProperty("valid", true);
@@ -96,6 +113,8 @@ public final class SelectionPanelData {
             }
             default -> throw new IllegalArgumentException("Unsupported selection edit");
         }
+        if (!op.equals("remove"))
+            data.add("entry", pack(anchors, anchors.find(target.id())));
         data.addProperty("changed", true);
         return data;
     }

@@ -485,6 +485,9 @@ public final class Anchors {
         return true;
     }
     private BlockPos offset = BlockPos.ZERO;
+    public boolean movingCorner(Anchor a, boolean first) {
+        return dragging(a) && sizing() && (editStart != null && grip.equals(editStart.from())) == first;
+    }
     public boolean sizing() {
         return dragging() && (editStart == null || !shiftBox);
     }

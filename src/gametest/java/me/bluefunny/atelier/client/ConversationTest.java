@@ -227,7 +227,8 @@ public final class ConversationTest {
         language(context, "fr_fr", "Waiting to send (2)");
         language(context, "zh_cn", "等待发送（2）");
         var bulk = data("{'parts':[{'shape':'box','from':[0,80,0],'to':[7,87,7],'block':'air'}]}");
-        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 256, "Bulk fill still paced like details");
+        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 4096,
+                "Default cap did not use the adaptive construction budget");
         bulk.addProperty("interval", 2);
         require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 32, "Explicit timing ignored");
         bulk.addProperty("pace", 7);
@@ -414,8 +415,8 @@ public final class ConversationTest {
             boolean denied = false;
             try {
                 nested.invoke("atelier_build", new JsonObject());
-            } catch (IllegalStateException expected) {
-                denied = true;
+            } catch (IllegalArgumentException expected) {
+                denied = "Read-only assignment".equals(expected.getMessage());
             }
             require(denied, "Read-only assignment allowed write");
             try {
@@ -464,6 +465,7 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
         });
         snap(context, "conversations");
+        ConnectionScreenTest.stackedPages(context);
         context.runOnClient(c -> {
             var search = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
                     .findFirst().orElseThrow();

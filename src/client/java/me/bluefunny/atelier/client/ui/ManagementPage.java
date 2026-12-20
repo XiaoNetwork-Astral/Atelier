@@ -4,11 +4,10 @@ import java.util.UUID;
 
 import com.google.gson.JsonObject;
 
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-
-import me.bluefunny.atelier.client.Anchors;
 
 abstract class ManagementPage extends Window {
     record Owner(UUID id, String name) {
@@ -56,7 +55,7 @@ abstract class ManagementPage extends Window {
 
     protected final void header() {
         w = Math.min(width - 16, 450);
-        h = Math.min(height - 16, 252);
+        h = Math.min(height - (delegated() ? OWNER_TOP + 6 : 16), 252);
         place(w, h);
         if (admin)
             addRenderableWidget(Panel.icon(x + w / 2 - 25, y + 5, "atelier.management.players", Panel.Icon.PEOPLE,
@@ -95,23 +94,29 @@ abstract class ManagementPage extends Window {
 
     protected final void frame(GuiGraphics g) {
         Panel.frame(g, x, y, w, h, opacity);
-        if (owner == null)
-            g.drawString(font, title, x + 12, y + 11, tint(Panel.AQUA), false);
-        else
-            ownerFrame(g, x, y, w, h, owner, title.getString());
+        g.drawString(font, title, x + 12, y + 11, tint(Panel.AQUA), false);
+        if (delegated())
+            ownerFrame(g, font, x, y, w, h, owner.name(), opacity);
     }
 
-    protected final String ownerName() {
-        return owner.name();
+    protected final Owner owner() {
+        return owner;
     }
 
-    private void ownerFrame(GuiGraphics g, int left, int top, int width, int height, Owner target, String caption) {
-        g.renderOutline(left - 3, top - 3, width + 6, height + 6, tint(Anchors.AI_COLOR));
-        var name = Panel.fit(font, target.name(), width / 2 - 46);
-        int size = font.width(name);
-        g.fill(left + 7, top + 6, left + 17 + size, top + 24, tint(Anchors.AI_COLOR));
-        g.drawString(font, name, left + 12, top + 11, tint(0xff171229), false);
-        g.drawString(font, Panel.fit(font, caption, width / 2 - 52 - size), left + 22 + size, top + 11,
-                tint(Panel.AQUA), false);
+    static final int OWNER_TOP = 16;
+    private static final int OWNER_COLOR = 0xffffc768;
+
+    @Override
+    protected int topMargin() {
+        return delegated() ? OWNER_TOP : super.topMargin();
+    }
+
+    static void ownerFrame(GuiGraphics g, Font font, int left, int top, int width, int height, String owner,
+            float opacity) {
+        int color = Panel.alpha(OWNER_COLOR, opacity);
+        String label = Panel.fit(font, owner, width - 8);
+        g.renderOutline(left - 3, top - 3, width + 6, height + 6, color);
+        g.fill(left - 3, top - 13, left + 7 + font.width(label), top - 2, color);
+        g.drawString(font, label, left + 2, top - 11, Panel.alpha(0xff221709, opacity), false);
     }
 }

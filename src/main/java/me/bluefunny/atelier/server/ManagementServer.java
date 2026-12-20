@@ -25,7 +25,7 @@ import me.bluefunny.atelier.protocol.Values;
 
 /** Authorize the actual operator. The online owner keeps their selection data and applies guarded edits. */
 final class ManagementServer {
-    private static final Set<String> OPERATIONS = Set.of("list", "visit", "rename", "permission", "remove");
+    private static final Set<String> OPERATIONS = Set.of("list", "inspect", "visit", "rename", "permission", "remove");
     private record Pending(ServerPlayer actor, ServerPlayer owner, boolean listing, long deadline,
             CompletableFuture<JsonObject> result) {
     }
@@ -147,7 +147,8 @@ final class ManagementServer {
         if (owner == null || !ServerPlayNetworking.canSend(owner, AtelierPackets.DISPLAY_TYPE))
             throw new IllegalStateException("Owner unavailable");
         if (pending.values().stream().anyMatch(
-                request -> request.actor == actor && request.owner == owner && request.listing == op.equals("list"))
+                request -> request.actor == actor && request.owner == owner
+                        && request.listing == (op.equals("list") || op.equals("inspect")))
                 || pending.values().stream().filter(request -> request.owner == owner).count() >= 8)
             throw new IllegalStateException("Management request in progress");
         var ticket = UUID.randomUUID();
@@ -156,7 +157,8 @@ final class ManagementServer {
         packet.addProperty("operator", actor.getGameProfile().getName());
         packet.add("action", args);
         var result = new CompletableFuture<JsonObject>();
-        pending.put(ticket, new Pending(actor, owner, op.equals("list"), server.getTickCount() + 100, result));
+        pending.put(ticket, new Pending(actor, owner, (op.equals("list") || op.equals("inspect")),
+                server.getTickCount() + 100, result));
         ServerPlayNetworking.send(owner, new AtelierPackets.Display(packet.toString()));
         return result;
     }

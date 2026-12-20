@@ -50,12 +50,12 @@ final class WorkflowTest {
             session.anchors().clear();
             client.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(RiverFixture.NORTH));
         });
-        context.getInput().pressKey(GLFW.GLFW_KEY_J);
+        context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
         context.waitTicks(2);
         context.runOnClient(client -> {
             var selection = session.anchors().all();
             require(selection.size() == 1 && selection.getFirst().min().equals(RiverFixture.NORTH),
-                    "Explicit J did not select the north bank: " + selection + " at " + client.player.position());
+                    "Selection tool missed the north bank: " + selection + " at " + client.player.position());
         });
         var southPosition = Vec3.atBottomCenterOf(RiverFixture.SOUTH.above(3));
         world.getServer().runOnServer(server -> {
@@ -67,10 +67,10 @@ final class WorkflowTest {
         context.waitFor(client -> client.player.position().distanceToSqr(southPosition) < .25, 40);
         context.runOnClient(client -> client.player.lookAt(EntityAnchorArgument.Anchor.EYES,
                 Vec3.atCenterOf(RiverFixture.SOUTH)));
-        context.getInput().pressKey(GLFW.GLFW_KEY_J);
+        context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
         context.waitFor(client -> session.anchors().all().size() == 2, 20);
         context.runOnClient(client -> require(session.anchors().all().getLast().min().equals(RiverFixture.SOUTH),
-                "Explicit J did not select the south bank"));
+                "Selection tool missed the south bank"));
         context.getInput().pressKey(GLFW.GLFW_KEY_Y);
         context.waitForScreen(AtelierScreen.class);
         var descriptor = context.computeOnClient(client -> {

@@ -223,9 +223,9 @@ final class RegionOverlay {
                             : null));
             if (anchors.editable(a) && SelectionTool.active(client)) {
                 visible.add(new Outline(from.inflate(.032).move(-camera.x, -camera.y, -camera.z),
-                        0xffff5362, true, null));
+                        anchors.movingCorner(a, true) ? 0xffffd760 : 0xffff5362, true, null));
                 visible.add(new Outline(to.inflate(.032).move(-camera.x, -camera.y, -camera.z),
-                        0xff428aff, true, null));
+                        anchors.movingCorner(a, false) ? 0xffffd760 : 0xff428aff, true, null));
             }
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get(a.ai() ? "atelier.ai.creator" : "atelier.owner",
