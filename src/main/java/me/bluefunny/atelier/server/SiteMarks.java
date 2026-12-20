@@ -98,13 +98,39 @@ final class SiteMarks extends SavedData {
                 .apply(instance, OwnershipArea::new));
     }
 
-    private record Layer(long section, UUID player, String project, BitSet watched, BitSet changed,
+    // Project membership can change as roots move. A world edit belongs to a cell and an observing
+    // player. Keep project-specific keys on named watches, never on the underlying change ledger.
+    private record Layer(long section, UUID player, BitSet watched, BitSet changed,
             Map<String, BitSet> authors,
             BitSet surveyed, BitSet unread) {
         Layer {
             authors = new HashMap<>(authors);
             surveyed = (BitSet) surveyed.clone();
             unread = (BitSet) unread.clone();
+        }
+
+        // Older saves can contain one layer per project. Preserve all unread cells and never
+        // invent a latest author when overlapping historical watches disagree.
+        Layer merge(Layer other) {
+            watched.or(other.watched);
+            surveyed.or(other.surveyed);
+            unread.or(other.unread);
+            var overlap = (BitSet) changed.clone();
+            overlap.and(other.changed);
+            for (var entry : authors.entrySet()) {
+                var ambiguous = (BitSet) overlap.clone();
+                var same = other.authors.get(entry.getKey());
+                if (same != null)
+                    ambiguous.andNot(same);
+                entry.getValue().andNot(ambiguous);
+            }
+            other.authors.forEach((name, bits) -> {
+                var unique = (BitSet) bits.clone();
+                unique.andNot(overlap);
+                authors.computeIfAbsent(name, ignored -> new BitSet()).or(unique);
+            });
+            changed.or(other.changed);
+            return this;
         }
 
         void edited(int cell, UUID player) {
@@ -121,7 +147,6 @@ final class SiteMarks extends SavedData {
         static final Codec<Layer> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Codec.LONG.fieldOf("section").forGetter(Layer::section),
                 UUIDUtil.CODEC.fieldOf("player").forGetter(Layer::player),
-                Codec.STRING.optionalFieldOf("project", "default").forGetter(Layer::project),
                 ExtraCodecs.BIT_SET.fieldOf("watched").forGetter(Layer::watched),
                 ExtraCodecs.BIT_SET.fieldOf("changed").forGetter(Layer::changed),
                 Codec.unboundedMap(Codec.STRING, ExtraCodecs.BIT_SET).optionalFieldOf("authors", Map.of())
@@ -131,7 +156,7 @@ final class SiteMarks extends SavedData {
                 .apply(instance, Layer::new));
     }
 
-    private static final Codec<SiteMarks> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+    static final Codec<SiteMarks> CODEC = RecordCodecBuilder.create(instance -> instance.group(
             Layer.CODEC.listOf().fieldOf("layers").forGetter(SiteMarks::savedLayers),
             // Reuse the existing saved range list for protection watches as well as tasks.
             OwnershipArea.CODEC.listOf().optionalFieldOf("tasks", List.of())
@@ -142,7 +167,7 @@ final class SiteMarks extends SavedData {
     private static final WorldData<SiteMarks> DATA = new WorldData<>(new SavedDataType<>("atelier_sites",
             () -> new SiteMarks(List.of(), List.of(), List.of()), CODEC, DataFixTypes.SAVED_DATA_COMMAND_STORAGE));
 
-    private final Long2ObjectOpenHashMap<Map<Scope, Layer>> sections = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<Map<UUID, Layer>> sections = new Long2ObjectOpenHashMap<>();
     private final Map<OwnershipKey, OwnershipArea> ownershipAreas = new HashMap<>();
     private final Map<ReviewKey, ReviewWatch> reviews = new HashMap<>();
     private final Long2ObjectOpenHashMap<LevelChunk> loadedChunks = new Long2ObjectOpenHashMap<>();
@@ -152,7 +177,7 @@ final class SiteMarks extends SavedData {
     private SiteMarks(List<Layer> saved, List<OwnershipArea> savedAreas, List<ReviewWatch> savedReviews) {
         for (var layer : saved) {
             sections.computeIfAbsent(layer.section(), key -> new HashMap<>())
-                    .put(new Scope(layer.player(), layer.project()), layer);
+                    .merge(layer.player(), layer, Layer::merge);
         }
         for (var area : savedAreas) {
             ownershipAreas.put(area.key(), area);
@@ -312,11 +337,11 @@ final class SiteMarks extends SavedData {
         var section = (BlockRevisions) chunk.getSection(index);
         int y = chunk.getSectionYFromSectionIndex(index);
         var sectionPos = SectionPos.of(chunk.getPos(), y);
-        Map<Scope, List<BlockBox>> areasByOwner = nearbyAreas.isEmpty() ? Map.of() : new HashMap<>();
+        Map<UUID, List<BlockBox>> areasByOwner = nearbyAreas.isEmpty() ? Map.of() : new HashMap<>();
         for (var area : nearbyAreas) {
             var bounds = area.bounds();
             if (inSection(bounds, y)) {
-                areasByOwner.computeIfAbsent(area.key().owner(), key -> new ArrayList<>()).add(bounds);
+                areasByOwner.computeIfAbsent(area.key().owner().player(), key -> new ArrayList<>()).add(bounds);
             }
         }
         var sectionReviews = nearbyReviews.isEmpty()
@@ -399,7 +424,7 @@ final class SiteMarks extends SavedData {
     private Layer layer(Scope owner, LevelChunk chunk, BlockPos pos) {
         long key = SectionPos.asLong(pos);
         boolean listen = !sections.containsKey(key);
-        var layer = layer(owner, key);
+        var layer = layer(owner.player(), key);
         if (listen) {
             var chunkPos = chunk.getPos();
             listen(chunk, chunk.getSectionIndex(pos.getY()), ownershipAreasIn(chunkPos), reviewsIn(chunkPos));
@@ -407,9 +432,9 @@ final class SiteMarks extends SavedData {
         return layer;
     }
 
-    private Layer layer(Scope owner, long section) {
+    private Layer layer(UUID owner, long section) {
         return sections.computeIfAbsent(section, key -> new HashMap<>()).computeIfAbsent(owner,
-                id -> new Layer(section, id.player(), id.project(), new BitSet(), new BitSet(), Map.of(),
+                id -> new Layer(section, id, new BitSet(), new BitSet(), Map.of(),
                         new BitSet(), new BitSet()));
     }
 
@@ -436,7 +461,7 @@ final class SiteMarks extends SavedData {
         var changed = new me.bluefunny.atelier.edit.SectionCells();
         cells.sections((id, mask) -> {
             var owners = sections.get(id.longValue());
-            var layer = owners == null ? null : owners.get(owner);
+            var layer = owners == null ? null : owners.get(owner.player());
             if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask))
                 return;
             var dirty = (BitSet) layer.unread().clone();
@@ -474,7 +499,7 @@ final class SiteMarks extends SavedData {
 
     String author(Scope owner, BlockPos pos) {
         var owners = sections.get(SectionPos.asLong(pos));
-        var layer = owners == null ? null : owners.get(owner);
+        var layer = owners == null ? null : owners.get(owner.player());
         if (layer != null) {
             int index = SectionPos.sectionRelativePos(pos);
             for (var entry : layer.authors().entrySet()) {
@@ -496,7 +521,7 @@ final class SiteMarks extends SavedData {
 
     boolean stale(Scope owner, String reader, BlockPos pos) {
         var owners = sections.get(SectionPos.asLong(pos));
-        var layer = owners == null ? null : owners.get(owner);
+        var layer = owners == null ? null : owners.get(owner.player());
         if (layer == null)
             return false;
         int cell = SectionPos.sectionRelativePos(pos);
@@ -519,7 +544,7 @@ final class SiteMarks extends SavedData {
         // A later edit can land between native completion and collection of the receipt.
         if (chunk != null && BlockRevisions.at(chunk, pos) == change.after().revision()) {
             watch(owner, chunk, pos);
-            var layer = sections.get(SectionPos.asLong(pos)).get(owner);
+            var layer = sections.get(SectionPos.asLong(pos)).get(owner.player());
             int index = SectionPos.sectionRelativePos(pos);
             layer.clearEdit(index);
             // The write receipt is a read of the resulting state for this conversation alone.
@@ -533,7 +558,7 @@ final class SiteMarks extends SavedData {
     int visitChanges(Scope owner, BlockBox area, Predicate<BlockPos> visitor) {
         int count = 0;
         for (var entry : sections.long2ObjectEntrySet()) {
-            var layer = entry.getValue().get(owner);
+            var layer = entry.getValue().get(owner.player());
             if (layer == null || layer.changed().isEmpty()) {
                 continue;
             }
