@@ -182,125 +182,101 @@ public final class TerrainTest {
                 && before.get("unknown").getAsInt() == 0,
                 "Terrain workflow requires an empty, known fixture area: " + before);
 
-        String fixtureId = null;
-        String terrainId = null;
+        var min = new BlockPos(23, 120, 23);
+        var max = new BlockPos(27, 124, 27);
+        DesignTest.claimArea(context, mcp, min, max);
+        var fixture = mcp.call("build", """
+                {"label":"Terrain workflow fixture","options":{"pace":2048,"request":"%s"},
+                 "parts":[
+                   {"block":"minecraft:stone","from":[24,120,24],"to":[26,120,26]},
+                   {"block":"minecraft:moss_block","from":[24,121,24],"to":[26,121,26]},
+                   {"block":"minecraft:stone","from":[25,122,25]},
+                   {"block":"minecraft:moss_block","from":[25,123,25]},
+                   {"block":"minecraft:gold_block","from":[24,122,24]},
+                   {"block":"minecraft:gold_block","from":[23,122,24]},
+                   {"block":"minecraft:gold_block","from":[27,122,24]},
+                   {"block":"minecraft:gold_block","from":[24,122,23]},
+                   {"block":"minecraft:gold_block","from":[24,122,27]}]}
+                """.formatted(UUID.randomUUID()));
+        String fixtureId = fixture.get("action").getAsString();
+        DesignTest.approve(context, mcp);
+        var fixtureDone = awaitAction(context, mcp, fixtureId);
+        require(fixtureDone.get("phase").getAsString().equals("complete")
+                && fixtureDone.get("changed").getAsInt() == 25,
+                "Could not prepare terrain fixture: " + fixtureDone);
+
+        DesignTest.reclaim(context, mcp);
+        var mark = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var receipt = mcp.call("terrain",
+                """
+                        {"from":[24,120,24],"to":[26,124,26],
+                         "op":"level","y":122,"block":"minecraft:stone",
+                         "options":{"label":"Level bounded terrain","pace":2048,"request":"%s","surface":"minecraft:moss_block",
+                           "protect":[{"from":[24,122,24],"to":[24,122,24]}]}}
+                        """
+                        .formatted(UUID.randomUUID()));
+        String terrainId = receipt.get("action").getAsString();
+        require(receipt.get("excludedTotal").getAsInt() == 1,
+                "Terrain action did not report its protected cell: " + receipt);
+        DesignTest.approve(context, mcp);
+        var completed = awaitAction(context, mcp, terrainId);
+        require(completed.get("phase").getAsString().equals("complete")
+                && completed.get("changed").getAsInt() == 9
+                && completed.get("skipped").getAsInt() == 0,
+                "Terrain action did not complete as planned: " + completed);
+
+        var surface = match(mcp, "[24,122,24]", "[26,122,26]", "minecraft:moss_block");
+        require(surface.get("matched").getAsInt() == 8 && surface.get("different").getAsInt() == 1
+                && surface.get("unknown").getAsInt() == 0,
+                "Terrain surface did not level or preserve protection: " + surface);
+        require(surface.getAsJsonArray("differences").get(0).getAsJsonObject()
+                .get("block").getAsString().equals("minecraft:gold_block"),
+                "The protected surface material changed");
+        var clearedPeak = match(mcp, "[25,123,25]", "[25,123,25]", "minecraft:air");
+        require(clearedPeak.get("matched").getAsInt() == 1, "Leveling left the peak above its target");
+        assertGold(mcp, "[23,122,24]");
+        assertGold(mcp, "[27,122,24]");
+        assertGold(mcp, "[24,122,23]");
+        assertGold(mcp, "[24,122,27]");
+
+        mark.rewind(9);
+        DesignTest.reclaim(context, mcp);
+        mcp.reread(min, max);
+
+        var preview = mcp.call("terrain",
+                """
+                        {"from":[24,120,24],"to":[26,124,26],
+                         "op":"level","y":122,"block":"minecraft:stone",
+                         "options":{"label":"Terrain support conflict","pace":2048,"request":"%s","surface":"minecraft:moss_block",
+                           "protect":[{"from":[24,122,24],"to":[24,122,24]}]}}
+                        """
+                        .formatted(UUID.randomUUID()));
+        require(preview.get("planned").getAsInt() == 9, "Incorrect terrain revision " + preview);
+        var support = new BlockPos(25, 121, 24);
+        SiteAuditTest.manualEdit(context, support, Blocks.DIRT);
         try {
-            var fixture = mcp.call("build", """
-                    {"label":"Terrain workflow fixture","options":{"pace":2048,"request":"%s"},
-                     "parts":[
-                       {"block":"minecraft:stone","from":[24,120,24],"to":[26,120,26]},
-                       {"block":"minecraft:moss_block","from":[24,121,24],"to":[26,121,26]},
-                       {"block":"minecraft:stone","from":[25,122,25]},
-                       {"block":"minecraft:moss_block","from":[25,123,25]},
-                       {"block":"minecraft:gold_block","from":[24,122,24]},
-                       {"block":"minecraft:gold_block","from":[23,122,24]},
-                       {"block":"minecraft:gold_block","from":[27,122,24]},
-                       {"block":"minecraft:gold_block","from":[24,122,23]},
-                       {"block":"minecraft:gold_block","from":[24,122,27]}]}
-                    """.formatted(UUID.randomUUID()));
-            fixtureId = fixture.get("action").getAsString();
-            var fixtureDone = awaitAction(context, mcp, fixtureId);
-            require(fixtureDone.get("phase").getAsString().equals("complete")
-                    && fixtureDone.get("changed").getAsInt() == 25,
-                    "Could not prepare terrain fixture: " + fixtureDone);
-
-            var receipt = mcp.call("terrain",
-                    """
-                            {"from":[24,120,24],"to":[26,124,26],
-                             "op":"level","y":122,"block":"minecraft:stone",
-                             "options":{"label":"Level bounded terrain","pace":2048,"request":"%s","surface":"minecraft:moss_block",
-                               "protect":[{"from":[24,122,24],"to":[24,122,24]}]}}
-                            """
-                            .formatted(UUID.randomUUID()));
-            terrainId = receipt.get("action").getAsString();
-            require(receipt.get("excludedTotal").getAsInt() == 1,
-                    "Terrain action did not report its protected cell: " + receipt);
-            var completed = awaitAction(context, mcp, terrainId);
-            require(completed.get("phase").getAsString().equals("complete")
-                    && completed.get("changed").getAsInt() == 9
-                    && completed.get("skipped").getAsInt() == 0,
-                    "Terrain action did not complete as planned: " + completed);
-
-            var surface = match(mcp, "[24,122,24]", "[26,122,26]", "minecraft:moss_block");
-            require(surface.get("matched").getAsInt() == 8 && surface.get("different").getAsInt() == 1
-                    && surface.get("unknown").getAsInt() == 0,
-                    "Terrain surface did not level or preserve protection: " + surface);
-            require(surface.getAsJsonArray("differences").get(0).getAsJsonObject()
-                    .get("block").getAsString().equals("minecraft:gold_block"),
-                    "The protected surface material changed");
-            var clearedPeak = match(mcp, "[25,123,25]", "[25,123,25]", "minecraft:air");
-            require(clearedPeak.get("matched").getAsInt() == 1, "Leveling left the peak above its target");
-            assertGold(mcp, "[23,122,24]");
-            assertGold(mcp, "[27,122,24]");
-            assertGold(mcp, "[24,122,23]");
-            assertGold(mcp, "[24,122,27]");
-
-            var undo = mcp.call("action", """
-                    {"op":"undo","action":"%s"}
-                    """.formatted(terrainId));
-            var undone = awaitAction(context, mcp, undo.get("action").getAsString());
-            require(undone.get("phase").getAsString().equals("complete")
-                    && undone.get("changed").getAsInt() == 9,
-                    "Could not undo the terrain action: " + undone);
-            terrainId = null;
-
-            var preview = mcp.call("terrain",
-                    """
-                            {"from":[24,120,24],"to":[26,124,26],
-                             "op":"level","y":122,"block":"minecraft:stone",
-                             "options":{"label":"Terrain support conflict","pace":2048,"request":"%s","surface":"minecraft:moss_block",
-                               "protect":[{"from":[24,122,24],"to":[24,122,24]}]}}
-                            """
-                            .formatted(UUID.randomUUID()));
-            String conflictId = preview.get("action").getAsString();
-            String supportEditId = null;
-            boolean conflictStarted = false;
-            try {
-                var changeSupport = mcp.call("build", """
-                        {"label":"Change one support","options":{"pace":2048,"request":"%s"},
-                         "parts":[{"block":"minecraft:dirt","from":[25,121,24]}]}
-                        """.formatted(UUID.randomUUID()));
-                supportEditId = changeSupport.get("action").getAsString();
-                require(awaitAction(context, mcp, supportEditId).get("changed").getAsInt() == 1,
-                        "Could not change terrain support");
-                mcp.call("action", "{\"op\":\"start\",\"action\":\"" + conflictId + "\"}");
-                conflictStarted = true;
-                var conflict = awaitAction(context, mcp, conflictId);
-                require(conflict.get("phase").getAsString().equals("conflict")
-                        && conflict.get("skipped").getAsInt() == 1,
-                        "One changed support must conflict locally: " + conflict);
-                require(match(mcp, "[25,122,24]", "[25,122,24]", "minecraft:air")
-                        .get("matched").getAsInt() == 1, "Changed column was overwritten");
-                require(match(mcp, "[26,122,24]", "[26,122,24]", "minecraft:moss_block")
-                        .get("matched").getAsInt() == 1, "Unrelated column did not proceed");
-            } finally {
-                try {
-                    if (conflictStarted)
-                        restoreAction(context, mcp, conflictId);
-                } finally {
-                    if (supportEditId != null)
-                        restoreAction(context, mcp, supportEditId);
-                }
-            }
-
-            var originalSurface = match(mcp, "[24,121,24]", "[26,121,26]", "minecraft:moss_block");
-            var originalCenter = match(mcp, "[25,122,25]", "[25,122,25]", "minecraft:stone");
-            var originalPeak = match(mcp, "[25,123,25]", "[25,123,25]", "minecraft:moss_block");
-            require(originalSurface.get("matched").getAsInt() == 9 && originalCenter.get("matched").getAsInt() == 1
-                    && originalPeak.get("matched").getAsInt() == 1,
-                    "Undo did not restore the fixture terrain");
-            assertGold(mcp, "[24,122,24]");
+            var response = mcp.raw("action", "{\"op\":\"present\"}");
+            var conflict = StdioClient.read(response, 0);
+            require(response.has("isError") && "world_changed".equals(Values.text(conflict, "code", ""))
+                    && conflict.getAsJsonArray("changes").contains(Values.point(support)),
+                    "Stale terrain support did not require reinspection: " + conflict);
+            context.runOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().design().discard());
+            context.waitFor(c -> me.bluefunny.atelier.client.AtelierClient.session().link().idle(), 120);
+            require(match(mcp, "[25,122,24]", "[26,122,24]", "minecraft:air").get("matched").getAsInt() == 2,
+                    "A rejected terrain stage wrote part of the surface");
         } finally {
-            try {
-                if (terrainId != null) {
-                    restoreAction(context, mcp, terrainId);
-                }
-            } finally {
-                if (fixtureId != null) {
-                    clearFixture(context, mcp, fixtureId);
-                }
-            }
+            SiteAuditTest.manualUndo(context, support, Blocks.MOSS_BLOCK);
         }
+        mcp.reread(min, max);
+        var originalSurface = match(mcp, "[24,121,24]", "[26,121,26]", "minecraft:moss_block");
+        var originalCenter = match(mcp, "[25,122,25]", "[25,122,25]", "minecraft:stone");
+        var originalPeak = match(mcp, "[25,123,25]", "[25,123,25]", "minecraft:moss_block");
+        require(originalSurface.get("matched").getAsInt() == 9 && originalCenter.get("matched").getAsInt() == 1
+                && originalPeak.get("matched").getAsInt() == 1,
+                "Undo did not restore the fixture terrain");
+        assertGold(mcp, "[24,122,24]");
+        DesignTest.reclaim(context, mcp);
+        clearFixture(context, mcp);
 
         var after = match(mcp, outerFrom, outerTo, "minecraft:air");
         require(after.get("matched").getAsInt() == 125 && after.get("different").getAsInt() == 0
@@ -357,38 +333,12 @@ public final class TerrainTest {
         throw new AssertionError("Terrain workflow action timed out: " + id);
     }
 
-    private static void restoreAction(ClientGameTestContext context, StdioClient mcp, String id) {
-        var status = mcp.call("action", """
-                {"op":"status","action":"%s"}
-                """.formatted(id));
-        String phase = status.get("phase").getAsString();
-        if (phase.equals("queued") || phase.equals("running") || phase.equals("stopping")) {
-            mcp.call("action", """
-                    {"op":"stop","action":"%s"}
-                    """.formatted(id));
-            awaitAction(context, mcp, id);
-        }
-        var inverse = mcp.call("action", """
-                {"op":"undo","action":"%s"}
-                """.formatted(id));
-        awaitAction(context, mcp, inverse.get("action").getAsString());
-    }
-
-    private static void clearFixture(ClientGameTestContext context, StdioClient mcp, String fixtureId) {
-        var status = mcp.call("action", """
-                {"op":"status","action":"%s"}
-                """.formatted(fixtureId));
-        String phase = status.get("phase").getAsString();
-        if (phase.equals("queued") || phase.equals("running") || phase.equals("stopping")) {
-            mcp.call("action", """
-                    {"op":"stop","action":"%s"}
-                    """.formatted(fixtureId));
-            awaitAction(context, mcp, fixtureId);
-        }
+    private static void clearFixture(ClientGameTestContext context, StdioClient mcp) {
         var clear = mcp.call("build", """
                 {"label":"Clear terrain workflow fixture","options":{"pace":2048,"request":"%s"},
                  "parts":[{"block":"minecraft:air","from":[23,120,23],"to":[27,124,27]}]}
                 """.formatted(UUID.randomUUID()));
+        DesignTest.approve(context, mcp);
         var cleared = awaitAction(context, mcp, clear.get("action").getAsString());
         require(cleared.get("phase").getAsString().equals("complete")
                 && cleared.get("changed").getAsInt() == 25,

@@ -30,6 +30,8 @@ final class FirstBuildTest {
             level.setBlock(KEEP, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
             level.setBlock(OUTSIDE, Blocks.DIAMOND_BLOCK.defaultBlockState(), 2);
         });
+        DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
+        var marker = new me.bluefunny.atelier.client.HistoryProbe(context);
         var outside = mcp.raw("build", """
                 {"inside":{"from":[30,117,0],"to":[34,120,10]},
                  "parts":[{"block":"birch_planks","from":[29,120,5]}]}
@@ -55,22 +57,23 @@ final class FirstBuildTest {
                     "Combined bridge preview did not include all parts and the protected block: " + preview);
             assertWorld(world, false);
             String id = preview.get("action").getAsString();
-            mcp.call("action", "{\"op\":\"start\",\"action\":\"" + id + "\"}");
+            DesignTest.approve(context, mcp);
             var built = await(context, mcp, id);
             require(built.get("phase").getAsString().equals("complete") && built.get("changed").getAsInt() == 60,
                     "Combined bridge did not complete: " + built);
             assertWorld(world, true);
-            var undo = mcp.call("action", "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
-            var undone = await(context, mcp, undo.get("action").getAsString());
-            require(undone.get("phase").getAsString().equals("complete") && undone.get("changed").getAsInt() == 60,
-                    "Combined bridge undo did not complete: " + undone);
+            marker.rewind(60);
             assertWorld(world, false);
         } finally {
             GameMeasurements.end();
             LOGGER.info("Bridge: {} including checks, {} ms",
                     mcp.endCounts(), (System.nanoTime() - start) / 1_000_000);
         }
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":["
+                + context.computeOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().anchors().lastId())
+                + "]}");
         serverBoundary(context, world, mcp);
+        mcp.call("action", "{\"op\":\"finish\"}");
     }
 
     private static void serverBoundary(ClientGameTestContext context, TestSingleplayerContext world, StdioClient mcp) {
@@ -97,29 +100,11 @@ final class FirstBuildTest {
                         && !border.isWithinBounds(new BlockPos(34, 118, 5)),
                         "Test border did not isolate only the last column while containing the player");
             });
-            String id = preview.get("action").getAsString();
-            mcp.call("action", "{\"op\":\"start\",\"action\":\"" + id + "\"}");
-            var result = await(context, mcp, id);
-            require(result.get("phase").getAsString().equals("conflict")
-                    && result.get("changed").getAsInt() == 4 && result.get("skipped").getAsInt() == 1,
-                    "Server border conflict was not reported: " + result);
-            var details = mcp.call("action", "{\"op\":\"details\",\"action\":\"" + id + "\"}");
-            var conflicts = details.getAsJsonArray("conflicts");
-            require(conflicts.size() == 1
-                    && conflicts.get(0).getAsJsonObject().getAsJsonArray("at").toString().equals("[34,118,5]")
-                    && conflicts.get(0).getAsJsonObject().get("reason").getAsString().equals("outside build limits"),
-                    "Server border conflict details differ: " + details);
-            server.runOnServer(game -> {
-                for (int x = 30; x <= 34; x++) {
-                    var state = game.overworld().getBlockState(new BlockPos(x, 118, 5));
-                    require(state.is(x == 34 ? Blocks.AIR : Blocks.BIRCH_PLANKS),
-                            "Server border write mismatch at x=" + x);
-                }
-            });
-            var undo = mcp.call("action", "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
-            var undone = await(context, mcp, undo.get("action").getAsString());
-            require(undone.get("phase").getAsString().equals("complete") && undone.get("changed").getAsInt() == 4,
-                    "Server border test undo failed: " + undone);
+            var rejected = mcp.raw("action", "{\"op\":\"present\"}");
+            require(rejected.has("isError") && rejected.toString().contains("Outside build limits"),
+                    "Shrinking a world border should reject the entire unapproved stage: " + rejected);
+            context.runOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().design().discard());
+            context.waitFor(c -> me.bluefunny.atelier.client.AtelierClient.session().link().idle(), 120);
             assertWorld(world, false);
         } finally {
             server.runOnServer(game -> game.overworld().getWorldBorder().applySettings(settings));

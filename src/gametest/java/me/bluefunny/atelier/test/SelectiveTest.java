@@ -15,6 +15,8 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
 final class SelectiveTest {
@@ -32,29 +34,39 @@ final class SelectiveTest {
             expectBlock(level, OLDER_BLOCK, Blocks.AIR.defaultBlockState(), "Before the older build");
             level.setBlock(DOOR.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
         });
+        DesignTest.claimArea(context, mcp, OLDER_BLOCK, MANUAL_BLOCK.above());
+        int region = context.computeOnClient(c -> AtelierClient.session().anchors().lastId());
         var older = mcp.call("build", """
                 {"parts":[{"from":[10,111,5],"block":"quartz_block"}]}
                 """);
         String olderId = older.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         check(context, mcp, olderId, 1, 0);
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
         var draft = mcp.call("build", """
                 {"parts":[{"from":[11,111,5],"block":"oak_door[half=lower]"},
                 {"from":[13,111,5],"to":[14,111,5],"block":"stone"},
                 {"from":[11,112,5],"block":"oak_door[half=upper]"}],"options":{"pace":1}}
                 """);
         String id = draft.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         check(context, mcp, id, 4, 0);
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
         var other = mcp.call("build", """
                 {"parts":[{"from":[15,111,5],"block":"gold_block"}]}
                 """);
         String otherId = other.get("action").getAsString();
+        DesignTest.approve(context, mcp);
         check(context, mcp, otherId, 1, 0);
+        for (String op : java.util.List.of("undo", "redo", "replace_remaining"))
+            if (!mcp.rejectedAction("{\"op\":\"" + op + "\",\"action\":\"" + id + "\"}").has("isError"))
+                throw new AssertionError("Model gained access to player history");
 
         String firstUndo = undo(context, mcp, id, "undo", "[13,111,5]", 1, 0);
-        requireError(mcp, """
+        requireError(context, """
                 {"op":"replace_remaining","action":"%s","block":"glass"}
                 """.formatted(firstUndo), "Undo and redo actions cannot be amended");
-        requireError(mcp, """
+        requireError(context, """
                 {"op":"undo","action":"%s"}
                 """.formatted(firstUndo), "Use the original action for undo or redo");
 
@@ -63,7 +75,7 @@ final class SelectiveTest {
         undo(context, mcp, id, "redo", "[14,111,5]", 1, 0);
         // An earlier undo is still eligible even though the latest step was a redo.
         implicit(context, mcp, id, "redo", "[13,111,5]");
-        requireError(mcp, """
+        requireError(context, """
                 {"op":"redo","area":{"from":[13,111,5],"to":[14,111,5]}}
                 """, "Nothing to redo in this project");
         undo(context, mcp, id, "undo", "[13,111,5]", 1, 0);
@@ -138,7 +150,7 @@ final class SelectiveTest {
 
     private static String undo(ClientGameTestContext context, StdioClient mcp, String id, String operation,
             String from, int changed, int skipped) {
-        var receipt = mcp.call("action", """
+        var receipt = HistoryProbe.playerAction(context, """
                 {"op":"%s","action":"%s","area":{"from":%s}}
                 """.formatted(operation, id, from));
         String action = receipt.get("action").getAsString();
@@ -155,7 +167,7 @@ final class SelectiveTest {
 
     private static String implicit(ClientGameTestContext context, StdioClient mcp, String original, String request,
             int changed, int skipped) {
-        var receipt = mcp.call("action", request);
+        var receipt = HistoryProbe.playerAction(context, request);
         String id = receipt.get("action").getAsString();
         check(context, mcp, id, changed, skipped);
         var parameters = mcp.call("action", """
@@ -167,9 +179,9 @@ final class SelectiveTest {
         return id;
     }
 
-    private static void requireError(StdioClient mcp, String args, String message) {
-        var failure = mcp.raw("action", args);
-        if (!failure.has("isError") || !failure.get("isError").getAsBoolean()
+    private static void requireError(ClientGameTestContext context, String args, String message) {
+        var failure = HistoryProbe.playerAction(context, args);
+        if (!failure.has("error")
                 || !failure.toString().contains(message)) {
             throw new AssertionError("Expected history to reject " + args + " with " + message + ": " + failure);
         }

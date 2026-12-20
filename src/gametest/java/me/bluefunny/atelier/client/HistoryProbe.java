@@ -11,6 +11,24 @@ public final class HistoryProbe {
     private final ClientGameTestContext ctx;
     private final AtelierSession session = AtelierClient.session();
 
+    /** Exercise the internal history engine independently of the model-facing tool catalog. */
+    public static JsonObject playerAction(ClientGameTestContext ctx, String input) {
+        var args = com.google.gson.JsonParser.parseString(input).getAsJsonObject();
+        if (!java.util.Set.of("undo", "redo", "replace_remaining").contains(args.get("op").getAsString()))
+            throw new IllegalArgumentException("Expected an internal history operation");
+        var response = ctx.computeOnClient(c -> {
+            var active = AtelierClient.session();
+            args.addProperty("conversation", active.scope);
+            args.addProperty("agent", "Player@" + active.scope);
+            active.team().guard(null, args);
+            if (!args.has("request"))
+                args.addProperty("request", UUID.randomUUID().toString());
+            return active.link().call("atelier_action", args);
+        });
+        ctx.waitFor(c -> response.isDone(), 200);
+        return response.join();
+    }
+
     public HistoryProbe(ClientGameTestContext ctx) {
         this.ctx = ctx;
         point.addProperty("marker", UUID.randomUUID().toString());

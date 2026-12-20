@@ -113,6 +113,11 @@ final class DesignTest {
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
     }
 
+    static void reclaim(ClientGameTestContext context, StdioClient mcp) {
+        int id = context.computeOnClient(c -> AtelierClient.session().anchors().lastId());
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
+    }
+
     static void approve(ClientGameTestContext context, StdioClient mcp) {
         var plan = AtelierClient.session().design();
         var review = mcp.call("action", "{\"op\":\"present\"}");
