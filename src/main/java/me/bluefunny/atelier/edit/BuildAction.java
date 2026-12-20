@@ -166,6 +166,14 @@ public final class BuildAction {
         refreshBounds();
     }
     private String reason = "";
+    private java.util.function.BooleanSupplier restoreGuard;
+    private java.util.function.BooleanSupplier beforeRestore;
+
+    public void guardRestore(java.util.function.BooleanSupplier before, java.util.function.BooleanSupplier active) {
+        this.beforeRestore = before;
+        this.restoreGuard = active;
+    }
+
     private long earliestTick;
     private int processed;
     private int dispatched;
@@ -397,6 +405,13 @@ public final class BuildAction {
             return;
         }
 
+        if (beforeRestore != null) {
+            if (!beforeRestore.getAsBoolean()) {
+                stop("Rewind preflight changed before dispatch");
+                return;
+            }
+            beforeRestore = null;
+        }
         phase = Phase.RUNNING;
         if (dispatched < edits.size()) {
             // Keep the model's order, including paths which revisit an earlier chunk.
@@ -418,7 +433,7 @@ public final class BuildAction {
             }
             dispatched = end;
             inFlight = NativeBatch.submit(player, batch, () -> canWriteBatch(level),
-                    approvedReferences == null ? null : this::verified);
+                    approvedReferences == null ? null : this::verified, restoreGuard != null);
         }
         collectAt(level.getGameTime());
     }
@@ -433,6 +448,10 @@ public final class BuildAction {
 
     private boolean canWriteBatch(ServerLevel level) {
         if (phase != Phase.RUNNING) {
+            return false;
+        }
+        if (restoreGuard != null && !restoreGuard.getAsBoolean()) {
+            markStopping("Rewind access changed");
             return false;
         }
         var failure = dependencyFailure(level);
@@ -486,6 +505,8 @@ public final class BuildAction {
                 support.record(change);
             }
             skipped.putAll(result.skipped());
+            if (restoreGuard != null && !skipped.isEmpty())
+                markStopping("Rewind interrupted by a change");
             processed = dispatched;
             inFlight = null;
         }
@@ -495,6 +516,8 @@ public final class BuildAction {
             phase = skipped.isEmpty() ? Phase.COMPLETE : Phase.CONFLICT;
         }
         if (finished()) {
+            beforeRestore = null;
+            restoreGuard = null;
             dependencies = Map.of();
             approvedReferences = null;
             displayOutline = null;

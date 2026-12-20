@@ -105,7 +105,7 @@ public final class ServerLink {
         long id = nextId++;
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
         var check = ReceiptCheck.sent(tool, arguments);
-        var request = new Pending(future, System.nanoTime(), currentSession, currentWorld, currentDimension, check);
+        var request = new Pending(id, future, System.nanoTime(), currentSession, currentWorld, currentDimension, check);
         pending.put(id, request);
         try {
             ClientPlayNetworking.send(new AtelierPackets.Request(id, currentDimension, tool, argumentsJson));
@@ -279,7 +279,7 @@ public final class ServerLink {
     void returned(ClientLevel current) {
         if (session == Minecraft.getInstance().getConnection() && current.dimension().location().equals(dimension)) {
             world = current;
-            pending.replaceAll((id, request) -> new Pending(request.future, request.startedAtNanos,
+            pending.replaceAll((id, request) -> new Pending(id, request.future, request.startedAtNanos,
                     request.session, current, request.dimension, request.check));
         }
     }
@@ -309,7 +309,24 @@ public final class ServerLink {
             }
         }
         // Completing a request can synchronously start another one.
-        expired.forEach(this::rememberUnconfirmed);
+        for (var request : expired) {
+            var game = Minecraft.getInstance();
+            if (request.check().readOnly() || request.session() != game.getConnection()
+                    || request.world() != game.level) {
+                rememberUnconfirmed(request);
+                continue;
+            }
+            // Query by transport receipt; never submit a write twice after an ambiguous timeout.
+            var lookup = new JsonObject();
+            lookup.addProperty("sequence", request.id());
+            call("receipt_lookup", lookup).whenComplete((value, error) -> {
+                if (error == null && !value.has("receiptUnavailable") && !value.has("error")
+                        && request.session() == game.getConnection() && request.world() == game.level)
+                    request.future().complete(value);
+                else
+                    rememberUnconfirmed(request);
+            });
+        }
         checkStopped(now);
     }
 
@@ -318,7 +335,7 @@ public final class ServerLink {
     }
 
     private record Pending(
-            CompletableFuture<JsonObject> future,
+            long id, CompletableFuture<JsonObject> future,
             long startedAtNanos,
             ClientPacketListener session,
             ClientLevel world,
@@ -344,18 +361,15 @@ public final class ServerLink {
 
     private record ReceiptCheck(String action, String request, boolean readOnly) {
         private static ReceiptCheck sent(String tool, JsonObject args) {
+            if (AtelierPackets.readOnly(tool, args))
+                return new ReceiptCheck(null, null, true);
             return switch (tool) {
-                case "atelier_build", "atelier_stamp", "atelier_terrain", "structure_import" -> newAction(args);
-                case "atelier_action" -> switch (text(args, "op")) {
-                    case "undo", "redo" -> newAction(args);
-                    case "start", "stop", "replace_remaining" -> new ReceiptCheck(id(args, "action"), null, false);
-                    default -> new ReceiptCheck(null, null, true);
-                };
-                case "atelier_project" -> new ReceiptCheck(null, null, switch (text(args, "op")) {
-                    case "put", "remove", "select" -> false;
-                    default -> true;
-                });
-                default -> new ReceiptCheck(null, null, true);
+                case "atelier_build", "atelier_stamp", "atelier_terrain", "structure_import", "rewind_apply" ->
+                    newAction(args);
+                case "atelier_action" -> java.util.Set.of("undo", "redo").contains(text(args, "op"))
+                        ? newAction(args)
+                        : new ReceiptCheck(id(args, "action"), null, false);
+                default -> new ReceiptCheck(null, null, false);
             };
         }
 
@@ -390,11 +404,13 @@ public final class ServerLink {
             if (readOnly) {
                 return "The read did not return a verified result. Retry the query in the same world.";
             }
-            return "The tool did not return a verified result. Check the original world's state before retrying.";
+            return "Write outcome unknown. Inspect status and the original world. Do not repeat the write.";
         }
 
         private JsonObject result() {
             var result = Values.error(message());
+            if (!readOnly)
+                result.addProperty("submission", "unknown");
             if (action != null) {
                 result.addProperty("action", action);
                 var query = new JsonObject();

@@ -73,6 +73,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
     private final CompletableFuture<Result> result = new CompletableFuture<>();
 
     private final Consumer<Change> verified;
+    private boolean strict;
 
     private NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active, Consumer<Change> verified) {
         this.verified = verified;
@@ -100,15 +101,16 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public static CompletableFuture<Result> submit(ServerPlayer player, List<Edit> edits, BooleanSupplier active) {
-        return submit(player, edits, active, null);
+        return submit(player, edits, active, null, false);
     }
 
     static CompletableFuture<Result> submit(ServerPlayer player, List<Edit> edits, BooleanSupplier active,
-            Consumer<Change> verified) {
+            Consumer<Change> verified, boolean strict) {
         if (edits.isEmpty()) {
             return CompletableFuture.completedFuture(new Result(List.of(), Map.of()));
         }
         var batch = new NativeBatch(player, edits, active, verified);
+        batch.strict = strict;
         if (!canBuild(player) || !active.getAsBoolean()) {
             batch.reject("not authorized or stopped");
         } else {
@@ -178,7 +180,10 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 ? conflict(player, chunk, edit, supportChecks)
                 : "linked blocks must be changed together in one chunk");
         try {
-            if (!pending.isEmpty()) {
+            if (strict && !skipped.isEmpty()) {
+                pending.keySet().forEach(pos -> skipped.putIfAbsent(pos, "rewind batch cancelled"));
+                pending.clear();
+            } else if (!pending.isEmpty()) {
                 write.run();
             }
         } finally {
@@ -223,6 +228,13 @@ public final class NativeBatch implements Consumer<PositionSet> {
             buffer.remove(pos.getX(), pos.getY(), pos.getZ());
             return true;
         });
+    }
+
+    /** Match the native guard before any part of a rewind is dispatched. */
+    public static boolean canRestore(ServerPlayer player, Edit edit, Map<BlockPos, Edit> group) {
+        var other = BlockLinks.partner(edit);
+        return denied(player, edit) == null && BlockLinks.complete(edit, group) &&
+                (other == null || ChunkPos.asLong(other) == ChunkPos.asLong(edit.pos()));
     }
 
     static String denied(ServerPlayer player, Edit edit) {

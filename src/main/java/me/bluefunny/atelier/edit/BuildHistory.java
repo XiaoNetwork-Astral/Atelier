@@ -27,6 +27,8 @@ public final class BuildHistory {
     private static final int DESIGN_BLOCKS = 4 * BuildPlan.MAX_TARGETS;
     private final UUID owner;
     private final LinkedHashMap<UUID, BuildAction> actions = new LinkedHashMap<>();
+    private final Map<String, List<BuildAction>> conversations = new HashMap<>();
+    private final Map<String, List<BuildAction>> agents = new HashMap<>();
     private final Map<UUID, List<Step>> steps = new HashMap<>();
     private final Map<UUID, Step> inverses = new HashMap<>();
     private final List<BuildAction> pending = new ArrayList<>();
@@ -43,6 +45,8 @@ public final class BuildHistory {
         if (existing != null) {
             return existing;
         }
+        conversations.computeIfAbsent(action.conversation(), ignored -> new ArrayList<>()).add(action);
+        agents.computeIfAbsent(action.agent(), ignored -> new ArrayList<>()).add(action);
         pending.add(action);
         return action;
     }
@@ -65,6 +69,14 @@ public final class BuildHistory {
 
     public Collection<BuildAction> actions() {
         return Collections.unmodifiableCollection(actions.values());
+    }
+
+    public List<BuildAction> conversation(String id) {
+        return Collections.unmodifiableList(conversations.getOrDefault(id, List.of()));
+    }
+
+    public List<BuildAction> agent(String id) {
+        return Collections.unmodifiableList(agents.getOrDefault(id, List.of()));
     }
 
     public List<BuildAction> pending() {

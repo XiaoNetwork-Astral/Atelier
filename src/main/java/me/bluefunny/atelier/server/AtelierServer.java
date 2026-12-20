@@ -30,6 +30,27 @@ public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
 
     private final ScratchSpace scratch = new ScratchSpace();
+    private final Map<UUID, java.util.LinkedHashMap<Long, Reply>> replies = new HashMap<>();
+    private record Reply(ServerLevel level, SelectionAccess access, String json) {
+    }
+
+    private void remember(ServerPlayer player, long id, SelectionAccess mask, String json) {
+        var cache = replies.computeIfAbsent(player.getUUID(), ignored -> new java.util.LinkedHashMap<>());
+        cache.put(id, new Reply(player.level(), mask, json));
+        while (cache.size() > 64 || cache.values().stream().mapToInt(r -> r.json().length()).sum() > 1000000)
+            cache.pollFirstEntry();
+    }
+
+    private JsonObject lookup(ServerPlayer player, JsonObject args) {
+        var cache = replies.get(player.getUUID());
+        var reply = cache == null ? null : cache.get(args.get("sequence").getAsLong());
+        if (reply != null && reply.level() == player.level() && reply.access() == SelectionAccess.current(player))
+            return JsonParser.parseString(reply.json()).getAsJsonObject();
+        var result = new JsonObject();
+        result.addProperty("receiptUnavailable", true);
+        return result;
+    }
+
     private final Map<UUID, Access> access = new HashMap<>();
 
     // A new grant cannot authorize a request sent before revocation.
@@ -45,6 +66,7 @@ public final class AtelierServer {
         var next = new Access(allowed, old == null ? 0 : old.generation() + (allowed ? 0 : 1));
         access.put(id, next);
         if (!allowed && old != null) {
+            replies.remove(id);
             stopPlayer(id, "Owner left the world or lost permission");
             scratch.revoke(id);
         }
@@ -103,11 +125,13 @@ public final class AtelierServer {
             scratch.leave(handler.player.getUUID());
             SelectionAccess.leave(handler.player.getUUID());
             access.remove(handler.player.getUUID());
+            replies.remove(handler.player.getUUID());
             stopPlayer(handler.player.getUUID(), "Disconnected");
         });
         ServerWorldEvents.UNLOAD.register((server, level) -> {
             if (level.dimension() == ScratchSpace.KEY)
                 scratch.leave(null);
+            replies.values().forEach(cache -> cache.values().removeIf(reply -> reply.level() == level));
             var sites = worlds.remove(level);
             if (sites != null) {
                 sites.values().forEach(site -> site.stop("World closed"));
@@ -124,6 +148,8 @@ public final class AtelierServer {
         if (player.hasDisconnected())
             return;
         var grant = requiresAccess(request.tool()) ? refresh(player) : null;
+        var mask = SelectionAccess.current(player);
+        boolean write = false;
         CompletableFuture<JsonObject> result;
         try {
             if (!level.dimension().location().equals(request.dimension())) {
@@ -142,10 +168,12 @@ public final class AtelierServer {
                         || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
                     throw new IllegalArgumentException("Build or placement rule data too large");
             }
+            write = !AtelierPackets.readOnly(request.tool(), args);
             result = dispatch(player, request.tool(), args);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
+        boolean submitted = write;
         result.whenComplete((reply, failure) -> {
             if (player.hasDisconnected() || player.level() != level) {
                 return;
@@ -154,13 +182,32 @@ public final class AtelierServer {
                     ? Values.error("Atelier access revoked").toString()
                     : (failure == null ? reply : failed(failure)).toString();
             if (json.length() > 200_000) {
-                json = Values.error("Split this request into smaller regions").toString();
+                if (submitted) {
+                    var shortReply = new JsonObject();
+                    if (reply != null) {
+                        for (var field : java.util.List.of("action", "phase", "started", "ok", "request", "version",
+                                "ticket", "presented", "changed", "processed", "skipped", "planned"))
+                            if (reply.has(field) && reply.get(field).isJsonPrimitive()
+                                    && reply.get(field).toString().length() < 128)
+                                shortReply.add(field, reply.get(field));
+                    }
+                    shortReply.addProperty("truncated", true);
+                    if (!shortReply.has("phase") && !shortReply.has("started"))
+                        shortReply.addProperty("error",
+                                "Write receipt too large. Inspect the world and action status. Do not resubmit.");
+                    json = shortReply.toString();
+                } else
+                    json = Values.error("Narrow the read or use pagination.").toString();
             }
+            if (submitted && grant != null && grant == access.get(player.getUUID()) && player.level() == level)
+                remember(player, request.id(), mask, json);
             ServerPlayNetworking.send(player, new AtelierPackets.Reply(request.id(), json));
         });
     }
 
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
+        if (tool.equals("receipt_lookup"))
+            return CompletableFuture.completedFuture(lookup(player, args));
         if (tool.equals("scratch_settings"))
             return CompletableFuture.completedFuture(scratch.manage(player, args));
         if (player.level().dimension() == ScratchSpace.KEY)
@@ -168,7 +215,8 @@ public final class AtelierServer {
         return switch (tool) {
             case "repair_check" -> site(player).verify(player, args);
             case "repair_apply" -> CompletableFuture.completedFuture(site(player).repair(player, args));
-            case "rewind_mark", "rewind_apply" ->
+            case "rewind_apply" -> site(player).prepareRewind(player, args);
+            case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).rewind(player, tool, args));
             case "design_revise", "design_present", "design_approve", "design_discard" ->
                 site(player).prepareDesign(player, tool, args);

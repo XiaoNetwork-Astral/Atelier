@@ -1439,13 +1439,40 @@ public final class AtelierSession {
             return CompletableFuture
                     .failedFuture(new IllegalStateException(Values.text(report, "error", "Rewind unavailable")));
         return switch (Values.text(report, "phase", "complete")) {
-            case "complete" -> CompletableFuture.completedFuture(report);
+            case "complete", "stopped", "conflict" -> CompletableFuture.completedFuture(report);
             case "queued", "running", "stopping" ->
                 link.waitForAction(Values.required(report, "action")).thenCompose(this::waitForRestore);
             default -> CompletableFuture
                     .failedFuture(new IllegalStateException("Rewind stopped. Check the worksite before retrying."));
         };
     }
+    private CompletableFuture<JsonObject> checkRestore(JsonObject args, JsonObject result) {
+        String status = Values.text(result, "phase", "complete");
+        if (status.equals("complete"))
+            return CompletableFuture.completedFuture(result);
+        int count = Values.integer(result, "skipped", 0, 0, Integer.MAX_VALUE);
+        if (Values.integer(result, "changed", 0, 0, Integer.MAX_VALUE) == 0)
+            return CompletableFuture.completedFuture(restoreConflict(count));
+        if (!"Rewind interrupted by a change".equals(Values.text(result, "reason", ""))
+                || !scope.equals(Values.required(args, "conversation")))
+            return CompletableFuture.failedFuture(new IllegalStateException(I18n.get("atelier.rewind.partial")));
+        var reverse = args.deepCopy();
+        reverse.remove("version");
+        reverse.addProperty("request", UUID.randomUUID().toString());
+        reverse.add("compensate", result.get("action"));
+        return link.call("rewind_apply", reverse).thenCompose(this::waitForRestore).handle((receipt, failure) -> {
+            if (failure != null || receipt.has("conflict") || !"complete".equals(Values.text(receipt, "phase", "")))
+                throw new IllegalStateException(I18n.get("atelier.rewind.partial"));
+            return restoreConflict(count);
+        });
+    }
+
+    private static JsonObject restoreConflict(int count) {
+        var result = new JsonObject();
+        result.addProperty("conflict", Math.max(count, 1));
+        return result;
+    }
+
     private CompletableFuture<Void> revertThread(long point) {
         var client = Minecraft.getInstance();
         long session = generation;
@@ -1493,11 +1520,14 @@ public final class AtelierSession {
         long current = generation;
         var args = rewindArgs(p);
         team.guard(null, args);
-        if (work)
+        if (work) {
+            args.addProperty("request", UUID.randomUUID().toString());
             design.beginRestore(args);
+        }
         restoring = true;
         return (work
                 ? link.call("rewind_apply", args).thenCompose(this::waitForRestore)
+                        .thenCompose(report -> checkRestore(args, report))
                 : CompletableFuture.completedFuture(new JsonObject()))
                 .thenCompose(report -> {
                     if (report.has("conflict"))
@@ -1508,10 +1538,19 @@ public final class AtelierSession {
                         design.restored();
                     else if (work && design.hasDraft())
                         design.discard();
-                    if (!conversation)
+                    if (!conversation) {
+                        draft(line.text());
                         return CompletableFuture.completedFuture(0);
+                    }
                     return (codex == null ? CompletableFuture.<Void>completedFuture(null) : revertThread(p.id()))
-                            .thenApply(done -> {
+                            .handle((done, failure) -> {
+                                if (failure != null) {
+                                    if (work && current == generation) {
+                                        setNotice(I18n.get("atelier.rewind.thread"));
+                                        return -1;
+                                    }
+                                    throw new java.util.concurrent.CompletionException(failure);
+                                }
                                 if (current != generation)
                                     throw new IllegalStateException("Connection changed");
                                 if (loop != null)
@@ -1874,7 +1913,8 @@ public final class AtelierSession {
                 }
                 if (originalPrivacy != root.privacyVersion) {
                     deliver();
-                    result.complete(error("Selection access changed. Retry."));
+                    result.complete(error(
+                            "Selection access changed after dispatch. Inspect the result. Do not repeat the write."));
                     return;
                 }
                 deliver();
@@ -2052,7 +2092,8 @@ public final class AtelierSession {
                 }
                 String mode = codex != null ? "Codex" : api != null ? apiMode() : claudeChannel ? "Claude" : "MCP";
                 presets.attach(args);
-                args.addProperty("agent", mode + "-" + authorization + "@" + scope);
+                args.addProperty("agent",
+                        mode + "-" + authorization + (worker == null ? "" : "/worker-" + worker.id()) + "@" + scope);
                 args.addProperty("conversation", scope);
                 if (changesWorld(tool, args))
                     team.guard(worker, args);

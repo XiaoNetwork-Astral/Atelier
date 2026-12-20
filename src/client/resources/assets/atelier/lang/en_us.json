@@ -377,6 +377,8 @@
   "atelier.design.confirm_discard": "Confirm discard",
   "atelier.service_tier": "Service tier",
   "atelier.reload_effort": "Refresh reasoning levels",
+  "atelier.rewind.partial": "Rewind interrupted. Check changed blocks. Conversation retained.",
+  "atelier.rewind.thread": "Work restored. Conversation unconfirmed.",
   "atelier.rewind.title": "Rewind to before this message?",
   "atelier.rewind.pending": "Restoring…",
   "atelier.rewind.chat": "Rewind conversation only",

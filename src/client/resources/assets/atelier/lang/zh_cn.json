@@ -377,6 +377,8 @@
   "atelier.design.confirm_discard": "确认放弃方案",
   "atelier.service_tier": "服务等级",
   "atelier.reload_effort": "刷新思考等级",
+  "atelier.rewind.partial": "工作回退中断，部分方块已变化。请检查现场，对话已保留。",
+  "atelier.rewind.thread": "工作已回退，对话恢复未确认",
   "atelier.rewind.title": "回到这条消息发出前？",
   "atelier.rewind.pending": "正在恢复…",
   "atelier.rewind.chat": "仅撤回对话",

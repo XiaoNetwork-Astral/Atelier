@@ -24,6 +24,17 @@ import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 
 final class ProjectBookTest {
+    @Test
+    void unknownToolsAndControlPacketsAreNotReads() {
+        var args = new JsonObject();
+        for (var op : List.of("rewind_apply", "selection_update", "repair_apply", "design_approve", "custom_tool"))
+            assertFalse(me.bluefunny.atelier.network.AtelierPackets.readOnly(op, args));
+        args.addProperty("op", "ack");
+        assertFalse(me.bluefunny.atelier.network.AtelierPackets.readOnly("atelier_project", args));
+        args.addProperty("op", "get");
+        assertTrue(me.bluefunny.atelier.network.AtelierPackets.readOnly("atelier_project", args));
+    }
+
     private static ProjectRegions.Root region(int id, int from, int to) {
         return new ProjectRegions.Root(id, UUID.randomUUID(),
                 BlockBox.of(new BlockPos(from, 64, 0), new BlockPos(to, 65, 0)));

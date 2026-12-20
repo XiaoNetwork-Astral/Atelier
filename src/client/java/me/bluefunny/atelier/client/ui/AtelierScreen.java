@@ -55,12 +55,12 @@ public final class AtelierScreen extends Window {
     private boolean restoring;
     private final Map<Integer, Line> playerRows = new HashMap<>(), rewindHits = new HashMap<>();
     private void rewindPrompt(int x, int bottom, int w) {
-        boolean conflict = conflicts > 0;
+        boolean conflict = conflicts != 0;
         var options = conflict ? List.of("cancel", "chat_only") : List.of("chat", "work", "both", "cancel");
         int row = Math.clamp((panelHeight - 100) / (options.size() + 1), 14, 22);
         footer = options.size() * row + 35;
         int y = bottom - footer;
-        String label = conflict ? "conflict" : restoring ? "pending" : "title";
+        String label = conflicts < 0 ? "thread" : conflict ? "conflict" : restoring ? "pending" : "title";
         addRenderableWidget(Panel.action(Component.translatable("atelier.rewind." + label, conflicts), b -> {
         }).aligned().bounds(x, y, w, 20)).active = false;
         for (String option : options) {
@@ -751,11 +751,6 @@ public final class AtelierScreen extends Window {
         if (input != null && getFocused() == input && session.ready()) {
             if (key == GLFW.GLFW_KEY_I && Screen.hasControlDown()) {
                 open(new SelectionScreen(this, anchors, this::insert));
-                return true;
-            }
-            if (input.getValue().isEmpty() && Screen.hasControlDown() && !Screen.hasAltDown() && !Screen.hasShiftDown()
-                    && (key == GLFW.GLFW_KEY_Z || key == GLFW.GLFW_KEY_Y)) {
-                session.history(key == GLFW.GLFW_KEY_Y);
                 return true;
             }
             if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {

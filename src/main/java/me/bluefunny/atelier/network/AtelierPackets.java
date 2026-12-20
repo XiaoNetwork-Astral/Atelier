@@ -10,6 +10,7 @@ import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -82,6 +83,17 @@ public final class AtelierPackets {
             if (!id.isJsonPrimitive() || !remaining.remove(id.getAsString()))
                 return false;
         return remaining.isEmpty();
+    }
+
+    // Unknown operations must never be retried as reads.
+    public static boolean readOnly(String tool, JsonObject args) {
+        String op = args.has("op") && args.get("op").isJsonPrimitive() ? args.get("op").getAsString() : "";
+        return switch (tool) {
+            case "receipt_lookup", "selection_masks", "scene", "atelier_survey", "structure_export" -> true;
+            case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait").contains(op);
+            case "atelier_project" -> Set.of("", "resume", "list", "history", "projects", "get").contains(op);
+            default -> false;
+        };
     }
 
     public static int argumentLimit(String tool) {
