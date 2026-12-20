@@ -115,7 +115,7 @@ public final class PlanInference implements ModelConnection {
 
     @Override
     public String provider() {
-        return "ChatGPT · " + model + (effort.isEmpty() ? "" : " · " + effort);
+        return "ChatGPT  " + model + (effort.isEmpty() ? "" : "  " + effort);
     }
 
     @Override

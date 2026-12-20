@@ -116,9 +116,9 @@ public final class ApiScreen extends ConnectionForm {
                 group(Page.IO,
                         Component.translatable(stream ? "atelier.api.stream" : "atelier.api.buffer").getString()
                                 + (autoVision
-                                        ? " · " + Component.translatable("atelier.api.vision_auto").getString()
+                                        ? "  " + Component.translatable("atelier.api.vision_auto").getString()
                                         : vision
-                                                ? " · " + Component.translatable("atelier.api.images").getString()
+                                                ? "  " + Component.translatable("atelier.api.images").getString()
                                                 : ""));
                 group(Page.ADVANCED, "");
                 if (connected == null)

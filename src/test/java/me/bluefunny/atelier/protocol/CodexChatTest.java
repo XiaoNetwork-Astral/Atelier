@@ -100,7 +100,7 @@ final class CodexChatTest {
                 {"id":"thread-selected","model":"initial","reasoningEffort":"medium","turns":[]}
                 """));
         var models = harness.chat.models();
-        assertEquals("initial · medium", models.label("default"));
+        assertEquals("initial  medium", models.label("default"));
         models.refresh((method, params) -> {
             assertEquals("model/list", method);
             return CompletableFuture.completedFuture(object(params.has("cursor")
@@ -182,7 +182,7 @@ final class CodexChatTest {
                 {"model":"remote","effort":"high"}
                 """));
         harness.chat.event(event);
-        assertEquals("remote · high", harness.chat.models().label("default"));
+        assertEquals("remote  high", harness.chat.models().label("default"));
         params.addProperty("threadId", "another");
         params.getAsJsonObject("threadSettings").addProperty("model", "other");
         harness.chat.event(event);

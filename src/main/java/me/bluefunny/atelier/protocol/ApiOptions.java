@@ -54,7 +54,7 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
     }
 
     public String label() {
-        return model + (effort.isBlank() ? "" : " · " + effort);
+        return model + (effort.isBlank() ? "" : "  " + effort);
     }
 
     public static void reasoning(JsonObject body, String effort) {

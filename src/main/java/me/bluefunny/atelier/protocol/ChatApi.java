@@ -133,7 +133,7 @@ public final class ChatApi implements ModelConnection {
 
     @Override
     public String provider() {
-        return options.label() + " · " + endpoint.getHost();
+        return options.label() + "  " + endpoint.getHost();
     }
 
     public long calls() {

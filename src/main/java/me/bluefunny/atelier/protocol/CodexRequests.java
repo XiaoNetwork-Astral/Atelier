@@ -156,7 +156,7 @@ public final class CodexRequests {
             boolean free = false;
             if (method.equals("mcpServer/elicitation/request")) {
                 type = "mcp";
-                detail = Values.required(p, "serverName") + " · " + Values.required(p, "message");
+                detail = Values.required(p, "serverName") + "\n" + Values.required(p, "message");
                 if (!"form".equals(Values.text(p, "mode", "form")))
                     throw new IllegalArgumentException();
                 var schema = p.getAsJsonObject("requestedSchema");

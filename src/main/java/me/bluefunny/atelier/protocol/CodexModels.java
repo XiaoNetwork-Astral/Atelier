@@ -42,7 +42,7 @@ public final class CodexModels {
         return catalog.stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
     }
     public String label(String fallback) {
-        return (model.isEmpty() ? fallback : model) + " · " + (effort.isEmpty() ? fallback : effort);
+        return (model.isEmpty() ? fallback : model) + "  " + (effort.isEmpty() ? fallback : effort);
     }
     public int revision() {
         return revision;

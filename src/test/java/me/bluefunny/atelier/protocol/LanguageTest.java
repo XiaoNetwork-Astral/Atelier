@@ -22,6 +22,14 @@ final class LanguageTest {
     }
 
     @Test
+    void playerLabelsNeverUseDotSeparators() throws IOException {
+        var dots = Pattern.compile("[\\u00b7\\u2022\\u2027\\u2219\\u22c5\\u30fb]");
+        for (String language : new String[]{"zh_cn", "en_us"})
+            for (var entry : read(language).entrySet())
+                assertFalse(dots.matcher(entry.getValue().getAsString()).find(), language + " " + entry.getKey());
+    }
+
+    @Test
     void translationsCoverEnglishKeysAndArguments() throws IOException {
         var en = read("en_us");
         var zh = read("zh_cn");

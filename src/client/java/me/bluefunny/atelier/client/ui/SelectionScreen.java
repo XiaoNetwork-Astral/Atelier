@@ -72,26 +72,25 @@ public final class SelectionScreen extends ManagementPage {
         coordinates = new RegionCoordinates(font, entries);
         boolean references = !delegated() && insert != null && find(AtelierScreen.class) != null;
         int offset = delegated() ? 0 : page * rows;
+        var visible = new LinkedHashMap<Integer, Row>();
         for (int i = offset; i < Math.min(entries.size(), offset + rows); i++) {
             var a = entries.get(i);
             int top = y + 31 + (badges ? 16 : 0) + (i - offset) * stride;
             boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
+            Row parent = visible.get(parent(a));
+            int inset = parent == null ? 0 : parent.getX() + 15 - (x + 10);
             int right = x + w - 10;
             int count = references ? 4 : 3;
             int step = stacked
-                    ? Math.min((w - 20) / count,
-                            (w - 34 - font.width(Component.translatable("atelier.remove_confirm"))) / (count - 1))
+                    ? Math.min((w - 20 - inset) / count,
+                            (w - 34 - inset - font.width(Component.translatable("atelier.remove_confirm")))
+                                    / (count - 1))
                     : 51;
             int removeWidth = Math.max(step, font.width(Component.translatable("atelier.remove_confirm")) + 14);
             int buttons = right - removeWidth - step * (count - 1);
             int actionY = top + (stacked ? 28 : 4);
-            int inset = 0;
-            if (delegated())
-                inset = parent(a) != 0 ? 15 : 0;
-            else
-                for (var p = anchors.find(anchors.parent(a)); p != null; p = anchors.find(anchors.parent(p)))
-                    inset = Math.min(45, inset + 15);
-            addRenderableWidget(new Row(a, x + 10 + inset, top, (stacked ? w - 20 : buttons - x - 14) - inset));
+            var row = new Row(a, parent, x + 10 + inset, top, (stacked ? w - 20 : buttons - x - 14) - inset);
+            visible.put(a.id(), addRenderableWidget(row));
             int start = references ? buttons + step : buttons;
             addRenderableWidget(Panel.button(start, actionY, step - 3, Component.translatable("atelier.jump"),
                     () -> visit(a))).active = !visiting;
@@ -319,17 +318,27 @@ public final class SelectionScreen extends ManagementPage {
 
     private final class Row extends Button {
         private final Anchors.Anchor a;
-        Row(Anchors.Anchor anchor, int x, int y, int width) {
+        private final Row parent;
+        private final int stemHeight;
+        private int branchEnd;
+
+        Row(Anchors.Anchor anchor, Row parent, int x, int y, int width) {
             super(x, y, width, 28, Component.literal(anchor.title()), btn -> details(anchor, false), DEFAULT_NARRATION);
             a = anchor;
+            this.parent = parent;
+            branchEnd = y + getHeight() + (w < 385 ? 21 : 0) + (a.ai() ? 5 : 0);
+            stemHeight = parent == null ? 0 : y - parent.branchEnd;
+            if (parent != null)
+                parent.branchEnd = y + getHeight() / 2 + 1;
         }
 
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int left = getX(), top = getY(), right = left + getWidth();
-            if (parent(a) != 0) {
-                g.fill(left - 11, top - 15, left - 10, top + 14, tint(Panel.MUTED));
-                g.fill(left - 11, top + 14, left - 3, top + 15, tint(Panel.MUTED));
+            if (parent != null) {
+                int stem = parent.getX() + 1, join = top + getHeight() / 2;
+                g.fill(stem, top - stemHeight, stem + 1, join, tint(Panel.MUTED));
+                g.fill(stem, join, left - (a.ai() ? 6 : 0), join + 1, tint(Panel.MUTED));
             }
             if (a.ai()) {
                 g.renderOutline(left - 6, top - 5, w - 8 - (left - x - 10), w < 385 ? 59 : 38, tint(Anchors.AI_COLOR));

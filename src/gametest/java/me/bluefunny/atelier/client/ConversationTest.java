@@ -216,15 +216,19 @@ public final class ConversationTest {
         context.runOnClient(c -> session.results().discardChild(child));
     }
     private static void language(ClientGameTestContext context, String language, String expected) {
-        var reload = context.computeOnClient(c -> {
-            c.getLanguageManager().setSelected(language);
-            return c.reloadResourcePacks();
+        context.runOnClient(c -> {
+            // Reload only the translations. A full resource reload also rebuilds Axiom's native font atlas.
+            var original = net.minecraft.locale.Language.getInstance();
+            var translations = net.minecraft.client.resources.language.ClientLanguage.loadFrom(c.getResourceManager(),
+                    java.util.List.of("en_us", language), false);
+            try {
+                net.minecraft.locale.Language.inject(translations);
+                require(Component.translatable("atelier.waiting_send", 2).getString().equals(expected),
+                        "Queue translation or fallback failed for " + language);
+            } finally {
+                net.minecraft.locale.Language.inject(original);
+            }
         });
-        context.waitFor(c -> reload.isDone() && c.getOverlay() == null, 400);
-        reload.join();
-        context.runOnClient(c -> require(c.getLanguageManager().getSelected().equals(language)
-                && Component.translatable("atelier.waiting_send", 2).getString().equals(expected),
-                "Queue translation or fallback failed for " + language));
     }
     public static void run(ClientGameTestContext context, TestServerContext server) {
         language(context, "fr_fr", "Waiting to send (2)");
@@ -481,8 +485,16 @@ public final class ConversationTest {
         });
         snap(context, "tree");
         context.runOnClient(c -> {
+            var tower = button(c, "旧塔与礁岸");
+            var lamp = button(c, "灯室");
+            var child = button(c, "核对尺寸");
+            require(tower != null && lamp != null && child != null && lamp.getX() - tower.getX() == 15
+                    && child.getX() - lamp.getX() == 15, "Incorrect visible parent branch");
+
             var search = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
                     .findFirst().orElseThrow();
+            search.setValue("核对尺寸");
+            require(button(c, "核对尺寸").getX() == tower.getX(), "Dangling branch after filtering");
             search.setValue("无匹配");
             require(button(c, "旧塔与礁岸") == null, "Unfiltered selections");
             search.setValue("礁岸");

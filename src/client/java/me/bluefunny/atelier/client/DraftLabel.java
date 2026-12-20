@@ -13,7 +13,7 @@ public final class DraftLabel {
         String title = Values.text(item, "title", "");
         String agent = Values.text(item, "agent", "");
         if (!agent.isEmpty())
-            title = title.isEmpty() ? agent : title + " · " + agent;
+            title = title.isEmpty() ? agent : title + "  " + agent;
         if (!item.has("group") || title.isEmpty())
             return title;
         boolean shortName = font.width(title) > width;

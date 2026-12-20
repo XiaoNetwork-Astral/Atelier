@@ -380,12 +380,12 @@ public final class Team {
                     reply = new CompletableFuture<>();
                 reply.whenComplete((result, failure) -> {
                     if (failure != null || result == null || result.has("error"))
-                        record("expired", text + " · " + I18n.get("atelier.question.failed"));
+                        record("expired", text + "\n" + I18n.get("atelier.question.failed"));
                     if (resume) {
                         String followup = "[Atelier] 继续原任务。问题 " + requestId + " " + this.text + "\n玩家回复 " + text
                                 + "\n执行回执 " + result;
                         if (!target.continueQuestion(followup))
-                            record("expired", text + " · " + I18n.get("atelier.question.undelivered"));
+                            record("expired", text + "\n" + I18n.get("atelier.question.undelivered"));
                     }
                 });
             }
@@ -443,7 +443,7 @@ public final class Team {
 
                             reply.complete(answer);
                         } else {
-                            record("expired", text + " · " + I18n.get("atelier.resize.conflict"));
+                            record("expired", text + "\n" + I18n.get("atelier.resize.conflict"));
                             reply.complete(Values.error(AtelierSession.describe(failure)));
                         }
                     });
