@@ -1001,8 +1001,10 @@ public final class ConversationTest {
             c.setScreen(new AtelierScreen(root, root.anchors()));
             notices.remove(root, false);
             notices.remove(other, false);
-            other.results().notify("complete", "桥面施工完成");
+            notices.add(other, "complete", Component.literal("桥面施工完成"), 81);
+            notices.add(root, "complete", Component.literal("旧阶段施工完成"), 82);
             root.results().notify("complete", "桥墩施工完成");
+            notices.clearCompletion(82);
         });
         context.waitTicks(9);
         snap(context, "other-toast");

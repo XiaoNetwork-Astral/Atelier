@@ -22,12 +22,14 @@ public final class WorkNotices {
         final AtelierSession source;
         final String state;
         final Component message;
+        final int completedRegion;
         long shown;
         ScreenRectangle hit;
-        Toast(AtelierSession source, String state, Component message) {
+        Toast(AtelierSession source, String state, Component message, int completedRegion) {
             this.source = source;
             this.state = state;
             this.message = message;
+            this.completedRegion = completedRegion;
         }
         int width(int width) {
             return Math.min(width - 12, Math.clamp(Minecraft.getInstance().font.width(message) + 20, 146, 222));
@@ -67,11 +69,16 @@ public final class WorkNotices {
         queue.clear();
         lastFrame = 0;
     }
-    public void add(AtelierSession source, String state, Component message) {
+    public void add(AtelierSession source, String state, Component message, int completedRegion) {
         // Pending requests live in the conversation even if the HUD queue fills.
         if (queue.size() >= 128)
             queue.removeFirst();
-        queue.addLast(new Toast(source, state, message));
+        queue.addLast(new Toast(source, state, message, completedRegion));
+    }
+
+    public void clearCompletion(int region) {
+        if (region > 0)
+            queue.removeIf(t -> t.completedRegion == region);
     }
     public void remove(AtelierSession source, boolean reviewsOnly) {
         queue.removeIf(

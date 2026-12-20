@@ -117,6 +117,7 @@ public final class WorkResults {
         this.anchors = session.anchors();
     }
     void removed(int id) {
+        session.workspace().notices().clearCompletion(id);
         visits.remove(id);
         problems.remove(id);
         outstanding.remove(id);
@@ -282,7 +283,8 @@ public final class WorkResults {
         if (anchors.dragging(anchors.find(id)) || anchors.foreign(anchors.find(id), job.owner.session()))
             return;
         visits.remove(id);
-        job.regions.add(id);
+        if (job.regions.add(id))
+            session.workspace().notices().clearCompletion(id);
         anchors.lock(job.owner, id, job.phase);
     }
 
@@ -671,7 +673,7 @@ public final class WorkResults {
             return;
         String state = job.state(job.count());
         var detail = job.detail(job.count());
-        String label = null;
+        Anchors.Anchor label = null;
         for (var a : anchors.entries()) {
             if (!job.regions.contains(a.id()))
                 continue;
@@ -688,7 +690,7 @@ public final class WorkResults {
             int count = job.unknown + remaining.size();
             var local = job.state(count);
             if (label == null && local.equals(state))
-                label = a.title();
+                label = a;
             anchors.result(a, local);
             if (local.equals("complete")) {
                 var visit = new Visit();
@@ -700,8 +702,10 @@ public final class WorkResults {
                 problems.put(a.id(), job.detail(count));
         }
         if (!state.equals("stopped"))
-            notify(state, Component.literal(label == null ? job.name : label)
-                    .append(detail.getString().isEmpty() ? "" : "  ").append(detail));
+            session.workspace().notices().add(session, state,
+                    Component.literal(label == null ? job.name : label.title())
+                            .append(detail.getString().isEmpty() ? "" : "  ").append(detail),
+                    state.equals("complete") && label != null ? label.id() : 0);
     }
 
     void tick(boolean busy) {
@@ -758,9 +762,6 @@ public final class WorkResults {
         session.workspace().notices().remove(session, true);
     }
     public void notify(String state, String message) {
-        notify(state, Component.literal(message));
-    }
-    private void notify(String state, Component message) {
-        session.workspace().notices().add(session, state, message);
+        session.workspace().notices().add(session, state, Component.literal(message), 0);
     }
 }

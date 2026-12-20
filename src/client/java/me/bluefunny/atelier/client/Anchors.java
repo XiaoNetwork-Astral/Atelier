@@ -96,6 +96,9 @@ public final class Anchors {
     void lock(Task owner, int id, String phase) {
         if (dragging == id)
             finishDrag();
+        var prior = results.get(id);
+        if (prior != null && prior.state.equals("complete"))
+            results.remove(id);
         locks.computeIfAbsent(id, key -> new HashMap<>()).put(owner, phase);
     }
 

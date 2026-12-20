@@ -87,6 +87,9 @@ final class PreviewTest {
                 context.waitFor(c -> !PreviewMotionChecks.playing(renderer, pos, state, replacing), 40);
                 context.takeScreenshot("atelier-single-" + block + "-end");
                 DesignTest.reclaim(context, mcp);
+                context.runOnClient(
+                        c -> require(session.workspace().notices().bounds(c.getWindow().getGuiScaledWidth()) == null,
+                                "Reclaiming the same selection left its previous completion on screen"));
                 mcp.reread(pos, pos);
             }
             look(context, new Vec3(.5, 157, 4.5));
