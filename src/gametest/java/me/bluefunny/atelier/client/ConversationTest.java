@@ -230,7 +230,43 @@ public final class ConversationTest {
             }
         });
     }
+    private static void deepTree(ClientGameTestContext context) {
+        context.runOnClient(c -> {
+            var tree = new Anchors();
+            tree.add(new BlockPos(1, 80, 1));
+            var first = tree.find(tree.lastId());
+            var parent = first;
+            for (int i = 1; i <= 8; i++) {
+                tree.lock(new Anchors.Task(1, i), parent.id(), "survey");
+                parent = tree.child(parent, parent.bounds(), "灯室 " + i, true);
+            }
+            require(tree.depth(parent) == 8, "Lost ancestry");
+            tree.child(first, first.bounds(), "旁支", true);
+            c.setScreen(new me.bluefunny.atelier.client.ui.SelectionScreen(null, tree, null));
+            c.screen.resize(c, 320, 180);
+            for (int page = 0; page < 8; ++page)
+                require(c.screen.mouseScrolled(160, 90, 0, -1), "Could not scroll through nested selections");
+            require(button(c, "灯室 8").getWidth() >= 260, "Hidden ancestors squeezed the row");
+        });
+        snap(context, "tree-narrow");
+        context.runOnClient(c -> {
+            c.screen.resize(c, 432, 260);
+            for (int i = 0; i < 4 && button(c, "atelier.previous").active; ++i)
+                button(c, "atelier.previous").onPress();
+            button(c, "atelier.next").onPress();
+            button(c, "atelier.next").onPress();
+            require(button(c, "灯室 8").getX() - button(c, "灯室 6").getX() == 30,
+                    "Depth must start at the first visible row");
+        });
+        snap(context, "tree-deep");
+        context.runOnClient(c -> {
+            button(c, "atelier.next").onPress();
+            require(button(c, "旁支") != null && button(c, "灯室 8") == null, "Sibling attached to the wrong branch");
+            c.setScreen(null);
+        });
+    }
     public static void run(ClientGameTestContext context, TestServerContext server) {
+        deepTree(context);
         language(context, "fr_fr", "Waiting to send (2)");
         language(context, "zh_cn", "等待发送（2）");
         var bulk = data("{'parts':[{'shape':'box','from':[0,80,0],'to':[7,87,7],'block':'air'}]}");

@@ -1,0 +1,140 @@
+package me.bluefunny.atelier.client.ui;
+
+import java.util.List;
+
+import com.moulberry.axiom.Axiom;
+import com.moulberry.axiom.AxiomClient;
+
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.GuiMessage;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.ChatComponent;
+import net.minecraft.network.chat.ClickEvent;
+
+import me.bluefunny.atelier.client.AtelierClient;
+
+final class TutorialChecks {
+    private TutorialChecks() {
+    }
+
+    static void run(ClientGameTestContext ctx) {
+        ctx.runOnClient(client -> {
+            var config = Axiom.configuration.internal;
+            boolean shown = config.shownIntroduction, tip = config.showOpenConfigTip;
+            var chat = client.gui.getChat();
+            var saved = chat.storeState();
+            try {
+                chat.clearMessages(false);
+                config.shownIntroduction = false;
+                config.showOpenConfigTip = true;
+                AxiomClient.onAxiomEnabled(client);
+                checkTips(chat, 0);
+                config.shownIntroduction = true;
+                config.showOpenConfigTip = false;
+                AxiomClient.onAxiomEnabled(client);
+                checkTips(chat, 0);
+                config.showOpenConfigTip = true;
+                AxiomClient.onAxiomEnabled(client);
+                checkTips(chat, 1);
+            } finally {
+                config.shownIntroduction = shown;
+                config.showOpenConfigTip = tip;
+                chat.restoreState(saved);
+            }
+            var state = AtelierClient.session().workspace();
+            state.resetTips();
+            client.options.hideGui = true;
+            client.player.connection.sendCommand("atelierconfig");
+        });
+        ctx.waitTicks(3);
+        ctx.runOnClient(client -> {
+            require(client.screen == null, "Config opened while HUD was hidden");
+            client.options.hideGui = false;
+            client.player.connection.sendCommand("atelierconfig");
+        });
+        ctx.waitForScreen(ConnectionScreen.class);
+        ctx.waitTicks(9);
+        ctx.takeScreenshot("atelier-help-settings");
+        ctx.runOnClient(client -> {
+            click(client, "next");
+            require(AtelierClient.session().workspace().tipStep("settings") == 1, "Step not saved");
+            client.screen.onClose();
+            client.player.connection.sendCommand("atelierconfig");
+        });
+        ctx.waitForScreen(ConnectionScreen.class);
+        ctx.waitTicks(9);
+        ctx.takeScreenshot("atelier-help-access");
+        ctx.runOnClient(client -> {
+            click(client, "back");
+            require(AtelierClient.session().workspace().tipStep("settings") == 0, "Guide did not resume");
+            client.screen.resize(client, 320, 180);
+        });
+        ctx.waitTicks(4);
+        ctx.takeScreenshot("atelier-help-compact");
+        ctx.runOnClient(client -> {
+            click(client, "skip");
+            require(AtelierClient.session().workspace().tipStep("settings") == 3, "Guide did not skip");
+            client.screen.onClose();
+            client.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
+        });
+        ctx.waitTicks(9);
+        ctx.takeScreenshot("atelier-help-selections");
+        ctx.runOnClient(client -> {
+            click(client, "skip");
+            client.screen.onClose();
+            client.player.connection.sendCommand("atelierintro");
+        });
+        ctx.waitForScreen(GuideScreen.class);
+        ctx.runOnClient(client -> {
+            var state = AtelierClient.session().workspace();
+            require(state.tipStep("settings") == 0 && state.tipStep("regions") == 0, "Replay did not reset hints");
+            state.set("tips.off", true);
+            client.screen.onClose();
+        });
+        System.out.println("Atelier tutorial: Axiom config hint, command, F1, step resume, skip, replay passed");
+    }
+
+    private static void checkTips(ChatComponent chat, int expected) {
+        List<?> lines = (List<?>) field(ChatComponent.State.class, chat.storeState(), "messages");
+        int axiom = 0, atelier = 0;
+        for (Object item : lines) {
+            var message = ((GuiMessage) item).content();
+            if (message.getString().contains("/axiomconfig"))
+                axiom++;
+            if (message.getString().contains("/atelierconfig")) {
+                atelier++;
+                require(message.toFlatList().stream()
+                        .anyMatch(part -> part.getStyle().getClickEvent() instanceof ClickEvent.RunCommand run
+                                && run.command().equals("/atelierconfig")),
+                        "Missing clickable config command");
+            }
+        }
+        require(axiom == expected && atelier == axiom, "Unexpected config hints " + axiom + "/" + atelier);
+    }
+
+    private static void click(Minecraft client, String name) {
+        var tips = field(Window.class, client.screen, "tips");
+        require(tips != null && (boolean) field(WindowTips.class, tips, "showing"), "No tip on " + client.screen);
+        var widget = (AbstractWidget) field(WindowTips.class, tips, name);
+        var x = widget.getX() + widget.getWidth() / 2;
+        var y = widget.getY() + widget.getHeight() / 2;
+        require(client.screen.mouseClicked(x, y, 0), "Guide click fell through");
+        client.screen.mouseReleased(x, y, 0);
+    }
+
+    private static Object field(Class<?> type, Object target, String name) {
+        try {
+            var field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
+    private static void require(boolean ok, String problem) {
+        if (!ok)
+            throw new AssertionError(problem);
+    }
+}

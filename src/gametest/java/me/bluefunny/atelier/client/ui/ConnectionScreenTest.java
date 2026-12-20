@@ -29,6 +29,7 @@ public final class ConnectionScreenTest {
 
     public static void prepare() {
         var state = AtelierClient.session().workspace();
+        state.set("tips.off", true);
         state.set("intro", true);
         state.set("tour", true);
         state.set("closeOnEscape", false);
@@ -82,7 +83,12 @@ public final class ConnectionScreenTest {
             client.player.connection.sendCommand("atelierintro");
         });
         context.waitForScreen(GuideScreen.class);
-        context.runOnClient(client -> client.screen.onClose());
+        context.runOnClient(client -> {
+            client.screen.onClose();
+            AtelierClient.session().workspace().set("tips.off", true);
+        });
+        if (Boolean.getBoolean("atelier.test.regions"))
+            TutorialChecks.run(context);
     }
 
     private static void navigate(Minecraft client, Component action) {

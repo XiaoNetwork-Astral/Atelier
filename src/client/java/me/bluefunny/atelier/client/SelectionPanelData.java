@@ -23,6 +23,9 @@ public final class SelectionPanelData {
         if (Values.text(data, "problem", "").length() > 512)
             throw new IllegalArgumentException("Invalid problem label");
         Values.integer(data, "parent", 0, 0, Integer.MAX_VALUE);
+        Values.integer(data, "depth", 0, 0, 8);
+        if (Values.text(data, "parentTitle", "").length() > 128)
+            throw new IllegalArgumentException("Invalid parent title");
         return new Anchor(Values.integer(data, "id", -1, 1, Integer.MAX_VALUE), Values.point(data, "from"),
                 Values.point(data, "to"), Values.flag(data, "box", true), Values.text(data, "name", ""),
                 Values.integer(data, "number", 0, 0, Integer.MAX_VALUE), Values.flag(data, "ai", false),
@@ -40,6 +43,11 @@ public final class SelectionPanelData {
         row.addProperty("number", a.number());
         row.addProperty("ai", a.ai());
         row.addProperty("parent", anchors.parent(a));
+        var parent = anchors.find(anchors.parent(a));
+        if (parent != null) {
+            row.addProperty("depth", anchors.depth(a));
+            row.addProperty("parentTitle", parent.title());
+        }
         row.addProperty("permission", anchors.permission(a).name());
         row.addProperty("activity", anchors.activity(a, System.nanoTime()));
         row.addProperty("locked", anchors.locked(a) || anchors.dragging(a));

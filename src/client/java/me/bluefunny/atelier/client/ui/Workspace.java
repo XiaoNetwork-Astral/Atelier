@@ -145,6 +145,24 @@ public final class Workspace {
         return Boolean.parseBoolean(settings.getProperty("api.autoVision",
                 Boolean.toString(!settings.containsKey("api.vision") && !settings.containsKey("vision"))));
     }
+    int tipStep(String topic) {
+        try {
+            return Math.max(0, Integer.parseInt(settings.getProperty("tips." + topic, "0")));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    void tipStep(String topic, int step) {
+        settings.setProperty("tips." + topic, Integer.toString(step));
+        save();
+    }
+
+    void resetTips() {
+        settings.keySet().removeIf(key -> key.toString().startsWith("tips."));
+        save();
+    }
+
     boolean flag(String key) {
         return Boolean.parseBoolean(
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));

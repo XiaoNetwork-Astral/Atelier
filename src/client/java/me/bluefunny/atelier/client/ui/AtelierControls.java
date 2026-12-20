@@ -1,5 +1,8 @@
 package me.bluefunny.atelier.client.ui;
 
+import com.moulberry.axiom.Axiom;
+import com.moulberry.axiom.AxiomClient;
+import com.moulberry.axiom.ClientEvents;
 import com.moulberry.axiom.buildertools.BuilderToolManager;
 
 import org.lwjgl.glfw.GLFW;
@@ -32,8 +35,7 @@ public final class AtelierControls {
         this.anchors = anchors;
     }
 
-    private int idleTicks;
-    private boolean replayIntro;
+    private boolean replayIntro, openConfig;
     public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
         if (registered) {
             return;
@@ -60,17 +62,21 @@ public final class AtelierControls {
                             && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
                         SelectionTool.scratchHints(graphics, manager, open);
                 });
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> dispatcher
-                .register(ClientCommandManager.literal("atelierintro").executes(context -> {
-                    replayIntro = true;
-                    return 1;
-                })));
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
+            dispatcher.register(ClientCommandManager.literal("atelierintro").executes(context -> {
+                replayIntro = true;
+                return 1;
+            }));
+            dispatcher.register(ClientCommandManager.literal("atelierconfig").executes(context -> {
+                openConfig = true;
+                return 1;
+            }));
+        });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (client.options.hideGui) {
                 if (anchors.dragging())
                     anchors.cancelDrag();
-                idleTicks = 0;
-                replayIntro = false;
+                openConfig = replayIntro = false;
                 for (var binding : java.util.List.of(manager, open, focus, details, regions, cards, show, up, down,
                         all))
                     while (binding.consumeClick()) {
@@ -78,6 +84,25 @@ public final class AtelierControls {
                 if (client.screen instanceof Window window)
                     window.hideForHud();
                 return;
+            }
+            if (client.level == null || client.player == null) {
+                openConfig = replayIntro = false;
+            } else if (openConfig) {
+                openConfig = false;
+                var current = client.screen instanceof Window window
+                        ? window
+                        : client.screen == null ? session.workspace().focus() : null;
+                if (current == null)
+                    client.setScreen(new ConnectionScreen(client.screen, session));
+                else {
+                    if (client.screen != current)
+                        client.setScreen(current);
+                    current.open(new ConnectionScreen(current, session));
+                }
+            } else if (replayIntro && client.screen == null) {
+                replayIntro = false;
+                session.workspace().resetTips();
+                client.setScreen(GuideScreen.setup(null, session));
             }
             if (client.level != null && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
                 while (manager.consumeClick()) {
@@ -103,21 +128,12 @@ public final class AtelierControls {
             while (manager.consumeClick())
                 if (client.screen == null && client.player != null && client.level != null)
                     manage(client, anchors);
-            if (replayIntro) {
-                replayIntro = false;
-                if (client.level != null && client.screen == null)
-                    client.setScreen(GuideScreen.setup(null, session));
-            }
-            if (client.level == null || client.player == null || client.screen != null || client.getOverlay() != null
-                    || !client.player.isCreative() || session.workspace().hasPassive()
-                    || session.workspace().flag("intro")
-                    || !net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
-                            .canSend(me.bluefunny.atelier.network.AtelierPackets.REQUEST_TYPE))
-                idleTicks = 0;
-            else if (++idleTicks >= 30) {
-                idleTicks = 0;
+            if (client.level != null && client.player != null && client.screen == null && client.getOverlay() == null
+                    && !session.workspace().hasPassive() && !session.workspace().flag("intro")
+                    && AxiomClient.serverConfig != null && ClientEvents.allowedOnServer
+                    && ClientEvents.serverSupportsAxiom
+                    && Axiom.configuration.internal.shownIntroduction)
                 client.setScreen(GuideScreen.setup(null, session));
-            }
             if (anchors.dragging()) {
                 if (client.player == null || client.level == null || client.screen != null
                         || !client.options.keyAttack.isDown() || !BuilderToolManager.isToolSlotActive()

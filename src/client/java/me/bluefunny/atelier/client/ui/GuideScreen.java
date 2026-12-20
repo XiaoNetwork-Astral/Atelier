@@ -118,7 +118,8 @@ public final class GuideScreen extends Window {
         var open = key("key.axiom_atelier.open");
         return switch (page()) {
             case AREA -> Component.translatable("atelier.guide.area.body",
-                    key("axiom.keybind.builder_tool_slot"), key("axiom.keybind.context"), key("key.atelier.details"));
+                    key("axiom.keybind.builder_tool_slot"), key("axiom.keybind.context"), key("key.atelier.manage"),
+                    key("key.atelier.details"));
             case CONNECT ->
                 Component.translatable(ready ? "atelier.guide.connected" : "atelier.guide.connect.body", open);
             case REFERENCE -> Component.translatable("atelier.guide.reference.body", key("key.atelier.manage"));

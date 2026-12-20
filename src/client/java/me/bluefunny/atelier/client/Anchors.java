@@ -49,6 +49,12 @@ public final class Anchors {
     public int parent(Anchor a) {
         return parents.getOrDefault(a.id(), 0);
     }
+    public int depth(Anchor a) {
+        int depth = 0;
+        for (int id = parent(a); id != 0; id = parents.getOrDefault(id, 0))
+            depth++;
+        return depth;
+    }
     long revision(Anchor a) {
         return revisions.getOrDefault(a.id(), 0L);
     }

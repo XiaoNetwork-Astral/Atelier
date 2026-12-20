@@ -17,6 +17,7 @@ abstract class Window extends Screen {
     private long opened, refreshed, raised;
     private float raisedFrom;
     private Window previousPage;
+    private WindowTips tips;
 
     final void replacePage(Window next) {
         var chat = find(AtelierScreen.class);
@@ -419,6 +420,8 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseClicked(double x, double y, int button) {
+        if (menu == null && tips != null && tips.click(x, y, button))
+            return true;
         if (menu != null) {
             for (var entry : menu)
                 if (entry.isMouseOver(x, y))
@@ -555,7 +558,14 @@ abstract class Window extends Screen {
         opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
         reveal(g, mx, my, delta);
         opacity = 1;
-        AtelierClient.session().workspace().renderExit(g);
+        var workspace = AtelierClient.session().workspace();
+        workspace.renderExit(g);
+        if (menu == null && !dragging && !minecraft.options.hideGui && System.nanoTime() - opened >= OPEN_NS
+                && workspace.flag("intro") && !workspace.flag("tips.off") && find(GuideScreen.class) == null) {
+            if (tips == null)
+                tips = WindowTips.forWindow(this, workspace);
+            tips.render(this, g, font, mx, my, delta);
+        }
     }
 
     private void reveal(GuiGraphics g, int mx, int my, float delta) {

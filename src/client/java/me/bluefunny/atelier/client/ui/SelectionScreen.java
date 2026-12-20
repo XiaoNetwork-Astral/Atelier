@@ -79,6 +79,11 @@ public final class SelectionScreen extends ManagementPage {
             boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
             Row parent = visible.get(parent(a));
             int inset = parent == null ? 0 : parent.getX() + 15 - (x + 10);
+            // A page may begin halfway down a tree. Never sacrifice the row to off-page indentation.
+            if (inset > 30 || w - inset < 260) {
+                parent = null;
+                inset = 0;
+            }
             int right = x + w - 10;
             int count = references ? 4 : 3;
             int step = stacked
@@ -119,6 +124,17 @@ public final class SelectionScreen extends ManagementPage {
     private int parent(Anchors.Anchor a) {
         return delegated() ? Values.integer(remote.get(a.id()), "parent", 0, 0, Integer.MAX_VALUE) : anchors.parent(a);
     }
+    private String parentCaption(Anchors.Anchor a) {
+        int id = parent(a);
+        if (id == 0)
+            return "";
+        var data = remote.get(a.id());
+        var ancestor = delegated() ? null : anchors.find(id);
+        String name = delegated() ? Values.text(data, "parentTitle", "") : ancestor == null ? "" : ancestor.title();
+        int depth = delegated() ? Values.integer(data, "depth", 0, 0, 8) : anchors.depth(a);
+        return name.isEmpty() ? "" : Component.translatable("atelier.region.upstream", depth, name).getString();
+    }
+
     private boolean locked(Anchors.Anchor a) {
         return delegated() ? Values.flag(remote.get(a.id()), "locked", true) : anchors.locked(a);
     }
@@ -319,6 +335,7 @@ public final class SelectionScreen extends ManagementPage {
     private final class Row extends Button {
         private final Anchors.Anchor a;
         private final Row parent;
+        private final String upstream;
         private final int stemHeight;
         private int branchEnd;
 
@@ -326,6 +343,7 @@ public final class SelectionScreen extends ManagementPage {
             super(x, y, width, 28, Component.literal(anchor.title()), btn -> details(anchor, false), DEFAULT_NARRATION);
             a = anchor;
             this.parent = parent;
+            upstream = parent == null ? Panel.fit(font, parentCaption(a), w - 36) : "";
             branchEnd = y + getHeight() + (w < 385 ? 21 : 0) + (a.ai() ? 5 : 0);
             stemHeight = parent == null ? 0 : y - parent.branchEnd;
             if (parent != null)
@@ -344,6 +362,8 @@ public final class SelectionScreen extends ManagementPage {
                 g.renderOutline(left - 6, top - 5, w - 8 - (left - x - 10), w < 385 ? 59 : 38, tint(Anchors.AI_COLOR));
                 g.fill(left - 6, top - 15, left + 14, top - 4, tint(Anchors.AI_COLOR));
                 g.drawString(font, "AI", left - 1, top - 13, tint(0xff171229), false);
+                if (!upstream.isEmpty())
+                    g.drawString(font, upstream, left + 19, top - 15, tint(Panel.MUTED), false);
             }
             String activity = delegated()
                     ? Values.text(remote.get(a.id()), "activity", "idle")
