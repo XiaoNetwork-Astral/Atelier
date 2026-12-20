@@ -65,11 +65,36 @@ abstract class Window extends Screen {
                 continue;
             if (window.width != g.guiWidth() || window.height != g.guiHeight())
                 window.resize(minecraft, g.guiWidth(), g.guiHeight());
+            window.coverBelow(g);
             if (window instanceof AtelierScreen chat)
                 chat.hudChat(g, covered);
             else
                 window.dim(g, 0f);
             g.nextStratum();
+        }
+    }
+
+    // Preserve the world through faded panels, but never show text from two stacked windows at once.
+    private void coverBelow(GuiGraphics g) {
+        if (embedded() || minecraft.options.hideGui)
+            return;
+        var background = AtelierClient.session().workspace().hudWindows(minecraft);
+        if (background != null && background.windows != windows)
+            coverBelow(g, background.windows);
+        coverBelow(g, windows);
+    }
+
+    private void coverBelow(GuiGraphics g, List<Window> stack) {
+        for (var lower : stack) {
+            if (lower == this)
+                break;
+            if (lower.embedded() && lower != lower.activePage())
+                continue;
+            int left = Math.max(frameX, lower.frameX), top = Math.max(frameY, lower.frameY);
+            int right = Math.min(frameX + frameWidth, lower.frameX + lower.frameWidth);
+            int bottom = Math.min(frameY + frameHeight, lower.frameY + lower.frameHeight);
+            if (left < right && top < bottom)
+                g.fill(left, top, right, bottom, 0xff101f2b);
         }
     }
 
@@ -552,6 +577,7 @@ abstract class Window extends Screen {
             if (window != this && (!window.embedded() || window == page)) {
                 if (window.width != width || window.height != height)
                     window.resize(minecraft, width, height);
+                window.coverBelow(g);
                 if (embedded() && window instanceof AtelierScreen)
                     window.paint(g, -1, -1, delta);
                 else
@@ -586,9 +612,14 @@ abstract class Window extends Screen {
 
     private void reveal(GuiGraphics g, int mx, int my, float delta) {
         if (dragging || System.nanoTime() - opened >= OPEN_NS)
-            paint(g, mx, my, delta);
+            paintFront(g, mx, my, delta);
         else
-            revealPanel(g, frameX, frameY, frameWidth, frameHeight, opened, () -> paint(g, mx, my, delta));
+            revealPanel(g, frameX, frameY, frameWidth, frameHeight, opened, () -> paintFront(g, mx, my, delta));
+    }
+
+    private void paintFront(GuiGraphics g, int mx, int my, float delta) {
+        coverBelow(g);
+        paint(g, mx, my, delta);
     }
 
     static void revealPanel(GuiGraphics g, int x, int y, int w, int h, long opened, Runnable paint) {

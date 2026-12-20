@@ -325,14 +325,20 @@ public final class Workspace {
                     if (mc.screen == null && mc.level != null) {
                         renderExit(graphics);
                     }
-                    if (passive != null
-                            && (mc.screen == null
-                                    || mc.screen instanceof Window window && window.find(AtelierScreen.class) == null)
-                            && mc.level != null && mc.player != null)
-                        passive.hud(graphics);
+                    var background = hudWindows(mc);
+                    if (background != null)
+                        background.hud(graphics);
                     if (mc.screen == null && mc.level != null)
                         notices.draw(graphics);
                 });
+    }
+
+    Window hudWindows(Minecraft mc) {
+        if (passive == null || mc.level == null || mc.player == null || mc.options.hideGui)
+            return null;
+        return mc.screen == null || mc.screen instanceof Window window && window.find(AtelierScreen.class) == null
+                ? passive
+                : null;
     }
 
     void suspend(Window screen) {

@@ -493,7 +493,7 @@
   "atelier.copy.failed": "复制失败，请检查桥接文件",
   "atelier.config.tip": "[Atelier] 提示  输入 %s 打开 Atelier 设置",
   "atelier.tips.skip": "跳过",
-  "atelier.tips.connect": "选用 Codex 后，进入世界时会自动连接本机服务。",
+  "atelier.tips.connect": "选择 Codex 后，\n进入世界时自动连接本机服务。",
   "atelier.tips.access": "在这里设定新选区的权限。已有选区可在详情里单独调整。",
   "atelier.tips.scratch": "打开「管理草稿区」，查看 AI 正在试跑的结构。",
   "atelier.tips.regions": "按名称、维度或坐标搜索。点击选区查看详情。",

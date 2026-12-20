@@ -319,6 +319,17 @@ public final class ConnectionScreenTest {
         context.runOnClient(
                 c -> require(front.activePage() == page && chat.activePage() == page, "Lost embedded manager"));
         context.takeScreenshot("atelier-session-floating");
+        context.runOnClient(c -> {
+            c.options.guiScale().set(2);
+            c.resizeDisplay();
+            front.hideForHud();
+        });
+        context.waitTicks(9);
+        context.runOnClient(c -> require(c.screen == null && front.activePage() == page && chat.activePage() == page,
+                "Fading a stacked selection panel lost its manager"));
+        context.takeScreenshot("atelier-session-overlap");
+        context.getInput().pressKey(binding(context, "key.atelier.focus"));
+        context.waitFor(c -> c.screen == front, 40);
         context.runOnClient(c -> c.options.hideGui = true);
         context.waitFor(c -> c.screen == null, 40);
         for (var key : List.of("key.atelier.focus", "key.axiom_atelier.open", "key.atelier.manage"))
