@@ -30,6 +30,7 @@ final class RepairCycle {
     private static final int GROUP = 3;
     final BuildHistory project;
     final String conversation;
+    final SectionCells targets;
     List<BuildAction> goals, last;
     Map<BlockPos, ObservedBlock> references;
     long expires = Long.MAX_VALUE;
@@ -43,13 +44,27 @@ final class RepairCycle {
     boolean checking;
     UUID staged;
 
-    RepairCycle(BuildHistory project, List<BuildAction> goals, Map<BlockPos, ObservedBlock> references) {
+    RepairCycle(BuildHistory project, List<BuildAction> goals, Map<BlockPos, ObservedBlock> references,
+            SectionCells targets) {
+        this.targets = targets;
         this.project = project;
         this.conversation = goals.getFirst().conversation();
         this.goals = last = goals;
         this.references = references;
     }
-    void start(List<BuildAction> actions, Map<BlockPos, ObservedBlock> refs) {
+    // Only a later approval in this conversation changes the final targets. Keep the original
+    // actions intact for history and protection checks, even if every target was replaced.
+    boolean supersede(SectionCells later) {
+        if (!targets.subtract(later))
+            return false;
+        if (ticket != null) {
+            staged = null;
+            clear();
+        }
+        return true;
+    }
+    void start(List<BuildAction> actions, Map<BlockPos, ObservedBlock> refs, SectionCells occupied) {
+        occupied.sections(targets::add);
         if (actions.size() > 1) {
             var combined = new ArrayList<>(goals);
             for (var a : actions)
@@ -102,6 +117,8 @@ final class RepairCycle {
                 .anyMatch(e -> !e.getValue().equals(ObservedBlock.read(view.chunk(e.getKey()), e.getKey())));
         for (var e : range) {
             var pos = e.pos();
+            if (!targets.contains(pos))
+                continue;
             var chunk = view.chunk(pos);
             if (chunk == null)
                 throw new IllegalStateException("Verification unavailable");

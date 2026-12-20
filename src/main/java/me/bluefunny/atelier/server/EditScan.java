@@ -33,6 +33,7 @@ final class EditScan {
     private final ServerPlayer player;
     private final SiteMarks marks;
     private final SiteMarks.Scope scope;
+    private SectionCells targets;
 
     EditScan(List<BuildAction> actions, ServerPlayer player, SiteMarks marks, SiteMarks.Scope scope) {
         this(actions, player, marks, scope, true);
@@ -74,8 +75,16 @@ final class EditScan {
 
     // A verified position belongs to just one goal. Consecutive visits to the same
     // section let the repair log seal it once, including small additions and linked tails.
-    EditScan bySection() {
-        if (ranges.stream().mapToLong(r -> r.edits().size()).sum() <= EditPages.THRESHOLD)
+    EditScan bySection(SectionCells targets) {
+        long total = ranges.stream().mapToLong(r -> r.edits().size()).sum();
+        if (targets.size() < total) {
+            this.targets = targets;
+            // A replaced page needs neither a disk read nor a chunk lease.
+            ranges.removeIf(r -> r.page() != null
+                    ? !targets.intersects(r.page())
+                    : r.edits().stream().noneMatch(e -> targets.contains(e.pos())));
+        }
+        if (targets.size() <= EditPages.THRESHOLD)
             return this;
         var sections = new java.util.LinkedHashMap<Long, List<Range>>();
         for (var range : ranges) {
@@ -170,7 +179,9 @@ final class EditScan {
                         inspection.read.add(id, mask);
                     });
                     var reshaped = shaped
-                            ? Connections.changedIn(level, range.edits(), overlay::find, p -> !access.hiddenCell(p))
+                            ? Connections.changedIn(level, range.edits(),
+                                    p -> targets == null || targets.contains(p) ? overlay.find(p) : null,
+                                    p -> !access.hiddenCell(p))
                             : Set.<BlockPos>of();
                     visit.accept(range.action(), range.edits(), view, reshaped);
                 });

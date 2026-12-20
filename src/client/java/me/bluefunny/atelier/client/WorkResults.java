@@ -49,6 +49,11 @@ public final class WorkResults {
         Verification(String id) {
             this.id = id;
         }
+        Verification recheck() {
+            var next = new Verification(id);
+            next.actions.addAll(actions);
+            return next;
+        }
     }
     private static final class Job {
         final Anchors.Task owner;
@@ -311,8 +316,12 @@ public final class WorkResults {
     boolean verifying() {
         return jobs.stream().anyMatch(j -> !j.checks.isEmpty());
     }
-    void approved(String version, String repair) {
+    void approved(String version, String repair, JsonObject receipt) {
         var job = job("building");
+        // Drop any outstanding ticket and ignore in-flight callbacks for the former target set.
+        if (receipt.has("recheck"))
+            for (var prior : receipt.getAsJsonArray("recheck"))
+                job.checks.computeIfPresent(prior.getAsString(), (id, old) -> old.recheck());
         if (repair != null) {
             var check = job.checks.computeIfAbsent(repair, Verification::new);
             check.ticket = null;

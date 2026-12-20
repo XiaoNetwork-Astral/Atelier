@@ -468,10 +468,18 @@ final class Worksite {
         }
         // Complete the entire preflight before dispatching the first cell.
         var references = BuildAction.approveDesign(actions, level.getGameTime() + 1);
+        var recheck = new JsonArray();
+        repairs.forEach((key, priorCycle) -> {
+            if (priorCycle != retry && priorCycle.project == history && priorCycle.conversation.equals(conversation)
+                    && priorCycle.supersede(occupied))
+                recheck.add(key.toString());
+        });
+        if (!recheck.isEmpty())
+            report.add("recheck", recheck);
         if (retry != null)
-            retry.start(actions, references);
+            retry.start(actions, references, occupied);
         else if (!actions.getFirst().conversation().isEmpty())
-            repairs.put(id, new RepairCycle(history, actions, references));
+            repairs.put(id, new RepairCycle(history, actions, references, occupied));
         reviews.remove(id);
         revisions.remove(id);
         for (var a : actions) {
@@ -774,10 +782,11 @@ final class Worksite {
         var id = Values.id(args, "design");
         r.begin();
         try {
-            var scan = new EditScan(r.goals, player, marks, scope).bySection();
+            int count = r.targets.size();
+            var scan = new EditScan(r.goals, player, marks, scope).bySection(r.targets);
             var protections = book.protections();
             java.util.function.BooleanSupplier stale = () -> player.level() != level || player.isRemoved()
-                    || repairs.get(id) != r || r.project != history;
+                    || repairs.get(id) != r || r.project != history || r.targets.size() != count;
             return scan.run(
                     slices, stale, r.references.keySet(), (goal, range, view, reshaped) -> r.inspect(goal, range, view,
                             access(), pos -> protections.values().stream().anyMatch(b -> b.contains(pos)), reshaped),

@@ -35,6 +35,8 @@ public final class StageTest {
         test.repairs();
         test.protectedRepairs();
         test.independentChecks();
+        test.overlappingChecks();
+        test.revisedTicket();
         test.declineRenewal();
         ctx.runOnClient(c -> test.session.disconnect());
     }
@@ -168,7 +170,7 @@ public final class StageTest {
             require(prompt.contains("自动验收"), "Expected a repair report: " + prompt);
             var report = com.google.gson.JsonParser.parseString(prompt.substring(prompt.indexOf('{')))
                     .getAsJsonObject();
-            require(report.get("remaining").getAsInt() == count, "Wrong defect count");
+            require(report.get("remaining").getAsInt() == count, "Wrong defect count: " + report);
             return report.get("ticket").getAsString();
         });
     }
@@ -282,6 +284,64 @@ public final class StageTest {
                     "Independent stages lost outcomes");
         });
     }
+    private void overlappingChecks() {
+        startTurn();
+        claim();
+        var first = new BlockPos(0, 175, 0);
+        var shared = first.east();
+        ok("build", "{'parts':[{'from':[0,175,0],'to':[1,175,0],'block':'stone'}]}");
+        action("present");
+        ctx.waitFor(c -> !session.results().building() && !design.hasDraft()
+                && c.level.getBlockState(shared).is(Blocks.STONE), 120);
+        ok("build", "{'parts':[{'from':[1,175,0],'block':'glass'}]}");
+        action("present");
+        ctx.waitFor(c -> !session.results().building() && !design.hasDraft()
+                && c.level.getBlockState(shared).is(Blocks.GLASS), 120);
+        damage(first, first, Blocks.AIR);
+        complete();
+        var ticket = repairTicket(1);
+        ok("action", "{'op':'repair','ticket':'" + ticket + "'}");
+        action("present");
+        complete();
+        ctx.waitFor(c -> !anchors.hasLocks(), 180);
+        ctx.runOnClient(c -> require(c.level.getBlockState(first).is(Blocks.STONE)
+                && c.level.getBlockState(shared).is(Blocks.GLASS), "Repair reversed the later approved design"));
+    }
+
+    private void revisedTicket() {
+        startTurn();
+        claim();
+        // Overwrite one whole disk page plus a strip of its neighbour after a ticket was issued.
+        var pos = new BlockPos(0, 162, 0);
+        ok("build", "{'parts':[{'from':[0,160,0],'to':[31,168,31],'block':'stone'}]}");
+        action("present");
+        complete();
+        damage(pos, pos, Blocks.AIR);
+        var old = repairTicket(1);
+        ok("survey", "{'from':[0,162,0],'options':{'source':'world'}}");
+        ok("build", "{'parts':[{'from':[0,160,0],'to':[16,168,15],'block':'glass'}]}");
+        action("present");
+        ctx.waitFor(c -> !session.results().building() && !design.hasDraft()
+                && c.level.getBlockState(pos).is(Blocks.GLASS), 120);
+        ctx.runOnClient(c -> {
+            var request = new JsonObject();
+            request.addProperty("op", "repair");
+            request.addProperty("ticket", old);
+            try {
+                session.invoke("atelier_action", request);
+                throw new AssertionError("Old ticket accepted over an approved replacement");
+            } catch (IllegalArgumentException expected) {
+                require("Expired ticket".equals(expected.getMessage()), "Unexpected rejection " + expected);
+            }
+        });
+        complete();
+        ctx.waitFor(c -> !anchors.hasLocks(), 180);
+        ctx.runOnClient(c -> require(c.level.getBlockState(pos).is(Blocks.GLASS)
+                && c.level.getBlockState(pos.east(16)).is(Blocks.GLASS)
+                && c.level.getBlockState(pos.east(17)).is(Blocks.STONE)
+                && !session.results().residuals().contains(pos), "New stage reported as a defect"));
+    }
+
     private void declineRenewal() {
         var min = new BlockPos(0, 177, 0);
         startTurn();

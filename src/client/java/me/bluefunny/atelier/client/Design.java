@@ -470,7 +470,7 @@ public final class Design {
             approving = false;
             if (error == null && Values.flag(answer, "started", false)) {
                 session.event(I18n.get("atelier.design.started"), 0, 0);
-                session.results().approved(current, repair);
+                session.results().approved(current, repair, answer);
                 reset();
                 overrideStarted = force;
                 return answer;
