@@ -21,6 +21,10 @@ public final class AtelierClient implements ClientModInitializer {
     private static final AtelierSession SESSION = new AtelierSession();
 
     private static final ServerLink ADMIN = new ServerLink();
+    private static final ServerLink TRIALS = new ServerLink();
+    static java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> trial(com.google.gson.JsonObject args) {
+        return TRIALS.call("atelier_scratch", args);
+    }
     public static java.util.concurrent.CompletableFuture<com.google.gson.JsonObject> scratch(
             com.google.gson.JsonObject args) {
         return ADMIN.call("scratch_settings", args);
@@ -38,6 +42,7 @@ public final class AtelierClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.REPLY_TYPE,
                 (reply, context) -> {
                     ADMIN.receive(reply);
+                    TRIALS.receive(reply);
                     SESSION.conversations().clients().forEach(s -> s.link().receive(reply));
                 });
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
@@ -71,6 +76,7 @@ public final class AtelierClient implements ClientModInitializer {
         });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
             previews.scratch(null);
+            TRIALS.followVisit(world);
             if (world.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
                 SESSION.visiting();
                 return;
@@ -84,10 +90,12 @@ public final class AtelierClient implements ClientModInitializer {
             previews.scratch(null);
             previews.clear();
             ADMIN.disconnect();
+            TRIALS.disconnect();
             SESSION.leave();
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ADMIN.tick();
+            TRIALS.tick();
             if (client.level == null || client.level.dimension() != me.bluefunny.atelier.server.ScratchSpace.KEY)
                 SESSION.conversations().tick();
         });

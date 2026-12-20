@@ -281,6 +281,16 @@ public final class ServerLink {
         waits.clear();
     }
 
+    // This link carries only isolated trial operations. A visit can span its request and reply.
+    void followVisit(ClientLevel current) {
+        if (session != Minecraft.getInstance().getConnection())
+            return;
+        dimension = current.dimension().location();
+        world = current;
+        pending.replaceAll((id, request) -> new Pending(id, request.future, request.startedAtNanos,
+                request.session, current, dimension, request.check));
+    }
+
     void returned(ClientLevel current) {
         if (session == Minecraft.getInstance().getConnection() && current.dimension().location().equals(dimension)) {
             world = current;

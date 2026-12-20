@@ -288,19 +288,27 @@ final class ScratchTest {
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-manage");
             permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
-            require(!admin(context, "destroy", lease, null).get("allowed").getAsBoolean(), "Revoked destroy");
+            var otherOwner = new JsonObject();
+            otherOwner.addProperty("owner", java.util.UUID.randomUUID().toString());
+            require(!admin(context, "destroy", lease, otherOwner).get("allowed").getAsBoolean(), "Revoked delegation");
+            var own = admin(context, "list", null, null);
+            require(own.get("allowed").getAsBoolean() && !own.get("admin").getAsBoolean()
+                    && !own.has("limits") && own.getAsJsonArray("entries").size() == 4, own);
             limits.addProperty("revision", saved.get("revision").getAsInt());
             require(!admin(context, "save", null, limits).get("allowed").getAsBoolean(), "Revoked save");
             context.runOnClient(c -> c.setScreen(new ConnectionScreen(null, session)));
             context.waitTicks(10);
-            context.runOnClient(
-                    c -> require(
-                            c.screen.children().stream()
-                                    .noneMatch(item -> item instanceof net.minecraft.client.gui.components.Button button
-                                            && button.getMessage().getString().equals(
-                                                    net.minecraft.network.chat.Component
-                                                            .translatable("atelier.scratch.tab").getString())),
-                            "Permission tab leak"));
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.tab"));
+            context.waitTicks(6);
+            context.runOnClient(c -> require(c.screen.children().stream()
+                    .noneMatch(item -> item instanceof net.minecraft.client.gui.components.Button b &&
+                            b.getMessage().getString()
+                                    .equals(net.minecraft.network.chat.Component
+                                            .translatable("atelier.scratch.perPlayer").getString())),
+                    "Administrative settings leaked"));
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
+            context.waitTicks(8);
+            context.takeScreenshot("atelier-scratch-own");
             permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
             require(admin(context, "get", null, null).has("limits"), "Node grant");
             context.runOnClient(c -> c.setScreen(null));
@@ -368,6 +376,18 @@ final class ScratchTest {
             var placed = await(context, trial(context, "companion", "{\"op\":\"write\",\"lease\":\"" + other
                     + "\",\"parts\":[{\"from\":[1,0,1],\"to\":[2,0,2],\"block\":\"iron_block\"}]}"));
             require(!placed.has("error"), placed);
+            context.runOnClient(c -> session.title("测试电路"));
+            var same = admin(context, "list", null, null).getAsJsonArray("entries");
+            require(same.size() == 2
+                    && same.asList().stream().allMatch(v -> v.getAsJsonObject().get("ambiguous").getAsBoolean()), same);
+            require(!same.get(0).getAsJsonObject().get("group").equals(same.get(1).getAsJsonObject().get("group")),
+                    same);
+            context.runOnClient(c -> session.title("载人测试"));
+            var renamed = admin(context, "list", null, null).getAsJsonArray("entries");
+            require(renamed.asList().stream().noneMatch(v -> v.getAsJsonObject().get("ambiguous").getAsBoolean())
+                    && renamed.asList().stream()
+                            .anyMatch(v -> v.getAsJsonObject().get("title").getAsString().equals("载人测试")),
+                    renamed);
             var before = context.computeOnClient(c -> c.player.position());
             var mode = context.computeOnClient(c -> c.gameMode.getPlayerMode());
             context.runOnClient(c -> {
@@ -423,9 +443,25 @@ final class ScratchTest {
             context.waitFor(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY && c.player.isSpectator(),
                     150);
             permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            context.waitTicks(25);
+            require(context.computeOnClient(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY),
+                    "Own visit required an administrative grant");
+            require(mcp.call("scratch", token + "\"op\":\"read\"}").has("blocks"), "Visiting read failed");
+            var progress = mcp.call("scratch", token + "\"op\":\"run\",\"ticks\":8}");
+            require(progress.get("ticks").getAsInt() == 8, progress);
+            require(mcp.raw("scratch", token + "\"op\":\"import\",\"from\":[3,192,1],\"target\":[0,0,0]}")
+                    .has("isError"),
+                    "Imported from spectator world");
+            context.runOnClient(c -> {
+                var back = new JsonObject();
+                back.addProperty("op", "back");
+                AtelierClient.scratch(back);
+            });
             context.waitFor(c -> c.level != null && c.level.dimension() != ScratchSpace.KEY
                     && c.gameMode.getPlayerMode() == mode && c.player.position().distanceTo(before) < 2, 160);
             context.waitTicks(6);
+            require(admin(context, "destroy", other, null).get("allowed").getAsBoolean(),
+                    "Owner could not destroy own draft");
             permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
             require(session.design().hasDraft(), "Revocation removed the design");
             var reviewed = mcp.call("action", "{\"op\":\"present\"}");
@@ -433,8 +469,8 @@ final class ScratchTest {
             mcp.call("scratch", token + "\"op\":\"release\"}");
             require(mcp.raw("scratch", token + "\"op\":\"read\"}").has("isError"), "Expired lease");
             serverLimit(context, 0);
-            require(admin(context, "list", null, null).getAsJsonArray("entries").size() == 1,
-                    "Disabled draft disappeared");
+            require(admin(context, "list", null, null).getAsJsonArray("entries").isEmpty(),
+                    "Released draft remained");
             serverLimit(context, 128);
             ProbeTest.run(context, world);
             world.getServer().runOnServer(server -> me.bluefunny.atelier.server.ScratchLeaseTest

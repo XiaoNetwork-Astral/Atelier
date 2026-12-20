@@ -95,8 +95,10 @@ final class RegionOverlay {
     private static final int[] DRAFT_COLORS = {0xff80beff, 0xffffbb75, 0xffdb9fff, 0xfff78da9, 0xffb6ed82, 0xff79e4fc,
             0xfffee78f, 0xffae9eff};
     private final List<Draft> drafts = new ArrayList<>();
+    private final List<AABB> passengers = new ArrayList<>();
 
     void scratch(JsonObject layout) {
+        passengers.clear();
         drafts.clear();
         if (layout == null) {
             clear();
@@ -108,8 +110,19 @@ final class RegionOverlay {
         for (var value : layout.getAsJsonArray("drafts")) {
             var item = value.getAsJsonObject();
             int n = item.get("number").getAsInt();
+            if (item.has("probes")) {
+                var base = Values.box(item).min();
+                for (var route : item.getAsJsonArray("probes")) {
+                    var feet = route.getAsJsonArray();
+                    double x = feet.get(0).getAsDouble(), y = feet.get(1).getAsDouble(), z = feet.get(2).getAsDouble();
+                    passengers.add(new AABB(x - .3, y, z - .3, x + .3, y + 1.8, z + .3)
+                            .move(base.getX(), base.getY(), base.getZ()).move(origin));
+                }
+            }
             drafts.add(new Draft(n, Values.box(item).aabb().move(origin).inflate(.01), player,
-                    Values.text(item, "title", ""), Values.required(item, "size"), Values.required(item, "state"),
+                    me.bluefunny.atelier.client.DraftLabel.fit(item, net.minecraft.client.Minecraft.getInstance().font,
+                            148),
+                    Values.required(item, "size"), Values.required(item, "state"),
                     DRAFT_COLORS[(drafts.size() - 1) % DRAFT_COLORS.length]));
         }
         cards.keySet().removeIf(id -> drafts.stream().noneMatch(d -> d.number == id));
@@ -125,6 +138,8 @@ final class RegionOverlay {
             return;
         var camera = context.camera().getPosition();
         var end = camera.add(client.player.getViewVector(1).scale(64));
+        for (var probe : passengers)
+            visible.add(new Outline(probe.move(-camera.x, -camera.y, -camera.z), 0xffffd869, true, null));
         Draft target = null;
         double nearest = Double.POSITIVE_INFINITY;
         for (var d : drafts) {

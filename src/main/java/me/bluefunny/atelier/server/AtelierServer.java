@@ -166,6 +166,7 @@ public final class AtelierServer {
         var grant = requiresAccess(request.tool()) ? refresh(player) : null;
         var mask = SelectionAccess.current(player);
         boolean write = false;
+        boolean trial = false;
         CompletableFuture<JsonObject> result;
         try {
             if (!level.dimension().location().equals(request.dimension())) {
@@ -184,18 +185,20 @@ public final class AtelierServer {
                         || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
                     throw new IllegalArgumentException("Build or placement rule data too large");
             }
+            trial = request.tool().equals("atelier_scratch") && ScratchSpace.local(args);
             write = !AtelierPackets.readOnly(request.tool(), args);
             result = dispatch(player, request.tool(), args);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
         boolean submitted = write;
+        boolean localTrial = trial;
         var waiting = new Outstanding(player, level, request.id());
         if (!result.isDone())
             outstanding.add(waiting);
         result.whenComplete((reply, failure) -> {
             outstanding.remove(waiting);
-            if (player.hasDisconnected() || player.level() != level) {
+            if (player.hasDisconnected() || !localTrial && player.level() != level) {
                 return;
             }
             String json = grant != null && access.get(player.getUUID()) != grant
@@ -230,6 +233,8 @@ public final class AtelierServer {
             return CompletableFuture.completedFuture(lookup(player, args));
         if (tool.equals("scratch_settings"))
             return CompletableFuture.completedFuture(scratch.manage(player, args));
+        if (tool.equals("atelier_scratch") && ScratchSpace.local(args))
+            return scratch.call(player, null, args);
         if (player.level().dimension() == ScratchSpace.KEY)
             throw new IllegalStateException("Return from the scratch area before using tools");
         return switch (tool) {

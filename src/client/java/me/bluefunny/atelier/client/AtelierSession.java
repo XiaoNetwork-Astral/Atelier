@@ -240,6 +240,13 @@ public final class AtelierSession {
         if (name.isEmpty() && title != null)
             number = conversations.nextNumber();
         title = name.isEmpty() ? null : name;
+        if (world != null && assignment == null) {
+            var update = new JsonObject();
+            update.addProperty("op", "label");
+            update.addProperty("conversation", scope);
+            update.addProperty("conversationTitle", title());
+            AtelierClient.scratch(update);
+        }
     }
     boolean usesDefaultTitle() {
         return title == null;
@@ -2082,6 +2089,14 @@ public final class AtelierSession {
         }, main).handleAsync((ok, error) -> error == null && Boolean.TRUE.equals(ok) && socket == connection, main);
     }
 
+    private boolean inToolWorld(Minecraft client, String tool, JsonObject args) {
+        if (world == client.level)
+            return true;
+        return root.visiting && client.level != null
+                && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY
+                && tool.equals("atelier_scratch") && me.bluefunny.atelier.server.ScratchSpace.local(args);
+    }
+
     private CompletableFuture<JsonObject> call(long session, McpServer.Peer peer, String tool, JsonObject args) {
         return call(session, peer, tool, args, new McpServer.Caller("", "", ""));
     }
@@ -2091,7 +2106,7 @@ public final class AtelierSession {
         var result = new CompletableFuture<JsonObject>();
         client.execute(() -> {
             if (!root.usageAllowed || conversations.removed(this) || generation != session || world == null
-                    || world != client.level) {
+                    || !inToolWorld(client, tool, args)) {
                 result.complete(error("This connection is no longer authorized for the current world"));
                 return;
             }
@@ -2135,7 +2150,7 @@ public final class AtelierSession {
                                 "，拒绝用 op=native_deny，允许用 op=native_allow 并附 delegate 的 name、task、region、可选 area、readOnly。只授权你明确委派的工作。"),
                         System.nanoTime()).whenCompleteAsync((child, failure) -> {
                             if (failure != null || generation != session || lease != authorization
-                                    || world != client.level
+                                    || !inToolWorld(client, tool, args)
                                     || privacy != root.privacyVersion || !root.usageAllowed || !peer.isOpen()
                                     || !child.active() || !ready() || constructionPaused) {
                                 result.complete(
@@ -2186,7 +2201,8 @@ public final class AtelierSession {
                 work = invokeCaller(tool, args, child);
             } else {
                 work = root.access.thenCompose(ignored -> {
-                    if (session != generation || world != client.level || originalPrivacy != root.privacyVersion
+                    if (session != generation || !inToolWorld(client, tool, args)
+                            || originalPrivacy != root.privacyVersion
                             || lease != authorization)
                         throw new IllegalStateException("Selection access changed. Retry.");
                     return invokeCaller(tool, args, child);
@@ -2198,7 +2214,7 @@ public final class AtelierSession {
         work.whenCompleteAsync((output, failure) -> {
             mailbox.finishTool(id);
             var cause = failure == null ? null : unwrap(failure);
-            if (generation != session || authorization != lease || world != client.level
+            if (generation != session || authorization != lease || !inToolWorld(client, tool, args)
                     || (peer != null && !peer.isOpen())) {
                 result.complete(cause instanceof ServerLink.UnconfirmedReply unknown
                         ? content(unknown.result())
@@ -2449,6 +2465,8 @@ public final class AtelierSession {
             }
             case "atelier_scratch" -> {
                 args.addProperty("conversationTitle", title());
+                if (worker != null)
+                    args.addProperty("operatorName", worker.name());
                 args.addProperty("conversation", scope);
                 args.addProperty("operator", worker == null ? 0 : worker.id());
                 if (Values.required(args, "op").equals("import")) {
@@ -2464,7 +2482,10 @@ public final class AtelierSession {
                         return invoke("atelier_build", reply, worker);
                     });
                 }
-                return link.call(tool, args).thenApply(AtelierSession::content);
+                return (me.bluefunny.atelier.server.ScratchSpace.local(args)
+                        ? AtelierClient.trial(args)
+                        : link.call(tool, args))
+                        .thenApply(AtelierSession::content);
             }
             case "atelier_section", "atelier_survey" -> {
                 if (tool.equals("atelier_section"))

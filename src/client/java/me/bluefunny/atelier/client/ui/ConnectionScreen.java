@@ -90,11 +90,7 @@ public final class ConnectionScreen extends Window {
                         }
                     } else if (scratch != null) {
                         scratch = null;
-                        if (page == 4) {
-                            page = 0;
-                            show(View.HOME);
-                        } else
-                            rebuildWidgets();
+                        rebuildWidgets();
                     }
                 }));
     }
@@ -194,7 +190,7 @@ public final class ConnectionScreen extends Window {
             form = new ApiScreen(this, session);
         if (view != View.HOME || form != null && !(form instanceof ApiScreen api && api.home()))
             addRenderableWidget(Panel.icon(x + rail + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
-        for (int i = 0; i < sections.length - (scratch == null ? 1 : 0); i++) {
+        for (int i = 0; i < sections.length; i++) {
             int tab = i;
             addRenderableWidget(
                     Panel.button(x + 7, y + 35 + i * 26, rail - 13, Component.translatable(sections[i]), () -> {
@@ -235,10 +231,12 @@ public final class ConnectionScreen extends Window {
             }).toggle(design.projectionVisible()).active = !design.automatic();
             defaultAccess(false);
             defaultAccess(true);
-        } else if (page == 4 && scratch != null) {
+        } else if (page == 4) {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
-            scratchSetting("perPlayer", 1, 8);
-            scratchSetting("maxAreas", 0, 256);
+            if (scratch != null) {
+                scratchSetting("perPlayer", 1, 8);
+                scratchSetting("maxAreas", 0, 256);
+            }
         } else if (page == 3) {
             option("atelier.rules.manage", () -> {
                 resetRules = false;

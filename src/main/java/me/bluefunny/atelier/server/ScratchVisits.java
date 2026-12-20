@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 import com.google.gson.JsonObject;
 
@@ -176,7 +176,7 @@ final class ScratchVisits {
         p.setDeltaMovement(Vec3.ZERO);
         visitors.remove(p.getUUID());
     }
-    void tick(ServerLevel world, Function<UUID, Scene> snapshot) {
+    void tick(ServerLevel world, BiFunction<ServerPlayer, UUID, Scene> snapshot) {
         if (visitors.isEmpty())
             return;
         for (var id : Set.copyOf(visitors.keySet())) {
@@ -187,13 +187,13 @@ final class ScratchVisits {
                 continue;
             }
             if (p.level() != world || !p.isSpectator() || !p.blockPosition().closerThan(view.base, 44)
-                    || (++view.ticks % 20 == 0 && !ScratchPermission.allowed(p)) || view.lease == null) {
+                    || view.lease == null) {
                 back(p);
                 continue;
             }
-            if (view.ticks % 4 != 0)
+            if (++view.ticks % 4 != 0)
                 continue;
-            var scene = snapshot.apply(view.lease);
+            var scene = snapshot.apply(p, view.lease);
             if (scene == null) {
                 back(p);
                 continue;

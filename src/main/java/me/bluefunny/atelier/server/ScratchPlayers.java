@@ -150,6 +150,13 @@ final class ScratchPlayers {
             if (r.probe != null && r.probe.getBoundingBox().intersects(area))
                 result.add(r.probe);
     }
+    JsonArray visible() {
+        var result = new JsonArray();
+        for (var route : routes)
+            if (route.probe != null)
+                result.add(route.result().get("feet"));
+        return result;
+    }
     JsonArray results() {
         var result = new JsonArray();
         routes.forEach(r -> result.add(r.result()));

@@ -91,7 +91,7 @@ final class ScratchScreen extends Window {
             rebuildWidgets();
         }));
         addRenderableWidget(Panel.icon(x + w - 27, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose));
-        filtered = search.filter(entries, item -> name(item) + " " + Values.required(item, "lease") + " "
+        filtered = search.filter(entries, item -> name(item) + " " + Values.text(item, "agent", "") + " "
                 + Values.text(item, "title", "") + " " + Values.required(item, "size"));
         boolean stacked = w < 385;
         int stride = stacked ? 54 : 31;
@@ -212,7 +212,7 @@ final class ScratchScreen extends Window {
                 Panel.Icon.NEXT.draw(g, right - 10, top + 14, tint(isHoveredOrFocused() ? Panel.AQUA : Panel.MUTED));
             String badge = Component.translatable("atelier.scratch." + state).getString() + "  ~"
                     + entry.get("remaining").getAsInt() + "s";
-            String linked = Panel.fit(font, Values.text(entry, "title", ""), Math.max(0, (end - left) / 3 - 14));
+            String linked = me.bluefunny.atelier.client.DraftLabel.fit(entry, font, Math.max(0, (end - left) / 3 - 14));
             g.drawString(font, badge, end - font.width(badge), top + (linked.isEmpty() ? 10 : 4), accent, false);
             if (!linked.isEmpty()) {
                 int pos = end - font.width(linked);
