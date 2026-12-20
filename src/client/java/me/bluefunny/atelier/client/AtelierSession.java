@@ -2387,18 +2387,22 @@ public final class AtelierSession {
                 args.addProperty("conversation", scope);
                 if (changesWorld(tool, args))
                     team.guard(worker, args);
+                long fileLease = authorization;
+                var fileWorld = Minecraft.getInstance().level;
+                java.util.function.BooleanSupplier liveFile = () -> fileLease == authorization
+                        && Minecraft.getInstance().level == fileWorld && ready() && (worker == null || worker.active());
                 if (!tool.equals("atelier_action") && changesWorld(tool, args)) {
                     String operation = tool;
                     return design
                             .submit(args,
                                     () -> operation.equals("atelier_structure")
                                             ? StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link,
-                                                    args)
+                                                    args, liveFile)
                                             : link.call(operation, args))
                             .thenApply(AtelierSession::content);
                 }
                 if (tool.equals("atelier_structure")) {
-                    return StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link, args)
+                    return StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link, args, liveFile)
                             .thenApply(AtelierSession::content);
                 }
             }

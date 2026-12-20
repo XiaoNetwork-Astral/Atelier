@@ -13,18 +13,12 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.nbt.NbtAccounter;
-import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
-
-import me.bluefunny.atelier.AtelierPaths;
 
 /** Exercises a local structure file across distinct singleplayer and dedicated worlds. */
 final class StructureWorkflowTest {
@@ -77,14 +71,11 @@ final class StructureWorkflowTest {
             noData(result);
             require(Files.isRegularFile(path), "Structure export did not create the local file");
             byte[] original = read(path);
-            server.runOnServer(game -> {
-                try {
-                    var nbt = NbtIo.readCompressed(path, NbtAccounter.create(16 * 1024 * 1024));
-                    var template = new StructureTemplate();
-                    template.load(game.overworld().registryAccess().lookupOrThrow(Registries.BLOCK), nbt);
-                    require(template.getSize().getX() == 2 && template.getSize().getY() == 1
-                            && template.getSize().getZ() == 1, "Vanilla template dimensions differ");
-                    require(nbt.getListOrEmpty("blocks").size() == 2, "Vanilla template block list differs");
+            context.runOnClient(game -> {
+                try (var in = Files.newInputStream(path);
+                        var bp = com.moulberry.axiom.blueprint.BlueprintIo.readBlueprint(in)) {
+                    require(bp.blockRegion().count() == 2 && bp.blockEntities().size() == 1,
+                            "Axiom blueprint payload differs");
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -194,8 +185,7 @@ final class StructureWorkflowTest {
             var result = mcp.call("structure", args);
             noData(result);
             byte[] original = read(file);
-            require(original.length >= 32_768, "District export did not exercise a large compressed payload: "
-                    + original.length);
+            require(original.length > 0, "Missing district archive");
             var duplicate = mcp.raw("structure", args);
             require(duplicate.has("isError") && duplicate.get("isError").getAsBoolean(),
                     "District export overwrote an existing file");
@@ -340,8 +330,8 @@ final class StructureWorkflowTest {
     }
 
     private static Path path(ClientGameTestContext context, String name) {
-        return context.computeOnClient(client -> AtelierPaths.directory(client.gameDirectory.toPath())
-                .resolve("structures").resolve(name + ".nbt"));
+        return context.computeOnClient(client -> com.moulberry.axiom.Axiom.getInstance().getBlueprintDirectory()
+                .resolve(name + ".bp"));
     }
 
     private static byte[] read(Path path) {

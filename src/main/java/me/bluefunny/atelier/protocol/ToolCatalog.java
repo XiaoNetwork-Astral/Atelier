@@ -105,8 +105,9 @@ public final class ToolCatalog {
                 object("op from to block", "op", choices("level", "smooth", "noise", "slope"), "from", point, "to",
                         point,
                         "block", text, "y", integer, "options", options));
-        add(tools, "structure", "原版结构文件。from/to 导出，at 导入。默认省略容器内容，始终省略实体。详见 help=structure。",
-                object("op name", "op", choices("export", "import"), "name", text, "from", point, "to", point,
+        add(tools, "structure", "Axiom 蓝图和示意图。玩家明确要求保存时才导出 from/to，导入 at。默认省略容器内容，始终省略实体。详见 help=structure。",
+                object("op name", "op", choices("export", "import"), "name", text, "format",
+                        choices("bp", "schem", "schematic", "litematic", "nbt"), "from", point, "to", point,
                         "at", point, "options", options));
         add(tools, "team",
                 TEAM_HELP,
@@ -315,12 +316,11 @@ public final class ToolCatalog {
                     """ + edit;
             case "structure" ->
                 """
-                        当前实例 atelier/structures 里的原版 .nbt 文件（旧实例沿用 axiom-atelier/structures）。name 仅用文字、数字、下划线或短横线，
-                        不带后缀。导出需明确 from、to，不能覆盖。导入 at 为目标最小角，默认跳过空气，options.air 可开启。
-                        导出 options.preview=true 预检而不写文件，查 ready、权限和省略项；超出 32768 格或压缩上限时可按 suggestedParts 分片，逐片重新预检，\
-                        必要时继续细分，再分别用不同名称导出。预检后现场可能变化。
-                        不含实体。只有箱子、陷阱箱和木桶的物品可随文件转移，导出和导入都要显式 options.contents=true
-                        且有管理员与 Axiom 对应权限。需相同数据版本。压缩后最多 120000 字节。导入遵循普通施工选项。
+                        玩家明确要求持久化文件才用 export，from 和 to 为现场范围。默认 format=bp，保存到 Axiom 蓝图目录。
+                        schem 使用 Axiom 默认示意图目录。旧版本用 options.version，1.12 及更早用 schematic，沿用商业许可检查。
+                        name 为文件名，不能含目录或覆盖现有文件。options.preview=true 只预检，查 ready、权限和省略项。程序自动分页，整区对应一个文件。
+                        import 的 at 为最小角，默认跳过空气，可用 options.air=true。另可导入 litematic 或实例 atelier/structures 下同版本旧 nbt。
+                        省略实体。只有箱子、陷阱箱和木桶的物品可随文件转移，导出和导入都要显式 options.contents=true 并具备管理员与 Axiom 权限。导入遵循普通施工规则。
                         """
                         + edit;
             case "survey" ->

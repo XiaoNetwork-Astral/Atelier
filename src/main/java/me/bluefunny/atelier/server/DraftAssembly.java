@@ -73,7 +73,8 @@ final class DraftAssembly implements AutoCloseable {
         }
         if (writer != null) {
             pages = writer.finish();
-            pages = pages.apply(patch);
+            if (patch != null)
+                pages = pages.apply(patch);
             if (!pages.isEmpty() || !excluded.isEmpty())
                 plan.feedback().remove("alreadyMatched");
         }

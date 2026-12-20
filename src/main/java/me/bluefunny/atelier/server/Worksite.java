@@ -1393,6 +1393,19 @@ final class Worksite {
     }
 
     private final WorkSlices slices = new WorkSlices();
+    private final me.bluefunny.atelier.edit.StructureUploads uploads = new me.bluefunny.atelier.edit.StructureUploads();
+
+    CompletableFuture<JsonObject> importStructure(ServerPlayer player, JsonObject args) {
+        requireBuild(player);
+        var parameters = args.deepCopy();
+        var plan = uploads.receive(player, args, parameters);
+        if (plan == null) {
+            var reply = new JsonObject();
+            reply.addProperty("received", true);
+            return CompletableFuture.completedFuture(reply);
+        }
+        return submit(player, parameters, () -> CompletableFuture.completedFuture(plan));
+    }
 
     boolean active() {
         return !planning.isEmpty() || !slices.idle()
@@ -1405,6 +1418,7 @@ final class Worksite {
 
     void tick(int allowance, long nanos) {
         long end = System.nanoTime() + nanos;
+        uploads.expire(level.getGameTime());
         slices.tick(end);
         long now = level.getGameTime();
         removeRepairs(r -> {
@@ -1469,6 +1483,7 @@ final class Worksite {
     }
 
     private JsonObject stop(String reason, String group, String keepDesign) {
+        uploads.stop(group);
         var result = new JsonObject();
         var affected = new JsonArray();
         java.util.function.Predicate<String> matches = agent -> group.isEmpty() || agent.endsWith("@" + group);

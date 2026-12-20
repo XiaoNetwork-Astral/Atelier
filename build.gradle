@@ -155,6 +155,7 @@ tasks.named('runClientGameTest') {
         }
     }
     systemProperty 'atelier.test.materialize', providers.gradleProperty('atelierMaterialize').getOrElse('false')
+    systemProperty 'atelier.test.archive', providers.gradleProperty('atelierArchive').getOrElse('false')
     systemProperty 'atelier.test.mega', providers.gradleProperty('atelierMega').getOrElse('false')
     systemProperty 'atelier.test.windows', providers.gradleProperty('atelierWindows').getOrElse('false')
     systemProperty 'atelier.test.batches', providers.gradleProperty('atelierBatches').getOrElse('false')

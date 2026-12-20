@@ -261,6 +261,10 @@ public final class Structures {
     }
 
     public static BuildPlan importPlan(ServerPlayer player, JsonObject args) {
+        return BuildPlan.stamp(decode(player, args), args);
+    }
+
+    static Map<BlockPos, BlockImage> decode(ServerPlayer player, JsonObject args) {
         boolean contents = Values.flag(args, "contents", false);
         boolean air = Values.flag(args, "air", false);
         authorize(player, true, contents);
@@ -374,11 +378,11 @@ public final class Structures {
         var ordered = new LinkedHashMap<BlockPos, BlockImage>();
         blocks.entrySet().stream().sorted(Comparator.comparingLong(entry -> ChunkPos.asLong(entry.getKey())))
                 .forEachOrdered(entry -> ordered.put(entry.getKey(), entry.getValue()));
-        return BuildPlan.stamp(ordered, args);
+        return ordered;
     }
 
     private static void authorize(ServerPlayer player, boolean importing, boolean contents) {
-        if (!WorldSurvey.canRead(player) || (!importing && !player.isCreative())
+        if (!WorldSurvey.canRead(player)
                 || !AxiomServer.canUseAxiom(player,
                         importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS)
                 || (importing && !NativeBatch.canBuild(player))) {
@@ -435,11 +439,11 @@ public final class Structures {
         }
     }
 
-    private static int currentVersion() {
+    public static int currentVersion() {
         return SharedConstants.getCurrentVersion().dataVersion().version();
     }
 
-    private static ListTag vector(BlockPos pos) {
+    public static ListTag vector(BlockPos pos) {
         var result = new ListTag();
         result.add(IntTag.valueOf(pos.getX()));
         result.add(IntTag.valueOf(pos.getY()));
@@ -447,7 +451,7 @@ public final class Structures {
         return result;
     }
 
-    private static BlockPos readVector(ListTag list) {
+    public static BlockPos readVector(ListTag list) {
         if (list.size() != 3 || list.getInt(0).isEmpty() || list.getInt(1).isEmpty() || list.getInt(2).isEmpty()) {
             throw new IllegalArgumentException("Expected three integer coordinates");
         }

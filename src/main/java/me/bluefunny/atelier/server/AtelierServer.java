@@ -284,6 +284,8 @@ public final class AtelierServer {
                 site(player).submit(player, args, () -> Terrain.plan(player, args, site(player).projection(args)));
             case "structure_export" -> Structures.export(player, args);
             case "structure_import" -> {
+                if (args.has("partIndex"))
+                    yield site(player).importStructure(player, args);
                 // Project history keeps the file reference but never embeds the transported structure.
                 var parameters = args.deepCopy();
                 parameters.remove("data");
@@ -318,6 +320,9 @@ public final class AtelierServer {
                 result.addProperty("code", "selection_required");
             return result;
         }
-        return Values.error("Unable to complete request. Check the tool parameters and survey the area again.");
+        // Preserve the source of unexpected faults locally without logging payloads or provider messages.
+        org.slf4j.LoggerFactory.getLogger(AtelierServer.class).warn("Unexpected request failure {} at {}",
+                failure.getClass().getSimpleName(), java.util.Arrays.stream(failure.getStackTrace()).limit(8).toList());
+        return Values.error("Unexpected server error. Check the action receipt before retrying a write.");
     }
 }

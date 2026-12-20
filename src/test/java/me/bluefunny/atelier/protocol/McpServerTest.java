@@ -269,7 +269,8 @@ final class McpServerTest {
         }
         String structure = ToolCatalog.help("structure").get("usage").getAsString();
         assertTrue(structure.contains("options.preview=true"));
-        assertTrue(structure.contains("suggestedParts"));
+        assertTrue(structure.contains("format=bp"));
+        assertTrue(structure.contains("自动分页"));
     }
 
     @Test

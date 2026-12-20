@@ -163,6 +163,36 @@ public final class BuildPlan {
         return plan;
     }
 
+    /** Accumulate a streamed clipboard without retaining an object per voxel. */
+    static final class Import {
+        private final ShapePages<Part> raster = new ShapePages<>();
+        private final Map<BlockImage, Part> palette = new HashMap<>();
+        private final SectionCells seen = new SectionCells();
+        private long dataBytes;
+
+        void append(Map<BlockPos, BlockImage> blockPage) {
+            blockPage.forEach((at, image) -> {
+                if (!seen.add(at))
+                    throw new IllegalArgumentException("Duplicate position in imported structure");
+                if (image.data() != null && (dataBytes += image.data().sizeInBytes()) > 16 * 1024 * 1024)
+                    throw new IllegalArgumentException("Imported block entity data exceeds available memory");
+                raster.add(palette.computeIfAbsent(image, Part::new), at);
+            });
+        }
+
+        BuildPlan finish(JsonObject args) {
+            var plan = stamping(args, false, null);
+            if (raster.large()) {
+                plan.raster = raster;
+            } else {
+                while (raster.hasNext())
+                    raster.next(plan::put);
+                plan.checkTargets();
+            }
+            return plan;
+        }
+    }
+
     static BuildPlan stamping(JsonObject args, boolean placed, Stamp.Footprint footprint) {
         var plan = new BuildPlan();
         plan.constraints(args);

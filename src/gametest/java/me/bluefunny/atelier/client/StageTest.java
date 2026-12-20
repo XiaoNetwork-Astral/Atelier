@@ -38,7 +38,7 @@ public final class StageTest {
         test.declineRenewal();
         ctx.runOnClient(c -> test.session.disconnect());
     }
-    private static final class Model implements ModelConnection {
+    static final class Model implements ModelConnection {
         final List<JsonArray> turns = new ArrayList<>();
         CompletableFuture<JsonObject> response;
         public String provider() {
