@@ -456,5 +456,15 @@
   "atelier.question.failed": "操作未完成",
   "atelier.question.undelivered": "回复未送达",
   "atelier.repair.unknown": "施工结果未能核实",
-  "atelier.codex.retry": "重试连接"
+  "atelier.codex.retry": "重试连接",
+  "atelier.usage.ultra": "Ultra 可能主动使用多个代理，额度消耗最高",
+  "atelier.usage.max": "Max 会加快额度消耗",
+  "atelier.usage.plus": "此思考等级可能很快用完 Plus 额度",
+  "atelier.usage.fast": "Fast 会加快额度消耗",
+  "atelier.usage.ultrafast": "Ultrafast 可能更快用完额度和点数",
+  "atelier.quota.week": "每周",
+  "atelier.quota.days": "%s 天",
+  "atelier.quota.hours": "%s 小时",
+  "atelier.quota.minutes": "%s 分钟",
+  "atelier.quota.remaining": "%s额度 · 剩余 %s%%"
 }

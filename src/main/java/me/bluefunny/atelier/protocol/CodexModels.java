@@ -64,6 +64,8 @@ public final class CodexModels {
             return;
         model = ModelChoice.text(settings, "model");
         effort = ModelChoice.text(settings, "effort");
+        if (settings.has("serviceTier") && !tierChanged)
+            tier = ModelChoice.text(settings, "serviceTier");
         override = submitted = false;
         revision++;
     }
@@ -73,7 +75,7 @@ public final class CodexModels {
         prefer(model, effort, "");
     }
     public void prefer(String model, String effort, String service) {
-        if (model.isBlank() || this.model.equals(model) && this.effort.equals(effort) && service.isEmpty())
+        if (model.isBlank() || this.model.equals(model) && this.effort.equals(effort) && service.equals(tier))
             return;
         preferred = model;
         preferredEffort = effort;
@@ -85,8 +87,16 @@ public final class CodexModels {
             return;
         if (catalog.isEmpty())
             catalog = source.catalog;
-        model = source.model;
-        effort = source.effort;
+        var chosen = catalog.stream().filter(entry -> entry.id().equals(source.model)).findFirst().orElse(null);
+        if (chosen == null) {
+            if (!catalog.isEmpty())
+                return;
+            model = source.model;
+            effort = source.effort;
+        } else {
+            select(chosen, chosen.efforts().contains(source.effort) ? source.effort : chosen.defaultEffort());
+            tier(chosen.tiers().stream().anyMatch(t -> t.id().equals(source.tier)) ? source.tier : "");
+        }
         override = true;
         submitted = false;
         revision++;
@@ -137,13 +147,14 @@ public final class CodexModels {
                             select(item, preferredEffort.isEmpty() || item.efforts().contains(preferredEffort)
                                     ? preferredEffort
                                     : item.defaultEffort());
-                        if (!preferredTier.isBlank()
-                                && item.tiers().stream().anyMatch(t -> t.id().equals(preferredTier)))
-                            tier(preferredTier);
+                        tier(item.tiers().stream().anyMatch(t -> t.id().equals(preferredTier)) ? preferredTier : "");
                     });
                 }
             }
-            preferred = preferredEffort = null;
+            if (failure == null && current() != null && !tier.isBlank() &&
+                    current().tiers().stream().noneMatch(t -> t.id().equals(tier)))
+                tier("");
+            preferred = preferredEffort = preferredTier = null;
             loading = false;
             revision++;
             return null;

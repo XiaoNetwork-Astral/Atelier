@@ -31,7 +31,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     private boolean transferred;
     private boolean busy;
     private boolean loadingStarted;
-    private boolean vision;
+    private int images;
     private boolean authorizedSelection;
     private boolean consentAvailable;
     private List<ModelChoice> models = List.of();
@@ -57,9 +57,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         signIn = session.subscriptionLogin();
         authorizedSelection = transferred = signIn != null;
         this.session = session;
-        vision = session.planProvider() == null
-                ? session.workspace().flag("subscription.vision")
-                : session.planProvider().vision();
+        images = session.workspace().imagePolicy(Mode.SUBSCRIPTION);
         this.registrationDirectory = registrationDirectory;
     }
 
@@ -107,12 +105,9 @@ public final class SubscriptionScreen extends ConnectionForm {
                         index -> effort = levels.get(index));
             }
             y = action(Component.translatable("atelier.subscription.reload_models"), y, !busy, this::loadModels);
-            y = action(Component.translatable(vision
-                    ? "atelier.subscription.vision_on"
-                    : "atelier.subscription.vision_off"), y, !busy, () -> {
-                        vision = !vision;
-                        rebuildWidgets();
-                    });
+            var imageOptions = CodexScreen.images();
+            y = option("atelier.api.send", y, imageOptions.get(images).getString(), imageOptions, images,
+                    index -> images = index);
             y = action(
                     Component.translatable(
                             session.planProvider() == null ? "atelier.subscription.connect" : "atelier.apply"),
@@ -431,8 +426,11 @@ public final class SubscriptionScreen extends ConnectionForm {
             }
             var active = session.planProvider();
             String model = models.get(modelIndex).id();
-            session.connectSubscription(signIn, active == null ? model : active.model(), vision,
-                    active == null ? effort : active.effort());
+            String applied = active == null ? model : active.model();
+            boolean vision = images == 1
+                    || images == 0 && models.stream().anyMatch(m -> m.id().equals(applied) && m.images());
+            session.connectSubscription(signIn, applied, vision, active == null ? effort : active.effort());
+            session.workspace().imagePolicy(Mode.SUBSCRIPTION, images);
             session.workspace().remember(Mode.SUBSCRIPTION, model, effort);
             session.planModels(models);
             super.onClose();

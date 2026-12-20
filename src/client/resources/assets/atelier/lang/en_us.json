@@ -456,5 +456,15 @@
   "atelier.question.failed": "Action failed",
   "atelier.question.undelivered": "Answer not delivered",
   "atelier.repair.unknown": "Could not verify the build",
-  "atelier.codex.retry": "Retry connection"
+  "atelier.codex.retry": "Retry connection",
+  "atelier.usage.ultra": "Ultra may use multiple agents and consumes the most allowance",
+  "atelier.usage.max": "Max uses your allowance faster",
+  "atelier.usage.plus": "This effort can quickly consume your Plus allowance",
+  "atelier.usage.fast": "Fast uses your allowance faster",
+  "atelier.usage.ultrafast": "Ultrafast can use up allowance and credits faster",
+  "atelier.quota.week": "Weekly",
+  "atelier.quota.days": "%s days",
+  "atelier.quota.hours": "%s hours",
+  "atelier.quota.minutes": "%s min",
+  "atelier.quota.remaining": "%s allowance · %s%% left"
 }

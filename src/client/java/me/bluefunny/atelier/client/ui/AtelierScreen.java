@@ -881,6 +881,8 @@ public final class AtelierScreen extends Window {
         int end = right - (passive ? 12 : 58), start = end - font.width(badge);
         g.fill(start - 10, top + 12, start - 6, top + 16,
                 Panel.alpha(session.ready() ? Panel.GREEN : Panel.RED, opacity));
+        CodexScreen.allowance(g, font, session.allowance(), start - 23, top + 14, mx, my, opacity,
+                !covered && !passive);
         g.drawString(font, badge, start, top + 10, muted, false);
         g.drawString(font, "Atelier", left + 11, top + 10, ink, false);
         if (covered)

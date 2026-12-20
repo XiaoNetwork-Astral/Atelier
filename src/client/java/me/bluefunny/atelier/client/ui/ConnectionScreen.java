@@ -156,6 +156,8 @@ public final class ConnectionScreen extends Window {
     }
     private View view = View.HOME;
     private int row, catalogRevision;
+    private String effortHint = "", speedHint = "";
+    private int effortY, speedY;
     private int messageColor = Panel.MUTED;
 
     @Override
@@ -365,8 +367,12 @@ public final class ConnectionScreen extends Window {
                 if (mode == null)
                     return;
                 switch (mode) {
-                    case SUBSCRIPTION -> toggle("subscription.vision", "atelier.vision_default", false);
-                    case CODEX -> {
+                    case SUBSCRIPTION, CODEX -> {
+                        int selected = session.workspace().imagePolicy(mode);
+                        var options = CodexScreen.images();
+                        addRow(Panel.action(Component.translatable("atelier.api.send"),
+                                b -> choices(b, options, selected, i -> session.workspace().imagePolicy(mode, i)))
+                                .aligned().dropdown().value(options.get(selected).getString()));
                     }
                 }
             }
@@ -406,6 +412,10 @@ public final class ConnectionScreen extends Window {
                 .aligned().dropdown()
                 .value(Panel.level(defaults.effort()).getString()));
         level.active &= !efforts.isEmpty() && !settings.loading();
+        effortHint = current == null ? "" : current.effortHint(defaults.effort());
+        effortY = row - 4;
+        if (!effortHint.isEmpty())
+            row += 11;
         var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
         tiers.add(new me.bluefunny.atelier.protocol.ModelChoice.Tier("", auto));
         if (current != null)
@@ -417,6 +427,10 @@ public final class ConnectionScreen extends Window {
                         i -> session.workspace().codexTier(tiers.get(i).id())))
                 .aligned().dropdown().value(tiers.get(selected).display()));
         service.active &= current != null && !settings.loading();
+        speedHint = current == null ? "" : current.speedHint(session.workspace().codexTier());
+        speedY = row - 4;
+        if (!speedHint.isEmpty())
+            row += 11;
         reload(model, "atelier.subscription.reload_models", settings.loading());
         reload(level, "atelier.reload_effort", settings.loading());
         reload(service, "atelier.reload_tier", settings.loading());
@@ -683,6 +697,10 @@ public final class ConnectionScreen extends Window {
             form.paint(g, mx, my, delta);
         else {
             g.enableScissor(x + rail, y + 32, x + w, y + h - 4);
+            if (view == View.MODELS) {
+                CodexScreen.warning(g, font, effortHint, x + rail + 14, y + effortY, w - rail - 30, opacity);
+                CodexScreen.warning(g, font, speedHint, x + rail + 14, y + speedY, w - rail - 30, opacity);
+            }
             g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
             g.disableScissor();
             if (limit > 0) {

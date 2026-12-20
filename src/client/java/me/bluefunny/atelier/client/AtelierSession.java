@@ -169,7 +169,7 @@ public final class AtelierSession {
             if (provider instanceof PlanInference plan
                     && planModels().stream().anyMatch(m -> m.id().equals(chat.model())
                             && (chat.effort().isBlank() || m.efforts().contains(chat.effort()))))
-                plan.configure(chat.model(), chat.effort(), plan.vision());
+                plan.configure(chat.model(), chat.effort(), planImages(chat.model()));
             next.connectApi(provider);
         } else
             next.connectMcp(claudeChannel);
@@ -285,7 +285,7 @@ public final class AtelierSession {
                 var defaults = workspace.defaults(Mode.SUBSCRIPTION, plan.model(), plan.effort());
                 if (planModels().stream().anyMatch(m -> m.id().equals(defaults.model())
                         && (defaults.effort().isEmpty() || m.efforts().contains(defaults.effort()))))
-                    plan.configure(defaults.model(), defaults.effort(), plan.vision());
+                    plan.configure(defaults.model(), defaults.effort(), planImages(defaults.model()));
             }
         } else if (codex != null)
             return next.connectCodex(endpoint, "", launcher).thenAccept(id -> {
@@ -367,6 +367,19 @@ public final class AtelierSession {
     private volatile boolean codexCatalog;
     private CodexSocket socket;
     private CodexChat codex;
+    private final me.bluefunny.atelier.protocol.AccountQuota quota = new me.bluefunny.atelier.protocol.AccountQuota();
+    public List<me.bluefunny.atelier.protocol.AccountQuota.Window> allowance() {
+        if (codex == null || !ready())
+            return List.of();
+        return quota.current(codex.models().model(), System.currentTimeMillis() / 1000);
+    }
+    private boolean vision() {
+        if (api != null)
+            return api.vision();
+        if (codex == null)
+            return true;
+        return workspace.vision(Mode.CODEX, codex.models().current());
+    }
     private boolean connecting;
     private String lastThread = "";
     private String probe;
@@ -855,6 +868,7 @@ public final class AtelierSession {
                 return;
             }
             if (codex != null) {
+                quota.event(Values.text(event, "method", ""), System.currentTimeMillis() / 1000);
                 codex.event(event);
                 if ("item/completed".equals(Values.text(event, "method", ""))) {
                     var p = event.getAsJsonObject("params");
@@ -1068,6 +1082,10 @@ public final class AtelierSession {
         pendingSignOut = null;
     }
 
+    public boolean planImages(String model) {
+        return workspace.vision(Mode.SUBSCRIPTION,
+                planModels().stream().filter(m -> m.id().equals(model)).findFirst().orElse(null));
+    }
     public PlanInference planProvider() {
         return api instanceof PlanInference plan ? plan : null;
     }
@@ -1200,6 +1218,8 @@ public final class AtelierSession {
                     setNotice(I18n.get("atelier.no_jar"));
             }
         }
+        if (codex != null && assignment == null && conversations.active() == this && socket != null && ready())
+            quota.tick(codex.models().model(), codex.thread(), System.currentTimeMillis() / 1000, mc, socket::request);
         String completion = codex == null ? null : codex.pollCompletion();
         if (assignment != null) {
             if (assignment.waitingForPlayer() || !assignment.active())
@@ -1241,6 +1261,7 @@ public final class AtelierSession {
     }
     private void disconnect(boolean all, boolean recovering) {
         rememberSettings();
+        quota.clear();
         if (!recovering)
             recovery.reset();
         if (runState() == RunState.WORKING)
@@ -2053,7 +2074,7 @@ public final class AtelierSession {
             case "atelier_context" -> {
                 if (args.has("help")) {
                     return CompletableFuture.completedFuture(
-                            content(ToolCatalog.help(Values.required(args, "help"), api == null || api.vision(),
+                            content(ToolCatalog.help(Values.required(args, "help"), vision(),
                                     managedModel())));
                 }
                 if (args.has("message_id")) {
@@ -2101,7 +2122,7 @@ public final class AtelierSession {
                 return CompletableFuture.completedFuture(content(reply));
             }
             case "atelier_capture" -> {
-                if (api != null && !api.vision())
+                if (!vision())
                     throw new IllegalArgumentException("Images disabled. Use survey map or section.");
                 return pictures.capture(args, design.readVersion(args));
             }
@@ -2185,7 +2206,7 @@ public final class AtelierSession {
                     span.addProperty("source", "coordinates");
                     return CompletableFuture.completedFuture(content(span));
                 }
-                boolean mapImage = (api == null || api.vision())
+                boolean mapImage = (vision())
                         && "map".equals(Values.text(args, "mode", "")) && Values.flag(args, "image", false);
                 if (args.has("area") && !"walk".equals(Values.text(args, "mode", ""))) {
                     var bounds = args.remove("area").getAsJsonObject();

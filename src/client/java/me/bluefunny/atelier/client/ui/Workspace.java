@@ -150,6 +150,27 @@ public final class Workspace {
                 settings.getProperty(key, key.endsWith(".vision") ? settings.getProperty("vision") : null));
     }
 
+    public int imagePolicy(Mode mode) {
+        String key = mode == Mode.SUBSCRIPTION ? "subscription.vision" : "codex.vision";
+        return switch (settings.getProperty(key, "auto")) {
+            case "true" -> 1;
+            case "false" -> 2;
+            default -> 0;
+        };
+    }
+    void imagePolicy(Mode mode, int index) {
+        String key = mode == Mode.SUBSCRIPTION ? "subscription.vision" : "codex.vision";
+        settings.setProperty(key, index == 0 ? "auto" : Boolean.toString(index == 1));
+        save();
+    }
+    public boolean vision(Mode mode, me.bluefunny.atelier.protocol.ModelChoice model) {
+        return switch (imagePolicy(mode)) {
+            case 1 -> true;
+            case 2 -> false;
+            default -> model != null && model.images();
+        };
+    }
+
     public String codexTier() {
         return settings.getProperty("codex.tier", "");
     }

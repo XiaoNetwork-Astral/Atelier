@@ -6,14 +6,15 @@ import java.util.List;
 import com.google.gson.JsonObject;
 
 /** A model and the controls actually advertised by the connected service. */
-public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers) {
+public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers,
+        boolean images) {
     public record Tier(String id, String name) {
         public String display() {
             return name.toLowerCase(java.util.Locale.ROOT);
         }
     }
     public ModelChoice(String id, String name, List<String> efforts, String defaultEffort) {
-        this(id, name, efforts, defaultEffort, List.of());
+        this(id, name, efforts, defaultEffort, List.of(), false);
     }
     public String display() {
         return id.toLowerCase(java.util.Locale.ROOT);
@@ -62,9 +63,33 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
                 }
         }
         return new ModelChoice(id, text(model, subscription ? "display_name" : "displayName"), levels,
-                text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"), tiers);
+                text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"), tiers,
+                ModelImages.supports(model));
     }
 
+    public String effortHint(String level) {
+        if (!efforts.contains(level))
+            return "";
+        if (level.equals("ultra"))
+            return "atelier.usage.ultra";
+        if (level.equals("max"))
+            return "atelier.usage.max";
+        if ((id.startsWith("gpt-5.1-codex") || id.startsWith("gpt-5.2"))
+                && level.equals(efforts.contains("xhigh") ? "xhigh" : "high"))
+            return "atelier.usage.plus";
+        return "";
+    }
+    public String speedHint(String tier) {
+        for (var candidate : tiers)
+            if (candidate.id().equals(tier)) {
+                var label = candidate.display().replace(" ", "");
+                if (label.equals("ultrafast") || tier.equals("ultrafast"))
+                    return "atelier.usage.ultrafast";
+                if (label.equals("fast") || tier.equals("fast") || tier.equals("priority"))
+                    return "atelier.usage.fast";
+            }
+        return "";
+    }
     static String text(JsonObject source, String... keys) {
         for (String key : keys) {
             var value = source.get(key);

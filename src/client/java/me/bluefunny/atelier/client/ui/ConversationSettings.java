@@ -17,7 +17,8 @@ final class ConversationSettings extends Window {
     private String name, model = "", effort = "", notice = "";
     private int catalog;
     private boolean refreshing;
-    private String tier = "";
+    private String tier = "", effortHint = "", speedHint = "";
+    private int speedRow;
     private int doneRow;
 
     ConversationSettings(AtelierScreen parent, AtelierSession session) {
@@ -57,7 +58,8 @@ final class ConversationSettings extends Window {
         addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
         edit(28, "atelier.conversation.name", name, 36, text -> name = text);
         boolean remote = session.codexModels() != null || session.planProvider() != null;
-        doneRow = adjustable ? 106 : 80;
+        doneRow = speedRow = adjustable ? 106 : 80;
+        effortHint = speedHint = "";
         if (adjustable) {
             List<String> levels;
             if (session.chatApi() != null) {
@@ -84,6 +86,16 @@ final class ConversationSettings extends Window {
                                         ? Component.translatable("atelier.model.auto").getString()
                                         : model.toLowerCase(java.util.Locale.ROOT));
                 addRenderableWidget(pick.bounds(x + 10, y + 54, w - 46, 20)).active = !labels.isEmpty();
+                if (current != null) {
+                    effortHint = current.effortHint(effort);
+                    speedHint = codex == null ? "" : current.speedHint(tier);
+                    if (!effortHint.isEmpty()) {
+                        doneRow += 11;
+                        speedRow += 11;
+                    }
+                    if (!speedHint.isEmpty())
+                        doneRow += 11;
+                }
                 if (codex != null) {
                     var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
                     if (current != null)
@@ -97,7 +109,7 @@ final class ConversationSettings extends Window {
                             .action(Component.translatable("atelier.service_tier"),
                                     b -> choices(b, names, selected, i -> tier = tiers.get(i).id()))
                             .aligned().dropdown().value(tiers.get(selected).display())
-                            .bounds(x + 10, y + 106, w - 46, 20)).active = current != null;
+                            .bounds(x + 10, y + speedRow, w - 46, 20)).active = current != null;
                     doneRow += 26;
                 }
                 levels = current == null ? List.of() : current.efforts();
@@ -117,7 +129,7 @@ final class ConversationSettings extends Window {
         if (remote) {
             boolean enabled = !refreshing && (session.codexModels() == null || !session.codexModels().loading());
             if (session.codexModels() != null)
-                addRenderableWidget(Panel.icon(x + w - 31, y + 106, "atelier.reload_tier", Panel.Icon.REFRESH,
+                addRenderableWidget(Panel.icon(x + w - 31, y + speedRow, "atelier.reload_tier", Panel.Icon.REFRESH,
                         this::refresh)).active = enabled;
             addRenderableWidget(Panel.icon(x + w - 31, y + 54, "atelier.subscription.reload_models", Panel.Icon.REFRESH,
                     this::refresh)).active = enabled;
@@ -191,7 +203,7 @@ final class ConversationSettings extends Window {
                 notice = "atelier.model.busy";
                 return;
             }
-            plan.configure(model, effort, plan.vision());
+            plan.configure(model, effort, session.planImages(model));
         } else if (session.codexModels() != null) {
             var settings = session.codexModels();
             var choice = settings.catalog().stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
@@ -220,6 +232,8 @@ final class ConversationSettings extends Window {
         g.drawString(font, Component.translatable("atelier.conversation.name"), x + 12, y + 34, tint(Panel.INK), false);
         if (session.chatApi() != null)
             g.drawString(font, Component.translatable("atelier.model"), x + 12, y + 60, tint(Panel.INK), false);
+        CodexScreen.warning(g, font, effortHint, x + 12, y + 102, w - 24, opacity);
+        CodexScreen.warning(g, font, speedHint, x + 12, y + speedRow + 22, w - 24, opacity);
         if (!notice.isEmpty())
             g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
                     y + Math.min(h - 10, doneRow + 25),

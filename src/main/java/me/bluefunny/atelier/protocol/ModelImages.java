@@ -52,21 +52,26 @@ final class ModelImages {
             var model = element.getAsJsonObject();
             if (!model.has("id") || !model.get("id").isJsonPrimitive() || !id.equals(model.get("id").getAsString()))
                 continue;
-            for (String key : List.of("capabilities", "architecture", "")) {
-                if (!key.isEmpty() && (!model.has(key) || !model.get(key).isJsonObject()))
-                    continue;
-                var info = key.isEmpty() ? model : model.getAsJsonObject(key);
-                for (String name : List.of("vision", "image_input", "supports_vision", "supports_image_input")) {
-                    var value = info.get(name);
-                    if (value != null && value.isJsonObject())
-                        value = value.getAsJsonObject().get("supported");
-                    if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean())
-                        return value.getAsBoolean();
-                }
-                if (info.has("input_modalities") && info.get("input_modalities").isJsonArray())
-                    return info.getAsJsonArray("input_modalities").asList().stream()
-                            .anyMatch(v -> v.isJsonPrimitive() && "image".equals(v.getAsString()));
+            return supports(model);
+        }
+        return false;
+    }
+    static boolean supports(JsonObject model) {
+        for (String key : List.of("capabilities", "architecture", "")) {
+            if (!key.isEmpty() && (!model.has(key) || !model.get(key).isJsonObject()))
+                continue;
+            var info = key.isEmpty() ? model : model.getAsJsonObject(key);
+            for (String name : List.of("vision", "image_input", "supports_vision", "supports_image_input")) {
+                var value = info.get(name);
+                if (value != null && value.isJsonObject())
+                    value = value.getAsJsonObject().get("supported");
+                if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean())
+                    return value.getAsBoolean();
             }
+            for (String field : List.of("inputModalities", "input_modalities"))
+                if (info.has(field) && info.get(field).isJsonArray())
+                    return info.getAsJsonArray(field).asList().stream()
+                            .anyMatch(v -> v.isJsonPrimitive() && "image".equals(v.getAsString()));
         }
         return false;
     }
