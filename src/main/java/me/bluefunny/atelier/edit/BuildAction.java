@@ -241,10 +241,53 @@ public final class BuildAction {
 
     private java.util.function.BiPredicate<BlockPos, net.minecraft.world.level.block.state.BlockState> protectedTarget = (
             pos, state) -> false;
-    public boolean references(java.util.function.Predicate<BlockPos> denied) {
-        return dependencies.keySet().stream().anyMatch(denied) || excluded.keySet().stream().anyMatch(denied)
-                || edits.stream()
-                        .anyMatch(e -> denied.test(e.pos()) || e.support() != null && denied.test(e.support().pos()));
+    /** Exact remaining targets in dispatch order, including linked cells moved behind the pages. */
+    public SectionCells targetsFrom(int start) {
+        var cells = new SectionCells();
+        var pages = pages();
+        if (pages != null) {
+            for (var page : pages.pages()) {
+                int end = page.start() + page.count();
+                if (start <= page.start())
+                    cells.add(page.section(), page.cells());
+                else if (start < end)
+                    for (int i = start; i < end; i++)
+                        cells.add(edits.get(i).pos());
+            }
+            start = Math.max(start, pages.size());
+        }
+        var all = edits();
+        for (int i = start; i < all.size(); i++)
+            cells.add(all.get(i).pos());
+        return cells;
+    }
+
+    public boolean intersects(java.util.Set<BlockPos> other) {
+        if (pages() != null && other instanceof SectionCells cells)
+            return cells.intersects(pages()) || tail.stream().anyMatch(e -> cells.contains(e.pos()));
+        return edits().stream().anyMatch(e -> other.contains(e.pos()));
+    }
+
+    public boolean references(List<BlockBox> areas) {
+        java.util.function.Predicate<BlockPos> denied = pos -> areas.stream().anyMatch(area -> area.contains(pos));
+        if (dependencies.keySet().stream().anyMatch(denied))
+            return true;
+        if (excluded instanceof HistoryExceptions packed
+                ? packed.overlaps(areas)
+                : excluded.keySet().stream().anyMatch(denied))
+            return true;
+        var pages = pages();
+        if (pages != null) {
+            if (pages.supports().stream().anyMatch(denied))
+                return true;
+            for (var page : pages.pages())
+                if (areas.stream().anyMatch(area -> SectionCells.overlaps(page.section(), page.cells(), area)))
+                    return true;
+        }
+        if (packedBounds != null && areas.stream().noneMatch(a -> a.aabb().intersects(packedBounds.aabb())))
+            return false;
+        return (pages == null ? edits : tail).stream()
+                .anyMatch(e -> denied.test(e.pos()) || e.support() != null && denied.test(e.support().pos()));
     }
 
     public void collectValidationPositions(java.util.Set<BlockPos> positions) {

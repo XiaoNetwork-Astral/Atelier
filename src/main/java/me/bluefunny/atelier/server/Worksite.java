@@ -643,7 +643,7 @@ final class Worksite {
             if (action.finished() || action.phase() == BuildAction.Phase.PREVIEW
                     || !conversation.equals(action.conversation()) || action.agent().startsWith("Player@"))
                 continue;
-            if (action.edits().stream().skip(action.processed()).anyMatch(e -> !covers(remaining, e.pos())))
+            if (!action.targetsFrom(action.processed()).coveredBy(remaining))
                 stop(action, "Player restricted access to this selection");
         }
     }
@@ -768,10 +768,8 @@ final class Worksite {
         for (var action : List.copyOf(history.pending())) {
             if (action.finished())
                 continue;
-            var edits = action.edits();
             if (rules.privateAction(action) ||
-                    action.phase() != BuildAction.Phase.PREVIEW
-                            && rules.restricted(edits.subList(action.processed(), edits.size()))) {
+                    action.phase() != BuildAction.Phase.PREVIEW && rules.restricted(action)) {
                 stop(action, "Player restricted access to this selection");
             }
         }
@@ -1135,9 +1133,7 @@ final class Worksite {
         if (!scope.isEmpty())
             for (var action : history.pending())
                 if (!action.finished() && !action.agent().endsWith("@" + scope)
-                        && (action.pages() != null
-                                ? positions.intersects(action.pages())
-                                : action.edits().stream().anyMatch(edit -> positions.contains(edit.pos()))))
+                        && action.intersects(positions))
                     throw new IllegalStateException("Another conversation is editing this block");
     }
 
@@ -1221,8 +1217,7 @@ final class Worksite {
             marks.protection(recordScope, Values.required(result, "name"), box);
             for (var action : List.copyOf(history.pending())) {
                 if (action.bounds() != null && action.bounds().aabb().intersects(box.aabb())
-                        && action.edits().stream().skip(action.processed())
-                                .anyMatch(edit -> box.contains(edit.pos()))) {
+                        && action.targetsFrom(action.processed()).overlaps(box)) {
                     stop(action, "A new protection overlaps this action");
                 }
             }

@@ -120,20 +120,40 @@ public final class SectionCells extends AbstractSet<BlockPos> {
             consumer.accept(section.relativeToBlockPos((short) i));
     }
 
-    public boolean overlaps(BlockBox box) {
-        var min = box.min();
-        var max = box.max();
+    public boolean coveredBy(java.util.List<BlockBox> areas) {
         for (var entry : sections.long2ObjectEntrySet()) {
             var section = SectionPos.of(entry.getLongKey());
-            if (section.minBlockX() > max.getX() || section.maxBlockX() < min.getX()
-                    || section.minBlockY() > max.getY() || section.maxBlockY() < min.getY()
-                    || section.minBlockZ() > max.getZ() || section.maxBlockZ() < min.getZ())
+            if (areas.stream().anyMatch(area -> area.contains(section.origin())
+                    && area.contains(section.origin().offset(15, 15, 15))))
                 continue;
             var bits = entry.getValue();
-            for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
-                if (box.contains(section.relativeToBlockPos((short) i)))
-                    return true;
+            for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1)) {
+                var pos = section.relativeToBlockPos((short) i);
+                if (areas.stream().noneMatch(area -> area.contains(pos)))
+                    return false;
+            }
         }
+        return true;
+    }
+
+    public boolean overlaps(BlockBox box) {
+        for (var entry : sections.long2ObjectEntrySet())
+            if (overlaps(entry.getLongKey(), entry.getValue(), box))
+                return true;
+        return false;
+    }
+
+    static boolean overlaps(long id, BitSet bits, BlockBox box) {
+        var min = box.min();
+        var max = box.max();
+        var section = SectionPos.of(id);
+        if (section.minBlockX() > max.getX() || section.maxBlockX() < min.getX()
+                || section.minBlockY() > max.getY() || section.maxBlockY() < min.getY()
+                || section.minBlockZ() > max.getZ() || section.maxBlockZ() < min.getZ())
+            return false;
+        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
+            if (box.contains(section.relativeToBlockPos((short) i)))
+                return true;
         return false;
     }
 

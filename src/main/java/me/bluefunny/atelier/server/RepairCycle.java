@@ -232,9 +232,7 @@ final class RepairCycle {
     }
     void checkAddition(BuildAction action, Set<BlockPos> replaced) {
         for (var original : goals) {
-            if (original.pages() != null && replaced instanceof SectionCells cells
-                    ? cells.intersects(original.pages())
-                    : original.edits().stream().anyMatch(e -> replaced.contains(e.pos())))
+            if (original.intersects(replaced))
                 throw new IllegalStateException("Original targets cannot be replaced during repair");
             for (var edit : action.edits())
                 if (original.excluded().containsKey(edit.pos())

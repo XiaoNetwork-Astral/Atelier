@@ -13,7 +13,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
+import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Session restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
@@ -86,8 +88,8 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
         return area != null && hidden.stream().anyMatch(box -> box.aabb().intersects(area.aabb()));
     }
 
-    boolean privateAction(me.bluefunny.atelier.edit.BuildAction action) {
-        return !hidden.isEmpty() && action.references(this::hiddenCell);
+    boolean privateAction(BuildAction action) {
+        return !hidden.isEmpty() && action.references(hidden);
     }
 
     public boolean hiddenCell(BlockPos pos) {
@@ -97,7 +99,7 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
         return false;
     }
 
-    void checkRead(me.bluefunny.atelier.edit.BuildAction action) {
+    void checkRead(BuildAction action) {
         if (privateAction(action))
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
     }
@@ -112,11 +114,17 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
     }
 
+    boolean restricted(BuildAction action) {
+        if (readOnly.isEmpty())
+            return false;
+        return readOnly.stream().anyMatch(action.targetsFrom(action.processed())::overlaps);
+    }
+
     boolean restricted(List<NativeBatch.Edit> edits) {
         if (hidden.isEmpty() && readOnly.isEmpty())
             return false;
         if (edits instanceof me.bluefunny.atelier.edit.EditPages pages) {
-            var cells = new me.bluefunny.atelier.edit.SectionCells();
+            var cells = new SectionCells();
             for (var page : pages.pages())
                 cells.add(page.section(), page.cells());
             return hidden.stream().anyMatch(cells::overlaps) || readOnly.stream().anyMatch(cells::overlaps);

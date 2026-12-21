@@ -254,11 +254,14 @@ public final class ActionReport {
             var boxes = new LinkedHashMap<BlockPos, BlockBox>();
             BlockBox extent = null;
             if (action.pages() != null && action.edits().size() > EditPages.THRESHOLD) {
-                int count = action.pages().placements();
-                if (remove ? count != edits.size() : count != 0) {
-                    extent = action.pages().extent(remove);
-                    boxes.put(extent.min(), extent);
+                extent = action.pages().extent(remove);
+                for (int i = action.pages().size(); i < edits.size(); i++) {
+                    var edit = edits.get(i);
+                    if (edit.target().state().isAir() == remove)
+                        extent = extent == null ? BlockBox.of(edit.pos()) : extent.include(edit.pos());
                 }
+                if (extent != null)
+                    boxes.put(extent.min(), extent);
             } else
                 for (var edit : edits) {
                     if (edit.target().state().isAir() != remove)

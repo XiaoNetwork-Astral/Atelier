@@ -20,15 +20,7 @@ final class ActionFootprint {
 
     static void save(Map<String, String> records, BuildAction action) {
         var sections = new HashMap<Long, BitSet>();
-        if (action.pages() != null) {
-            for (var page : action.pages().pages())
-                sections.put(page.section(), page.cells());
-        } else
-            for (var edit : action.edits()) {
-                var pos = edit.pos();
-                sections.computeIfAbsent(SectionPos.asLong(pos), k -> new BitSet())
-                        .set(SectionPos.sectionRelativePos(pos));
-            }
+        action.targetsFrom(0).sections(sections::put);
         var prefix = "footprint/" + action.id() + "/";
         var page = new StringBuilder();
         int index = 0;
