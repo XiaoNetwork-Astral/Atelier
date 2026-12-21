@@ -121,6 +121,32 @@ public final class CodexChat {
         this.externalInput = externalInput;
     }
 
+    private String pendingName;
+    private boolean naming;
+    private int nameAttempts;
+
+    /** New threads have no persistent record until the first turn. Forks already have one. */
+    public void nameNewThread(UUID scope, boolean fork) {
+        pendingName = "atelier_" + scope;
+        if (fork)
+            publishName();
+    }
+
+    private void publishName() {
+        if (pendingName == null || naming || closed || nameAttempts >= 3)
+            return;
+        var params = new JsonObject();
+        params.addProperty("threadId", thread);
+        params.addProperty("name", pendingName);
+        nameAttempts++;
+        naming = true;
+        request.apply("thread/name/set", params).whenCompleteAsync((reply, failure) -> {
+            naming = false;
+            if (failure == null)
+                pendingName = null;
+        }, main);
+    }
+
     public String thread() {
         return thread;
     }
@@ -184,6 +210,7 @@ public final class CodexChat {
                 completion = null;
                 turn = nextTurn;
                 turnEvents++;
+                publishName();
                 if (interruptOnStart) {
                     interrupt();
                 }
@@ -191,6 +218,7 @@ public final class CodexChat {
             }
             case "turn/completed" -> {
                 if (text(params.getAsJsonObject("turn"), "id").equals(turn)) {
+                    publishName();
                     var completed = params.getAsJsonObject("turn");
                     throughTurn = turn;
                     completion = text(completed, "status");

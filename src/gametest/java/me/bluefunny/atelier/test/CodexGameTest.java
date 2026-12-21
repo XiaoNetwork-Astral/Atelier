@@ -74,6 +74,15 @@ final class CodexGameTest {
                 params.addProperty("excludeTurns", true);
                 var resumed = await(context, external.request("thread/resume", params));
                 require("fixture".equals(resumed.get("modelProvider").getAsString()), "Unexpected model provider");
+                require(resumed.getAsJsonObject("thread").has("name")
+                        && ("atelier_" + codexScope)
+                                .equals(resumed.getAsJsonObject("thread").get("name").getAsString()),
+                        "New thread was not named after the game conversation UUID");
+                context.runOnClient(c -> require(!session.title().startsWith("atelier_"), "Lost the in-game title"));
+                var rename = new JsonObject();
+                rename.addProperty("threadId", id);
+                rename.addProperty("name", "Fixture user title");
+                await(context, external.request("thread/name/set", rename));
                 LOGGER.info("Codex test connected two clients to the same local thread");
                 var input = new JsonObject();
                 input.addProperty("threadId", id);
@@ -136,6 +145,11 @@ final class CodexGameTest {
                     require(session.lines().size() == 6, "Lost archived Codex history");
                 });
                 require(fixture.requests() == 3, "Reconnecting started another turn");
+                var inspect = new JsonObject();
+                inspect.addProperty("threadId", id);
+                var persisted = await(context, external.request("thread/read", inspect)).getAsJsonObject("thread");
+                require("Fixture user title".equals(persisted.get("name").getAsString()),
+                        "Resuming an existing thread overwrote a custom name");
                 var after = await(context, external.request("mcpServer/tool/call", tool));
                 require(after.toString().contains("Codex"), "No working MCP bridge after reconnect");
                 consecutiveSelections(context, external, tool);
