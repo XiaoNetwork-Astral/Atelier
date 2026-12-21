@@ -58,11 +58,24 @@ final class MegaTest {
             GameMeasurements.end();
             if (!response.has("awaitingPlayer") || !plan.ready())
                 throw new AssertionError("Missing single confirmation " + response);
-            ctx.waitFor(c -> probe.resident() > 0 && probe.overview() > 0, 140);
-            ctx.runOnClient(c -> {
-                if (probe.resident() > 32768 || probe.loaded(new BlockPos(106, 106, 133)))
-                    throw new AssertionError("Projection exceeded resident budget");
-            });
+            int distance = ctx.computeOnClient(c -> c.options.renderDistance().get());
+            try {
+                ctx.runOnClient(c -> {
+                    c.options.renderDistance().set(32);
+                    c.options.broadcastOptions();
+                });
+                ctx.waitFor(c -> probe.resident() > 0 && probe.resident() + probe.overview() == 1157163, 320);
+                ctx.runOnClient(c -> {
+                    var edge = new BlockPos(106, 106, 133);
+                    if (probe.resident() > 32768 || probe.loaded(edge) || Double.isNaN(probe.overviewCeiling(edge)))
+                        throw new AssertionError("Incomplete 32-chunk overview or exceeded model budget");
+                });
+            } finally {
+                ctx.runOnClient(c -> {
+                    c.options.renderDistance().set(distance);
+                    c.options.broadcastOptions();
+                });
+            }
             if (!mcp.call("section", "{\"from\":[106,106,133],\"to\":[106,106,133]}").toString().contains("gold_block"))
                 throw new AssertionError("Missing far design cell");
             ctx.runOnClient(c -> plan.discard());

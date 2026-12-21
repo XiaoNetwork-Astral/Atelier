@@ -11,9 +11,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.Design;
 
 final class ProjectionLayers {
-    private record Key(me.bluefunny.atelier.client.Design design, Object area) {
+    private record Key(Design design, Object area) {
     }
     private final Map<Key, Layer> layers = new HashMap<>();
     private List<Anchors.Anchor> snapshot = List.of();
@@ -86,14 +87,15 @@ final class ProjectionLayers {
             layer.min = Integer.MAX_VALUE;
             layer.max = Integer.MIN_VALUE;
         }
+        Map<Design, List<Anchors.Anchor>> owners = new HashMap<>();
         Map<BlockPos, Preview.Cell> removed = new HashMap<>();
         for (var preview : previews)
             if (preview.projection) {
-                var regions = entries.stream()
-                        .filter(a -> preview.design == null || preview.design.controls(a.id()))
+                var regions = owners.computeIfAbsent(preview.design, design -> entries.stream()
+                        .filter(a -> design == null || design.controls(a.id()))
                         .sorted(Comparator.<Anchors.Anchor>comparingDouble(a -> a.bounds().aabb().getSize())
                                 .thenComparingInt(Anchors.Anchor::id))
-                        .toList();
+                        .toList());
                 if (preview.heights != null) {
                     for (var item : preview.heights) {
                         var row = item.getAsJsonArray();
@@ -109,17 +111,14 @@ final class ProjectionLayers {
                     }
                 }
                 if (preview.coverage != null) {
+                    preview.coverage.partition(regions);
                     for (var span : preview.coverage.spans) {
-                        Object key = preview.streamRoot;
-                        var pos = BlockPos.containing(span.box.getCenter());
-                        for (var anchor : regions)
-                            if (anchor.bounds().contains(pos)) {
-                                key = anchor.id();
-                                break;
-                            }
+                        Object key = span.owner == null ? preview.streamRoot : span.owner.id();
+                        var area = span.owner == null ? span.box : span.owner.bounds().aabb();
                         span.layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
-                        span.layer.include(span.box, (int) span.box.minY);
-                        span.layer.include(span.box, (int) span.box.maxY - 1);
+                        span.layer.resident = true;
+                        span.layer.include(area, (int) span.box.minY);
+                        span.layer.include(area, (int) span.box.maxY - 1);
                     }
                 }
                 for (var cell : preview.cells) {
@@ -132,10 +131,6 @@ final class ProjectionLayers {
                             break;
                         }
                     Layer layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
-                    if (layer.area == null) {
-                        layer.min = Integer.MAX_VALUE;
-                        layer.max = Integer.MIN_VALUE;
-                    }
                     layer.resident = true;
                     layer.include(area, cell.pos.getY());
                     cell.layer = layer;

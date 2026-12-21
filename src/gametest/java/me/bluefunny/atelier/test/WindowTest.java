@@ -20,6 +20,53 @@ final class WindowTest {
         if (!ok)
             throw new AssertionError(why);
     }
+    // Fill the 32K detail budget, then cover two independent selections in one distant section.
+    private static void adjacentOverviews(ClientGameTestContext ctx, TestSingleplayerContext world, StdioClient mcp,
+            WindowProbe probe, PreviewRenderer display) {
+        var session = AtelierClient.session();
+        var anchors = session.anchors();
+        var plan = session.design();
+        var ids = ctx.computeOnClient(c -> {
+            anchors.clear();
+            anchors.add(new BlockPos(0, 96, 0));
+            anchors.extend(new BlockPos(31, 127, 31));
+            for (int x : new int[]{32, 40}) {
+                anchors.add(new BlockPos(x, 83, 0));
+                anchors.extend(new BlockPos(x + 7, 207, 15));
+            }
+            return anchors.entries().stream().map(a -> a.id()).toList();
+        });
+        mcp.call("context", "{}");
+        mcp.call("action", "{\"op\":\"claim\",\"regions\":" + ids + "}");
+        var build = mcp.call("build", """
+                {"parts":[{"from":[0,96,0],"to":[31,127,31],"block":"stone"},
+                     {"from":[32,192,0],"to":[39,207,15],"block":"gold_block"},
+                     {"from":[40,192,0],"to":[47,207,15],"block":"gold_block"}]}
+                """);
+        require(plan.size() == 36864, "Adjacent designs missing " + build);
+        var left = new BlockPos(39, 207, 0);
+        var right = new BlockPos(40, 207, 0);
+        ctx.waitFor(c -> probe.resident() == 32768 && probe.overview() == 4096
+                && probe.overviewCeiling(left) == Double.POSITIVE_INFINITY
+                && probe.overviewCeiling(right) == Double.POSITIVE_INFINITY, 160);
+        world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst()
+                .teleportTo(31.25, 81, -1.5));
+        ctx.waitFor(c -> c.player.getEyePosition().distanceToSqr(31.25, 82, -1.5) < 4, 40);
+        ctx.runOnClient(c -> {
+            require(ids.stream().allMatch(plan::controls), "Overview selections were not claimed");
+            display.layer(-1, plan);
+            require(Double.isFinite(probe.overviewCeiling(left)), "Layer did not react at " + c.player.getEyePosition()
+                    + " near " + anchors.entries());
+        });
+        ctx.waitFor(c -> Math.abs(probe.overviewCeiling(left) - 207) < .02, 60);
+        ctx.runOnClient(c -> {
+            require(probe.overviewCeiling(right) == Double.POSITIVE_INFINITY,
+                    "Layer clipping crossed an overview selection boundary");
+            plan.discard();
+        });
+        ctx.waitFor(c -> probe.resident() == 0 && probe.overview() == 0 && session.link().idle()
+                && !anchors.hasLocks(), 80);
+    }
     static void run(ClientGameTestContext ctx, TestSingleplayerContext world) {
         var session = AtelierClient.session();
         var plan = session.design();
@@ -106,6 +153,7 @@ final class WindowTest {
             });
             ctx.waitFor(c -> probe.resident() == 0 && session.link().idle() && !anchors.hasLocks(), 80);
             GameMeasurements.end();
+            adjacentOverviews(ctx, world, mcp, probe, display);
         } finally {
             ctx.runOnClient(c -> {
                 c.options.renderDistance().set(originalDistance);

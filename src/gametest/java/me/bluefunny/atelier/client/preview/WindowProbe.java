@@ -41,6 +41,14 @@ public final class WindowProbe {
                         return cell.layer.ceiling;
         return Double.NaN;
     }
+    public double overviewCeiling(BlockPos pos) {
+        for (var p : previews.values())
+            if (p.coverage != null)
+                for (var span : p.coverage.spans)
+                    if (span.box.contains(pos.getCenter()) && span.layer != null)
+                        return span.layer.ceiling;
+        return Double.NaN;
+    }
     public boolean loaded(BlockPos pos) {
         return !Double.isNaN(ceiling(pos));
     }

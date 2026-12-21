@@ -10,31 +10,76 @@ import com.google.gson.JsonObject;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.phys.AABB;
 
+import me.bluefunny.atelier.client.Anchors;
+
 /** Compact geometry for pages beyond the model budget. Never fill gaps between disjoint edits. */
 final class ProjectionCoverage {
+    private final SectionPos section;
+    private final BitSet cells, removed;
+    private List<Anchors.Anchor> owners;
     final AABB bounds;
     final List<Span> spans = new ArrayList<>();
 
     static final class Span {
         final AABB box;
         final boolean removal;
+        final Anchors.Anchor owner;
         ProjectionLayers.Layer layer;
 
-        Span(AABB box, boolean removal) {
+        Span(AABB box, boolean removal, Anchors.Anchor owner) {
             this.box = box;
             this.removal = removal;
+            this.owner = owner;
         }
     }
 
     ProjectionCoverage(JsonObject event) {
-        var section = SectionPos.of(event.get("section").getAsLong());
+        section = SectionPos.of(event.get("section").getAsLong());
         bounds = new AABB(section.origin()).expandTowards(15, 15, 15);
-        var cells = mask(event, "coverage");
-        var removed = mask(event, "removed");
-        removed.and(cells);
-        cells.andNot(removed);
-        merge(section, cells, false);
-        merge(section, removed, true);
+        cells = mask(event, "coverage");
+        removed = mask(event, "removed");
+    }
+
+    // Assign each cell to its smallest containing selection before merging it into a box.
+    void partition(List<Anchors.Anchor> regions) {
+        if (regions.equals(owners))
+            return;
+        owners = regions;
+        spans.clear();
+        var remaining = (BitSet) cells.clone();
+        for (var region : regions) {
+            var area = region.bounds().aabb();
+            if (!area.intersects(bounds))
+                continue;
+            var overlap = area.intersect(bounds);
+            if (overlap.equals(bounds)) {
+                emit(remaining, region);
+                return;
+            }
+            var local = overlap.move(-bounds.minX, -bounds.minY, -bounds.minZ);
+            var part = new BitSet();
+            for (int x = (int) local.minX; x < local.maxX; x++)
+                for (int z = (int) local.minZ; z < local.maxZ; z++) {
+                    int base = x << 8 | z << 4;
+                    part.set(base + (int) local.minY, base + (int) local.maxY);
+                }
+            part.and(remaining);
+            remaining.andNot(part);
+            emit(part, region);
+            if (remaining.isEmpty())
+                return;
+        }
+        emit(remaining, null);
+    }
+
+    private void emit(BitSet part, Anchors.Anchor owner) {
+        if (part.intersects(removed)) {
+            var air = (BitSet) part.clone();
+            air.and(removed);
+            part.andNot(air);
+            merge(air, true, owner);
+        }
+        merge(part, false, owner);
     }
 
     private static BitSet mask(JsonObject event, String field) {
@@ -48,7 +93,7 @@ final class ProjectionCoverage {
     }
 
     // Section-local positions are packed XZY. Merge contiguous Y spans, then rows, then planes.
-    private void merge(SectionPos section, BitSet cells, boolean removal) {
+    private void merge(BitSet cells, boolean removal, Anchors.Anchor owner) {
         for (int at = cells.nextSetBit(0); at >= 0; at = cells.nextSetBit(at + 1)) {
             int height = Math.min(cells.nextClearBit(at) - at, 16 - (at & 15));
             int depth = 1;
@@ -63,7 +108,7 @@ final class ProjectionCoverage {
                     cells.clear(base, base + height);
                 }
             var min = section.relativeToBlockPos((short) at);
-            spans.add(new Span(new AABB(min).expandTowards(width - 1, height - 1, depth - 1), removal));
+            spans.add(new Span(new AABB(min).expandTowards(width - 1, height - 1, depth - 1), removal, owner));
         }
     }
 

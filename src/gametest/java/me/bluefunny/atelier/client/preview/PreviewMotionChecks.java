@@ -65,6 +65,7 @@ public final class PreviewMotionChecks {
         json.addProperty("coverage", java.util.Base64.getEncoder().encodeToString(mask.toByteArray()));
         json.addProperty("removed", java.util.Base64.getEncoder().encodeToString(removed.toByteArray()));
         var merged = new ProjectionCoverage(json);
+        merged.partition(List.of());
         for (var span : merged.spans)
             for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
                     BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
@@ -73,6 +74,21 @@ public final class PreviewMotionChecks {
                 mask.clear(slot);
             }
         require(mask.isEmpty() && merged.spans.size() < 24, "Missing or fragmented distant projection");
+        var inner = new me.bluefunny.atelier.client.Anchors.Anchor(2, new BlockPos(0, 2, 3), new BlockPos(9, 10, 6),
+                true, "", 2, false, "minecraft:overworld");
+        var outer = new me.bluefunny.atelier.client.Anchors.Anchor(1, BlockPos.ZERO, new BlockPos(20, 20, 20),
+                true, "", 1, false, "minecraft:overworld");
+        merged.partition(List.of(inner, outer));
+        for (var span : merged.spans)
+            for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
+                    BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
+                int slot = net.minecraft.core.SectionPos.sectionRelativePos(pos);
+                require(!mask.get(slot) && slot != 128 && span.removal == removed.get(slot)
+                        && span.owner == (inner.bounds().contains(pos) ? inner : outer),
+                        "Repartitioning lost a gap, removal or selection boundary");
+                mask.set(slot);
+            }
+        require(mask.cardinality() == 4095, "Repartitioning dropped covered blocks");
     }
 
     private static void stableCallouts() {
