@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.server;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -13,10 +16,17 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
+import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.BuildAction;
+import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.HistoryStorageProbe;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
@@ -43,6 +53,10 @@ public final class AccessTest {
             peers.put(UUID.randomUUID(), other);
             denied("overlap", () -> claim(other, player, first, task, target));
             denied("claim", () -> build(site, player, first, target, target.east(), null));
+            HistoryStorageProbe.run(player);
+            verifyPagedTargets(player);
+            verifyPageProtections(player);
+            verifyCancellation(site, player, first, task, target);
             var version = UUID.randomUUID();
             var draft = build(site, player, first, target, target.east(), version);
             var review = new JsonObject();
@@ -108,6 +122,100 @@ public final class AccessTest {
         }
     }
 
+    private static void verifyPagedTargets(ServerPlayer player) {
+        var owner = player.getUUID();
+        var history = new BuildHistory(owner);
+        var air = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 0);
+        var stone = BlockImage.of(Blocks.STONE.defaultBlockState());
+        var edits = new ArrayList<NativeBatch.Edit>();
+        for (var pos : BlockPos.betweenClosed(0, 100, 0, 31, 115, 15))
+            edits.add(new NativeBatch.Edit(pos.immutable(), air, stone));
+        var door = new BlockPos(32, 100, 0);
+        for (var half : DoubleBlockHalf.values())
+            edits.add(new NativeBatch.Edit(
+                    half == DoubleBlockHalf.LOWER
+                            ? door
+                            : door.above(),
+                    air, BlockImage.of(Blocks.OAK_DOOR.defaultBlockState()
+                            .setValue(DoorBlock.HALF, half))));
+        var goal = history.add(new BuildAction(UUID.randomUUID(), owner, "test", "door", 1,
+                edits, Map.of()));
+        goal.stage(UUID.randomUUID());
+        var occupied = goal.targetsFrom(0);
+        BuildAction.approveDesign(List.of(goal), 0);
+        require(goal.pages().size() == 8192 && goal.edits().size() == 8194 && goal.targetsFrom(8192).contains(door),
+                "Door not in linked tail");
+        var remaining = goal.targetsFrom(1);
+        require(remaining.size() == 8193 && !remaining.contains(goal.edits().getFirst().pos())
+                && remaining.contains(goal.edits().get(1).pos()) && goal.targetsFrom(8193).size() == 1,
+                "Cursor page or linked tail omitted");
+        var far = List.of(BlockBox.of(door.offset(800, 0, 0)));
+        var masked = List.of(BlockBox.of(door));
+        require(!new SelectionAccess(far, far).privateAction(goal) && !new SelectionAccess(far, far).restricted(goal)
+                && new SelectionAccess(masked, far).privateAction(goal)
+                && new SelectionAccess(far, masked).restricted(goal),
+                "Wrong access for a paged action");
+        var cycle = new RepairCycle(history, List.of(goal), Map.of(), occupied);
+        var changed = new SectionCells();
+        changed.add(door);
+        var extra = new BuildAction(UUID.randomUUID(), owner, "test", "extra", 1,
+                List.of(new NativeBatch.Edit(door, air, stone)), Map.of());
+        denied("original targets", () -> cycle.checkAddition(extra, changed));
+        goal.stop("Test complete");
+        require(goal.intersects(changed), "Archived door lost");
+    }
+
+    private static void verifyPageProtections(ServerPlayer player) {
+        var start = new BlockPos(2, 200, 2);
+        var next = start.above(16);
+        var part = Values.box(BlockBox.of(start, start.offset(15, 33, 15)));
+        part.addProperty("block", "stone");
+        var args = new JsonObject();
+        var parts = new JsonArray();
+        parts.add(part);
+        args.add("parts", parts);
+        var plan = BuildPlan.request(player.level(), args);
+        require(plan.paged(), "Need multiple pages");
+        var protectedAreas = Map.of("A", BlockBox.of(start), "B", BlockBox.of(next), "C", BlockBox.of(next));
+        while (plan.nextPage()) {
+            var draft = plan.prepare(player, plan.survey(player).join(), protectedAreas);
+            require(draft.edits().stream().noneMatch(e -> e.pos().equals(start) || e.pos().equals(next)),
+                    "Protected target not excluded");
+        }
+        require(plan.feedback().getAsJsonObject("projectProtection").getAsJsonArray("entries").size() == 3,
+                "Cross-page overlapping protection missing");
+    }
+
+    private static void verifyCancellation(Worksite site, ServerPlayer player, UUID first, UUID task, BlockPos target) {
+        var version = UUID.randomUUID();
+        claim(site, player, first, task, target, target.east());
+        var left = build(site, player, first, target, target, version);
+        var right = build(site, player, first, target.east(), target.east(), version);
+        var review = new JsonObject();
+        review.addProperty("version", version.toString());
+        review.addProperty("conversation", first.toString());
+        review.add("actions", AtelierPackets
+                .designActions(Set.of(Values.required(left, "action"), Values.required(right, "action"))));
+        require(site.design(player, "design_present", review).has("presented"), "Two-action review");
+        review.addProperty("automaticApproval", UUID.randomUUID().toString());
+        var pending = site.prepareDesign(player, "design_approve", review);
+        require(!pending.isDone(), "Expected deferred approval");
+        var stale = review.deepCopy();
+        stale.addProperty("automaticApproval", UUID.randomUUID().toString());
+        require(!site.prepareDesign(player, "design_cancel_approval", stale).join().has("cancelled"), "Stale cancel");
+        require(site.prepareDesign(player, "design_cancel_approval", review).join().has("cancelled"), "Cancel failed");
+        site.tick();
+        require(pending.isDone() && pending.join().has("awaitingPlayer") && player.level().isEmptyBlock(target),
+                "Cancelled preflight mutated world");
+        review.remove("automaticApproval");
+        require(site.design(player, "design_approve", review).has("started"), "Manual approval unavailable");
+        require(!site.prepareDesign(player, "design_cancel_approval", stale).join().has("cancelled"),
+                "Late cancellation");
+        claim(site, player, first, task, target);
+        claim(site, player, first, task);
+        claim(site, player, first, task, target);
+    }
+
     private static void verifyProjects(Worksite site, ServerPlayer player, UUID caller, BlockPos target, UUID sparse) {
         var roots = new JsonArray();
         var args = new JsonObject();
@@ -144,7 +252,7 @@ public final class AccessTest {
         stop.addProperty("op", "stop");
         var status = new JsonObject();
         status.addProperty("conversation", conversation.toString());
-        for (var source : java.util.List.of("model", "player")) {
+        for (var source : List.of("model", "player")) {
             var action = build(site, player, conversation, target, target, null).get("action");
             status.add("action", action);
             if (source.equals("model")) {
@@ -212,8 +320,8 @@ public final class AccessTest {
         var args = new JsonObject();
         var parts = new JsonArray();
         for (var box : sparse
-                ? java.util.List.of(BlockBox.of(from), BlockBox.of(to))
-                : java.util.List.of(BlockBox.of(from, to))) {
+                ? List.of(BlockBox.of(from), BlockBox.of(to))
+                : List.of(BlockBox.of(from, to))) {
             var part = Values.box(box);
             part.addProperty("block", "stone");
             parts.add(part);
