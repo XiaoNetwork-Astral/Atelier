@@ -536,6 +536,15 @@ final class Worksite {
     private final ProjectionStream window = new ProjectionStream();
     private final Map<UUID, Object> revisions = new HashMap<>();
 
+    private void releaseRevision(UUID design) {
+        if (design == null || !revisions.containsKey(design))
+            return;
+        if (history.pending().stream().noneMatch(a -> design.equals(a.design()) && a.staged() && !a.finished())
+                && planning.values().stream()
+                        .noneMatch(p -> design.toString().equals(Values.text(p.arguments(), "review", ""))))
+            revisions.remove(design);
+    }
+
     private void project(ServerPlayer player, BuildAction action) {
         revisions.put(action.design(), new Object());
         access().checkRead(action);
@@ -1035,6 +1044,7 @@ final class Worksite {
                 return step.get().thenApply(last -> finish.get());
             }).whenComplete((result, failure) -> {
                 planning.remove(request, pending);
+                releaseRevision(design);
                 if (failure == null) {
                     receipt.complete(result);
                 } else {
@@ -1043,6 +1053,7 @@ final class Worksite {
             });
         } catch (RuntimeException failure) {
             planning.remove(request, pending);
+            releaseRevision(design);
             receipt.completeExceptionally(failure);
         }
         return receipt;
@@ -1592,6 +1603,8 @@ final class Worksite {
             // Save the terminal receipt before notifying callers in case they missed the original reply.
             book.accept(action, pending.arguments());
             planning.remove(request, pending);
+            if (pending.arguments().has("review"))
+                releaseRevision(Values.id(pending.arguments(), "review"));
             var receipt = ActionReport.summary(action);
             affected.add(receipt);
             pending.receipt().complete(receipt);
@@ -1623,6 +1636,10 @@ final class Worksite {
         int previous = action.changes().size();
         int processed = action.processed();
         action.stop(reason);
+        if (action.staged()) {
+            revisions.computeIfPresent(action.design(), (key, prior) -> new Object());
+            releaseRevision(action.design());
+        }
         record(action, previous);
         publish(action, processed, previous);
     }
