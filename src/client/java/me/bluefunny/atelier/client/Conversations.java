@@ -25,6 +25,70 @@ public final class Conversations {
     private final ConversationArchive archive = new ConversationArchive();
     private String provider;
     private AtelierSession pending;
+    private final java.util.Map<AtelierSession, String> priorApi = new java.util.IdentityHashMap<>();
+    private boolean switched;
+
+    void switchApi(String next) {
+        if (next.equals(provider))
+            return;
+        String previous = provider;
+        switched = true;
+        for (var session : sessions) {
+            if (session.hasHistory() || session.apiInFlight())
+                priorApi.putIfAbsent(session, previous);
+            if (next.equals(priorApi.get(session)))
+                priorApi.remove(session);
+        }
+        provider = next;
+        var page = archive.page(next);
+        if (page != null)
+            for (var chat : page.chats()) {
+                if (sessions.stream().anyMatch(s -> s.scope.equals(chat.scope().toString())))
+                    continue;
+                var resumed = new AtelierSession(root, null);
+                resumed.restore(chat, false);
+                if (resumed.usesDefaultTitle()
+                        && sessions.stream().anyMatch(s -> s.usesDefaultTitle() && s.number == resumed.number))
+                    resumed.number = nextNumber();
+                sessions.add(resumed);
+            }
+        revision++;
+    }
+
+    boolean changingEndpoint(AtelierSession session) {
+        return priorApi.containsKey(session);
+    }
+
+    boolean archiveBeforeSwitch(AtelierSession session) {
+        var old = priorApi.get(session);
+        if (old == null)
+            return true;
+        if (!archive.merge(old, List.of(session), session, null))
+            return false;
+        priorApi.remove(session);
+        revision++;
+        return true;
+    }
+
+    private boolean save(List<AtelierSession> group, AtelierSession selected, AtelierSession removed) {
+        if (!switched)
+            return archive.save(provider, group, selected, removed != null);
+        if (removed != null) {
+            String key = priorApi.getOrDefault(removed, provider);
+            return archive.merge(key,
+                    group.stream().filter(s -> key.equals(priorApi.getOrDefault(s, provider))).toList(), selected,
+                    removed);
+        }
+        boolean saved = true;
+        var keys = new java.util.LinkedHashSet<>(priorApi.values());
+        keys.remove(provider);
+        keys.add(provider);
+        for (String key : keys)
+            saved &= archive.merge(key,
+                    group.stream().filter(s -> key.equals(priorApi.getOrDefault(s, provider))).toList(), selected,
+                    null);
+        return saved;
+    }
 
     void enter(java.nio.file.Path directory, net.minecraft.client.Minecraft client) {
         var page = archive.open(directory, client);
@@ -181,10 +245,11 @@ public final class Conversations {
         var selected = session != active
                 ? active
                 : remaining.isEmpty() ? root : remaining.get(Math.min(index, remaining.size() - 1));
-        if (!archive.save(provider, remaining, selected, true)) {
+        if (!save(remaining, selected, session)) {
             active.results().notify("failed", I18n.get("atelier.conversation.delete_failed"));
             return false;
         }
+        priorApi.remove(session);
         sessions.remove(index);
         active = selected;
         revision++;
@@ -269,7 +334,8 @@ public final class Conversations {
         open(active, null, active);
     }
     public boolean canBranch(AtelierSession source, me.bluefunny.atelier.client.ui.AtelierScreen.Line selected) {
-        return !opening && sessions.contains(source) && (source.ready() || canResume(source))
+        return !opening && !changingEndpoint(source) && sessions.contains(source)
+                && (source.ready() || canResume(source))
                 && source.branchPoint(selected) != null;
     }
     public boolean branch(AtelierSession source, me.bluefunny.atelier.client.ui.AtelierScreen.Line selected) {
@@ -320,7 +386,9 @@ public final class Conversations {
         var saved = prior.stream().filter(s -> s != pending).toList();
         if (saved.isEmpty() && !rootRemoved && root.hasHistory())
             saved = List.of(root);
-        archive.save(provider, saved, active, false);
+        save(saved, active, null);
+        switched = false;
+        priorApi.clear();
         pending = null;
         provider = null;
         sessions.clear();

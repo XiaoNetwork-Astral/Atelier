@@ -31,6 +31,7 @@ import me.bluefunny.atelier.client.ui.AtelierScreen.Line;
 import me.bluefunny.atelier.client.ui.Workspace;
 import me.bluefunny.atelier.geometry.ShapeMask;
 import me.bluefunny.atelier.protocol.AgentLoop;
+import me.bluefunny.atelier.protocol.ApiProfile;
 import me.bluefunny.atelier.protocol.ChatApi;
 import me.bluefunny.atelier.protocol.CodexChat;
 import me.bluefunny.atelier.protocol.CodexModels;
@@ -240,7 +241,7 @@ public final class AtelierSession {
         for (var message : chat.messages())
             lines.add(restoredLine(message));
         visible = null;
-        if (online && loop != null)
+        if (online && loop != null && !conversations.changingEndpoint(this))
             loop.restore(chat.messages());
     }
 
@@ -261,8 +262,9 @@ public final class AtelierSession {
                     });
         }
         if (api != null) {
-            var provider = api.fork();
-            if (provider instanceof ChatApi direct && !chat.model().isBlank()
+            var provider = newConversationApi();
+            if (provider instanceof ChatApi direct && root.appliedApi == null && !conversations.changingEndpoint(next)
+                    && !chat.model().isBlank()
                     && direct.options().levels().contains(chat.effort()))
                 direct.configure(direct.options().withModel(chat.model(), chat.effort()));
             if (provider instanceof PlanInference plan
@@ -385,11 +387,12 @@ public final class AtelierSession {
     }
     CompletableFuture<Void> fork(AtelierSession next) throws IOException {
         if (api != null) {
-            next.connectApi(api.fork());
+            next.connectApi(next.assignment == null ? newConversationApi() : api.fork());
             if (next.assignment == null && next.chatApi() != null) {
                 var old = next.chatApi().options();
                 var defaults = workspace.defaults(Mode.API, old.model(), old.effort());
-                next.chatApi().configure(old.withModel(defaults.model(), defaults.effort()));
+                if (old.levels().contains(defaults.effort()) && root.appliedApi == null)
+                    next.chatApi().configure(old.withModel(defaults.model(), defaults.effort()));
             } else if (next.assignment == null && next.planProvider() != null) {
                 var plan = next.planProvider();
                 var defaults = workspace.defaults(Mode.SUBSCRIPTION, plan.model(), plan.effort());
@@ -518,6 +521,71 @@ public final class AtelierSession {
     private final Map<String, McpServer.Peer> probedPeers = new HashMap<>();
     private final Map<String, CodexView> codexViews = new LinkedHashMap<>(RECENT_THREADS, 0.75f, true);
     private ModelConnection api;
+    private ApiProfile appliedApi;
+    private ApiProfile pendingApi;
+
+    public ApiProfile apiProfile() {
+        return root.appliedApi != null ? root.appliedApi : root.chatApi() == null ? null : root.chatApi().profile();
+    }
+
+    private ModelConnection newConversationApi() {
+        return chatApi() != null && root.appliedApi != null ? root.appliedApi.connect() : api.fork();
+    }
+
+    boolean apiInFlight() {
+        return busy() || restoring || !outbox.isEmpty() || mailbox.executing() || team.working() || design.locked()
+                || !constructionPaused
+                        && (waitingForPlayer() || design.reviewing() || results.active() || tasks.running()
+                                || pendingRecheck != 0);
+    }
+
+    public void applyApi(ApiProfile profile) {
+        if (this != root || !usageAllowed || world == null || world != Minecraft.getInstance().level)
+            throw new IllegalStateException("No world");
+        if (chatApi() == null) {
+            connectApi(profile.connect());
+            appliedApi = profile;
+            return;
+        }
+        conversations.syncInitial();
+        conversations.switchApi(profile.providerKey());
+        appliedApi = profile;
+        for (var session : conversations.clients()) {
+            if (session.assignment == null && session.chatApi() != null) {
+                session.pendingApi = profile;
+                session.updateApi(false);
+            }
+        }
+    }
+
+    // New chats use the latest settings immediately. A child always forks its lead's live provider.
+    // Keep the previous transcript readable until the player starts work at a different endpoint.
+    private boolean updateApi(boolean sending) {
+        if (assignment != null || chatApi() == null || apiInFlight())
+            return true;
+        boolean separate = conversations.changingEndpoint(this);
+        if (separate && !sending)
+            return true;
+        var next = pendingApi;
+        if (separate) {
+            if (!conversations.archiveBeforeSwitch(this))
+                return false;
+            loop.interrupt();
+            clearConversation();
+            selectDestination(UUID.randomUUID().toString(), null);
+            next = root.appliedApi;
+        }
+        if (next != null) {
+            var replacement = next.connect();
+            var previous = api;
+            api = replacement;
+            pendingApi = null;
+            if (separate)
+                startApiLoop(++generation);
+            previous.close();
+        }
+        return true;
+    }
     private Subscription subscription;
     private java.util.List<ModelChoice> planModels = java.util.List.of();
     public java.util.List<ModelChoice> planModels() {
@@ -559,7 +627,19 @@ public final class AtelierSession {
                 (activePeer != null && activePeer.isOpen() || claudeChannel && bridge.firstChannel() != null));
     }
 
+    public boolean nextApiStartsFresh() {
+        return chatApi() != null && conversations.changingEndpoint(this) && !apiInFlight();
+    }
+
     public String connectionKey() {
+        if (nextApiStartsFresh())
+            return "atelier.api.configured";
+        if (ready() && chatApi() != null)
+            return switch (chatApi().status()) {
+                case 0 -> "atelier.api.configured";
+                case 200 -> "atelier.online";
+                default -> "atelier.api.request_failed";
+            };
         if (ready())
             return "atelier.online";
         if (connecting)
@@ -578,7 +658,7 @@ public final class AtelierSession {
             case MCP -> activePeer == httpPeer && httpPeer != null ? "MCP / HTTP" : "MCP / stdio";
             case API -> "API";
         };
-        return I18n.get("atelier.online") + " / " + source;
+        return I18n.get(connectionKey()) + " / " + source;
     }
 
     public boolean stoppable() {
@@ -936,15 +1016,19 @@ public final class AtelierSession {
     }
 
     public void startHttp() throws IOException {
+        startHttp(HttpMcp.Settings.LOCAL);
+    }
+
+    public void startHttp(HttpMcp.Settings settings) throws IOException {
         if (this != root) {
-            root.startHttp();
+            root.startHttp(settings);
             return;
         }
         if (activeMode() != Mode.MCP || http != null || !usageAllowed)
             return;
         long session = generation;
         var client = Minecraft.getInstance();
-        http = new HttpMcp(peer -> new McpServer(() -> bridgeTools(false),
+        http = new HttpMcp(settings, peer -> new McpServer(() -> bridgeTools(false),
                 (tool, args, caller) -> CompletableFuture.completedFuture(peer).thenComposeAsync(current -> {
                     if (!peer.isOpen() || session != generation || !usageAllowed || http == null
                             || world != client.level)
@@ -1239,7 +1323,20 @@ public final class AtelierSession {
         if (assignment != null)
             provider.role(assignment.role());
         api = provider;
-        loop = new AgentLoop(Minecraft.getInstance(), api::complete, (name, args) -> call(session, null, name, args),
+        startApiLoop(session);
+        if (this == root)
+            conversations.attached(provider instanceof ChatApi direct
+                    ? direct.profile().providerKey()
+                    : provider instanceof PlanInference
+                            ? "SUBSCRIPTION"
+                            : "API:" + ConversationStore.key(provider.getClass().getName()),
+                    "");
+        deliver();
+    }
+
+    private void startApiLoop(long session) {
+        loop = new AgentLoop(Minecraft.getInstance(), history -> api.complete(history),
+                (name, args) -> call(session, null, name, args),
                 body -> append(new Line(speaker(), body, "")),
                 reason -> modelFailed(session, reason), messages -> {
                     if (generation == session && world != null && world == Minecraft.getInstance().level) {
@@ -1252,14 +1349,6 @@ public final class AtelierSession {
                     }
                 });
         loop.answered(() -> answered("local"));
-        if (this == root)
-            conversations.attached(provider instanceof ChatApi direct
-                    ? "API:" + ConversationStore.key(direct.options().format() + ":" + direct.endpoint())
-                    : provider instanceof PlanInference
-                            ? "SUBSCRIPTION"
-                            : "API:" + ConversationStore.key(provider.getClass().getName()),
-                    "");
-        deliver();
     }
 
     private void modelFailed(long session, String reason) {
@@ -1476,6 +1565,8 @@ public final class AtelierSession {
         apiWorking = loop != null && loop.busy();
         design.resumeIfIdle();
         results.tick(busy() || team.working() || mailbox.executing() || !outbox.isEmpty() || restoring);
+        if (pendingApi != null)
+            updateApi(false);
     }
     public boolean busy() {
         return loop != null && loop.busy() || codex != null && codex.busy();
@@ -1532,6 +1623,7 @@ public final class AtelierSession {
             conversations.codex.detach(socket);
             socket = null;
         }
+        appliedApi = pendingApi = null;
         if (api != null) {
             loop.interrupt();
             List.copyOf(outbox.keySet()).forEach(this::discard);
@@ -1952,6 +2044,8 @@ public final class AtelierSession {
         if (restoring || conversations.removed(this) || text.isBlank() || !ready() || !root.access.isDone()
                 || root.access.isCompletedExceptionally())
             return false;
+        if (!updateApi(true))
+            return false;
         design.playerInput();
         remindedStep = null;
         if (design.reviewing() || design.failed())
@@ -2306,6 +2400,10 @@ public final class AtelierSession {
                 return;
             }
             if (peer != null) {
+                if (peer instanceof Peer && http() != null && !codexCatalog) {
+                    result.complete(error("This world uses HTTP transport."));
+                    return;
+                }
                 if (activePeer != null && !activePeer.isOpen()) {
                     peerDisconnected(session, activePeer);
                     if (generation != session) {
@@ -2769,9 +2867,12 @@ public final class AtelierSession {
 
     // Only player messages queued after the most recent stop can reopen the write gate.
     private void acknowledgeInstructions(List<Mailbox.Message> accepted) {
-        for (var message : accepted)
+        for (var message : accepted) {
+            if (message.id() == pendingRecheck)
+                pendingRecheck = 0;
             if (resumeMessages.remove(message.id()) && outbox.containsKey(message.id()))
                 constructionPaused = false;
+        }
     }
 
     private JsonObject takePlayerMessages() {

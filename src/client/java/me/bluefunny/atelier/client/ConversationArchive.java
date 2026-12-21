@@ -93,6 +93,37 @@ final class ConversationArchive {
             var chats = sessions.stream().map(AtelierSession::snapshot).toList();
             next.putFirst(provider, new Page(provider, Math.max(0, sessions.indexOf(active)), chats));
         }
+        return apply(next, deleting);
+    }
+
+    // A hot switch can leave work running on more than one endpoint at once.
+    // Replace only the scopes we own. Hidden conversations at either endpoint must survive.
+    boolean merge(String provider, List<AtelierSession> sessions, AtelierSession active, AtelierSession removed) {
+        var next = new LinkedHashMap<>(pages);
+        var page = pages.get(provider);
+        var chats = new LinkedHashMap<java.util.UUID, Chat>();
+        if (page != null)
+            page.chats().forEach(chat -> chats.put(chat.scope(), chat));
+        if (removed != null)
+            chats.remove(java.util.UUID.fromString(removed.scope));
+        for (var session : sessions)
+            if (session.hasHistory()) {
+                var chat = session.snapshot();
+                chats.put(chat.scope(), chat);
+            }
+        if (chats.isEmpty())
+            next.remove(provider);
+        else {
+            var ids = List.copyOf(chats.keySet());
+            int selected = ids.indexOf(java.util.UUID.fromString(active.scope));
+            if (selected < 0 && page != null)
+                selected = ids.indexOf(page.chats().get(page.selected()).scope());
+            next.putFirst(provider, new Page(provider, Math.max(0, selected), List.copyOf(chats.values())));
+        }
+        return apply(next, removed != null);
+    }
+
+    private boolean apply(LinkedHashMap<String, Page> next, boolean deleting) {
         var snapshot = List.copyOf(next.values());
         boolean saved = persist(snapshot);
         if (!saved) {

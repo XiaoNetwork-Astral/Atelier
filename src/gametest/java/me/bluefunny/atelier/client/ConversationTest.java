@@ -358,6 +358,7 @@ public final class ConversationTest {
         });
     }
     public static void run(ClientGameTestContext context, TestServerContext server) {
+        ApiSwitchChecks.run(context);
         deepTree(context);
         language(context, "fr_fr", "Waiting to send (2)");
         language(context, "zh_cn", "等待发送（2）");
