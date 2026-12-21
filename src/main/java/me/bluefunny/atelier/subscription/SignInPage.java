@@ -12,22 +12,26 @@ final class SignInPage {
     }
 
     enum Result {
-        VERIFYING("正在验证登录", "请稍候，Atelier 正在核对账户和订阅权限。", "Verifying sign-in",
-                "Atelier is checking your account and plan access."), APPROVED("登录成功", "已获得订阅权限。可以关闭此页，回到游戏中选择模型。",
-                        "Signed in",
-                        "Plan access granted. Close this tab and return to the game to choose a model."), LIMITED(
-                                "已登录，尚未获得订阅权限", "请回到游戏中重新授权，或选择其他连接方式。", "Signed in without plan access",
-                                "Return to the game to grant plan access or choose another connection."), CANCELLED(
-                                        "登录已取消", "可以关闭此页，回到游戏中重新登录。", "Sign-in cancelled",
-                                        "Close this tab and return to the game to try again."), FAILED("登录失败",
-                                                "请回到游戏中查看具体错误，然后重试。", "Sign-in failed",
-                                                "Return to the game to see the error and try again."), INVALID(
-                                                        "登录链接无效或已过期", "请关闭此页，从游戏中重新发起登录。",
-                                                        "Invalid or expired callback",
-                                                        "Close this tab and start a new sign-in from the game."), LOST(
-                                                                "未能获取登录结果", "请回到游戏中查看登录状态。",
-                                                                "Could not retrieve the result",
-                                                                "Return to the game to check your sign-in status.");
+        VERIFYING("正在验证登录", "正在核对账户和订阅权限", "Verifying sign-in",
+                "Checking your account and plan access"),
+
+        APPROVED("登录成功", "已获得订阅权限，可以关闭此页并回到游戏中选择模型", "Signed in",
+                "Close this tab and return to the game to choose a model for your plan"),
+
+        LIMITED("已登录，尚未获得订阅权限", "请回到游戏中重新授权，或选择其他连接方式", "Signed in without plan access",
+                "Return to the game to grant plan access or choose another connection"),
+
+        CANCELLED("登录已取消", "可以关闭此页，回到游戏中重新登录", "Sign-in cancelled",
+                "Close this tab and return to the game to try again"),
+
+        FAILED("登录失败", "请回到游戏中查看具体错误，然后重试", "Sign-in failed",
+                "Return to the game to see the error and try again"),
+
+        INVALID("登录链接无效或已过期", "请关闭此页，从游戏中重新发起登录", "Invalid or expired callback",
+                "Close this tab and start a new sign-in from the game"),
+
+        LOST("未能获取登录结果", "请回到游戏中查看登录状态", "Could not retrieve the result",
+                "Return to the game to check your sign-in status");
 
         private final String zhTitle;
         private final String zhMessage;
@@ -72,8 +76,15 @@ final class SignInPage {
                 *{box-sizing:border-box}
                 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#08131d;color:#eef7fb;
                   font:16px/1.65 system-ui,sans-serif;padding:20px}
-                main{--accent:#80dce7;background:#10222f;border:1px solid #284454;border-left:4px solid var(--accent);
-                  width:min(100%,460px);padding:clamp(24px,6vw,44px);box-shadow:0 16px 55px #0004}
+                main{--accent:#80dce7;background:#10222f;position:relative;
+                  width:min(100%,460px);padding:clamp(24px,6vw,44px);
+                  clip-path:polygon(9px 0,calc(100% - 9px) 0,calc(100% - 9px) 3px,calc(100% - 3px) 3px,
+                  calc(100% - 3px) 9px,100% 9px,100% calc(100% - 9px),calc(100% - 3px) calc(100% - 9px),
+                  calc(100% - 3px) calc(100% - 3px),calc(100% - 9px) calc(100% - 3px),calc(100% - 9px) 100%,
+                  9px 100%,9px calc(100% - 3px),3px calc(100% - 3px),3px calc(100% - 9px),0 calc(100% - 9px),
+                  0 9px,3px 9px,3px 3px,9px 3px)}
+                main:before{content:"";position:absolute;inset:0 12px auto;height:3px;
+                  background:linear-gradient(90deg,#294150 12px,var(--accent) 12px 72px,#294150 72px)}
                 header{display:flex;align-items:center;gap:12px;font-size:14px;color:#a7c1ce}
                 b{color:#ecf6fa;font-size:18px;letter-spacing:.04em}
                 i{width:22px;height:22px;border:3px solid var(--accent);position:relative}

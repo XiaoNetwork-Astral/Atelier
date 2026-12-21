@@ -30,6 +30,14 @@ final class LanguageTest {
     }
 
     @Test
+    void interfaceTextKeepsOnlyNonSentenceDots() throws IOException {
+        var stop = Pattern.compile("[。．]|\\.(?=\\s|$|[)\"）])");
+        for (String language : new String[]{"zh_cn", "en_us"})
+            for (var entry : read(language).entrySet())
+                assertFalse(stop.matcher(entry.getValue().getAsString()).find(), language + " " + entry.getKey());
+    }
+
+    @Test
     void translationsCoverEnglishKeysAndArguments() throws IOException {
         var en = read("en_us");
         var zh = read("zh_cn");

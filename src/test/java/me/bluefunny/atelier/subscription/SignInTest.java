@@ -75,6 +75,17 @@ final class SignInTest {
     }
 
     @Test
+    void browserMessagesUseTheSamePunctuationAsGameLabels() {
+        for (var result : SignInPage.Result.values())
+            for (var chinese : new boolean[]{true, false}) {
+                for (var value : java.util.List.of(result.title(chinese), result.message(chinese))) {
+                    assertFalse(value.isBlank());
+                    assertFalse(value.contains("。") || value.endsWith(".") || value.contains(". "), value);
+                }
+            }
+    }
+
+    @Test
     void verifiesCallbackBeforeExchangeAndReusesTheSavedRegistration() throws Exception {
         Path home = directory;
         directory = Files.createDirectories(home.resolve(".axiom-atelier/chatgpt"));
