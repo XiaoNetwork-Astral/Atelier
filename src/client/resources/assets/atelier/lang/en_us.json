@@ -79,6 +79,7 @@
   "atelier.team.reply": "Answer",
   "atelier.team.write": "Your answer…",
   "atelier.design.view": "View projection",
+  "atelier.design.already_started": "The server approved this stage before the mode change. Use Stop to interrupt it.",
   "atelier.design.started": "Construction approved",
   "atelier.preview.estimate": "Estimated area, %s",
   "atelier.preview.retained": "Keep, %s",

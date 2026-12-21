@@ -294,9 +294,31 @@ final class Worksite {
     }
 
     // These operations are player control packets, never exported as model tools.
-    private final Map<UUID, Object> preparing = new HashMap<>();
+    private static final class Preparation {
+        final UUID conversation, automatic;
+        boolean cancelled;
+
+        Preparation(String operation, JsonObject args) {
+            conversation = Values.id(args, "conversation");
+            automatic = operation.equals("design_approve") && args.has("automaticApproval")
+                    ? Values.id(args, "automaticApproval")
+                    : null;
+        }
+    }
+
+    private final Map<UUID, Preparation> preparing = new HashMap<>();
     CompletableFuture<JsonObject> prepareDesign(ServerPlayer player, String operation, JsonObject args) {
         var id = Values.id(args, "version");
+        if (operation.equals("design_cancel_approval")) {
+            var pending = preparing.get(id);
+            var answer = new JsonObject();
+            if (pending != null && Values.id(args, "automaticApproval").equals(pending.automatic)
+                    && Values.id(args, "conversation").equals(pending.conversation)) {
+                pending.cancelled = true;
+                answer.addProperty("cancelled", true);
+            }
+            return CompletableFuture.completedFuture(answer);
+        }
         if (!operation.equals("design_present") && !operation.equals("design_approve")) {
             var result = design(player, operation, args);
             if (!operation.equals("projection_view"))
@@ -317,10 +339,11 @@ final class Worksite {
         }
         var check = new Validation();
         var revision = revisions.get(id);
-        var token = new Object();
+        var token = new Preparation(operation, args);
         if (preparing.putIfAbsent(id, token) != null)
             throw new IllegalStateException("Review in progress");
-        java.util.function.BooleanSupplier stale = () -> preparing.get(id) != token || history != project
+        java.util.function.BooleanSupplier stale = () -> token.cancelled || preparing.get(id) != token
+                || history != project
                 || player.level() != level || player.isRemoved();
         try {
             var validation = new EditScan(actions, player, marks, scope);
@@ -334,7 +357,18 @@ final class Worksite {
                             throw new IllegalStateException("Design changed while loading chunks");
                         check.dependencies.addAll(changed);
                         return design(player, operation, args, check);
-                    }).whenComplete((v, e) -> preparing.remove(id, token));
+                    }).handle((result, failure) -> {
+                        preparing.remove(id, token);
+                        if (token.cancelled) {
+                            var reply = new JsonObject();
+                            reply.addProperty("cancelled", true);
+                            reply.addProperty("awaitingPlayer", true);
+                            return reply;
+                        }
+                        if (failure != null)
+                            throw new java.util.concurrent.CompletionException(failure);
+                        return result;
+                    });
         } catch (RuntimeException failure) {
             preparing.remove(id, token);
             throw failure;

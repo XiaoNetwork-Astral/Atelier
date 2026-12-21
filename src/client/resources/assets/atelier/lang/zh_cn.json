@@ -79,6 +79,7 @@
   "atelier.team.reply": "回答",
   "atelier.team.write": "自己写…",
   "atelier.design.view": "查看投影",
+  "atelier.design.already_started": "切换前服务端已确认开工，本阶段如需中止请按停工。",
   "atelier.design.started": "已确认建造",
   "atelier.preview.estimate": "预计范围，%s",
   "atelier.preview.retained": "保留，%s",

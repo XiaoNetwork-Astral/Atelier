@@ -41,7 +41,8 @@ public final class AtelierServer {
 
         static Scope forRequest(String tool, JsonObject args) {
             return switch (tool) {
-                case "design_discard", "receipt_lookup", "selection_stash", "atelier_axiom" -> CONTROL;
+                case "design_discard", "design_cancel_approval", "receipt_lookup", "selection_stash", "atelier_axiom" ->
+                    CONTROL;
                 case "selection_claim" -> args.getAsJsonArray("regions").isEmpty() ? CONTROL : READ;
                 case "atelier_action" -> "stop".equals(Values.text(args, "op", ""))
                         ? CONTROL
@@ -294,7 +295,7 @@ public final class AtelierServer {
             case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).markRewind(player, args));
             case "projection_view" -> CompletableFuture.completedFuture(site(player).design(player, tool, args));
-            case "design_revise", "design_present", "design_approve", "design_discard" ->
+            case "design_cancel_approval", "design_revise", "design_present", "design_approve", "design_discard" ->
                 site(player).prepareDesign(player, tool, args);
             case "selection_claim", "selection_outline", "selection_update" ->
                 CompletableFuture.completedFuture(site(player).selection(player, tool, args));

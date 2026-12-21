@@ -68,6 +68,8 @@ public final class Design {
             session.results().notify("blocked", I18n.get("atelier.design.stale"));
     }
     private boolean automatic;
+    private String automaticApproval;
+    private boolean cancellingApproval;
 
     Design(AtelierSession session) {
         this.session = session;
@@ -106,6 +108,14 @@ public final class Design {
                 if (delivered && !reviewingChanges && !session.constructionPaused())
                     start();
             }
+        } else if (automaticApproval != null && !cancellingApproval) {
+            cancellingApproval = true;
+            var cancel = new JsonObject();
+            cancel.addProperty("version", version);
+            cancel.addProperty("conversation", session.scope);
+            cancel.addProperty("automaticApproval", automaticApproval);
+            // The original approval receipt decides whether the server had already committed.
+            session.link().call("design_cancel_approval", cancel);
         } else {
             announce();
         }
@@ -234,7 +244,8 @@ public final class Design {
         confirmation = null;
         reviewingChanges = false;
         overrideStarted = false;
-        version = repair = null;
+        version = repair = automaticApproval = null;
+        cancellingApproval = false;
         resumeWhenIdle = null;
         revisingReview = announced = delivered = reminded = false;
         ready = presenting = approving = failed = restoring = reviseAfterPresent = false;
@@ -462,14 +473,26 @@ public final class Design {
             args.addProperty("confirm", confirmation);
         confirmation = null;
         approving = true;
+        automaticApproval = automatic ? java.util.UUID.randomUUID().toString() : null;
+        if (automaticApproval != null)
+            args.addProperty("automaticApproval", automaticApproval);
         session.results().clearReview();
         session.results().phase("building");
         return session.link().call("design_approve", args).handle((answer, error) -> {
             if (!current.equals(version))
                 return Values.error("Design superseded");
             approving = false;
+            automaticApproval = null;
+            boolean switched = cancellingApproval;
+            cancellingApproval = false;
+            if (error == null && Values.flag(answer, "cancelled", false)) {
+                session.results().phase(automatic ? "inspect" : "planning");
+                announced = false;
+                announce();
+                return answer;
+            }
             if (error == null && Values.flag(answer, "started", false)) {
-                session.event(I18n.get("atelier.design.started"), 0, 0);
+                session.event(I18n.get(switched ? "atelier.design.already_started" : "atelier.design.started"), 0, 0);
                 session.results().approved(current, repair, answer);
                 reset();
                 overrideStarted = force;
@@ -496,6 +519,11 @@ public final class Design {
             return error == null
                     ? answer
                     : Values.error("Construction receipt missing. Check action status before retrying.");
+        }).thenCompose(result -> {
+            // A second, explicit switch back to automatic requires a fresh authorization.
+            if (current.equals(version) && automatic && Values.flag(result, "cancelled", false))
+                return start();
+            return CompletableFuture.completedFuture(result);
         });
     }
 
