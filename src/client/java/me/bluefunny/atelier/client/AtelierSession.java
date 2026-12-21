@@ -128,7 +128,7 @@ public final class AtelierSession {
     private static boolean archivable(Line line) {
         if (line.event())
             return line.status().equals("answered") || line.status().equals("skipped")
-                    || line.status().equals("decision");
+                    || line.status().equals("decision") || line.status().equals("plan");
         return line.delivered() && !line.author().equals("Atelier");
     }
 
@@ -179,7 +179,7 @@ public final class AtelierSession {
     private Chat through(Line answer, AtelierSession next) {
         var kept = new ArrayList<Message>();
         for (var line : lines) {
-            if (archivable(line) && !"decision".equals(line.status()))
+            if (archivable(line) && !"decision".equals(line.status()) && !"plan".equals(line.status()))
                 kept.add(archived(line));
             if (line == answer) {
                 var source = snapshot();
@@ -427,6 +427,32 @@ public final class AtelierSession {
     }
     void event(String message, int region, int worker, String kind) {
         append(new Line("", message, kind, false, region, worker, true));
+    }
+    private void progress(String text, String kind, int region) {
+        if (!lines.isEmpty()) {
+            var previous = lines.getLast();
+            if (previous.event() && previous.status().equals(kind) && previous.region() == region) {
+                if (previous.text().equals(text))
+                    return;
+                lines.set(lines.size() - 1, new Line("", text, kind, false, region, 0, true));
+                visible = null;
+                return;
+            }
+        }
+        event(text, region, 0, kind);
+    }
+    void taskProgress(boolean created) {
+        String text = tasks.steps().isEmpty()
+                ? I18n.get("atelier.task.cleared")
+                : created
+                        ? I18n.get("atelier.task.created", tasks.steps().size())
+                        : I18n.get("atelier.task.updated", tasks.completed(), tasks.steps().size());
+        progress(text, "plan", 0);
+    }
+
+    void designProgress(int size) {
+        if (size > 0 && assignment == null && managedModel())
+            progress(I18n.get("atelier.progress.design", size), "draft", 0);
     }
     // Keep arbitrary upstream messages, request parameters and credentials out of history.
     private void toolFailure(JsonObject item) {
@@ -703,6 +729,8 @@ public final class AtelierSession {
             return runState().label();
         if (design.ready())
             return RunState.REVIEW.label();
+        if (nextApiStartsFresh())
+            return I18n.get("atelier.api.fresh");
         if (stopNotice != null && lastStop != null && "unknown".equals(Values.text(lastStop, "state", "")))
             return stopNotice;
         if (!notice.isEmpty())
@@ -1263,6 +1291,8 @@ public final class AtelierSession {
                 conversations.attached(Mode.CODEX.name(), id);
             if (retained != null && assignment == null)
                 restore(retained, true);
+            if (branch != null || existing.isBlank())
+                codex.nameNewThread(UUID.fromString(scope), branch != null);
             if (branch == null && existing.isBlank() && assignment == null) {
                 var models = codex.models();
                 var defaults = workspace.defaults(Mode.CODEX, models.model(), models.effort());
@@ -2483,6 +2513,17 @@ public final class AtelierSession {
             if (messages != null) {
                 response.getAsJsonArray("content").add(text(messages.toString()));
             }
+            if (cause == null && !response.has("isError") && child == null && assignment == null && managedModel()) {
+                switch (tool) {
+                    case "atelier_survey", "atelier_section" -> {
+                        if (!"distance".equals(Values.text(args, "mode", "")))
+                            progress(I18n
+                                    .get(args.has("review") ? "atelier.progress.inspected" : "atelier.progress.survey"),
+                                    "survey", 0);
+                    }
+                    case "atelier_capture" -> progress(I18n.get("atelier.progress.capture"), "capture", 0);
+                }
+            }
             // The tool response already carries a precise diagnostic to the caller.
             result.complete(response);
         }, client);
@@ -2539,7 +2580,11 @@ public final class AtelierSession {
             if (results.building() && !tasks.awaitingVerification() && "set".equals(Values.text(args, "op", "")))
                 throw new IllegalStateException(
                         "Wait for unplanned construction to settle before attaching a new schedule.");
-            return CompletableFuture.completedFuture(content(tasks.update(args)));
+            var previous = tasks.steps();
+            var schedule = tasks.update(args);
+            if (!previous.equals(tasks.steps()))
+                taskProgress(previous.isEmpty());
+            return CompletableFuture.completedFuture(content(schedule));
         }
         if (tool.equals("atelier_action")) {
             String op = Values.text(args, "op", "");
@@ -2620,7 +2665,13 @@ public final class AtelierSession {
             }
             case "atelier_mark" -> {
                 var mark = anchors.mark(Minecraft.getInstance(), args);
-                return root.access.thenApply(ignored -> content(mark));
+                String owner = scope;
+                return root.access.thenApply(ignored -> {
+                    if (owner.equals(scope) && worker == null && managedModel())
+                        progress(I18n.get("atelier.progress.mark", mark.get("label").getAsString()),
+                                "selection", mark.get("id").getAsInt());
+                    return content(mark);
+                });
             }
             case "atelier_message" -> {
                 if (codex != null) {

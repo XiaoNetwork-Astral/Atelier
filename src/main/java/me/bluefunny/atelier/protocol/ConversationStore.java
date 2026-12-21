@@ -34,7 +34,8 @@ public final class ConversationStore {
             turn = turn == null ? "" : turn;
             if (!turn.isEmpty() && (player || !card.isEmpty()))
                 throw new IllegalArgumentException("Only answers can end a turn");
-            if (!card.isEmpty() && (player || !java.util.Set.of("answered", "skipped", "decision").contains(card)))
+            if (!card.isEmpty()
+                    && (player || !java.util.Set.of("answered", "skipped", "decision", "plan").contains(card)))
                 throw new IllegalArgumentException("Invalid conversation receipt");
             Objects.requireNonNull(author);
             Objects.requireNonNull(text);

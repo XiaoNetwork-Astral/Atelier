@@ -614,6 +614,7 @@ public final class WorkResults {
         job.quiet = tick;
         boolean advance = session.tasks().verified(check.id);
         if (advance) {
+            session.taskProgress(false);
             phase("inspect");
             var next = session.tasks().describe(false);
             var message = "[Atelier 阶段验收] 已回读世界，阶段 " + check.id + " 与方案一致。" + next

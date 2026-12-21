@@ -350,6 +350,7 @@ public final class Design {
             failed = false;
             delivered = announced = false;
             actions.put(Values.required(receipt, "action"), receipt.get("planned").getAsInt());
+            session.designProgress(size());
             receipt.remove("design");
             receipt.addProperty("next",
                     "Design only. Call action present after the complete proposal. No start or wait.");

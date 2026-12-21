@@ -101,7 +101,7 @@ final class ApiRecoveryTest {
                 model.outage.completeExceptionally(new IOException("Fixture outage"));
             });
             context.waitFor(client -> !session.busy() && session.link().idle()
-                    && session.status().contains(I18n.get("atelier.model_unavailable")), 80);
+                    && session.status().contains(I18n.get("atelier.failed", "IOException")), 80);
             var stopped = query(context, "action", status);
             requireReceipt(stopped, id, "stopped");
             var recorded = query(context, "action", details);
