@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -15,6 +16,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 final class McpServerTest {
@@ -22,7 +24,7 @@ final class McpServerTest {
 
     @Test
     void callerComesOnlyFromTransportMetadata() {
-        var seen = new java.util.ArrayList<McpServer.Caller>();
+        var seen = new ArrayList<McpServer.Caller>();
         var server = new McpServer(() -> ToolCatalog.managedTools(true), (name, args, caller) -> {
             seen.add(caller);
             return CompletableFuture.completedFuture(toolResult());
@@ -271,6 +273,30 @@ final class McpServerTest {
         assertTrue(structure.contains("options.preview=true"));
         assertTrue(structure.contains("format=bp"));
         assertTrue(structure.contains("自动分页"));
+    }
+
+    @Test
+    void publishedExamplesMatchTheirOwnToolAndOperation() {
+        for (var name : List.of("axiom", "axiom_query", "axiom_edit", "structure")) {
+            var help = ToolCatalog.help(name);
+            var examples = help.getAsJsonArray("examples");
+            assertFalse(examples.isEmpty());
+            for (var example : examples)
+                ToolCatalog.expandOptions(help.get("tool").getAsString(), example.getAsJsonObject().deepCopy());
+        }
+        var query = ToolCatalog.help("axiom_query");
+        assertFalse(query.toString().contains("pace"));
+        var example = query.getAsJsonArray("examples").get(0).getAsJsonObject();
+        example.add("options", new JsonObject());
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", example));
+        var structure = ToolCatalog.help("structure").getAsJsonArray("examples");
+        for (var entry : structure) {
+            var args = entry.getAsJsonObject();
+            args.getAsJsonObject("options").addProperty(args.has("at") ? "preview" : "air", true);
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_structure", args));
+        }
     }
 
     @Test

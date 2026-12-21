@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.Set;
+import java.util.TreeSet;
 
 import com.google.gson.JsonObject;
 
@@ -11,6 +12,21 @@ final class ToolArguments {
 
     private static final Set<String> EDIT = Set.of("label", "inside", "protect", "pace", "interval", "depends",
             "request", "tile", "select");
+    private static final Set<String> EXPORT = Set.of("preview", "version", "contents");
+    private static final Set<String> IMPORT = Set.of("contents", "air");
+
+    static String optionNames(String operation) {
+        var names = new TreeSet<String>();
+        if (operation.equals("export"))
+            names.addAll(EXPORT);
+        else {
+            names.addAll(EDIT);
+            if (operation.equals("import"))
+                names.addAll(IMPORT);
+        }
+        return String.join("、", names);
+    }
+
     private static final Set<String> PART = Set.of("shape", "block", "palette", "seed", "waxed", "only");
 
     static void check(String tool, JsonObject args) {
@@ -104,7 +120,7 @@ final class ToolArguments {
             case "shape" -> Set.of("only", "centerEvenDiameters", "ringH", "ringV", "thickness", "capHeight",
                     "coneRounding", "exponent");
             case "structure" ->
-                op.equals("export") ? Set.of("preview", "version", "contents") : Set.of("contents", "air");
+                op.equals("export") ? EXPORT : IMPORT;
             case "terrain" -> switch (op) {
                 case "noise" -> Set.of("surface", "amplitude", "frequency", "seed");
                 case "slope" -> Set.of("surface", "start", "end");

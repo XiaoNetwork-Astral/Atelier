@@ -256,11 +256,14 @@ public final class ToolCatalog {
                         from,to} 按含端点边界分片；box 先裁剪且保持原壳厚，不为分片边界加盖，其他形状完整计算后按绝对坐标筛选，仍可能触发生成上限。其他操作最多 32768 格。
                         """;
         String detail = switch (name) {
-            case "axiom", "axiom_edit", "axiom_query" ->
-                "先调用 atelier_axiom 列目录，指定 op 查参数与权限。atelier_axiom_query 测量与选取，atelier_axiom_edit 写入方案。两者都传 op、from、to、config。"
-                        + "框内最多 65536 格，修改最多 32768 格，框外按空气隔离。selector:{op,config,invert?} 是临时蒙版，不授予写权。"
-                        + "例：op=builder_clone，config={source:{from:[1,50,1],to:[5,55,5]},offset:[8,0,0]}，运算框必须同时包含源和目标。"
-                        + edit;
+            case "axiom" -> "不传参数列出目录。指定 op 查询该项参数和当前权限，选取与测量用 atelier_axiom_query，修改方案用 atelier_axiom_edit。";
+            case "axiom_query", "axiom_edit" ->
+                "先用 atelier_axiom 查询 op 与权限。用 from、to 指定运算框，最多 65536 格。config 放该项参数。"
+                        + "框外按空气隔离。selector:{op,config,invert?} 是临时蒙版，不授予写权。"
+                        + (name.equals("axiom_query")
+                                ? "顶层 source 可选 design 或 world。查询不传 options。"
+                                : "修改最多 32768 格。克隆时框内要包含源和目标。options 可用 "
+                                        + ToolArguments.optionNames(name) + "。" + edit);
             case "section" -> "精确读取 from/to，超过每页 512 段用同样范围和 nextOffset 作为 offset 续读。source=world 读取真实世界。";
             case "scratch" ->
                 """
@@ -346,7 +349,9 @@ public final class ToolCatalog {
                         import 的 at 为最小角，默认跳过空气，可用 options.air=true。另可导入 litematic 或实例 atelier/structures 下同版本旧 nbt。
                         省略实体。只有箱子、陷阱箱和木桶的物品可随文件转移，导出和导入都要显式 options.contents=true 并具备管理员与 Axiom 权限。导入遵循普通施工规则。
                         """
-                        + edit;
+                        + "export 的 options 仅可用 " + ToolArguments.optionNames("export")
+                        + "。import 的 options 可用 " + ToolArguments.optionNames("import")
+                        + "。以下施工规则仅用于 import。" + edit;
             case "survey" ->
                 """
                         默认 summary，用聚合结果了解范围。要查某格的朝向或连接属性，用小范围 atelier_section。from/to 各轴尺寸为最大坐标减最小坐标加 1。每次最多读取 32768 格和 64 区块。
@@ -404,6 +409,26 @@ public final class ToolCatalog {
         var result = new JsonObject();
         result.addProperty("tool", "atelier_" + name);
         result.addProperty("usage", detail.strip());
+        String examples = switch (name) {
+            case "axiom" -> "[{}, {'op':'box_select'}]";
+            case "axiom_query" -> """
+                    [{"op":"box_select","from":[1,50,1],"to":[5,55,5],"source":"world",
+                      "config":{"box":{"from":[1,50,1],"to":[4,54,4]}}}]
+                    """;
+            case "axiom_edit" -> """
+                    [{"op":"builder_clone","from":[1,50,1],"to":[13,55,5],
+                      "config":{"source":{"from":[1,50,1],"to":[5,55,5]},"offset":[8,0,0]},
+                      "options":{"label":"复制桥墩"}}]
+                    """;
+            case "structure" ->
+                """
+                        [{"op":"export","name":"pier","format":"bp","from":[1,50,1],"to":[5,55,5],"options":{"preview":true}},
+                         {"op":"import","name":"pier","format":"bp","at":[9,50,1],"options":{"air":false}}]
+                        """;
+            default -> null;
+        };
+        if (examples != null)
+            result.add("examples", com.google.gson.JsonParser.parseString(examples));
         return result;
     }
 
