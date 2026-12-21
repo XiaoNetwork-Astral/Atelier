@@ -77,7 +77,8 @@ public final class RiverTest implements FabricClientGameTest {
                         tutorial.onClose();
                 });
             }
-            context.waitFor(client -> !client.isPaused(), 20);
+            // A resource reload started by the introduction can keep the integrated server paused.
+            context.waitFor(client -> client.getOverlay() == null && !client.isPaused(), 160);
             if (workflow.equals("codex-child")) {
                 CodexGameTest.run(context);
                 return;

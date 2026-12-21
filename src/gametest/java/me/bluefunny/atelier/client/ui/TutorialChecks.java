@@ -54,6 +54,7 @@ final class TutorialChecks {
             client.player.connection.sendCommand("atelierconfig");
         });
         ctx.waitForScreen(ConnectionScreen.class);
+        ctx.waitFor(c -> c.screen instanceof Window window && window.guiding(), 100);
         ctx.waitTicks(9);
         ctx.takeScreenshot("atelier-help-settings");
         ctx.runOnClient(client -> {
@@ -75,6 +76,7 @@ final class TutorialChecks {
             client.player.connection.sendCommand("atelierconfig");
         });
         ctx.waitForScreen(ConnectionScreen.class);
+        ctx.waitFor(c -> c.screen instanceof Window window && window.guiding(), 100);
         ctx.waitTicks(9);
         ctx.takeScreenshot("atelier-help-access");
         ctx.runOnClient(client -> {
@@ -91,6 +93,7 @@ final class TutorialChecks {
             client.screen.onClose();
             client.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
         });
+        ctx.waitFor(c -> c.screen instanceof Window window && window.guiding(), 100);
         ctx.waitTicks(9);
         ctx.takeScreenshot("atelier-help-selections");
         ctx.runOnClient(client -> {

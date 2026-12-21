@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 
+import com.moulberry.axiom.Axiom;
 import com.moulberry.axiom.screen.AxiomIntroductionScreen;
 
 import org.lwjgl.glfw.GLFW;
@@ -37,6 +38,10 @@ public final class ConnectionScreenTest {
     }
 
     public static void introduction(ClientGameTestContext context) {
+        // A fresh client's introduction can arrive after the server grants build permission.
+        context.waitFor(
+                c -> c.screen instanceof AxiomIntroductionScreen || Axiom.configuration.internal.shownIntroduction,
+                120);
         context.runOnClient(client -> {
             if (!(client.screen instanceof AxiomIntroductionScreen))
                 client.setScreen(new AxiomIntroductionScreen());
