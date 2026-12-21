@@ -27,6 +27,8 @@ import net.minecraft.world.level.block.TallGrassBlock;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.LevelChunk;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.SelectionAccess;
@@ -36,9 +38,11 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 final class SupportCheck {
     private static final int MAX_CHECKS = 512;
     private static final int MAX_SAMPLES = 4;
-    private final List<Change> candidates = new ArrayList<>();
+    private IntArrayList indices;
+    private int total;
+    private List<Change> samples = List.of();
 
-    void record(Change change) {
+    void record(Change change, int index) {
         var block = change.after().image().state().getBlock();
         var type = block.getClass();
         // Restrict ground decorations to known implementations. Subclasses can add other survival rules.
@@ -47,24 +51,42 @@ final class SupportCheck {
                 || type == FlowerBlock.class || type == FlowerBedBlock.class || type == StandingSignBlock.class
                 || type == AzaleaBlock.class || type == BushBlock.class || type == TallGrassBlock.class
                 || type == SaplingBlock.class) {
-            candidates.add(change);
+            if (indices == null)
+                indices = new IntArrayList();
+            indices.add(index);
         }
     }
 
+    // Keep the same evenly spaced sample, including both endpoints, after the last batch.
+    void seal(List<Change> changes) {
+        if (indices == null)
+            return;
+        total = indices.size();
+        int count = Math.min(total, MAX_CHECKS);
+        samples = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int index = total == count ? i : (int) ((long) i * (total - 1) / (count - 1));
+            samples.add(changes.get(indices.getInt(index)));
+        }
+        samples = List.copyOf(samples);
+        indices = null;
+    }
+
+    List<Change> samples() {
+        return samples;
+    }
+
     void addTo(ServerPlayer player, JsonObject report) {
-        if (candidates.isEmpty() || !WorldSurvey.canRead(player)) {
+        if (samples.isEmpty() || !WorldSurvey.canRead(player)) {
             return;
         }
         var level = player.level();
         var access = SelectionAccess.current(player);
-        int size = candidates.size();
-        int count = Math.min(size, MAX_CHECKS);
+        int count = samples.size();
         int unknown = 0;
         int unsupported = 0;
         var samples = new JsonArray();
-        for (int i = 0; i < count; i++) {
-            // Spread large samples over the entire action, including its first and last decorations.
-            var change = candidates.get(size == count ? i : i * (size - 1) / (count - 1));
+        for (var change : this.samples) {
             var pos = change.pos();
             if (access.hiddenCell(pos))
                 continue;
@@ -109,8 +131,8 @@ final class SupportCheck {
         if (unknown > 0) {
             check.addProperty("unknown", unknown);
         }
-        if (size > count) {
-            check.addProperty("unsampled", size - count);
+        if (total > count) {
+            check.addProperty("unsampled", total - count);
         }
         if (!check.isEmpty()) {
             report.add("supportCheck", check);

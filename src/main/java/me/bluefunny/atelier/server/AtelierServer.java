@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.server;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -20,6 +21,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.Atelier;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.HistoryStorage;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.Stamp;
 import me.bluefunny.atelier.edit.Structures;
@@ -32,6 +34,7 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 public final class AtelierServer {
     private final Map<ServerLevel, Map<UUID, Worksite>> worlds = new HashMap<>();
 
+    private final Map<ServerLevel, HistoryStorage> histories = new HashMap<>();
     private final ScratchSpace scratch = new ScratchSpace();
     private final ManagementServer management = new ManagementServer();
     private final Map<UUID, java.util.LinkedHashMap<Long, Reply>> replies = new HashMap<>();
@@ -185,7 +188,13 @@ public final class AtelierServer {
             replies.values().forEach(cache -> cache.values().removeIf(reply -> reply.level() == level));
             var sites = worlds.remove(level);
             if (sites != null) {
-                sites.values().forEach(site -> site.stop("World closed"));
+                try {
+                    sites.values().forEach(site -> site.close());
+                } finally {
+                    var storage = histories.remove(level);
+                    if (storage != null)
+                        storage.close();
+                }
             }
         });
     }
@@ -255,7 +264,7 @@ public final class AtelierServer {
                 if (submitted) {
                     var shortReply = new JsonObject();
                     if (reply != null) {
-                        for (var field : java.util.List.of("action", "phase", "started", "ok", "request", "version",
+                        for (var field : List.of("action", "phase", "started", "ok", "request", "version",
                                 "ticket", "presented", "changed", "processed", "skipped", "planned"))
                             if (reply.has(field) && reply.get(field).isJsonPrimitive()
                                     && reply.get(field).toString().length() < 128)
@@ -388,7 +397,9 @@ public final class AtelierServer {
 
     private Worksite site(ServerPlayer player) {
         var sites = worlds.computeIfAbsent(player.level(), level -> new HashMap<>());
-        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites));
+        var storage = histories.computeIfAbsent(player.level(),
+                ignored -> new HistoryStorage());
+        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites, storage));
     }
 
     private static JsonObject failed(Throwable failure) {

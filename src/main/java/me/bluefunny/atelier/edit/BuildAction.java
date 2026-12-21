@@ -37,7 +37,13 @@ public final class BuildAction {
     private final int pace;
     private final int interval;
     private List<Edit> edits;
-    private final List<Edit> tail = new ArrayList<>();
+    private List<Edit> tail = new ArrayList<>();
+    private HistoryStorage storage;
+
+    void storage(HistoryStorage storage) {
+        this.storage = storage;
+        changes.storage(storage);
+    }
 
     public EditPages pages() {
         return edits instanceof EditPages pages ? pages : null;
@@ -56,12 +62,31 @@ public final class BuildAction {
         edits = next;
         refreshBounds();
     }
+    private BlockBox packedBounds;
+
+    private List<Edit> packHistory(List<Edit> source) {
+        for (var edit : source) {
+            packedBounds = packedBounds == null ? BlockBox.of(edit.pos()) : packedBounds.include(edit.pos());
+            if (edit.support() != null)
+                packedBounds = packedBounds.include(edit.support().pos());
+        }
+        return EditPages.pack(source, storage);
+    }
+
     private void archive() {
         if (edits instanceof EditPages pages && pages.onDisk()) {
-            var history = pages.snapshot();
+            var history = pages.snapshot(storage);
             pages.close();
             edits = history;
-        }
+        } else if (storage != null && pages() == null)
+            edits = packHistory(edits);
+        if (storage != null && !tail.isEmpty())
+            tail = packHistory(tail);
+        changes.seal();
+        support.seal(changes);
+        skipped = HistoryExceptions.pack(skipped, storage);
+        excluded = HistoryExceptions.pack(excluded, storage);
+        snapshot = null;
     }
     public void releaseStorage() {
         if (edits instanceof EditPages pages)
@@ -73,9 +98,9 @@ public final class BuildAction {
     public boolean hasShapes() {
         return hasShapes;
     }
-    private final List<Change> changes = new ChangeLog();
+    private final ChangeLog changes = new ChangeLog();
     private final SupportCheck support = new SupportCheck();
-    private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
+    private Map<BlockPos, String> skipped = new LinkedHashMap<>();
     private Map<BlockPos, ObservedBlock> dependencies;
     private Map<BlockPos, ObservedBlock> approvedReferences;
     private Map<BlockPos, String> excluded = Map.of();
@@ -105,7 +130,7 @@ public final class BuildAction {
     private List<Edit> snapshot;
     public List<Edit> draftSnapshot() {
         if (snapshot == null)
-            snapshot = pages() == null ? List.copyOf(edits) : pages().snapshot();
+            snapshot = pages() == null ? EditPages.pack(edits, storage) : pages().snapshot(storage);
         return snapshot;
     }
     public void restoreDraft(List<Edit> previous) {
@@ -390,7 +415,7 @@ public final class BuildAction {
     }
 
     public Map<BlockPos, String> skipped() {
-        return Collections.unmodifiableMap(skipped);
+        return skipped instanceof HistoryExceptions ? skipped : Collections.unmodifiableMap(skipped);
     }
 
     public void recordPlan(BuildPlan.Draft draft, JsonObject feedback) {
@@ -751,6 +776,8 @@ public final class BuildAction {
     }
 
     private void collect() {
+        if (finished())
+            return;
         if (inFlight != null) {
             if (!inFlight.isDone()) {
                 return;
@@ -758,7 +785,7 @@ public final class BuildAction {
             var result = inFlight.join();
             for (var change : result.changes()) {
                 changes.add(change);
-                support.record(change);
+                support.record(change, changes.size() - 1);
             }
             skipped.putAll(result.skipped());
             if (restoreGuard != null && !skipped.isEmpty())

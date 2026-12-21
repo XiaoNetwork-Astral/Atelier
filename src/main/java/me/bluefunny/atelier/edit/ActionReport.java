@@ -109,10 +109,11 @@ public final class ActionReport {
             return;
         }
         var entries = new JsonArray();
-        int index = 0;
-        for (var item : exceptions.entrySet()) {
-            if (index++ < offset)
-                continue;
+        var items = exceptions instanceof HistoryExceptions packed
+                ? packed.from(offset)
+                : exceptions.entrySet().stream().skip(Math.max(0, offset)).iterator();
+        while (items.hasNext()) {
+            var item = items.next();
             var entry = new JsonObject();
             entry.add("at", Values.point(item.getKey()));
             entry.addProperty("reason", item.getValue());

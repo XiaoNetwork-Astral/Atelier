@@ -66,7 +66,8 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
     private Page recent;
     private ByteBuffer buffer;
     private Page indexed;
-    private final short[] positions = new short[4096];
+    private short[] positions;
+    private Map<Page, HistoryStorage.Block> archived;
 
     public static final class Writer implements AutoCloseable {
         private EditPages result = new EditPages();
@@ -229,6 +230,8 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         return pages.get(lo);
     }
     private ByteBuffer read(Page page) {
+        if (archived != null)
+            return archived.get(page).read();
         if (recent == page)
             return buffer;
         var data = cached.get(page.start);
@@ -274,6 +277,8 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         var data = read(page);
         short key = SectionPos.sectionRelativePos(pos);
         if (indexed != page) {
+            if (positions == null)
+                positions = new short[4096];
             for (int i = 0; i < page.count; i++)
                 positions[data.getShort(i * STRIDE)] = (short) i;
             indexed = page;
@@ -351,8 +356,48 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         }
     }
 
+    // Small actions and dispatch tails cannot be regrouped by section without changing their order.
+    static List<Edit> pack(List<Edit> source, HistoryStorage storage) {
+        if (storage == null || source.isEmpty())
+            return List.copyOf(source);
+        final int count = source.size();
+        final int pageSize = 1024, stride = 20;
+        var blocks = new ArrayList<HistoryStorage.Block>();
+        var materials = new ArrayList<Material>();
+        var indices = new HashMap<Material, Integer>();
+        for (int start = 0; start < count; start += pageSize) {
+            int end = Math.min(count, start + pageSize);
+            var data = ByteBuffer.allocate((end - start) * stride);
+            for (int i = start; i < end; i++) {
+                var edit = source.get(i);
+                int index = indices.computeIfAbsent(new Material(edit), key -> {
+                    materials.add(key);
+                    return materials.size() - 1;
+                });
+                data.putLong(edit.pos().asLong()).putInt(index).putLong(edit.before().revision());
+            }
+            blocks.add(storage.store(data.flip()));
+        }
+        return new AbstractList<>() {
+            @Override
+            public int size() {
+                return count;
+            }
+            @Override
+            public Edit get(int index) {
+                Objects.checkIndex(index, count);
+                var bytes = blocks.get(index / pageSize).read();
+                int offset = index % pageSize * stride;
+                var material = materials.get(bytes.getInt(offset + 8));
+                return new Edit(BlockPos.of(bytes.getLong(offset)),
+                        new ObservedBlock(material.before, bytes.getLong(offset + 12)), material.after,
+                        material.support, material.pins);
+            }
+        };
+    }
+
     // History and rollback points keep packed bytes independently of the lifetime of the proposal.
-    EditPages snapshot() {
+    EditPages snapshot(HistoryStorage storage) {
         if (file == null)
             return this;
         var copy = new EditPages();
@@ -366,8 +411,14 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         copy.shaped = shaped;
         copy.linked.addAll(linked);
         copy.supports.addAll(supports);
-        for (var page : pages)
-            copy.cached.put(page.start, read(page));
+        if (storage != null)
+            copy.archived = new java.util.IdentityHashMap<>();
+        for (var page : pages) {
+            if (storage == null)
+                copy.cached.put(page.start, read(page));
+            else
+                copy.archived.put(page, storage.store(read(page)));
+        }
         return copy;
     }
     @Override

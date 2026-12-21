@@ -26,6 +26,7 @@ public final class BuildHistory {
     public static final int MAX_CONCURRENT = 16;
 
     private final UUID owner;
+    private final HistoryStorage storage;
     private final LinkedHashMap<UUID, BuildAction> actions = new LinkedHashMap<>();
     private final Map<String, List<BuildAction>> conversations = new HashMap<>();
     private final Map<String, List<BuildAction>> agents = new HashMap<>();
@@ -34,7 +35,12 @@ public final class BuildHistory {
     private final List<BuildAction> pending = new ArrayList<>();
 
     public BuildHistory(UUID owner) {
+        this(owner, new HistoryStorage());
+    }
+
+    public BuildHistory(UUID owner, HistoryStorage storage) {
         this.owner = owner;
+        this.storage = storage;
     }
 
     public BuildAction add(BuildAction action) {
@@ -47,6 +53,7 @@ public final class BuildHistory {
         if (existing != null) {
             return existing;
         }
+        action.storage(storage);
         conversations.computeIfAbsent(action.conversation(), ignored -> new ArrayList<>()).add(action);
         agents.computeIfAbsent(action.agent(), ignored -> new ArrayList<>()).add(action);
         pending.add(action);

@@ -27,6 +27,7 @@ import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.Connections;
 import me.bluefunny.atelier.edit.EditPages;
+import me.bluefunny.atelier.edit.HistoryStorage;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.edit.SectionCells;
@@ -569,6 +570,7 @@ final class Worksite {
             CompletableFuture<JsonObject> receipt) {
     }
 
+    private final HistoryStorage storage;
     private final Map<UUID, Worksite> peers;
     private final Map<UUID, Claim> claims = new HashMap<>();
 
@@ -578,6 +580,11 @@ final class Worksite {
     }
 
     Worksite(ServerPlayer player, Map<UUID, Worksite> peers) {
+        this(player, peers, new HistoryStorage());
+    }
+
+    Worksite(ServerPlayer player, Map<UUID, Worksite> peers, HistoryStorage storage) {
+        this.storage = storage;
         this.peers = peers;
         level = player.level();
         owner = player.getUUID();
@@ -772,7 +779,7 @@ final class Worksite {
 
     private void select() {
         scope = new SiteMarks.Scope(owner, book.selected());
-        history = projects.computeIfAbsent(book.selected(), name -> new BuildHistory(owner));
+        history = projects.computeIfAbsent(book.selected(), name -> new BuildHistory(owner, storage));
     }
 
     // The draft belongs to this player, project and revision. A client never supplies block data here.
@@ -1521,6 +1528,17 @@ final class Worksite {
             }
             if (allowance <= 0 || System.nanoTime() >= end)
                 break;
+        }
+    }
+
+    void close() {
+        try {
+            stop("World closed");
+        } finally {
+            for (var project : projects.values())
+                for (var action : project.pending())
+                    action.releaseStorage();
+            boundaries.clear();
         }
     }
 
