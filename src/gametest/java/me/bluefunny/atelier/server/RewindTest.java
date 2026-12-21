@@ -31,12 +31,13 @@ public final class RewindTest {
             var player = s.getPlayerList().getPlayers().getFirst();
             AccessTest.claim(site, player, first, UUID.randomUUID(), a, b);
             AccessTest.claim(site, player, second, UUID.randomUUID(), c);
-            site.markRewind(player, point);
+            require(site.markRewind(player, point).get("available").getAsBoolean(), "Missing marker receipt");
             submit(site, player, a, first, "Codex");
             submit(site, player, b, first, "Codex/worker-1");
             submit(site, player, c, second, "Codex");
             var impostor = point.deepCopy();
             impostor.addProperty("conversation", second.toString());
+            require(!site.checkRewindPoint(player, impostor).get("available").getAsBoolean(), "Foreign marker");
             try {
                 site.prepareRewind(player, impostor);
                 throw new AssertionError("Another session can use the marker");
@@ -81,6 +82,10 @@ public final class RewindTest {
                     "A late conflict changed part of the group");
             late.addProperty("request", UUID.randomUUID().toString());
             require(site.prepareRewind(player, late).join().has("conflict"), "Missing preflight conflict");
+            for (int i = 0; i < 4095; i++)
+                site.markRewind(player, mark(second));
+            require(!site.checkRewindPoint(player, point).get("available").getAsBoolean()
+                    && site.checkRewindPoint(player, late).get("available").getAsBoolean(), "Old marker not retired");
             site.stop("End rewind test");
         });
         org.slf4j.LoggerFactory.getLogger("RewindTest").info("Atelier prompt rewind checks passed");

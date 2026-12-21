@@ -62,12 +62,15 @@ public final class AtelierScreen extends Window {
     private int rail, tree, leftStart, treeStart, bookRevision, teamRevision, footer;
     private final Map<Object, Integer> offsets = new java.util.WeakHashMap<>();
     private Line rewindLine;
+    private boolean workRewind;
     private int conflicts;
     private boolean restoring;
     private final Map<Integer, Line> playerRows = new HashMap<>(), rewindHits = new HashMap<>();
     private void rewindPrompt(int x, int bottom, int w) {
         boolean conflict = conflicts != 0;
-        var options = conflict ? List.of("cancel", "chat_only") : List.of("chat", "work", "both", "cancel");
+        var options = conflict
+                ? List.of("cancel", "chat_only")
+                : List.of("chat", "work", "both", "cancel");
         int row = Math.clamp((panelHeight - 100) / (options.size() + 1), 14, 22);
         footer = options.size() * row + 35;
         int y = bottom - footer;
@@ -98,7 +101,8 @@ public final class AtelierScreen extends Window {
                             if (minecraft.screen == this)
                                 rebuildWidgets();
                         });
-            }).aligned().bounds(x, y, w, row - 2)).active = !restoring;
+            }).aligned().bounds(x, y, w, row - 2)).active = !restoring
+                    && (workRewind || !option.equals("work") && !option.equals("both"));
         }
     }
     private final Map<Integer, Line> hits = new HashMap<>();
@@ -208,8 +212,16 @@ public final class AtelierScreen extends Window {
         if (point != null) {
             conflicts = 0;
             rewindLine = point;
+            workRewind = false;
             footerChange = System.nanoTime();
             rebuildWidgets();
+            var target = session;
+            target.checkWorkRewind(point).thenAccept(available -> {
+                if (available && target == session && point == rewindLine && !restoring && minecraft.screen == this) {
+                    workRewind = true;
+                    rebuildWidgets();
+                }
+            });
             return true;
         }
         var line = hits.get(((int) y - top - 62) / 12);

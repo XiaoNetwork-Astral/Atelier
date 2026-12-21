@@ -1066,11 +1066,15 @@ public final class ConnectionScreenTest {
         require(visibleButton(c, "atelier.stop") && !visibleButton(c, "screen.atelier.send"),
                 "Approval did not replace send with stop");
     }
-    private static void chooseRewind(Minecraft client, String key) {
-        var button = client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
-                .filter(b -> b.active && b.visible
-                        && b.getMessage().equals(Component.translatable("atelier.rewind." + key)))
+    private static Button rewindButton(Minecraft client, String key) {
+        return client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.visible && b.getMessage().equals(Component.translatable("atelier.rewind." + key)))
                 .findFirst().orElseThrow();
+    }
+
+    private static void chooseRewind(Minecraft client, String key) {
+        var button = rewindButton(client, key);
+        require(button.active, "Disabled rewind option " + key);
         button.onPress();
     }
 
@@ -1079,7 +1083,7 @@ public final class ConnectionScreenTest {
         context.runOnClient(c -> c.setScreen(new AtelierScreen(session, session.anchors())));
         for (String choice : java.util.List.of("cancel", "chat_only")) {
             context.waitTicks(7);
-            context.runOnClient(c -> {
+            var position = context.computeOnClient(c -> {
                 var chat = (AtelierScreen) c.screen;
                 var area = chat.detailBounds(chat.width, chat.height);
                 int x = area.right() - 20;
@@ -1088,7 +1092,16 @@ public final class ConnectionScreenTest {
                     if (prompt != null && prompt.text().equals("Rewind test") && chat.contentClick(x, y))
                         break;
                 }
-                require(visibleButton(c, "atelier.rewind.both"), "Rewind prompt unavailable");
+                require(!rewindButton(c, "both").active && !rewindButton(c, "work").active,
+                        "Work rollback was enabled before the server replied");
+                var button = rewindButton(c, "chat");
+                require(button.active && rewindButton(c, "cancel").active, "Chat rewind blocked by work check");
+                return button.getRectangle();
+            });
+            context.waitFor(c -> rewindButton(c, "both").active, 100);
+            context.runOnClient(c -> {
+                require(position.equals(rewindButton(c, "chat").getRectangle())
+                        && rewindButton(c, "work").active, "Work check moved the chat rewind button");
                 chooseRewind(c, "both");
             });
             context.waitFor(c -> visibleButton(c, "atelier.rewind.chat_only"), 100);

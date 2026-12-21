@@ -292,6 +292,7 @@ public final class AtelierServer {
                 CompletableFuture.completedFuture(site(player).repairReport(player, tool, args));
             case "repair_apply" -> site(player).repair(player, args);
             case "rewind_apply" -> site(player).prepareRewind(player, args);
+            case "rewind_check" -> CompletableFuture.completedFuture(site(player).checkRewindPoint(player, args));
             case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).markRewind(player, args));
             case "projection_view" -> CompletableFuture.completedFuture(site(player).design(player, tool, args));

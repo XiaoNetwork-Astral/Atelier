@@ -58,7 +58,6 @@ final class Worksite {
         requireBuild(player);
         var marker = Values.id(args, "marker");
         var conversation = Values.id(args, "conversation").toString();
-        var result = new JsonObject();
         var offsets = new HashMap<UUID, Integer>();
         var drafts = new HashMap<UUID, List<NativeBatch.Edit>>();
         for (var a : history.pending()) {
@@ -72,6 +71,15 @@ final class Worksite {
             boundaries.remove(boundaries.keySet().iterator().next());
         boundaries.putIfAbsent(marker,
                 new Boundary(conversation, history, history.conversation(conversation).size(), offsets, drafts));
+        return checkRewindPoint(player, args);
+    }
+
+    JsonObject checkRewindPoint(ServerPlayer player, JsonObject args) {
+        requireBuild(player);
+        var boundary = boundaries.get(Values.id(args, "marker"));
+        var result = new JsonObject();
+        result.addProperty("available", boundary != null && boundary.project() == history
+                && boundary.conversation().equals(Values.id(args, "conversation").toString()));
         return result;
     }
 

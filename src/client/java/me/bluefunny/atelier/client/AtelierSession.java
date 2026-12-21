@@ -1735,7 +1735,8 @@ public final class AtelierSession {
         draft = text;
     }
 
-    private record Point(long id, UUID marker, List<me.bluefunny.atelier.protocol.TaskPlan.Step> steps) {
+    private record Point(long id, UUID marker, List<me.bluefunny.atelier.protocol.TaskPlan.Step> steps,
+            CompletableFuture<Boolean> marked) {
     }
     private final Map<Line, Point> points = new java.util.IdentityHashMap<>();
     private boolean restoring;
@@ -1746,6 +1747,18 @@ public final class AtelierSession {
                 && outbox.isEmpty() && !mailbox.executing()
                 && (codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
     }
+    public CompletableFuture<Boolean> checkWorkRewind(Line line) {
+        var p = points.get(line);
+        if (p == null)
+            return CompletableFuture.completedFuture(false);
+        return p.marked().thenCompose(marked -> {
+            if (!marked || points.get(line) != p || !canRewind(line))
+                return CompletableFuture.completedFuture(false);
+            return link.call("rewind_check", rewindArgs(p)).handle((answer, failure) -> failure == null
+                    && points.get(line) == p && Values.flag(answer, "available", false));
+        });
+    }
+
     private JsonObject rewindArgs(Point p) {
         var args = new JsonObject();
         args.addProperty("marker", p.marker().toString());
@@ -1829,6 +1842,8 @@ public final class AtelierSession {
         if (!canRewind(line) || !conversation && !work)
             return CompletableFuture.failedFuture(new IllegalStateException("Wait until idle"));
         var p = points.get(line);
+        if (work && !p.marked().getNow(false))
+            return CompletableFuture.failedFuture(new IllegalStateException("Construction rewind unavailable"));
         int index = 0;
         while (index < lines.size() && lines.get(index) != line)
             index++;
@@ -1952,9 +1967,10 @@ public final class AtelierSession {
         var playerLine = new Line(I18n.get("atelier.you"), text, "", true);
         outcome = RunState.WORKING;
         outbox.put(message.id(), playerLine);
-        var marker = new Point(message.id(), UUID.randomUUID(), tasks.steps());
+        var marker = new Point(message.id(), UUID.randomUUID(), tasks.steps(), new CompletableFuture<>());
         points.put(playerLine, marker);
-        link.call("rewind_mark", rewindArgs(marker));
+        link.call("rewind_mark", rewindArgs(marker)).whenComplete((answer, failure) -> marker.marked()
+                .complete(failure == null && Values.flag(answer, "available", false)));
         link.wake();
         deliver();
         return true;
