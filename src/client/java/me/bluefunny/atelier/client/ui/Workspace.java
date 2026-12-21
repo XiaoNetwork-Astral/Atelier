@@ -23,7 +23,39 @@ import me.bluefunny.atelier.client.AtelierSession.Mode;
 public final class Workspace {
     private final Path file;
     private final Properties settings = new Properties();
+    private Properties baseline;
     private Window passive;
+
+    private Workspace(Workspace saved) {
+        file = saved.file;
+        settings.putAll(saved.settings);
+        baseline = (Properties) settings.clone();
+    }
+
+    Workspace edit() {
+        return new Workspace(this);
+    }
+
+    boolean modified() {
+        return baseline != null && !baseline.equals(settings);
+    }
+
+    void apply(Workspace draft) throws IOException {
+        if (!draft.modified())
+            return;
+        // Preserve unrelated live activity, such as sidebar and onboarding state.
+        var merged = (Properties) settings.clone();
+        draft.settings.forEach((key, value) -> {
+            if (!value.equals(draft.baseline.get(key)))
+                merged.put(key, value);
+        });
+        persist(merged);
+        settings.clear();
+        settings.putAll(merged);
+        draft.settings.clear();
+        draft.settings.putAll(merged);
+        draft.baseline = (Properties) merged.clone();
+    }
     private Window.Exit exit;
     void exit(Window.Exit exit) {
         this.exit = exit;
@@ -66,7 +98,7 @@ public final class Workspace {
                 throw new IllegalArgumentException("AI regions must start readable");
             set("aiWritable", value == Permission.WRITE);
         } else {
-            settings.setProperty("playerDeny", Boolean.toString(value == Permission.DENY));
+            setting("playerDeny", Boolean.toString(value == Permission.DENY), "false");
             set("playerReadOnly", value == Permission.READ);
         }
     }
@@ -178,7 +210,7 @@ public final class Workspace {
     }
     void imagePolicy(Mode mode, int index) {
         String key = mode == Mode.SUBSCRIPTION ? "subscription.vision" : "codex.vision";
-        settings.setProperty(key, index == 0 ? "auto" : Boolean.toString(index == 1));
+        setting(key, index == 0 ? "auto" : Boolean.toString(index == 1), "auto");
         save();
     }
     public boolean vision(Mode mode, me.bluefunny.atelier.protocol.ModelChoice model) {
@@ -193,7 +225,7 @@ public final class Workspace {
         return settings.getProperty("codex.tier", "");
     }
     void codexTier(String tier) {
-        settings.setProperty("codex.tier", tier);
+        setting("codex.tier", tier, "");
         save();
     }
     String terminal() {
@@ -214,8 +246,15 @@ public final class Workspace {
         save();
     }
 
+    private void setting(String key, String value, String fallback) {
+        if (baseline != null && !baseline.containsKey(key) && fallback.equals(value))
+            settings.remove(key);
+        else
+            settings.setProperty(key, value);
+    }
+
     void set(String key, boolean value) {
-        settings.setProperty(key, Boolean.toString(value));
+        setting(key, Boolean.toString(value), "false");
         if (key.equals("closeOnEscape") && value)
             suspend(null);
         save();
@@ -260,7 +299,7 @@ public final class Workspace {
         }
     }
     void toastLimit(int count) {
-        settings.setProperty("toastLimit", Integer.toString(count));
+        setting("toastLimit", Integer.toString(count), "3");
         save();
     }
     public int limit(boolean depth) {
@@ -273,17 +312,30 @@ public final class Workspace {
         }
     }
     void limit(boolean depth, int value) {
-        settings.setProperty(depth ? "agentDepth" : "agentCount", Integer.toString(value));
+        setting(depth ? "agentDepth" : "agentCount", Integer.toString(value), depth ? "2" : "4");
         save();
     }
     private void save() {
+        if (baseline != null)
+            return;
         try {
-            Files.createDirectories(file.getParent());
-            try (var output = Files.newBufferedWriter(file)) {
-                settings.store(output, null);
-            }
+            persist(settings);
         } catch (IOException failure) {
             LoggerFactory.getLogger("Atelier").warn("Could not save interface preferences");
+        }
+    }
+
+    private void persist(Properties data) throws IOException {
+        Files.createDirectories(file.getParent());
+        var temp = Files.createTempFile(file.getParent(), ".workspace-", ".tmp");
+        try {
+            try (var output = Files.newBufferedWriter(temp)) {
+                data.store(output, null);
+            }
+            Files.move(temp, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
         }
     }
 

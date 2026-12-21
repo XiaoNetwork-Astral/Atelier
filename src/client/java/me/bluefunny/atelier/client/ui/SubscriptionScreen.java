@@ -31,7 +31,6 @@ public final class SubscriptionScreen extends ConnectionForm {
     private boolean transferred;
     private boolean busy;
     private boolean loadingStarted;
-    private int images;
     private boolean authorizedSelection;
     private boolean consentAvailable;
     private List<ModelChoice> models = List.of();
@@ -57,7 +56,6 @@ public final class SubscriptionScreen extends ConnectionForm {
         signIn = session.subscriptionLogin();
         authorizedSelection = transferred = signIn != null;
         this.session = session;
-        images = session.workspace().imagePolicy(Mode.SUBSCRIPTION);
         this.registrationDirectory = registrationDirectory;
     }
 
@@ -101,21 +99,20 @@ public final class SubscriptionScreen extends ConnectionForm {
                 y = option("atelier.model", y, selected.display(), labels, modelIndex, index -> {
                     modelIndex = index;
                     effort = models.get(index).defaultEffort();
+                    host.preferences().remember(Mode.SUBSCRIPTION, models.get(index).id(), effort);
                 });
                 var levels = selected.efforts();
                 y = option("atelier.effort", y, Panel.level(effort).getString(),
                         levels.stream().map(Panel::level).toList(), levels.indexOf(effort),
-                        index -> effort = levels.get(index));
+                        index -> {
+                            effort = levels.get(index);
+                            host.preferences().remember(Mode.SUBSCRIPTION, selected.id(), effort);
+                        });
             }
             y = action(Component.translatable("atelier.subscription.reload_models"), y, !busy, this::loadModels);
-            var imageOptions = CodexScreen.images();
-            y = option("atelier.api.send", y, imageOptions.get(images).getString(), imageOptions, images,
-                    index -> images = index);
-            y = action(
-                    Component.translatable(
-                            session.planProvider() == null ? "atelier.subscription.connect" : "atelier.apply"),
-                    y,
-                    !busy && !models.isEmpty(), this::connect);
+            if (session.planProvider() == null)
+                y = action(Component.translatable("atelier.subscription.connect"), y,
+                        !busy && !models.isEmpty(), this::connect);
         }
         contentHeight = y + offset - panelTop;
         int maxOffset = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
@@ -348,10 +345,12 @@ public final class SubscriptionScreen extends ConnectionForm {
                     effort = session.planProvider().effort();
                 if (models.isEmpty()) {
                     var defaults = session.conversations().defaults(Mode.SUBSCRIPTION, previous, effort);
+                    defaults = host.preferences().defaults(Mode.SUBSCRIPTION, defaults.model(), defaults.effort());
                     previous = defaults.model();
                     effort = defaults.effort();
                 }
                 models = List.copyOf(available);
+                session.planModels(models);
                 modelIndex = 0;
                 for (int i = 0; i < models.size(); i++)
                     if (models.get(i).id().equals(previous))
@@ -388,6 +387,20 @@ public final class SubscriptionScreen extends ConnectionForm {
                 .append(" (" + cause.getClass().getSimpleName() + ")");
     }
 
+    void reset() {
+        if (models.isEmpty())
+            return;
+        var active = session.planProvider();
+        var saved = host.preferences().defaults(Mode.SUBSCRIPTION, active == null ? "" : active.model(),
+                active == null ? "" : active.effort());
+        modelIndex = 0;
+        for (int i = 0; i < models.size(); i++)
+            if (models.get(i).id().equals(saved.model()))
+                modelIndex = i;
+        var selected = models.get(modelIndex);
+        effort = selected.efforts().contains(saved.effort()) ? saved.effort() : selected.defaultEffort();
+    }
+
     private void connect() {
         if (!authorizedSelection || signIn == null || !signIn.hasPlanAccess() || models.isEmpty()) {
             return;
@@ -398,16 +411,13 @@ public final class SubscriptionScreen extends ConnectionForm {
                 rebuildWidgets();
                 return;
             }
-            var active = session.planProvider();
-            String model = models.get(modelIndex).id();
-            String applied = active == null ? model : active.model();
-            boolean vision = images == 1
-                    || images == 0 && models.stream().anyMatch(m -> m.id().equals(applied) && m.images());
-            session.connectSubscription(signIn, applied, vision, active == null ? effort : active.effort());
-            session.workspace().imagePolicy(Mode.SUBSCRIPTION, images);
-            session.workspace().remember(Mode.SUBSCRIPTION, model, effort);
-            session.planModels(models);
-            super.onClose();
+            var selected = models.get(modelIndex);
+            session.connectSubscription(signIn, selected.id(), host.preferences().vision(Mode.SUBSCRIPTION, selected),
+                    effort);
+            host.preferences().remember(Mode.SUBSCRIPTION, selected.id(), effort);
+            host.applySettings(false, false);
+            if (!host.preferences().modified())
+                super.onClose();
         } catch (RuntimeException failure) {
             notice = Component.translatable("atelier.subscription.connect_failed");
             rebuildWidgets();

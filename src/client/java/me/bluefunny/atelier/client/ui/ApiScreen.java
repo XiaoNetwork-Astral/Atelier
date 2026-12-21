@@ -10,25 +10,22 @@ import java.util.UUID;
 
 import org.slf4j.LoggerFactory;
 
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.ConfirmScreen;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.AtelierSession.Mode;
 import me.bluefunny.atelier.protocol.ApiOptions;
+import me.bluefunny.atelier.protocol.ApiProfile;
 import me.bluefunny.atelier.protocol.ChatApi;
 
 public final class ApiScreen extends ConnectionForm {
     private enum Page {
-        HOME("atelier.tab.ai"), ENDPOINT("atelier.api.interface"), MODEL("atelier.model.settings"), IO(
-                "atelier.api.io"), ADVANCED("atelier.advanced"), AGENTS("atelier.agent.settings");
+        HOME("atelier.tab.ai"), ENDPOINT("atelier.api.interface"), MODEL("atelier.api.model_settings"), ADVANCED(
+                "atelier.advanced"), AGENTS("atelier.agent.settings");
 
         final String title;
         Page(String title) {
@@ -38,13 +35,17 @@ public final class ApiScreen extends ConnectionForm {
 
     private final AtelierSession session;
     private final Path confirmations;
-    private final ChatApi connected;
+    private final ApiProfile.Store profiles;
+    private String credential = "";
+    private java.util.List<Object> baseline;
+    private int warningRow;
+    private boolean storageError;
     private SecretEditBox keyField;
     private URI address;
     private String httpDestination;
     private String url = "", model = "", effort = "", temperature = "", topP = "", tokens = "", timeout = "180";
     private ApiOptions.Format format = ApiOptions.Format.CHAT;
-    private boolean vision, stream, autoVision, thinkingSwitch;
+    private boolean vision, stream, thinkingSwitch;
     private Page page = Page.HOME;
     private Component notice = Component.empty();
     private int left, top, scroll, limit, row;
@@ -58,34 +59,76 @@ public final class ApiScreen extends ConnectionForm {
         super(Component.translatable("atelier.tab.ai"), parent);
         this.session = session;
         this.confirmations = confirmations;
-        connected = session.chatApi();
-        vision = session.workspace().flag("api.vision");
-        autoVision = session.workspace().autoVision();
-        if (connected != null) {
-            var options = connected.options();
+        profiles = new ApiProfile.Store(confirmations.resolveSibling("api-profiles.json"));
+        reset();
+    }
+
+    private java.util.List<Object> values() {
+        return java.util.List.of(url, credential, format, model, effort, temperature, topP, tokens, timeout, vision,
+                stream, thinkingSwitch);
+    }
+
+    boolean modified() {
+        return !values().equals(baseline);
+    }
+
+    void reset() {
+        dispose();
+        notice = Component.empty();
+        storageError = false;
+        var profile = session.apiProfile();
+        if (profile == null) {
+            try {
+                profile = profiles.selected();
+            } catch (IOException | RuntimeException failure) {
+                storageError = true;
+                notice = Component.translatable("atelier.api.storage_failed");
+            }
+        }
+        format = ApiOptions.Format.CHAT;
+        model = effort = temperature = topP = tokens = credential = url = "";
+        address = null;
+        httpDestination = null;
+        timeout = "180";
+        thinkingSwitch = stream = false;
+        vision = host.preferences().flag("api.vision");
+        if (profile != null) {
+            var options = profile.options();
             format = options.format();
             model = options.model();
             effort = options.effort();
             vision = options.vision();
-            autoVision = options.autoVision();
             thinkingSwitch = options.thinkingSwitch();
             stream = options.stream();
             temperature = java.util.Objects.toString(options.temperature(), "");
             topP = java.util.Objects.toString(options.topP(), "");
             tokens = java.util.Objects.toString(options.maxTokens(), "");
             timeout = Integer.toString(options.timeoutSeconds());
-            updateAddress(connected.endpoint().toString());
+            address = profile.endpoint();
+            url = address.toString();
+            httpDestination = ChatApi.remoteHttpDestination(address);
+            credential = profile.key();
+        } else {
+            var defaults = host.preferences().defaults(Mode.API, model, effort);
+            model = defaults.model();
+            effort = ApiOptions.levels(format, thinkingSwitch).contains(defaults.effort()) ? defaults.effort() : "";
         }
-        var defaults = session.conversations().defaults(Mode.API, model, effort);
-        model = defaults.model();
-        effort = ApiOptions.levels(format, thinkingSwitch).contains(defaults.effort()) ? defaults.effort() : "";
+        baseline = values();
+        scroll = 0;
     }
 
     boolean home() {
         return page == Page.HOME;
     }
     void back() {
-        show(page == Page.AGENTS ? Page.ADVANCED : Page.HOME);
+        show(page == Page.AGENTS || page == Page.ENDPOINT ? Page.ADVANCED : Page.HOME);
+    }
+
+    void homePage() {
+        releaseField();
+        page = Page.HOME;
+        title = Component.translatable(page.title);
+        scroll = 0;
     }
 
     private void show(Page next) {
@@ -105,31 +148,23 @@ public final class ApiScreen extends ConnectionForm {
 
     @Override
     protected void init() {
+        releaseField();
         row = 9 - scroll;
         labels.clear();
+        notes.clear();
+        warningRow = Integer.MIN_VALUE;
         switch (page) {
             case HOME -> {
                 action("atelier.modes", host::modes).value("API").arrow();
-                if (connected == null)
-                    group(Page.ENDPOINT, format.title);
-                group(Page.MODEL, "");
-                group(Page.IO,
-                        Component.translatable(stream ? "atelier.api.stream" : "atelier.api.buffer").getString()
-                                + (autoVision
-                                        ? "  " + Component.translatable("atelier.api.vision_auto").getString()
-                                        : vision
-                                                ? "  " + Component.translatable("atelier.api.images").getString()
-                                                : ""));
-                group(Page.ADVANCED, "");
-                if (connected == null)
-                    action("atelier.api.connect", this::connect).selected(true);
-                else {
-                    action("atelier.apply", this::connect).selected(true);
-                    action("atelier.disconnect", () -> {
+                group(Page.MODEL, model);
+                group(Page.ADVANCED, format.title);
+                if (session.chatApi() == null)
+                    action("atelier.api.connect", () -> host.applySettings(false, true)).selected(true);
+                else
+                    action("atelier.disconnect", () -> host.guard(() -> {
                         session.disconnect();
                         host.apiChanged();
-                    }).danger(true);
-                }
+                    })).danger(true);
             }
             case ENDPOINT -> {
                 var formats = java.util.List.of(ApiOptions.Format.values());
@@ -137,31 +172,36 @@ public final class ApiScreen extends ConnectionForm {
                         formats.indexOf(format), index -> {
                             format = formats.get(index);
                             thinkingSwitch = false;
-                            String saved = session.conversations().defaults(Mode.API, model, "").effort();
+                            String saved = effort;
                             effort = ApiOptions.levels(format, thinkingSwitch).contains(saved) ? saved : "";
                         });
-                if (format == ApiOptions.Format.CHAT)
+                if (format == ApiOptions.Format.CHAT) {
                     action("atelier.api.thinking_switch", () -> {
                         thinkingSwitch = !thinkingSwitch;
                         if (!ApiOptions.levels(format, thinkingSwitch).contains(effort))
                             effort = "";
                         rebuildWidgets();
                     }).toggle(thinkingSwitch);
+                    note("atelier.api.thinking_help");
+                }
                 field("atelier.api.endpoint", url, 2048, Component.literal("https://…/" + format.path),
                         this::updateAddress);
+                warningRow = row - 3;
                 row += 12;
-                String secret = keyField == null ? "" : keyField.getValue();
-                if (keyField != null)
-                    keyField.setValue("");
                 label("atelier.api.key");
                 keyField = new SecretEditBox(font, left, top + row, width - 22, 20,
                         Component.translatable("atelier.api.key"));
                 keyField.setMaxLength(4096);
-                keyField.setValue(secret);
+                keyField.setValue(credential);
+                keyField.setResponder(value -> credential = value);
                 keyField.setHint(Component.translatable("atelier.api.key_hint"));
-                keyField.setFormatter(
-                        (text, index) -> FormattedCharSequence.forward("•".repeat(text.length()), Style.EMPTY));
                 add(keyField);
+                note("atelier.api.plaintext");
+                action("atelier.api.clear_key", () -> {
+                    keyField.setValue("");
+                    credential = "";
+                    rebuildWidgets();
+                }).danger(true);
             }
             case MODEL -> {
                 field("atelier.api.model", model, 256, Component.translatable("atelier.api.model_hint"),
@@ -170,25 +210,24 @@ public final class ApiScreen extends ConnectionForm {
                         ApiOptions.levels(format, thinkingSwitch).indexOf(effort),
                         index -> effort = ApiOptions.levels(format, thinkingSwitch).get(index));
             }
-            case IO -> {
-                action("atelier.api.stream", () -> {
-                    stream = !stream;
-                    rebuildWidgets();
-                }).toggle(stream);
-                choice("atelier.api.send", visionChoices(), autoVision ? 0 : vision ? 1 : 2, index -> {
-                    autoVision = index == 0;
-                    vision = index == 1;
-                });
-            }
             case AGENTS -> {
                 for (boolean depth : new boolean[]{false, true}) {
                     var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
                             .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
                     choice(depth ? "atelier.agent.depth" : "atelier.agent.count", levels,
-                            session.workspace().limit(depth), i -> session.workspace().limit(depth, i));
+                            host.preferences().limit(depth), i -> host.preferences().limit(depth, i));
                 }
             }
             case ADVANCED -> {
+                group(Page.ENDPOINT, format.title);
+                action("atelier.api.stream", () -> {
+                    stream = !stream;
+                    rebuildWidgets();
+                }).toggle(stream);
+                action("atelier.api.send_images", () -> {
+                    vision = !vision;
+                    rebuildWidgets();
+                }).toggle(vision);
                 group(Page.AGENTS, "");
                 var auto = Component.translatable("atelier.model.auto");
                 field("atelier.api.temperature", temperature, 12, auto, value -> temperature = value);
@@ -197,12 +236,6 @@ public final class ApiScreen extends ConnectionForm {
                         format == ApiOptions.Format.MESSAGES ? Component.literal("4096") : auto,
                         value -> tokens = value);
                 field("atelier.api.timeout", timeout, 4, Component.literal("180"), value -> timeout = value);
-                boolean defaultImages = session.workspace().flag("api.vision");
-                choice("atelier.api.default_images", visionChoices(),
-                        session.workspace().autoVision() ? 0 : defaultImages ? 1 : 2, index -> {
-                            session.workspace().set("api.autoVision", index == 0);
-                            session.workspace().set("api.vision", index == 1);
-                        });
             }
         }
         limit = Math.max(0, row + scroll + 5 + font.split(notice, width - 22).size() * 11
@@ -221,10 +254,16 @@ public final class ApiScreen extends ConnectionForm {
         return add(Panel.button(left, top + row, width - 22, Component.translatable(key), callback).aligned());
     }
 
-    private java.util.List<Component> visionChoices() {
-        return java.util.List.of(Component.translatable("atelier.api.vision_auto"),
-                Component.translatable("atelier.api.vision_on"), Component.translatable("atelier.api.vision_off"));
+    private void note(String key) {
+        for (var part : font.split(Component.translatable(key), width - 25)) {
+            notes.add(java.util.Map.entry(row, part));
+            row += 11;
+        }
+        row += 5;
     }
+
+    private final java.util.List<java.util.Map.Entry<Integer, FormattedCharSequence>> notes = new java.util.ArrayList<>();
+
     private void choice(String key, java.util.List<Component> entries, int selected,
             java.util.function.IntConsumer select) {
         add(Panel.action(Component.translatable(key), button -> host.choices(button, entries, selected, select))
@@ -237,8 +276,15 @@ public final class ApiScreen extends ConnectionForm {
     }
 
     private void field(String key, String value, int max, Component hint, java.util.function.Consumer<String> change) {
-        label(key);
-        var field = new Panel.Field(font, left, top + row, width - 22, 20, Component.translatable(key));
+        boolean inline = !key.equals("atelier.api.endpoint") && width >= 225;
+        int inset = inline
+                ? Math.min(width / 2 - 6, Math.max(font.width(Component.translatable(key)) + 15, (width - 22) * 2 / 5))
+                : 0;
+        if (inline)
+            labels.add(java.util.Map.entry(row + 6, Component.translatable(key)));
+        else
+            label(key);
+        var field = new Panel.Field(font, left + inset, top + row, width - 22 - inset, 20, Component.translatable(key));
         field.setMaxLength(max);
         field.setValue(value);
         field.setHint(hint);
@@ -264,6 +310,7 @@ public final class ApiScreen extends ConnectionForm {
     }
 
     private void updateAddress(String value) {
+        String prior = url;
         url = value;
         try {
             address = URI.create(value.strip());
@@ -271,14 +318,35 @@ public final class ApiScreen extends ConnectionForm {
             address = null;
         }
         httpDestination = ChatApi.remoteHttpDestination(address);
+        if (!value.strip().equals(prior.strip())) {
+            credential = "";
+            if (address != null && address.getHost() != null) {
+                try {
+                    var current = session.apiProfile();
+                    credential = current != null && current.endpoint().toString().equals(address.toString())
+                            ? current.key()
+                            : profiles.credential(address);
+                } catch (IOException | RuntimeException failure) {
+                    storageError = true;
+                }
+            }
+            if (keyField != null)
+                keyField.setValue(credential);
+        }
     }
 
     Component httpWarning() {
         return httpDestination == null ? Component.empty() : Component.translatable("atelier.api.http_warning");
     }
 
-    private void connect() {
+    void apply(Runnable done) {
         URI selectedAddress = address;
+        if (ApiProfile.missingPath(address)) {
+            page = Page.ENDPOINT;
+            title = Component.translatable(page.title);
+            error("atelier.api.incomplete");
+            return;
+        }
         try {
             ChatApi.validate(selectedAddress, model);
         } catch (IllegalArgumentException failure) {
@@ -291,20 +359,9 @@ public final class ApiScreen extends ConnectionForm {
                     temperature.isBlank() ? null : Double.valueOf(temperature),
                     topP.isBlank() ? null : Double.valueOf(topP),
                     tokens.isBlank() ? null : Integer.valueOf(tokens),
-                    timeout.isBlank() ? 180 : Integer.parseInt(timeout), autoVision, thinkingSwitch);
+                    timeout.isBlank() ? 180 : Integer.parseInt(timeout), false, thinkingSwitch);
         } catch (IllegalArgumentException failure) {
             error("atelier.api.invalid_options");
-            return;
-        }
-        if (connected != null) {
-            if (connected != session.chatApi() || session.stoppable()) {
-                error("atelier.model.busy");
-                return;
-            }
-            var current = connected.options();
-            connected.configure(options.withModel(current.model(), current.effort()));
-            session.workspace().remember(Mode.API, options.model(), options.effort());
-            host.apiChanged();
             return;
         }
         notice = Component.empty();
@@ -312,16 +369,19 @@ public final class ApiScreen extends ConnectionForm {
             String id = UUID.nameUUIDFromBytes(httpDestination.getBytes(StandardCharsets.UTF_8)).toString();
             if (!remembered(id)) {
                 // The modal confirmation must never expose the credential.
-                String key = secret();
-                if (keyField != null)
+                if (keyField != null) {
+                    keyField.setResponder(null);
                     keyField.setValue("");
+                }
                 host.switchTo(new ConfirmScreen(approved -> {
                     minecraft.setScreen(host);
-                    if (keyField != null)
-                        keyField.setValue(key);
+                    if (keyField != null) {
+                        keyField.setValue(credential);
+                        keyField.setResponder(value -> credential = value);
+                    }
                     if (approved) {
                         remember(id);
-                        submit(selectedAddress, options);
+                        submit(selectedAddress, options, done);
                     }
                 }, Component.translatable("atelier.api.http_title"),
                         Component.translatable("atelier.api.http_confirm", httpDestination),
@@ -368,7 +428,7 @@ public final class ApiScreen extends ConnectionForm {
                 return;
             }
         }
-        submit(selectedAddress, options);
+        submit(selectedAddress, options, done);
     }
 
     private boolean remembered(String id) {
@@ -389,34 +449,27 @@ public final class ApiScreen extends ConnectionForm {
         }
     }
 
-    private void submit(URI selectedAddress, ApiOptions options) {
-        ChatApi api = null;
-        String key = secret();
+    private void submit(URI selectedAddress, ApiOptions options, Runnable done) {
         try {
-            api = new ChatApi(selectedAddress, key, options);
-            session.connectApi(api);
-            session.workspace().remember(Mode.API, options.model(), options.effort());
-            host.apiChanged();
+            var profile = new ApiProfile(selectedAddress, credential, options);
+            profiles.save(profile);
+            session.applyApi(profile);
+            host.preferences().remember(Mode.API, options.model(), options.effort());
+            baseline = values();
+            storageError = false;
+            notice = Component.empty();
+        } catch (IOException | java.nio.file.InvalidPathException | SecurityException failure) {
+            error("atelier.api.storage_failed");
+            return;
         } catch (RuntimeException failure) {
-            if (api != null)
-                api.close();
             error("atelier.api.connect_failed");
+            return;
         }
-    }
-
-    private String secret() {
-        return keyField == null ? "" : keyField.getValue();
-    }
-
-    private boolean applied;
-    void applied() {
-        applied = true;
-        notice = Component.translatable("atelier.applied");
-        rebuildWidgets();
+        done.run();
     }
 
     private void error(String key) {
-        applied = false;
+        host.showApiError(this);
         notice = Component.translatable(key);
         rebuildWidgets();
         if (scroll < limit) {
@@ -430,16 +483,23 @@ public final class ApiScreen extends ConnectionForm {
         g.enableScissor(left, top, left + width - 22, top + height - 2);
         for (var label : labels)
             g.drawString(font, label.getValue(), left, top + label.getKey(), host.tint(Panel.MUTED), false);
+        for (var note : notes)
+            g.drawString(font, note.getValue(), left, top + note.getKey(), host.tint(Panel.MUTED), false);
         int y = top + row;
-        if (httpDestination != null && (home() || page == Page.ENDPOINT)) {
-            int warning = home() ? y : top + labels.getFirst().getKey() + 35;
-            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 22), left, warning,
-                    host.tint(Panel.WARN),
+        if (home() && httpDestination != null) {
+            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 22), left, y, host.tint(Panel.WARN),
                     false);
-            if (home())
-                y += 12;
+            y += 12;
         }
-        g.drawWordWrap(font, notice, left, y, width - 22, applied ? host.tint(Panel.GREEN) : host.tint(Panel.RED));
+        if (page == Page.ENDPOINT && (httpDestination != null || ApiProfile.missingPath(address))) {
+            var warning = ApiProfile.missingPath(address)
+                    ? Component.translatable("atelier.api.incomplete")
+                    : httpWarning();
+            g.drawString(font, Panel.fit(font, warning.getString(), width - 22), left, top + warningRow,
+                    host.tint(Panel.WARN), false);
+        }
+        g.drawWordWrap(font, storageError ? Component.translatable("atelier.api.storage_failed") : notice, left, y,
+                width - 22, host.tint(Panel.RED));
         g.disableScissor();
         if (limit > 0) {
             int yBar = top + 2 + scroll * (height - 20) / limit;
@@ -447,35 +507,19 @@ public final class ApiScreen extends ConnectionForm {
         }
     }
 
-    @Override
-    protected void dispose() {
-        if (keyField != null)
+    private void releaseField() {
+        if (keyField != null) {
+            keyField.setResponder(null);
             keyField.setValue("");
+        }
         keyField = null;
     }
 
-    private static final class SecretEditBox extends Panel.Field {
-        private SecretEditBox(
-                Font font,
-                int x,
-                int y,
-                int width,
-                int height,
-                Component message) {
-            super(font, x, y, width, height, message);
-        }
-
-        @Override
-        protected MutableComponent createNarrationMessage() {
-            return Component.translatable("atelier.api.key");
-        }
-
-        @Override
-        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-            if (isFocused() && isActive() && (Screen.isCopy(keyCode) || Screen.isCut(keyCode))) {
-                return true;
-            }
-            return super.keyPressed(keyCode, scanCode, modifiers);
-        }
+    @Override
+    protected void dispose() {
+        releaseField();
+        credential = "";
+        baseline = java.util.List.of();
     }
+
 }

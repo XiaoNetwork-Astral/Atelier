@@ -243,7 +243,7 @@ final class Panel {
     static int connectionColor(me.bluefunny.atelier.client.AtelierSession session) {
         return switch (session.connectionKey()) {
             case "atelier.online" -> GREEN;
-            case "atelier.wait_peer", "atelier.codex.connecting" -> AQUA;
+            case "atelier.wait_peer", "atelier.codex.connecting", "atelier.api.configured" -> AQUA;
             default -> RED;
         };
     }

@@ -306,6 +306,7 @@ final class ScratchTest {
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
                 ConnectionScreenTest.press(c, "5");
+                ConnectionScreenTest.press(c, "atelier.apply");
             });
             context.waitTicks(6);
             var immediate = admin(context, "get", null, null);
@@ -313,6 +314,7 @@ final class ScratchTest {
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
                 ConnectionScreenTest.press(c, "4");
+                ConnectionScreenTest.press(c, "atelier.apply");
             });
             context.waitTicks(5);
             require(admin(context, "get", null, null).getAsJsonObject("limits").get("perPlayer").getAsInt() == 4,
