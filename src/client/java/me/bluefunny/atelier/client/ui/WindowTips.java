@@ -45,7 +45,7 @@ final class WindowTips {
                     new Step("atelier.conversation.name", "model"));
             case PlacementScreen placement -> new WindowTips(workspace, "rules",
                     new Step("atelier.rules.add", "rules"));
-            case TaskScreen tasks -> new WindowTips(workspace, "plan", new Step("gui.back", "plan"));
+            case AtelierScreen chat -> new WindowTips(workspace, "plan", new Step("atelier.task.title", "plan"));
             default -> new WindowTips(workspace, "");
         };
     }
@@ -177,9 +177,10 @@ final class WindowTips {
             } else if (following == steps.size())
                 following = i;
         }
-        boolean search = step.control().equals("atelier.search");
-        int l = Math.max(1, target.getX() - (search ? 22 : 2)), t = Math.max(1, target.getY() - 2);
-        int r = Math.min(window.width - 1, target.getX() + target.getWidth() + (search ? 7 : 2));
+        int left = target instanceof Panel.Field field ? field.fieldLeft() : target.getX();
+        int rightEdge = target instanceof Panel.Field field ? field.fieldRight() : target.getX() + target.getWidth();
+        int l = Math.max(1, left - 2), t = Math.max(1, target.getY() - 2);
+        int r = Math.min(window.width - 1, rightEdge + 2);
         int b = Math.min(window.height - 1, target.getY() + target.getHeight() + 2);
         if (l >= r || t >= b)
             return;
@@ -196,11 +197,9 @@ final class WindowTips {
         g.fill(0, b, window.width, window.height, shade);
         g.fill(0, t, l, b, shade);
         g.fill(r, t, window.width, b, shade);
-        g.renderOutline(l - 1, t - 1, r - l + 2, b - t + 2, 0x7075dbe8);
-        g.renderOutline(l, t, r - l, b - t, Panel.AQUA);
-        g.fill(x + 1, y + 2, x + w + 1, y + h + 2, 0x66000509);
-        g.fill(x, y, x + w, y + h, 0xff132936);
-        g.fill(x, y, x + 2, y + h, Panel.AQUA);
+        Panel.outline(g, l - 1, t - 1, r - l + 2, b - t + 2, 0x7075dbe8);
+        Panel.outline(g, l, t, r - l, b - t, Panel.AQUA);
+        Panel.frame(g, x, y, w, h, 1f);
         int lineY = y + 6;
         for (var line : lines) {
             g.drawString(font, line, x + 8, lineY, Panel.INK, false);
@@ -208,7 +207,7 @@ final class WindowTips {
         }
         int row = y + h - 20;
         skip.bounds(x + 6, row, Math.max(31, font.width(skip.getMessage()) + 10), 16).render(g, mx, my, delta);
-        int right = x + w - 4;
+        int right = x + w - 6;
         boolean last = following >= steps.size();
         next.icon(last ? "gui.done" : "atelier.next", last ? Panel.Icon.CHECK : Panel.Icon.NEXT);
         if (total > 1) {

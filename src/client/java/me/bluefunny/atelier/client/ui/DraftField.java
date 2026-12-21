@@ -24,7 +24,7 @@ final class DraftField extends Panel.Field {
     private final History history;
     private int selection;
     DraftField(Font font, int x, int y, int width, History history, String value) {
-        super(font, x, y, width, 25, Component.translatable("screen.atelier.input"));
+        super(font, x, y, width, Panel.CONTROL, Component.translatable("screen.atelier.input"));
         this.history = history;
         setMaxLength(8192);
         super.setValue(value);

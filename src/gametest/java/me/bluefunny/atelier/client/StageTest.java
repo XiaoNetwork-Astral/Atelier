@@ -108,6 +108,8 @@ public final class StageTest {
         startTurn();
         claim();
         ok("task", "{'op':'set','steps':[" + a + "," + b + "]}");
+        ok("task", "{'op':'set','steps':[" + a + "," + b + "]}");
+        me.bluefunny.atelier.client.ui.ConnectionScreenTest.schedule(ctx);
         ok("build", write);
         action("present");
         ok("task", "{'op':'set','steps':[" + lights + "," + a + "," + b + "]}");

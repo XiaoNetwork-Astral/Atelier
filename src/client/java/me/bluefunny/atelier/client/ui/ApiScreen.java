@@ -14,7 +14,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.FormattedCharSequence;
 
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.AtelierSession.Mode;
@@ -142,16 +141,15 @@ public final class ApiScreen extends ConnectionForm {
 
     @Override
     protected void positioned(int x, int y) {
-        left = x + 11;
+        left = x + Panel.INSET - 1;
         top = y;
     }
 
     @Override
     protected void init() {
         releaseField();
-        row = 9 - scroll;
+        row = 5 - scroll;
         labels.clear();
-        notes.clear();
         warningRow = Integer.MIN_VALUE;
         switch (page) {
             case HOME -> {
@@ -182,26 +180,30 @@ public final class ApiScreen extends ConnectionForm {
                             effort = "";
                         rebuildWidgets();
                     }).toggle(thinkingSwitch);
-                    note("atelier.api.thinking_help");
                 }
+                // Field groups share a fixed gap. Keep guidance in tooltips and reserve inline text for errors.
+                row += 4;
+                warningRow = row;
                 field("atelier.api.endpoint", url, 2048, Component.literal("https://…/" + format.path),
                         this::updateAddress);
-                warningRow = row - 3;
-                row += 12;
+                row += 4;
                 label("atelier.api.key");
-                keyField = new SecretEditBox(font, left, top + row, width - 22, 20,
+                int span = width - 2 * Panel.INSET + 1;
+                var clear = Panel.icon(left + span - Panel.CONTROL, top + row, "atelier.api.clear_key", Panel.Icon.BIN,
+                        () -> keyField.setValue(""))
+                        .danger(true);
+                keyField = new SecretEditBox(font, left, top + row, span - Panel.STEP, Panel.CONTROL,
                         Component.translatable("atelier.api.key"));
                 keyField.setMaxLength(4096);
                 keyField.setValue(credential);
-                keyField.setResponder(value -> credential = value);
-                keyField.setHint(Component.translatable("atelier.api.key_hint"));
+                keyField.setResponder(value -> {
+                    credential = value;
+                    clear.active = clear.visible && !value.isEmpty();
+                });
                 add(keyField);
-                note("atelier.api.plaintext");
-                action("atelier.api.clear_key", () -> {
-                    keyField.setValue("");
-                    credential = "";
-                    rebuildWidgets();
-                }).danger(true);
+                addRenderableWidget(clear);
+                clear.visible = keyField.visible;
+                clear.active = clear.visible && !credential.isEmpty();
             }
             case MODEL -> {
                 field("atelier.api.model", model, 256, Component.translatable("atelier.api.model_hint"),
@@ -238,7 +240,7 @@ public final class ApiScreen extends ConnectionForm {
                 field("atelier.api.timeout", timeout, 4, Component.literal("180"), value -> timeout = value);
             }
         }
-        limit = Math.max(0, row + scroll + 5 + font.split(notice, width - 22).size() * 11
+        limit = Math.max(0, row + scroll + 5 + font.split(notice, width - 2 * Panel.INSET + 1).size() * 11
                 + (home() && httpDestination != null ? 12 : 0) - height);
         if (scroll > limit) {
             scroll = limit;
@@ -251,40 +253,36 @@ public final class ApiScreen extends ConnectionForm {
     }
 
     private Panel.Action action(String key, Runnable callback) {
-        return add(Panel.button(left, top + row, width - 22, Component.translatable(key), callback).aligned());
+        return add(Panel.button(left, top + row, width - 2 * Panel.INSET + 1, Component.translatable(key), callback)
+                .aligned());
     }
-
-    private void note(String key) {
-        for (var part : font.split(Component.translatable(key), width - 25)) {
-            notes.add(java.util.Map.entry(row, part));
-            row += 11;
-        }
-        row += 5;
-    }
-
-    private final java.util.List<java.util.Map.Entry<Integer, FormattedCharSequence>> notes = new java.util.ArrayList<>();
 
     private void choice(String key, java.util.List<Component> entries, int selected,
             java.util.function.IntConsumer select) {
         add(Panel.action(Component.translatable(key), button -> host.choices(button, entries, selected, select))
-                .bounds(left, top + row, width - 22, 20).aligned().dropdown().value(entries.get(selected).getString()));
+                .bounds(left, top + row, width - 2 * Panel.INSET + 1, Panel.CONTROL).aligned().dropdown()
+                .value(entries.get(selected).getString()));
     }
 
     private void label(String key) {
-        labels.add(java.util.Map.entry(row, Component.translatable(key)));
+        if (row + 12 >= 1 && row + 12 + Panel.CONTROL <= height - 3)
+            labels.add(java.util.Map.entry(row, Component.translatable(key)));
         row += 12;
     }
 
     private void field(String key, String value, int max, Component hint, java.util.function.Consumer<String> change) {
-        boolean inline = !key.equals("atelier.api.endpoint") && width >= 225;
-        int inset = inline
-                ? Math.min(width / 2 - 6, Math.max(font.width(Component.translatable(key)) + 15, (width - 22) * 2 / 5))
-                : 0;
-        if (inline)
-            labels.add(java.util.Map.entry(row + 6, Component.translatable(key)));
-        else
+        int available = width - 2 * Panel.INSET + 1;
+        int inset = Math.min(130, available * 2 / 5);
+        boolean inline = !key.equals("atelier.api.endpoint") && font.width(Component.translatable(key)) + 14 <= inset;
+        if (!inline)
+            inset = 0;
+        if (inline) {
+            if (row >= 1 && row + Panel.CONTROL <= height - 3)
+                labels.add(java.util.Map.entry(row + (Panel.CONTROL - 8) / 2, Component.translatable(key)));
+        } else
             label(key);
-        var field = new Panel.Field(font, left + inset, top + row, width - 22 - inset, 20, Component.translatable(key));
+        var field = new Panel.Field(font, left + inset, top + row, width - 2 * Panel.INSET + 1 - inset, Panel.CONTROL,
+                Component.translatable(key));
         field.setMaxLength(max);
         field.setValue(value);
         field.setHint(hint);
@@ -294,8 +292,8 @@ public final class ApiScreen extends ConnectionForm {
 
     private <T extends net.minecraft.client.gui.components.AbstractWidget> T add(T control) {
         addRenderableWidget(control);
-        control.visible = control.active = row >= 1 && row + 20 <= height - 3;
-        row += 26;
+        control.visible = control.active = row >= 1 && row + Panel.CONTROL <= height - 3;
+        row += Panel.STEP;
         return control;
     }
 
@@ -369,16 +367,9 @@ public final class ApiScreen extends ConnectionForm {
             String id = UUID.nameUUIDFromBytes(httpDestination.getBytes(StandardCharsets.UTF_8)).toString();
             if (!remembered(id)) {
                 // The modal confirmation must never expose the credential.
-                if (keyField != null) {
-                    keyField.setResponder(null);
-                    keyField.setValue("");
-                }
+                releaseField();
                 host.switchTo(new ConfirmScreen(approved -> {
                     minecraft.setScreen(host);
-                    if (keyField != null) {
-                        keyField.setValue(credential);
-                        keyField.setResponder(value -> credential = value);
-                    }
                     if (approved) {
                         remember(id);
                         submit(selectedAddress, options, done);
@@ -480,30 +471,37 @@ public final class ApiScreen extends ConnectionForm {
 
     @Override
     protected void paint(GuiGraphics g, int mouseX, int mouseY, float delta) {
-        g.enableScissor(left, top, left + width - 22, top + height - 2);
+        if (keyField != null && keyField.isMouseOver(mouseX, mouseY) && !host.menuOpen())
+            Panel.tooltip(g, font, Component.translatable("atelier.api.plaintext"), mouseX, mouseY);
+        g.enableScissor(left, top, left + width - 2 * Panel.INSET + 1, top + height - 2);
         for (var label : labels)
-            g.drawString(font, label.getValue(), left, top + label.getKey(), host.tint(Panel.MUTED), false);
-        for (var note : notes)
-            g.drawString(font, note.getValue(), left, top + note.getKey(), host.tint(Panel.MUTED), false);
+            g.drawString(font, label.getValue(), left + 9, top + label.getKey(), host.tint(Panel.INK), false);
         int y = top + row;
         if (home() && httpDestination != null) {
-            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 22), left, y, host.tint(Panel.WARN),
+            g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 2 * Panel.INSET + 1), left, y,
+                    host.tint(Panel.WARN),
                     false);
             y += 12;
         }
-        if (page == Page.ENDPOINT && (httpDestination != null || ApiProfile.missingPath(address))) {
+        if (page == Page.ENDPOINT && warningRow >= 1 && warningRow + 12 + Panel.CONTROL <= height - 3
+                && (httpDestination != null || ApiProfile.missingPath(address))) {
             var warning = ApiProfile.missingPath(address)
                     ? Component.translatable("atelier.api.incomplete")
                     : httpWarning();
-            g.drawString(font, Panel.fit(font, warning.getString(), width - 22), left, top + warningRow,
-                    host.tint(Panel.WARN), false);
+            int end = left + width - 2 * Panel.INSET - 4;
+            int space = end - left - font.width(Component.translatable("atelier.api.endpoint")) - 15;
+            String text = Panel.fit(font, warning.getString(), space);
+            g.drawString(font, text, end - font.width(text), top + warningRow, host.tint(Panel.WARN), false);
+            if (mouseX >= end - font.width(text) && mouseX <= end
+                    && mouseY >= top + warningRow && mouseY < top + warningRow + 12)
+                Panel.tooltip(g, font, warning, mouseX, mouseY);
         }
         g.drawWordWrap(font, storageError ? Component.translatable("atelier.api.storage_failed") : notice, left, y,
-                width - 22, host.tint(Panel.RED));
+                width - 2 * Panel.INSET + 1, host.tint(Panel.RED));
         g.disableScissor();
         if (limit > 0) {
             int yBar = top + 2 + scroll * (height - 20) / limit;
-            g.fill(left + width - 16, yBar, left + width - 14, yBar + 16, host.tint(Panel.AQUA));
+            g.fill(left + width - 15, yBar, left + width - 13, yBar + 16, host.tint(Panel.AQUA));
         }
     }
 

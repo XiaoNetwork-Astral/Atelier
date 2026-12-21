@@ -162,6 +162,41 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(7);
         context.takeScreenshot("atelier-codex-connected");
+        var hover = context.computeOnClient(c -> {
+            var chat = (AtelierScreen) c.screen;
+            var bounds = chat.bounds(chat.width, chat.height);
+            try {
+                var field = AtelierSession.class.getDeclaredField("quota");
+                field.setAccessible(true);
+                var quota = (me.bluefunny.atelier.protocol.AccountQuota) field.get(session);
+                quota.clear();
+                var reply = com.google.gson.JsonParser.parseString("""
+                        {"rateLimits":{"primary":{"usedPercent":23,"windowDurationMins":300},
+                                       "secondary":{"usedPercent":45,"windowDurationMins":10080}}}
+                        """).getAsJsonObject();
+                quota.tick(session.codexModels().model(), session.connectedThread(), System.currentTimeMillis() / 1000,
+                        Runnable::run,
+                        (method, params) -> java.util.concurrent.CompletableFuture.completedFuture(reply));
+                var windows = session.allowance();
+                require(windows.size() == 2 && CodexScreen.remaining(windows, 0).getString().contains("77%")
+                        && CodexScreen.remaining(windows, 1).getString().contains("55%"), "Missing quota period");
+                require(!CodexScreen.remaining(windows.subList(1, 2), 0).getString().contains("%")
+                        && CodexScreen.remaining(windows.subList(1, 2), 1).getString().contains("55%"),
+                        "Missing period shifted into the other ring");
+                var center = AtelierScreen.class.getDeclaredField("quotaX");
+                center.setAccessible(true);
+                int x = center.getInt(chat);
+                require(x > bounds.left() && x < bounds.left() + bounds.width(), "Quota ring outside chat");
+                double scale = c.getWindow().getGuiScale();
+                return new double[]{x * scale, (bounds.top() + Panel.HEADER / 2) * scale};
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        context.getInput().setCursorPos(hover[0], hover[1]);
+        context.waitTicks(4);
+        context.takeScreenshot("atelier-quota-both");
+        context.getInput().setCursorPos(0, 0);
         context.runOnClient(ConnectionScreenTest::dragSettings);
         context.runOnClient(client -> {
             press(client, "screen.atelier.connections");
@@ -170,9 +205,12 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-codex-home");
         context.runOnClient(client -> {
             press(client, "atelier.model.settings");
+            LayoutChecks.models(client);
             require(visibleButton(client, "atelier.model") && visibleButton(client, "atelier.effort"),
                     "Missing model and effort selectors");
         });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-model-defaults");
         context.runOnClient(client -> {
             var settings = session.codexModels();
             var target = settings.catalog().stream().filter(item -> item.efforts().contains("high")).findFirst()
@@ -184,18 +222,25 @@ public final class ConnectionScreenTest {
                     .map(Button.class::cast).findFirst().orElseThrow().onPress();
             press(client, "atelier.effort");
             press(client, "high");
+            LayoutChecks.models(client);
+            require(!session.workspace().defaults(AtelierSession.Mode.CODEX, "", "").effort().equals("high"),
+                    "Editing a default committed it before Apply");
+            press(client, "atelier.apply");
             var defaults = session.workspace().defaults(me.bluefunny.atelier.client.AtelierSession.Mode.CODEX, "", "");
             require(defaults.model().equals(target.id()) && defaults.effort().equals("high"), "Default not saved");
             require(!settings.effort().equals("high"), "Default leaked to attached thread");
             client.screen.onClose();
             client.screen.onClose();
             press(client, "atelier.conversation.settings");
+            LayoutChecks.models(client);
             press(client, "atelier.subscription.reload_models");
         });
         context.waitFor(c -> !session.codexModels().loading() && c.screen.children().stream()
                 .anyMatch(widget -> widget instanceof Button b && b.active
                         && b.getMessage().equals(Component.translatable("atelier.reload_tier"))),
                 600);
+        context.waitTicks(5);
+        context.takeScreenshot("atelier-model-conversation");
         context.runOnClient(client -> press(client, "atelier.reload_tier"));
         context.waitFor(c -> !session.codexModels().loading() && c.screen.children().stream()
                 .anyMatch(widget -> widget instanceof Button b && b.active
@@ -213,6 +258,7 @@ public final class ConnectionScreenTest {
             press(client, "high");
             press(client, "atelier.service_tier");
             press(client, "default");
+            LayoutChecks.models(client);
             press(client, "gui.done");
             require(settings.tier().equals("default"), "Standard speed override was not applied");
             require(settings.model().equals(target.id()) && settings.effort().equals("high"), "Selection not applied");
@@ -223,6 +269,55 @@ public final class ConnectionScreenTest {
             client.setScreen(null);
             if (add)
                 session.anchors().undo();
+        });
+    }
+
+    public static void schedule(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        var chat = context.computeOnClient(c -> {
+            var messages = session.lines();
+            require(messages.getLast().status().equals("plan")
+                    && !messages.get(messages.size() - 2).status().equals("plan"), "Missing or repeated task card");
+            session.workspace().sidebars(false, false);
+            session.draft("准备补充的消息");
+            var screen = new AtelierScreen(session, session.anchors());
+            c.setScreen(screen);
+            return screen;
+        });
+        context.waitTicks(6);
+        context.takeScreenshot("atelier-task-card");
+        context.runOnClient(c -> {
+            Button progress = c.screen.children().stream().filter(TaskScreen.Progress.class::isInstance)
+                    .map(Button.class::cast).findFirst().orElseThrow();
+            var input = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                    .findFirst().orElseThrow();
+            require(progress.getY() + progress.getHeight() <= input.getY()
+                    && progress.getY() >= input.getY() - 24, "Progress misplaced");
+            for (int y = 0; y < progress.getY(); y++) {
+                var hit = chat.eventAt(y);
+                if (hit != null && "plan".equals(hit.status())) {
+                    require(chat.mouseClicked(progress.getX() + 42, y + 2, 0), "Task card click was ignored");
+                    return;
+                }
+            }
+            throw new AssertionError("Task summary not visible");
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-task-sidebar");
+        context.runOnClient(c -> {
+            require(c.screen == chat && !visibleButton(c, "atelier.agent.main")
+                    && visibleButton(c, "atelier.agent.tab"), "Task details replaced the chat");
+            clickTab(c, "atelier.agent.tab");
+            require(visibleButton(c, "atelier.agent.main"), "Agent tab did not switch");
+            clickTab(c, "atelier.task.tab");
+            require(!visibleButton(c, "atelier.agent.main"), "Task tab did not switch");
+            clickTab(c, "atelier.agent.tab");
+            press(c, "atelier.task.title");
+            require(!visibleButton(c, "atelier.agent.main") && c.screen == chat
+                    && session.draft().equals("准备补充的消息"), "Opening task progress discarded input");
+            session.draft("");
+            session.workspace().sidebars(true, false);
+            c.setScreen(null);
         });
     }
 
@@ -579,11 +674,15 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-selections");
         int savedId = context.computeOnClient(client -> session.anchors().lastId());
         context.runOnClient(client -> {
+            LayoutChecks.search(client);
+            LayoutChecks.controls(client, "atelier.jump", "atelier.rename", "atelier.remove");
             press(client, "Garden");
             require(client.screen instanceof SelectionDetails, "No details on row click");
-            press(client, "atelier.rename");
+            LayoutChecks.replace(client, "atelier.rename", "gui.done");
+            LayoutChecks.replace(client, "gui.cancel", "atelier.remove");
+            LayoutChecks.replace(client, "atelier.rename", "gui.done");
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
-            press(client, "atelier.remove");
+            LayoutChecks.replace(client, "atelier.remove", "atelier.remove_confirm");
             reveal(client, "atelier.remove_confirm").onPress();
             require(session.anchors().size() == 2, "Rapid second click removed selection");
             press(client, "atelier.remove_confirm");
@@ -610,7 +709,7 @@ public final class ConnectionScreenTest {
             press(c, "gui.done");
             c.screen.onClose();
             require(session.anchors().managed().getFirst().title().equals("Meadow"), "List rename failed");
-            press(c, "atelier.remove");
+            LayoutChecks.replace(c, "atelier.remove", "atelier.remove_confirm");
             require(session.anchors().size() == 8, "Missing removal confirmation");
         });
         context.waitTicks(6);
@@ -715,8 +814,17 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(6);
         context.takeScreenshot("atelier-switches");
+        settingsInEnglish(context);
         context.runOnClient(client -> {
-            press(client, "atelier.tab.chat");
+            verifyFooter(client);
+            ((ConnectionScreen) client.screen).saveFailure();
+        });
+        context.waitTicks(3);
+        context.takeScreenshot("atelier-footer-failure");
+        context.runOnClient(client -> press(client, "atelier.apply"));
+        context.runOnClient(client -> {
+            LayoutChecks.switchPage(client, "atelier.tab.chat", "atelier.tab.ai", "atelier.selections",
+                    "atelier.tab.chat", "atelier.settings.restore", "atelier.apply", "screen.atelier.close");
             press(client, "atelier.reset_panel");
         });
         context.waitTicks(6);
@@ -738,7 +846,23 @@ public final class ConnectionScreenTest {
         context.takeScreenshot("atelier-api");
         context.runOnClient(ConnectionScreenTest::endpointPage);
         context.waitTicks(7);
+        var keyHover = context.computeOnClient(c -> {
+            var toggle = reveal(c, "atelier.api.thinking_switch");
+            var endpoint = field(c, "atelier.api.endpoint");
+            var secret = secretField(c);
+            var clear = reveal(c, "atelier.api.clear_key");
+            int afterToggle = endpoint.getY() - toggle.getY() - toggle.getHeight();
+            int afterAddress = secret.getY() - endpoint.getY() - endpoint.getHeight();
+            require(afterToggle == 20 && afterAddress == afterToggle && clear.getY() == secret.getY()
+                    && clear.getX() > secret.getX() + secret.getWidth(), "Uneven endpoint spacing or inline help");
+            double scale = c.getWindow().getGuiScale();
+            return new double[]{(secret.getX() + 10) * scale, (secret.getY() + 10) * scale};
+        });
         context.takeScreenshot("atelier-endpoint");
+        context.getInput().setCursorPos(keyHover[0], keyHover[1]);
+        context.waitTicks(5);
+        context.takeScreenshot("atelier-key-tooltip");
+        context.getInput().setCursorPos(0, 0);
         context.runOnClient(c -> {
             fromEndpoint(c);
             press(c, "atelier.api.model_settings");
@@ -794,9 +918,17 @@ public final class ConnectionScreenTest {
             c.screen.onClose();
             require(visibleButton(c, "atelier.copy") && visibleButton(c, "atelier.mcp.stop") &&
                     !reveal(c, "atelier.mcp.restart").getMessage().getString().isBlank(), "MCP service controls");
-            press(c, "atelier.mcp.transport");
-            press(c, "HTTP");
-            require(field(c, "atelier.mcp.address").getValue().equals("127.0.0.1")
+            LayoutChecks.switchTransport(c);
+            var address = field(c, "atelier.mcp.address");
+            var portField = field(c, "atelier.mcp.port");
+            require(address.getY() == portField.getY() && address.getX() + address.getWidth() < portField.getX(),
+                    "HTTP address and port must share a row at the default scale");
+            var restart = c.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                    .filter(b -> b.getMessage().equals(Component.translatable("atelier.mcp.restart")))
+                    .findFirst().orElseThrow();
+            require(restart.visible && restart.getY() < secretField(c).getY() && secretField(c).visible,
+                    "HTTP actions should be visible without scrolling");
+            require(address.getValue().equals("127.0.0.1")
                     && field(c, "atelier.mcp.port") != null && secretField(c).getValue().isEmpty(),
                     "HTTP defaults were not local and authenticated");
         });
@@ -807,6 +939,17 @@ public final class ConnectionScreenTest {
         context.waitTicks(2);
         context.takeScreenshot("atelier-mcp-server");
         context.runOnClient(c -> {
+            press(c, "atelier.mcp.auth");
+            field(c, "atelier.mcp.address").setValue("192.0.2.1");
+            require(session.http() == null, "Editing an insecure draft started a listener");
+        });
+        context.waitTicks(5);
+        context.takeScreenshot("atelier-mcp-warning");
+        context.runOnClient(c -> {
+            field(c, "atelier.mcp.address").setValue("127.0.0.1");
+            press(c, "atelier.mcp.auth");
+            require("127.0.0.1".equals(field(c, "atelier.mcp.address").getValue()) && secretField(c).visible,
+                    "Restore local authenticated listener before startup");
             press(c, "atelier.mcp.restart");
             require(session.http() != null && !session.ready(), "HTTP startup reported an active client");
         });
@@ -919,7 +1062,10 @@ public final class ConnectionScreenTest {
             press(client, "screen.atelier.connections");
             press(client, "atelier.tab.chat");
             press(client, "atelier.close_on_escape");
-            press(client, "atelier.settings.save");
+            press(client,
+                    visibleButton(client, "atelier.settings.save")
+                            ? "atelier.settings.save"
+                            : "atelier.settings.save_short");
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
             require(!session.workspace().hasPassive() && client.screen == null, "Esc preference ignored");
             session.workspace().set("closeOnEscape", false);
@@ -1112,6 +1258,62 @@ public final class ConnectionScreenTest {
 
     private static void resize(Minecraft client) {
         client.screen.resize(client, 320, 180);
+        if (client.screen instanceof ConnectionScreen)
+            verifyFooter(client);
+    }
+
+    private static void settingsInEnglish(ClientGameTestContext context) {
+        // Translate widgets without resetting the native font atlas.
+        var before = context.computeOnClient(c -> net.minecraft.locale.Language.getInstance());
+        int scale = context.computeOnClient(c -> c.options.guiScale().get());
+        try {
+            context.runOnClient(c -> {
+                net.minecraft.locale.Language.inject(net.minecraft.client.resources.language.ClientLanguage
+                        .loadFrom(c.getResourceManager(), java.util.List.of("en_us"), false));
+                require(Component.translatable("atelier.apply").getString().equals("Apply"),
+                        "English settings missing");
+                resize(c);
+                c.screen.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
+                verifyFooter(c);
+            });
+            context.waitTicks(5);
+            context.takeScreenshot("atelier-settings-en");
+            context.runOnClient(c -> {
+                c.options.guiScale().set(1);
+                c.resizeDisplay();
+                verifyFooter(c);
+            });
+            context.waitTicks(6);
+            context.takeScreenshot("atelier-settings-wide-en");
+        } finally {
+            context.runOnClient(c -> {
+                net.minecraft.locale.Language.inject(before);
+                c.options.guiScale().set(scale);
+                c.resizeDisplay();
+                verifyFooter(c);
+            });
+        }
+    }
+
+    private static void verifyFooter(Minecraft client) {
+        java.util.function.Function<String, Button> control = key -> client.screen.children().stream()
+                .filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.visible && b.getMessage().equals(Component.translatable(key)))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing settings control " + key));
+        Button restore = control.apply("atelier.settings.restore"), apply = control.apply("atelier.apply");
+        Button save = control.apply(visibleButton(client, "atelier.settings.save")
+                ? "atelier.settings.save"
+                : "atelier.settings.save_short");
+        int w = restore.getWidth();
+        require(restore.getY() == apply.getY() && apply.getY() == save.getY()
+                && w == save.getWidth() && w == apply.getWidth()
+                && restore.getHeight() == apply.getHeight() && apply.getHeight() == save.getHeight()
+                && apply.getX() - restore.getX() == w + Panel.GAP && save.getX() - apply.getX() == w + Panel.GAP
+                && save.getX() + w == control.apply("screen.atelier.close").getX()
+                        + control.apply("screen.atelier.close").getWidth(),
+                "Footer must be evenly spaced and right aligned");
+        for (Button button : java.util.List.of(restore, apply, save))
+            require(client.font.width(button.getMessage()) <= w - 6, "Footer label clipped");
     }
 
     private static boolean visibleButton(Minecraft client, String key) {
@@ -1197,13 +1399,17 @@ public final class ConnectionScreenTest {
         context.waitTicks(7);
         context.takeScreenshot("atelier-placement-rules");
         context.runOnClient(c -> {
-            press(c, "atelier.rules.add");
+            LayoutChecks.search(c);
+            LayoutChecks.notification(c);
+            LayoutChecks.switchPage(c, "atelier.rules.add", "atelier.search", "screen.atelier.close");
             var search = (Panel.Field) c.screen.children().stream().filter(Panel.Field.class::isInstance).findFirst()
                     .orElseThrow();
             search.setValue("minecraft:oak_sign");
-            press(c, "block.minecraft.oak_sign");
+            LayoutChecks.switchPage(c, "block.minecraft.oak_sign", "gui.back", "atelier.search",
+                    "screen.atelier.close");
             require(c.screen.children().stream().filter(Panel.Field.class::isInstance).count() == 1,
                     "Rule editor should only expose block states");
+            LayoutChecks.controls(c, "atelier.rules.save", "atelier.rules.default", "atelier.remove");
             press(c, "rotation");
             press(c, "2");
             press(c, "waterlogged");
@@ -1220,6 +1426,30 @@ public final class ConnectionScreenTest {
             c.setScreen(null);
         });
     }
+    public static void clickLinkedRegion(Minecraft client) {
+        var chat = (AtelierScreen) client.screen;
+        int x = requireTab(client, "atelier.agent.tab").getX() - 60;
+        for (int y = 0; y < chat.height; y++) {
+            var line = chat.eventAt(y);
+            if (line != null && line.region() != 0 && line.worker() == 0) {
+                require(chat.mouseClicked(x, y + 2, 0), "Could not click the linked selection");
+                return;
+            }
+        }
+        throw new AssertionError("No linked selection on screen");
+    }
+
+    private static Button requireTab(Minecraft client, String key) {
+        return client.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(b -> b.visible && b.active && b.getMessage().equals(Component.translatable(key))).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing tab: " + key));
+    }
+
+    private static void clickTab(Minecraft client, String key) {
+        var tab = requireTab(client, key);
+        require(client.screen.mouseClicked(tab.getX() + tab.getWidth() / 2, tab.getY() + 10, 0), "Ignored tab: " + key);
+    }
+
     public static void press(Minecraft client, String label) {
         Button button = reveal(client, label);
         require(button.active, "Button was not active: " + label);

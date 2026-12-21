@@ -52,8 +52,8 @@ public final class GuideScreen extends Window {
 
     @Override
     protected void init() {
-        w = Math.min(348, width - 16);
-        h = Math.min(186, height - 12);
+        w = Math.min(324, Panel.windowWidth(width));
+        h = Math.min(168, Panel.windowHeight(height));
         place(w, h, (width - w) / 2, (height - h) / 2);
         if (entered == 0)
             entered = System.nanoTime();
@@ -61,9 +61,9 @@ public final class GuideScreen extends Window {
         ready = session.ready();
         if (page() == Page.CONNECT) {
             pages = ready ? List.of(Page.values()) : SETUP;
-            addRenderableWidget(Panel.button(x - 79, y - 29, 158, Component.translatable(
+            addRenderableWidget(Panel.button(x - 79, y - Panel.STEP, 158, Component.translatable(
                     session.connected() ? "atelier.tab.ai" : "atelier.setup"),
-                    () -> open(new ConnectionScreen(this, session))));
+                    () -> open(new ConnectionScreen(this, session))).primary());
         }
         var back = index == 0 ? CommonComponents.GUI_CANCEL : CommonComponents.GUI_BACK;
         var next = index == pages.size() - 1
@@ -71,8 +71,10 @@ public final class GuideScreen extends Window {
                 : page() == Page.CONNECT && !ready
                         ? Component.translatable("atelier.guide.later")
                         : CommonComponents.GUI_CONTINUE;
-        addRenderableWidget(Panel.button(x - 79, y, 74, back, () -> turn(-1)));
-        addRenderableWidget(Panel.button(x + 5, y, 74, next, () -> turn(1)));
+        addRenderableWidget(Panel.button(x - 79, y, 77, back, () -> turn(-1)));
+        var forward = addRenderableWidget(Panel.button(x + 2, y, 77, next, () -> turn(1)));
+        if (page() != Page.CONNECT || ready)
+            forward.primary();
     }
 
     @Override
@@ -162,21 +164,24 @@ public final class GuideScreen extends Window {
             g.fill(0, 0, width, height, tint(0x82030d16));
         Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
-        g.fill(left + 14, top + 31, left + w - 14, top + 32, tint(0x55568396));
-        g.fill(left + 14, top + 31, left + 14 + track * (index + 1) / pages.size(), top + 32, tint(Panel.AQUA));
+        boolean choice = page() == Page.CONNECT;
+        int contentTop = top + Panel.HEADER + 2;
+        int end = top + h - 38 - (choice ? Panel.STEP : 0);
+        Panel.surface(g, left + 5, contentTop, w - 10, end - contentTop, tint(0xd9142836));
+        int trackX = left + 14;
+        g.fill(trackX, top + 26, trackX + track, top + 28, tint(Panel.DIVIDER));
+        g.fill(trackX, top + 26, trackX + track * (index + 1) / pages.size(), top + 28, tint(Panel.AQUA));
         String counter = (index + 1) + " / " + pages.size();
         g.drawString(font, counter, left + w - 14 - font.width(counter), top + 12, tint(Panel.MUTED), false);
         int offset = Math.round(direction * 13 * (1 - eased));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
         int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);
         g.drawString(font, heading, x - font.width(heading) / 2 + offset, top + 12, ink, false);
-        boolean choice = page() == Page.CONNECT;
-        int end = top + h - (choice ? 65 : 38);
         var lines = font.split(body(), track - 6);
         int start = Math.min(top + (choice ? 70 : 86), end - lines.size() * 11);
         int y = Math.max(top + 35, start + (end - start - lines.size() * 11) / 2);
         if (y - top >= 59)
-            illustrate(g, x + offset, (top + 32 + y) / 2, eased);
+            illustrate(g, x + offset, (contentTop + y) / 2, eased);
         for (var line : lines) {
             g.drawString(font, line, x - font.width(line) / 2 + offset, y, ink, false);
             y += 11;
@@ -204,7 +209,7 @@ public final class GuideScreen extends Window {
                 Panel.Icon.LINK.draw(g, x + 28, y, aqua);
             }
             case SEND, FOCUS -> {
-                g.fill(x - 38, y - 10, x + 38, y + 10, tint(0xff0c1924));
+                Panel.surface(g, x - 38, y - 10, 76, 20, tint(0xff0c1924));
                 g.fill(x - 34, y, x - 34 + span, y + 1, aqua);
                 if (page() == Page.SEND) {
                     if (t < .5f)

@@ -37,7 +37,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     private String effort = "";
     private int modelIndex;
     private int offset;
-    private int panelTop;
+    private int panelTop, noticeY;
     private int panelHeight;
     private int contentHeight;
     private int contentWidth;
@@ -61,17 +61,16 @@ public final class SubscriptionScreen extends ConnectionForm {
 
     @Override
     protected void positioned(int x, int y) {
-        contentX = x + 11;
+        contentX = x + Panel.INSET - 1;
         panelTop = y;
     }
 
     @Override
     protected void init() {
-        contentWidth = width - 22;
+        contentWidth = width - 2 * Panel.INSET + 1;
         panelHeight = height;
-        int y = panelTop + 10 - offset;
+        int y = panelTop + 5 - offset;
         y += textHeight(Component.translatable("atelier.subscription.explanation")) + 8;
-        y += textHeight(notice) + 8;
         var account = signIn == null ? null : signIn.activeAccount();
         if (account == null) {
             y = action(Component.translatable("atelier.subscription.sign_in"), y, !busy, () -> signIn(false, false));
@@ -114,7 +113,8 @@ public final class SubscriptionScreen extends ConnectionForm {
                 y = action(Component.translatable("atelier.subscription.connect"), y,
                         !busy && !models.isEmpty(), this::connect);
         }
-        contentHeight = y + offset - panelTop;
+        noticeY = y - panelTop;
+        contentHeight = y + offset - panelTop + (notice.getString().isEmpty() ? 0 : textHeight(notice));
         int maxOffset = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
         if (offset > maxOffset) {
             offset = maxOffset;
@@ -127,19 +127,20 @@ public final class SubscriptionScreen extends ConnectionForm {
     private int option(String key, int y, String value, List<Component> labels, int selected,
             java.util.function.IntConsumer change) {
         var button = addRenderableWidget(Panel.action(Component.translatable(key),
-                source -> host.choices(source, labels, selected, change)).bounds(contentX, y, contentWidth, 20)
+                source -> host.choices(source, labels, selected, change))
+                .bounds(contentX, y, contentWidth, Panel.CONTROL)
                 .value(value).aligned().dropdown());
-        button.visible = y >= panelTop && y + 20 <= panelTop + panelHeight - 4;
+        button.visible = y >= panelTop && y + Panel.CONTROL <= panelTop + panelHeight - 4;
         button.active = button.visible && !busy && !labels.isEmpty();
-        return y + 24;
+        return y + Panel.STEP;
     }
 
     private int action(Component label, int y, boolean enabled, Runnable run) {
         Button button = addRenderableWidget(Panel.action(label, ignored -> run.run())
-                .bounds(contentX, y, contentWidth, 20));
-        button.visible = y >= panelTop && y + 20 <= panelTop + panelHeight - 4;
+                .bounds(contentX, y, contentWidth, Panel.CONTROL));
+        button.visible = y >= panelTop && y + Panel.CONTROL <= panelTop + panelHeight - 4;
         button.active = button.visible && enabled;
-        return y + 24;
+        return y + Panel.STEP;
     }
 
     private int textHeight(Component text) {
@@ -427,15 +428,11 @@ public final class SubscriptionScreen extends ConnectionForm {
     @Override
     protected void paint(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         graphics.enableScissor(contentX, panelTop, contentX + contentWidth, panelTop + panelHeight - 4);
-        int y = panelTop + 10 - offset;
-        y = drawText(graphics, Component.translatable("atelier.subscription.explanation"), y, 0xffbde7f9) + 4;
-        drawText(graphics, notice, y, 0xffb7deed);
+        int y = panelTop + 5 - offset;
+        graphics.drawWordWrap(font, Component.translatable("atelier.subscription.explanation"), contentX, y,
+                contentWidth, host.tint(0xffbde7f9));
+        graphics.drawWordWrap(font, notice, contentX, panelTop + noticeY, contentWidth, host.tint(0xffb7deed));
         graphics.disableScissor();
-    }
-
-    private int drawText(GuiGraphics graphics, Component text, int y, int color) {
-        graphics.drawWordWrap(font, text, contentX, y, contentWidth, host.tint(color));
-        return y + textHeight(text) + 4;
     }
 
     @Override

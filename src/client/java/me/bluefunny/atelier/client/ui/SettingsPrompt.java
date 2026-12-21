@@ -20,13 +20,13 @@ final class SettingsPrompt extends Screen {
 
     @Override
     protected void init() {
-        w = Math.min(290, width - 16);
-        h = 108;
+        w = Math.min(Math.clamp(font.width(title) + 28, 192, 260), width - 16);
+        h = 28 + 2 * Panel.STEP + Panel.CONTROL + 10;
         x = (width - w) / 2;
         y = (height - h) / 2;
-        action("atelier.settings.save", y + 28, save).selected(true);
-        action("atelier.settings.discard", y + 53, discard).danger(true);
-        action("atelier.settings.continue", y + 78, () -> {
+        action("atelier.settings.save", y + 28, save).primary();
+        action("atelier.settings.discard", y + 28 + Panel.STEP, discard).danger(true);
+        action("atelier.settings.continue", y + 28 + 2 * Panel.STEP, () -> {
         });
     }
 
@@ -48,6 +48,6 @@ final class SettingsPrompt extends Screen {
         g.nextStratum();
         g.fill(0, 0, width, height, 0x9906101a);
         Panel.frame(g, x, y, w, h, 1f);
-        g.drawString(font, title, x + 11, y + 10, Panel.INK, false);
+        g.drawString(font, Panel.fit(font, title.getString(), w - 20), x + Panel.INSET, y + 10, Panel.INK, false);
     }
 }

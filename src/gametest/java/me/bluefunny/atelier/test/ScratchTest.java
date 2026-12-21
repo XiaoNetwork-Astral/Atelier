@@ -306,14 +306,33 @@ final class ScratchTest {
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
                 ConnectionScreenTest.press(c, "5");
-                ConnectionScreenTest.press(c, "atelier.apply");
             });
+            var concurrent = saved.getAsJsonObject("limits").deepCopy();
+            concurrent.addProperty("revision", saved.get("revision").getAsInt());
+            concurrent.addProperty("maxAreas", 127);
+            require(admin(context, "save", null, concurrent).has("limits"), "Concurrent settings save failed");
+            context.runOnClient(c -> {
+                ConnectionScreenTest.press(c, "atelier.apply");
+                require(c.screen.children().stream()
+                        .noneMatch(item -> item instanceof net.minecraft.client.gui.components.AbstractWidget w
+                                && w.active && w.visible),
+                        "Settings accepted edits during a pending save");
+            });
+            context.waitTicks(10);
+            var rejected = admin(context, "get", null, null).getAsJsonObject("limits");
+            require(rejected.get("perPlayer").getAsInt() == 4 && rejected.get("maxAreas").getAsInt() == 127,
+                    "Stale settings may not overwrite a concurrent edit");
+            context.takeScreenshot("atelier-settings-conflict");
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.apply"));
             context.waitTicks(6);
             var immediate = admin(context, "get", null, null);
-            require(immediate.getAsJsonObject("limits").get("perPlayer").getAsInt() == 5, immediate);
+            require(immediate.getAsJsonObject("limits").get("perPlayer").getAsInt() == 5
+                    && immediate.getAsJsonObject("limits").get("maxAreas").getAsInt() == 127, immediate);
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
                 ConnectionScreenTest.press(c, "4");
+                ConnectionScreenTest.press(c, "atelier.scratch.maxAreas");
+                ConnectionScreenTest.press(c, "128");
                 ConnectionScreenTest.press(c, "atelier.apply");
             });
             context.waitTicks(5);

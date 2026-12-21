@@ -152,6 +152,46 @@ abstract class Window extends Screen {
     private boolean switching, dragging;
     private int frameX = -1, frameY, frameWidth, frameHeight;
     private double grabX, grabY;
+    private Component tooltip;
+    private int tooltipX, tooltipY;
+
+    final void hover(Component text, int x, int y) {
+        tooltip = text;
+        tooltipX = x;
+        tooltipY = y;
+    }
+
+    final int noticeTop(int left, int stackHeight) {
+        int top = 7;
+        if (frameX + frameWidth <= left || top + stackHeight <= frameY)
+            return top;
+        int below = frameY + frameHeight + 5;
+        if (below + stackHeight <= height)
+            return below;
+        int afterTitle = frameY + Panel.HEADER + 3;
+        // Reserve the header and look for a free stretch beside the visible controls.
+        int painted = stackHeight - Panel.GAP;
+        for (int gap = Panel.GAP; gap >= 0; gap -= Panel.GAP) {
+            int candidate = afterTitle;
+            while (candidate + painted <= height - Panel.GAP) {
+                int next = candidate;
+                for (var child : children()) {
+                    if (!(child instanceof AbstractWidget widget) || !widget.visible)
+                        continue;
+                    int right = widget instanceof Panel.Field field
+                            ? field.fieldRight()
+                            : widget.getX() + widget.getWidth();
+                    int bottom = widget.getY() + widget.getHeight();
+                    if (right + gap > left && candidate < bottom + gap && candidate + painted + gap > widget.getY())
+                        next = Math.max(next, bottom + gap);
+                }
+                if (next == candidate)
+                    return candidate;
+                candidate = next;
+            }
+        }
+        return afterTitle + 36 <= height ? afterTitle : top;
+    }
     private Screen fallback;
 
     Window(Component title, Screen parent) {
@@ -394,9 +434,9 @@ abstract class Window extends Screen {
             return;
         int above = top - frameY - 5;
         int below = frameY + frameHeight - bottom - 5;
-        boolean up = below < labels.size() * 20 && above > below;
-        menuRows = Math.min(labels.size(), Math.max(1, (up ? above : below) / 20));
-        menuY = up ? top - 2 - menuRows * 20 : bottom + 2;
+        boolean up = below < labels.size() * Panel.CONTROL && above > below;
+        menuRows = Math.min(labels.size(), Math.max(1, (up ? above : below) / Panel.CONTROL));
+        menuY = up ? top - Panel.GAP - menuRows * Panel.CONTROL : bottom + Panel.GAP;
         int widest = labels.stream().mapToInt(font::width).max().orElse(0) + 38;
         int width = Math.min(frameWidth - 14, Math.max(108, widest));
         int left = Math.clamp(right - width, frameX + 7, frameX + frameWidth - width - 7);
@@ -412,7 +452,7 @@ abstract class Window extends Screen {
                 retireMenu();
                 select.accept(index);
                 rebuildWidgets();
-            }).popup().selected(i == selected).value(i == selected ? "✓" : "")));
+            }).popup().selected(i == selected)));
         }
         moveMenu(selected - menuRows / 2);
         setInitialFocus(menu.get(Math.max(0, selected)));
@@ -423,7 +463,8 @@ abstract class Window extends Screen {
         for (int i = 0; i < menu.size(); i++) {
             var item = menu.get(i);
             item.visible = item.active = i >= menuStart && i < menuStart + menuRows;
-            item.setPosition(item.getX(), menuY + (i - menuStart) * 20);
+            item.menuEdges(i == menuStart, i + 1 == menuStart + menuRows);
+            item.setPosition(item.getX(), menuY + (i - menuStart) * Panel.CONTROL);
         }
     }
 
@@ -595,6 +636,7 @@ abstract class Window extends Screen {
         }
         float fade = Math.clamp((System.nanoTime() - raised) / OPEN_NS, 0f, 1f);
         opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
+        tooltip = null;
         if (guiding())
             reveal(g, -1, -1, delta);
         else
@@ -608,6 +650,9 @@ abstract class Window extends Screen {
                 tips = WindowTips.forWindow(this, workspace);
             tips.render(this, g, font, mx, my, delta);
         }
+        if (tooltip != null && !guiding() && !dragging && !minecraft.options.hideGui)
+            Panel.drawTooltip(g, font, tooltip, tooltipX, tooltipY);
+        tooltip = null;
     }
 
     private void reveal(GuiGraphics g, int mx, int my, float delta) {
@@ -658,8 +703,8 @@ abstract class Window extends Screen {
         if (menu != null && menu.size() > menuRows) {
             var item = menu.get(menuStart);
             int x = item.getX() + item.getWidth() - 2;
-            int top = menuY + menuStart * menuRows * 20 / menu.size();
-            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * 20 / menu.size()),
+            int top = menuY + menuStart * menuRows * Panel.CONTROL / menu.size();
+            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * Panel.CONTROL / menu.size()),
                     Panel.alpha(Panel.AQUA, t * opacity));
         }
     }

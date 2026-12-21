@@ -18,7 +18,7 @@ import me.bluefunny.atelier.protocol.HttpMcp;
 final class McpScreen extends ConnectionForm {
     private record Profile(boolean http, HttpMcp.Settings settings) {
     }
-    private record Label(int y, Component text) {
+    private record Label(int x, int y, Component text) {
     }
     private final List<Label> labels = new ArrayList<>();
     private final AtelierSession session;
@@ -26,11 +26,12 @@ final class McpScreen extends ConnectionForm {
     private Profile saved;
     private boolean http, authenticate, blocked;
     private String address, port, token;
-    private int left, top, row, scroll, limit, warning;
+    private int left, top, row, scroll, limit, warning, noticeY;
     private Component notice = Component.empty();
     private int color = Panel.MUTED;
     private Panel.Action copy;
     private SecretEditBox tokenField;
+    private Panel.Field portField;
     private boolean confirmStop, confirmRestart;
 
     McpScreen(ConnectionScreen host, AtelierSession session) {
@@ -102,6 +103,7 @@ final class McpScreen extends ConnectionForm {
             }
             return true;
         } catch (IllegalArgumentException invalid) {
+            host.saveFailure();
             error("atelier.mcp.invalid");
         } catch (IOException | RuntimeException failure) {
             error("atelier.settings.failed");
@@ -136,11 +138,8 @@ final class McpScreen extends ConnectionForm {
         try {
             if (start) {
                 session.connectMcp();
-                if (http) {
+                if (http)
                     session.startHttp(saved.settings());
-                    notice = Component.translatable("atelier.mcp.running", session.http().url());
-                    color = Panel.MUTED;
-                }
             }
         } catch (IOException | RuntimeException failed) {
             if (session.activeMode() == AtelierSession.Mode.MCP)
@@ -154,32 +153,49 @@ final class McpScreen extends ConnectionForm {
 
     @Override
     protected void positioned(int x, int y) {
-        left = x + 11;
+        left = x + Panel.INSET - 1;
         top = y;
     }
 
     private int span() {
-        return width - 22;
+        return width - 2 * Panel.INSET + 1;
     }
 
     private <T extends net.minecraft.client.gui.components.AbstractWidget> T add(T item) {
         addRenderableWidget(item);
-        item.visible = item.active = row >= 0 && row + 20 <= height - 2;
+        item.visible = item.active = row >= 0 && row + Panel.CONTROL <= height - 2;
         return item;
     }
     private Panel.Action button(String key, Runnable callback) {
         var result = add(Panel.button(left, top + row, span(), Component.translatable(key), callback).aligned());
-        row += 24;
+        row += Panel.STEP;
         return result;
     }
 
-    private void field(String key, String value, int size, Consumer<String> change, boolean secret) {
-        var label = Component.translatable(key);
-        labels.add(new Label(row + 6, label));
-        int dx = Math.min(span() / 2, Math.max(67, font.width(label) + 12));
+    private void listener() {
+        var hostLabel = Component.translatable("atelier.mcp.address");
+        var portLabel = Component.translatable("atelier.mcp.port");
+        int hostInset = font.width(hostLabel) + 16;
+        int portInset = font.width(portLabel) + 16;
+        int split = span() - portInset - 46;
+        if (split - hostInset >= 76) {
+            field(hostLabel, address, 253, v -> address = v, false, 0, hostInset, split);
+            portField = field(portLabel, port, 5, v -> port = v, false, split, portInset, span());
+        } else {
+            int inset = Math.max(hostInset, portInset);
+            field(hostLabel, address, 253, v -> address = v, false, 0, inset, span());
+            row += Panel.STEP;
+            portField = field(portLabel, port, 5, v -> port = v, false, 0, inset, span());
+        }
+        row += Panel.STEP;
+    }
+
+    private Panel.Field field(Component label, String value, int size, Consumer<String> change, boolean secret,
+            int start, int inset, int end) {
+        int dx = start + inset;
         var input = secret
-                ? new SecretEditBox(font, left + dx, top + row, span() - dx, 20, label)
-                : new Panel.Field(font, left + dx, top + row, span() - dx, 20, label);
+                ? new SecretEditBox(font, left + dx, top + row, end - dx, Panel.CONTROL, label)
+                : new Panel.Field(font, left + dx, top + row, end - dx, Panel.CONTROL, label);
         input.setMaxLength(size);
         input.setValue(value);
         input.setResponder(change);
@@ -188,7 +204,9 @@ final class McpScreen extends ConnectionForm {
             input.setHint(Component.translatable("atelier.mcp.token_hint"));
         }
         add(input);
-        row += 24;
+        if (input.visible)
+            labels.add(new Label(start + 9, row + (Panel.CONTROL - 8) / 2, label));
+        return input;
     }
 
     private void releaseField() {
@@ -202,9 +220,10 @@ final class McpScreen extends ConnectionForm {
     @Override
     protected void init() {
         releaseField();
-        row = 6 - scroll;
+        row = 5 - scroll;
         warning = -1;
         labels.clear();
+        portField = null;
         button("atelier.modes", host::modes).value("MCP").arrow();
         var transports = List.<Component>of(Component.literal("STDIO"), Component.literal("HTTP"));
         add(Panel.action(Component.translatable("atelier.mcp.transport"),
@@ -215,26 +234,45 @@ final class McpScreen extends ConnectionForm {
                             notice = Component.empty();
                             confirmStop = confirmRestart = false;
                         }))
-                .bounds(left, top + row, span(), 20).aligned().dropdown().value(http ? "HTTP" : "STDIO"));
-        row += 24;
+                .bounds(left, top + row, span() - Panel.STEP, Panel.CONTROL).aligned().dropdown()
+                .value(http ? "HTTP" : "STDIO"));
+        add(Panel.icon(left + span() - Panel.CONTROL, top + row, "atelier.advanced", Panel.Icon.SLIDERS,
+                host::advanced));
+        row += Panel.STEP;
+        serviceControls();
+        noticeY = row;
+        if (!notice.getString().isBlank())
+            row += font.split(notice, span() - 18).size() * 11 + Panel.GAP;
         if (http) {
-            field("atelier.mcp.address", address, 253, v -> address = v, false);
-            field("atelier.mcp.port", port, 5, v -> port = v, false);
+            listener();
             button("atelier.mcp.auth", () -> {
                 authenticate = !authenticate;
                 rebuildWidgets();
             }).toggle(authenticate);
-            if (authenticate)
-                field("atelier.mcp.token", token, 4096, v -> token = v, true);
-            else {
-                warning = row + 1;
-                row += 14;
+            if (authenticate) {
+                var label = Component.translatable("atelier.mcp.token");
+                int inset = font.width(Component.translatable("atelier.mcp.address")) + 16;
+                field(label, token, 4096, v -> token = v, true, 0, Math.max(inset, font.width(label) + 16), span());
+                row += Panel.STEP;
+            } else {
+                warning = row + (Panel.CONTROL - 8) / 2;
+                row += Panel.STEP;
             }
         }
+        limit = Math.max(0, row + scroll + Panel.GAP - height);
+        if (scroll > limit) {
+            scroll = limit;
+            rebuildWidgets();
+        }
+    }
+
+    private void serviceControls() {
         int side = (span() - 8) / 4;
         int main = span() - 2 * side - 8;
-        copy = add(ConnectionScreen.copyConfig(session, http, host::jar).bounds(left, top + row, main, 20));
+        copy = add(ConnectionScreen.copyConfig(session, http, host::jar).bounds(left, top + row, main, Panel.CONTROL));
         copy.active &= runningMatches();
+        if (http && session.http() != null)
+            copy.help(Component.translatable("atelier.mcp.running", session.http().url()));
         String label = running() ? confirmStop ? "atelier.mcp.confirm_stop" : "atelier.mcp.stop" : "atelier.mcp.start";
         add(Panel.button(left + main + 4, top + row, side, Component.translatable(label), () -> operate(false))
                 .danger(running()).confirm(confirmStop));
@@ -242,13 +280,7 @@ final class McpScreen extends ConnectionForm {
                 Component.translatable(confirmRestart ? "atelier.mcp.confirm_restart" : "atelier.mcp.restart"),
                 () -> operate(true)).confirm(confirmRestart));
         restart.active &= running();
-        row += 24;
-        button("atelier.advanced", host::advanced).arrow();
-        limit = Math.max(0, row + scroll + font.split(notice, span()).size() * 11 + 4 - height);
-        if (scroll > limit) {
-            scroll = limit;
-            rebuildWidgets();
-        }
+        row += Panel.STEP;
     }
 
     @Override
@@ -263,15 +295,17 @@ final class McpScreen extends ConnectionForm {
 
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        if (copy != null && !host.menuOpen())
+        if (copy != null && !host.saving() && !host.menuOpen())
             copy.active = copy.visible && runningMatches();
         g.enableScissor(left, top, left + span(), top + height - 2);
         for (var label : labels)
-            g.drawString(font, label.text(), left, top + label.y(), host.tint(Panel.INK), false);
+            g.drawString(font, label.text(), left + label.x(), top + label.y(), host.tint(Panel.INK), false);
+        if (portField != null && portField.isMouseOver(mx, my) && !host.menuOpen())
+            Panel.tooltip(g, font, Component.translatable("atelier.mcp.port_auto"), mx, my);
         if (http && !authenticate && !address.strip().equals("127.0.0.1"))
-            g.drawString(font, Panel.fit(font, Component.translatable("atelier.mcp.insecure").getString(), span()),
-                    left, top + warning, host.tint(Panel.WARN), false);
-        g.drawWordWrap(font, notice, left, top + row, span(), host.tint(color));
+            g.drawString(font, Panel.fit(font, Component.translatable("atelier.mcp.insecure").getString(), span() - 18),
+                    left + 9, top + warning, host.tint(0xffffca68), false);
+        g.drawWordWrap(font, notice, left + 9, top + noticeY, span() - 18, host.tint(color));
         g.disableScissor();
         if (limit > 0) {
             int y = top + 2 + scroll * (height - 20) / limit;

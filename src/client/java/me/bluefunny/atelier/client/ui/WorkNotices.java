@@ -48,8 +48,9 @@ public final class WorkNotices {
             double slide = Math.max(0, 1 - Math.min(shown, LIFETIME - shown) / (double) SLIDE);
             int x = width - w - 6 + (int) ((w + 6) * slide * slide);
             hit = new ScreenRectangle(x, top, w, height);
-            g.fill(x, top, x + w, top + height, 0xf1101f2b);
-            g.fill(x, top, x + 2, top + height, color);
+            Panel.surface(g, x + 2, top + 2, w, height, 0x55050c12);
+            Panel.surface(g, x, top, w, height, 0xf6162d3b);
+            g.fill(x, top + 6, x + 2, top + height - 6, color);
             String label = Panel.fit(font, title, w - 32);
             g.drawString(font, label, x + 9, top + 6, color, false);
             int offset = font.width(label) + 16;
@@ -58,8 +59,8 @@ public final class WorkNotices {
             Panel.Icon.CLOSE.draw(g, x + w - 10, top + 10, Panel.MUTED);
             for (int i = 0; i < rows.size(); i++)
                 g.drawString(font, rows.get(i), x + 9, top + 18 + i * 11, Panel.INK, false);
-            int remaining = (int) (w * (LIFETIME - shown) / LIFETIME);
-            g.fill(x, top + height - 1, x + remaining, top + height, color);
+            int remaining = (int) ((w - 12) * (LIFETIME - shown) / LIFETIME);
+            g.fill(x + 6, top + height - 2, x + 6 + remaining, top + height - 1, color);
         }
     }
     WorkNotices(Workspace workspace) {
@@ -105,20 +106,35 @@ public final class WorkNotices {
                 return t.shown >= LIFETIME;
             });
         }
-        int top = 7, remaining = workspace.toastLimit(), widest = 0;
+        int count = Math.min(queue.size(), workspace.toastLimit());
+        if (count == 0)
+            return null;
+        var visible = new java.util.ArrayList<List<FormattedCharSequence>>(count);
+        int widest = 0, total = 0;
         for (var toast : queue) {
-            if (remaining-- == 0)
-                break;
             var rows = toast.lines(width);
+            visible.add(rows);
+            widest = Math.max(widest, toast.width(width));
+            total += 25 + 11 * rows.size();
+            if (visible.size() == count)
+                break;
+        }
+        int start = mc.screen instanceof Window window ? window.noticeTop(width - widest - 6, total) : 7;
+        int top = start, index = 0;
+        widest = 0;
+        for (var toast : queue) {
+            var rows = visible.get(index++);
             int next = top + 25 + 11 * rows.size();
-            if (next > mc.getWindow().getGuiScaledHeight() && top > 7)
+            if (next > mc.getWindow().getGuiScaledHeight() && top > start)
                 break;
             if (graphics != null)
                 toast.draw(graphics, top, width, rows);
             widest = Math.max(widest, toast.width(width));
             top = next;
+            if (index == count)
+                break;
         }
-        return widest == 0 ? null : new ScreenRectangle(width - widest - 6, 7, widest, top - 7);
+        return new ScreenRectangle(width - widest - 6, start, widest, top - start);
     }
 
     public boolean click(int width, double x, double y) {

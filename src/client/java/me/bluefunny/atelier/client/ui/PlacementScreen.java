@@ -45,32 +45,39 @@ final class PlacementScreen extends Window {
     }
     @Override
     protected void init() {
-        w = Math.min(width - 16, 450);
-        h = Math.min(height - 16, 272);
+        w = Panel.windowWidth(width);
+        h = Panel.windowHeight(height);
+        int rules = (int) registry.stream().filter(b -> !presets.get(b).isEmpty()).count();
+        h = Math.min(h, 94 + Math.clamp(rules, 3, 6) * Panel.ITEM_STEP);
         place(w, h);
         boolean detail = selected != null;
         if (detail || adding)
-            addRenderableWidget(Panel.icon(x + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
+            addRenderableWidget(Panel.icon(x + 6, y + Panel.HEADER_Y, "gui.back", Panel.Icon.BACK, this::onClose));
         else
-            addRenderableWidget(Panel.icon(x + w - 32, y + h - 52, "atelier.rules.add", Panel.Icon.ADD, () -> {
-                adding = true;
-                reset();
-            }));
-        addRenderableWidget(search.field(this, font, x + w / 2, y + 5, w / 2 - 34, () -> {
-            page = 0;
-            confirming = null;
-            rebuildWidgets();
-        }));
-        addRenderableWidget(Panel.icon(x + w - 27, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, super::onClose));
+            addRenderableWidget(
+                    Panel.icon(x + w - Panel.ICON_END, y + h - 55, "atelier.rules.add", Panel.Icon.ADD, () -> {
+                        adding = true;
+                        reset();
+                    }));
+        addRenderableWidget(
+                search.field(this, font, x + w / 2, y + Panel.HEADER_Y, w - w / 2 - Panel.ICON_END - Panel.GAP, () -> {
+                    page = 0;
+                    confirming = null;
+                    rebuildWidgets();
+                }));
+        addRenderableWidget(Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "screen.atelier.close",
+                Panel.Icon.CLOSE, super::onClose));
         if (detail)
             details();
         else
             list();
         if (pages > 1) {
-            addRenderableWidget(Panel.icon(x + w - 58, y + h - 26, "atelier.previous", Panel.Icon.BACK,
+            addRenderableWidget(Panel.icon(x + w - Panel.ICON_END - Panel.STEP, y + h - Panel.FOOTER_Y,
+                    "atelier.previous", Panel.Icon.BACK,
                     () -> move(-1))).active = page > 0;
-            addRenderableWidget(Panel.icon(x + w - 32, y + h - 26, "atelier.next", Panel.Icon.NEXT,
-                    () -> move(1))).active = page + 1 < pages;
+            addRenderableWidget(
+                    Panel.icon(x + w - Panel.ICON_END, y + h - Panel.FOOTER_Y, "atelier.next", Panel.Icon.NEXT,
+                            () -> move(1))).active = page + 1 < pages;
         }
     }
     private void reset() {
@@ -121,28 +128,28 @@ final class PlacementScreen extends Window {
     }
     private void list() {
         var candidates = registry.stream().filter(b -> presets.get(b).isEmpty() == adding).toList();
-        int top = y + 33;
+        int top = y + 35;
         for (var block : slice(search.filter(candidates, b -> b.getName().getString() + " " + PlacementRules.id(b)),
-                (h - (adding ? 60 : 86)) / 31)) {
-            addRenderableWidget(new Entry(block, top, w - (adding ? 20 : 89)));
+                (h - (adding ? 68 : 94)) / Panel.ITEM_STEP)) {
+            addRenderableWidget(new Entry(block, top, w - (adding ? 20 : 88)));
             if (!adding)
                 remove(block, x + w - 74, top + 4, 64);
-            top += 31;
+            top += Panel.ITEM_STEP;
         }
     }
     private final class Entry extends Button {
         final Block block;
         Entry(Block b, int top, int span) {
-            super(PlacementScreen.this.x + 10, top, span, 28, b.getName(), btn -> edit(b), DEFAULT_NARRATION);
+            super(PlacementScreen.this.x + 10, top, span, Panel.ITEM, b.getName(), btn -> edit(b), DEFAULT_NARRATION);
             block = b;
         }
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int l = getX(), t = getY();
             if (isHoveredOrFocused())
-                g.fill(l, t, l + getWidth(), t + 28, tint(0xbb274655));
-            identity(g, block, l + 4, t + 6, 1, getWidth() - 24);
-            Panel.Icon.NEXT.draw(g, l + getWidth() - 10, t + 14, tint(Panel.MUTED));
+                Panel.surface(g, l, t, getWidth(), Panel.ITEM, tint(0xff294554));
+            identity(g, block, l + 4, t + 5, 1, getWidth() - 24);
+            Panel.Icon.NEXT.draw(g, l + getWidth() - 10, t + 13, tint(Panel.MUTED));
         }
     }
     private void identity(GuiGraphics g, Block b, int left, int top, int scale, int width) {
@@ -213,7 +220,7 @@ final class PlacementScreen extends Window {
     private void details() {
         int top = y + Math.min(73, h - 106);
         var keys = new ArrayList<>(properties.keySet());
-        for (var key : slice(search.filter(keys, k -> k), (y + h - 58 - top) / 24)) {
+        for (var key : slice(search.filter(keys, k -> k), (y + h - 55 - top) / Panel.STEP)) {
             String current = draft.has(key) ? draft.get(key).getAsString() : "";
             var options = new ArrayList<>(properties.get(key));
             options.addFirst("");
@@ -226,11 +233,12 @@ final class PlacementScreen extends Window {
                                     draft.addProperty(key, options.get(i));
                                 confirming = null;
                             }))
-                    .value(option(current).getString()).aligned().dropdown().bounds(x + 10, top, w - 20, 20));
-            top += 24;
+                    .value(option(current).getString()).aligned().dropdown()
+                    .bounds(x + 10, top, w - 20, Panel.CONTROL));
+            top += Panel.STEP;
         }
         int step = (w - 16) / 3;
-        int bottom = y + h - 51;
+        int bottom = y + h - 55;
         addRenderableWidget(Panel.button(x + 10, bottom, step - 4, Component.translatable("atelier.rules.save"),
                 () -> save(selected, draft)));
         addRenderableWidget(
@@ -244,10 +252,11 @@ final class PlacementScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.frame(g, x, y, w, h, opacity);
+        Panel.divisions(g, x, y, w, h, opacity);
         var heading = Component.translatable(
                 selected != null ? "atelier.rules.detail" : adding ? "atelier.rules.add" : "atelier.rules.manage");
         g.drawString(font, Panel.fit(font, heading.getString(), w / 2 - 44), x + (selected != null || adding ? 32 : 10),
-                y + 11, tint(Panel.AQUA), false);
+                y + 11, tint(Panel.INK), false);
         if (selected != null)
             identity(g, selected, x + 12, y + 34, h < 174 ? 1 : 2, w - 24);
         if (empty) {
@@ -262,6 +271,6 @@ final class PlacementScreen extends Window {
             g.drawString(font, Component.translatable("atelier.rules.failed"), x + 10, y + h - 20, tint(Panel.RED),
                     false);
         widgets(g, mx, my, delta);
-        paintRefresh(g, x + 5, y + 31, w - 10, h - 61);
+        paintRefresh(g, x + 5, y + Panel.HEADER, w - 10, h - Panel.HEADER - Panel.FOOTER);
     }
 }

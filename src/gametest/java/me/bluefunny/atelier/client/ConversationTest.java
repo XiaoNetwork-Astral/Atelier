@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.RedStoneWireBlock;
 
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.client.ui.LayoutChecks;
 import me.bluefunny.atelier.protocol.ModelConnection;
 
 public final class ConversationTest {
@@ -335,15 +336,18 @@ public final class ConversationTest {
             if (button(c, "atelier.region.tree_open") != null)
                 button(c, "atelier.region.tree_open").onPress();
             var graph = button(c, "atelier.region.tree");
-            require(graph != null && graph.getWidth() > 300 && button(c, "atelier.visit").getWidth() == 320
-                    && graph.getX() > button(c, "atelier.visit").getX() + 320, "Wide view squeezed original form");
+            var visit = button(c, "atelier.visit");
+            int formWidth = visit.getWidth();
+            require(graph != null && graph.getWidth() > 300 && formWidth >= 320
+                    && graph.getX() > visit.getX() + formWidth && graph.getX() + graph.getWidth() <= c.screen.width,
+                    "Wide view squeezed original form");
             c.screen.mouseScrolled(graph.getX() + 10, graph.getY() + 10, 0, 12);
             selectNode(c, 64, 66);
             require(detailName(c).equals("旁支"), "Selection did not switch to sibling");
             int origin = button(c, "atelier.visit").getX();
             button(c, "atelier.region.tree_close").onPress();
             require(button(c, "atelier.region.tree") == null && button(c, "atelier.visit").getX() == origin
-                    && button(c, "atelier.visit").getWidth() == 320, "Collapsing changed details");
+                    && button(c, "atelier.visit").getWidth() == formWidth, "Collapsing changed details");
             button(c, "atelier.region.tree_open").onPress();
         });
         snap(context, "tree-deep");
@@ -402,8 +406,13 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             var notices = root.workspace().notices();
             int width = c.screen.width;
-            require(notices.bounds(width).height() == 3 * 36, "Incorrect toast limit");
-            require(!notices.click(width, 0, 0) && notices.click(width, width - 14, 54), "Toast hit boxes");
+            var stack = notices.bounds(width);
+            var close = button(c, "screen.atelier.close");
+            require(stack.height() == 3 * 36, "Incorrect toast limit");
+            require(close.getX() + close.getWidth() <= stack.left() || close.getY() + close.getHeight() <= stack.top()
+                    || close.getY() >= stack.bottom(), "Notifications block the close button");
+            require(!notices.click(width, 0, 0) && notices.click(width, width - 14, stack.top() + 47),
+                    "Toast hit boxes");
         });
         context.waitTicks(6);
         context.runOnClient(
@@ -481,8 +490,9 @@ public final class ConversationTest {
                     && button(c, "atelier.remove") == null
                     && button(c, "atelier.locked") == null && button(c, "atelier.conversation.open") == null,
                     "Wrong detail actions");
-            rename.onPress();
-            require(button(c, "gui.done").getY() == rename.getY(), "Rename jumped");
+            LayoutChecks.replace(c, "atelier.rename", "gui.done");
+            LayoutChecks.replace(c, "gui.cancel", "atelier.visit");
+            LayoutChecks.replace(c, "atelier.rename", "gui.done");
         });
         snap(context, "rename");
         context.runOnClient(c -> {
@@ -575,6 +585,12 @@ public final class ConversationTest {
                 && root.team().agent(1).waitingForPlayer() && !root.team().agent(2).waitingForPlayer(),
                 "Worker question was attributed to the wrong agent"));
         snap(context, "question");
+        context.runOnClient(c -> {
+            LayoutChecks.question(c);
+            c.screen.resize(c, 320, 180);
+            LayoutChecks.question(c);
+            c.screen.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
+        });
         context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.agents"));
         snap(context, "agents");
         context.runOnClient(c -> {
@@ -583,8 +599,7 @@ public final class ConversationTest {
         });
         snap(context, "worker");
         context.runOnClient(c -> {
-            var back = button(c, "gui.back");
-            c.screen.mouseClicked(back.getX() + 16, back.getY() + 68, 0);
+            ConnectionScreenTest.clickLinkedRegion(c);
             require(button(c, "atelier.rename") != null && button(c, "atelier.remove") == null,
                     "Linked child not opened");
         });
@@ -761,6 +776,12 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "atelier.conversation.settings");
         });
         snap(context, "settings");
+        context.runOnClient(c -> {
+            LayoutChecks.session(c);
+            c.screen.resize(c, 320, 180);
+            LayoutChecks.session(c);
+            c.screen.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
+        });
         var otherPlan = context.computeOnClient(c -> {
             var fields = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
                     .toList();
@@ -807,7 +828,7 @@ public final class ConversationTest {
         context.waitFor(c -> book.removable(root) && book.removable(otherPlan), 100);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
-            ConnectionScreenTest.press(c, "atelier.conversation.delete");
+            LayoutChecks.replace(c, "atelier.conversation.delete", "atelier.conversation.confirm_delete");
             require(book.all().size() == 2, "Deleted before confirmation");
             ConnectionScreenTest.press(c, "atelier.conversation.confirm_delete");
             require(book.active() == otherPlan && otherPlan.ready() && root.ready() && root.lines().isEmpty()
@@ -848,7 +869,7 @@ public final class ConversationTest {
         context.waitTicks(7);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
-            ConnectionScreenTest.press(c, "atelier.conversation.pending");
+            LayoutChecks.switchPage(c, "atelier.conversation.pending", "gui.back", "atelier.search");
         });
         snap(context, "pending-compact");
         context.runOnClient(c -> {
@@ -1054,8 +1075,9 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             int width = c.screen.width;
             require(notices.bounds(width).height() == 72 && book.active() == root, "Missing background card");
+            int clickY = notices.bounds(width).top() + 13;
             c.options.hideGui = true;
-            require(!notices.click(width, width - 36, 20), "Hidden card accepted a click");
+            require(!notices.click(width, width - 36, clickY), "Hidden card accepted a click");
         });
         context.waitTicks(106);
         context.runOnClient(c -> c.options.hideGui = false);
@@ -1065,14 +1087,17 @@ public final class ConversationTest {
         context.waitTicks(5);
         context.runOnClient(c -> {
             int width = c.screen.width;
-            require(notices.bounds(width) != null && notices.click(width, width - 36, 20) && book.active() == other,
+            var stack = notices.bounds(width);
+            require(stack != null && notices.click(width, width - 36, stack.top() + 13) && book.active() == other,
                     "Card expired or opened the wrong chat");
-            require(!notices.click(width, width - 14, 20), "Dismiss accepted a card that has not moved yet");
+            require(!notices.click(width, width - 14, stack.top() + 13),
+                    "Dismiss accepted a card that has not moved yet");
         });
         context.waitTicks(4);
         context.runOnClient(c -> {
             int width = c.screen.width;
-            require(notices.bounds(width).height() == 36 && notices.click(width, width - 14, 20)
+            var stack = notices.bounds(width);
+            require(stack.height() == 36 && notices.click(width, width - 14, stack.top() + 13)
                     && book.active() == other && notices.bounds(width) == null, "Dismiss changed the chat");
             c.setScreen(null);
             book.select(root);

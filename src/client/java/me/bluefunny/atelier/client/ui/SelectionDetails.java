@@ -187,8 +187,8 @@ final class SelectionDetails extends Window {
         sessionTitle = linkedTitle();
         family = nodes();
         var body = embedded() ? find(AtelierScreen.class).detailBounds(width, height) : null;
-        w = embedded() ? body.width() : Math.min(width - 16, 340);
-        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 196);
+        w = embedded() ? body.width() : Math.min(Panel.windowWidth(width), 364);
+        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 192);
         int available = width - w - (embedded() ? body.left() + 4 : 16);
         boolean wide = available >= 170;
         boolean expanded = !family.isEmpty() && !collapsed && (wide || treeOnly);
@@ -202,48 +202,63 @@ final class SelectionDetails extends Window {
         var a = anchor();
         if (a == null)
             return;
+        int bar = y + (embedded() ? Panel.GAP : Panel.HEADER_Y);
         if (expanded) {
             int edge = treeOnly ? x : x + w;
             int span = x + fullWidth - edge;
             tree = addRenderableWidget(
                     new SelectionTree(edge + 6, y + 29, span - 12, h - 35, family, id, this::choose, tree));
             tree.active = !editing && !visiting;
-            addRenderableWidget(Panel.icon(x + fullWidth - 27, y + 4, "atelier.region.tree_close", Panel.Icon.BACK,
-                    this::toggleTree));
+            addRenderableWidget(
+                    Panel.icon(x + fullWidth - Panel.ICON_END, bar, "atelier.region.tree_close", Panel.Icon.BACK,
+                            this::toggleTree));
             if (treeOnly)
                 return;
         } else
             tree = null;
         addRenderableWidget(source == null
-                ? Panel.icon(x + w - 27, y + 4, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose)
-                : Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
-        titleEnd = w - (embedded() ? 9 : 30);
+                ? Panel.icon(x + w - Panel.ICON_END, bar, "screen.atelier.close", Panel.Icon.CLOSE, this::onClose)
+                : Panel.icon(x + 6, bar, "gui.back", Panel.Icon.BACK, this::onClose));
+        titleEnd = w - Panel.INSET - (embedded() ? 0 : Panel.STEP);
         if (!sessionTitle.isEmpty()) {
             int size = Math.min(w / 2, 24 + font.width(sessionTitle));
             titleEnd -= size;
-            addRenderableWidget(new SessionLink(x + titleEnd, y + 4, size)).active = !delegated() && !embedded();
+            addRenderableWidget(new SessionLink(x + titleEnd, bar, size)).active = !delegated() && !embedded();
         }
         if (!expanded && !family.isEmpty()) {
-            titleEnd -= 24;
-            addRenderableWidget(Panel.icon(x + titleEnd, y + 4, "atelier.region.tree_open", Panel.Icon.TREE, () -> {
+            titleEnd -= Panel.CONTROL + (sessionTitle.isEmpty() ? 0 : Panel.GAP);
+            addRenderableWidget(Panel.icon(x + titleEnd, bar, "atelier.region.tree_open", Panel.Icon.TREE, () -> {
                 treeOnly = true;
                 toggleTree();
             }).selected(true));
         }
-        int line = y + actionsTop(), half = (w - 26) / 2;
-        int actions = line - y + (embedded() ? 26 : 24);
+        int line = y + actionsTop(), half = (w - 20 - Panel.GAP) / 2;
+        int second = 10 + half + Panel.GAP, other = w - second - 10;
+        int actions = actionsTop() + (embedded() ? 1 : 2) * Panel.STEP;
+        if (!editing || !embedded()) {
+            locked = locked(a);
+            addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, permission(a), value -> {
+                if (delegated())
+                    managed.request(this, "permission", value.name());
+                else {
+                    anchors.permission(a, value);
+                    cancel();
+                }
+            })).active = !editing && !locked && source == null
+                    && (delegated() ? managed.parent() : anchors.parent(a)) == 0;
+        }
         if (editing) {
             String value = field == null ? a.name() : field.getValue();
             field = addRenderableWidget(
-                    new Panel.Field(font, x + 10, line, w - 20, 20, Component.translatable("atelier.rename")));
+                    new Panel.Field(font, x + 10, y + actions - Panel.STEP, w - 20, Panel.CONTROL,
+                            Component.translatable("atelier.rename")));
             field.setMaxLength(36);
             field.setValue(value);
             field.setHighlightPos(0);
             setInitialFocus(field);
             button("gui.done", 10, actions, half, this::save);
-            button("gui.cancel", 16 + half, actions, half, this::cancel);
+            button("gui.cancel", second, actions, other, this::cancel);
         } else {
-            locked = locked(a);
             if (locked)
                 confirming = false;
             problem = !problem(a).getString().isEmpty();
@@ -255,24 +270,16 @@ final class SelectionDetails extends Window {
                         (linked == null ? AtelierClient.session() : linked).results().acknowledge(a);
                     rebuildWidgets();
                 }).bounds(x + w - 55, y + h - 20, 45, 16);
-            addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, permission(a), value -> {
-                if (delegated())
-                    managed.request(this, "permission", value.name());
-                else {
-                    anchors.permission(a, value);
-                    cancel();
-                }
-            })).active = !locked && source == null && (delegated() ? managed.parent() : anchors.parent(a)) == 0;
             if (source != null) {
                 button("atelier.rename", 10, actions, half, this::rename);
-                button("atelier.visit", 16 + half, actions, half, () -> visit(a)).active = !visiting;
+                button("atelier.visit", second, actions, other, () -> visit(a)).active = !visiting;
                 return;
             }
-            button("atelier.visit", 10, line - y + 24, w - 20,
+            button("atelier.visit", 10, actions - Panel.STEP, w - 20,
                     () -> visit(a)).active = !visiting;
-            button("atelier.rename", 10, line - y + 48, half, this::rename);
-            button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", 16 + half,
-                    line - y + 48, half, () -> {
+            button("atelier.rename", 10, actions, half, this::rename);
+            button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", second,
+                    actions, other, () -> {
                         if (!confirming && !Screen.hasShiftDown()) {
                             confirming = true;
                             rebuildWidgets();
@@ -291,7 +298,7 @@ final class SelectionDetails extends Window {
     }
     private final class SessionLink extends Button {
         SessionLink(int x, int y, int width) {
-            super(x, y, width, 21,
+            super(x, y, width, Panel.CONTROL,
                     source == null
                             ? Component.translatable("atelier.conversation.open")
                             : Component.translatable("atelier.conversation.linked", sessionTitle),
@@ -304,16 +311,16 @@ final class SelectionDetails extends Window {
             int ink = tint(hover ? Panel.AQUA : Panel.MUTED);
             int sx = getX() + getWidth() - 5 - font.width(name);
             if (hover)
-                g.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), tint(0xff294757));
-            Panel.Icon.LINK.draw(g, sx - 9, getY() + 10, ink);
-            g.drawString(font, name, sx, getY() + 6, ink, false);
+                Panel.surface(g, getX(), getY(), getWidth(), getHeight(), tint(0xff294757));
+            Panel.Icon.LINK.draw(g, sx - 9, getY() + getHeight() / 2, ink);
+            g.drawString(font, name, sx, getY() + (getHeight() - 8) / 2, ink, false);
             if (isHovered() && (active || !sessionTitle.equals(name)))
-                g.setTooltipForNextFrame(font,
+                Panel.tooltip(g, font,
                         !sessionTitle.equals(name) ? Component.literal(sessionTitle) : getMessage(), mx, my);
         }
     }
     private int actionsTop() {
-        return embedded() ? Math.min(122, h - 66) : h - 91;
+        return embedded() ? Math.min(98, h - 62) : Math.min(102, h - 84);
     }
     private Panel.Action button(String key, int dx, int dy, int width, Runnable run) {
         return addRenderableWidget(Panel.button(x + dx, y + dy, width, Component.translatable(key), run));
@@ -409,17 +416,16 @@ final class SelectionDetails extends Window {
         if (a == null)
             return;
         if (embedded())
-            g.fill(x, y, x + fullWidth, y + h, Panel.alpha(0xff101f2b, opacity));
+            Panel.surface(g, x + 2, y, fullWidth - 5, h - 3, Panel.alpha(0xff142836, opacity));
         else
             Panel.frame(g, x, y, fullWidth, h, opacity);
         if (delegated())
             ManagementPage.ownerFrame(g, font, x, y, fullWidth, h, managed.owner.name(), opacity);
+        int titleY = y + (embedded() ? 9 : 11);
         if (tree != null) {
             int edge = treeOnly ? x : x + w;
-            if (!treeOnly)
-                g.fill(edge, y + 1, edge + 1, y + h, tint(0xff3f6374));
-            g.fill(edge + 5, y + 29, x + fullWidth - 5, y + h - 5, tint(0xa2081720));
-            g.drawString(font, Component.translatable("atelier.region.tree"), edge + 10, y + 10, tint(Panel.AQUA),
+            Panel.surface(g, edge + 5, y + 29, x + fullWidth - edge - 10, h - 34, tint(0xa2081720));
+            g.drawString(font, Component.translatable("atelier.region.tree"), edge + 10, titleY, tint(Panel.AQUA),
                     false);
             if (treeOnly) {
                 widgets(g, mx, my, delta);
@@ -428,33 +434,35 @@ final class SelectionDetails extends Window {
         }
         int start = embedded() ? 30 : 11;
         String title = Panel.fit(font, a.title(), titleEnd - start - (a.ai() ? 24 : 5));
-        g.drawString(font, title, x + start, y + 10, tint(Panel.AQUA), false);
+        g.drawString(font, title, x + start, titleY, tint(Panel.INK), false);
         if (a.ai())
-            g.drawString(font, "AI", x + start + font.width(title) + 7, y + 10, tint(Anchors.AI_COLOR), false);
+            g.drawString(font, "AI", x + start + font.width(title) + 7, titleY, tint(Anchors.AI_COLOR), false);
         if (!title.equals(a.title()) && mx >= x + start && mx < x + titleEnd && my >= y + 4 && my < y + 25)
-            g.setTooltipForNextFrame(font, Component.literal(a.title()), mx, my);
+            Panel.tooltip(g, font, Component.literal(a.title()), mx, my);
         int rows = 5;
         int area = actionsTop();
-        int first = y + Math.min(28, Math.max(20, area - rows * 10));
-        int step = Math.min(13, (area - (first - y) - 10) / (rows - 1));
-        if (step < 10) {
-            first = y + 22;
-            step = 11;
+        int first = y + (embedded() ? 30 : 34);
+        int step = Math.clamp((area - (first - y) - 16) / (rows - 1), 10, 13);
+        boolean compact = first - y + step * (rows - 1) + 16 > area;
+        if (compact) {
+            first = y + Math.clamp(area - 43, 26, embedded() ? 30 : 34);
+            step = Math.clamp((area - (first - y) - 16) / (rows - 2), 9, 12);
         }
+        Panel.surface(g, x + Panel.INSET, first - 4, w - 2 * Panel.INSET, step * (compact ? 3 : 4) + 16,
+                tint(embedded() ? 0xff1a3344 : 0xff152b39));
         g.drawString(font,
                 Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
                         delegated() ? managed.owner.name() : minecraft.player.getName().getString()),
-                x + 11,
+                x + 17,
                 first, tint(Panel.INK), false);
         String dim = a.worldName().equals(a.dimension()) ? a.dimension() : a.worldName() + " (" + a.dimension() + ")";
-        g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), w - 22),
-                x + 11, first + step, tint(Panel.MUTED), false);
-        int begin = x + 11;
+        g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), w - 34),
+                x + 17, first + step, tint(Panel.MUTED), false);
+        int begin = x + 17;
         String range = Component.translatable("atelier.range").getString();
         g.drawString(font, range, begin, first + step * 2, tint(Panel.MUTED), false);
         new RegionCoordinates(font, java.util.List.of(a)).draw(g, font, a, begin + font.width(range), first + step * 2,
-                w - 22 - font.width(range), opacity);
-        boolean compact = first - y + step * (rows - 1) + 10 > area;
+                w - 34 - font.width(range), opacity);
         if (!compact)
             g.drawString(font,
                     Component.translatable("atelier.permission", Component.translatable(permission(a).key)),
@@ -469,11 +477,11 @@ final class SelectionDetails extends Window {
         var problem = problem(a);
         if (error.isEmpty() && !problem.getString().isEmpty()) {
             var text = Component.literal("! ").append(problem);
-            var clipped = font.substrByWidth(text, w - 74);
+            var clipped = font.substrByWidth(text, w - 78);
             g.drawString(font, net.minecraft.locale.Language.getInstance().getVisualOrder(clipped), begin, y + h - 16,
                     tint(0xffffed58), false);
-            if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(text) > w - 74)
-                g.setTooltipForNextFrame(font, problem, mx, my);
+            if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(text) > w - 78)
+                Panel.tooltip(g, font, problem, mx, my);
         }
         if (!error.isEmpty())
             g.drawString(font, Component.translatable(error), x + 11, y + h - 16, tint(Panel.RED), false);

@@ -27,51 +27,111 @@ final class CodexScreen {
                 Component.translatable("atelier.api.vision_off"));
     }
 
-    static void warning(GuiGraphics g, Font font, String hint, int x, int y, int width, float opacity) {
+    static void warnings(GuiGraphics g, Font font, String effort, String speed, int x, int y, int width,
+            float opacity) {
+        warning(g, font, effort, x, y, width, opacity);
+        warning(g, font, speed, x, y + (effort.isEmpty() ? 0 : 11), width, opacity);
+    }
+
+    private static void warning(GuiGraphics g, Font font, String hint, int x, int y, int width, float opacity) {
         if (hint.isEmpty() || width <= 0)
             return;
         var text = Component.translatable(hint);
-        float scale = Math.min(.86f, width / (float) Math.max(1, font.width(text)));
+        float scale = Math.min(1f, width / (float) Math.max(1, font.width(text)));
         g.pose().pushMatrix();
         g.pose().translate(x, y).scale(scale);
         g.drawString(font, text, 0, 0, Panel.alpha(0xffffb866, opacity), false);
         g.pose().popMatrix();
     }
 
-    static void allowance(GuiGraphics g, Font font, List<AccountQuota.Window> windows, int cx, int cy,
-            int mx, int my, float opacity, boolean interactive) {
-        if (windows.isEmpty())
-            return;
-        var tooltip = Component.empty();
+    private static final int HOURS = 300, WEEK = 10080;
+    private static final int[] COLORS = {0xff91e7ed, 0xff96e4b8};
+
+    private record Pixel(int dx, int dy, double percent) {
+    }
+    private static final List<List<Pixel>> ARCS = List.of(arc(7), arc(4));
+
+    private static List<Pixel> arc(int radius) {
+        var pixels = new java.util.ArrayList<Pixel>();
+        for (int dx = -radius; dx <= radius; dx++)
+            for (int dy = -radius; dy <= radius; dy++) {
+                int square = dx * dx + dy * dy;
+                if (square > radius * radius + radius || square < (radius - 1) * (radius - 1))
+                    continue;
+                double angle = Math.atan2(dx, -dy);
+                pixels.add(new Pixel(dx, dy, (angle < 0 ? angle + 2 * Math.PI : angle) * 50 / Math.PI));
+            }
+        return List.copyOf(pixels);
+    }
+
+    private static AccountQuota.Window period(List<AccountQuota.Window> windows, int slot) {
+        // Keep the two indicators in place even if only the weekly window was reported.
+        int minutes = slot == 0 ? HOURS : WEEK;
+        for (var value : windows)
+            if (value.minutes() == minutes)
+                return value;
+        boolean normal = windows.stream().anyMatch(w -> w.minutes() == HOURS || w.minutes() == WEEK);
         for (int i = 0; i < windows.size(); i++) {
-            var window = windows.get(i);
-            int radius = i == 0 ? 6 : 3;
-            double threshold = window.remaining() * Math.PI / 50;
-            int fill = Panel.alpha(i == 0 ? Panel.AQUA : Panel.GREEN, opacity);
-            int empty = Panel.alpha(0xff38505d, opacity);
-            for (int dx = -radius; dx <= radius; dx++)
-                for (int dy = -radius; dy <= radius; dy++) {
-                    int square = dx * dx + dy * dy;
-                    if (square > radius * radius + radius || square < (radius - 1) * (radius - 1))
-                        continue;
-                    double angle = Math.atan2(dx, -dy);
-                    if (angle < 0)
-                        angle += 2 * Math.PI;
-                    g.fill(cx + dx, cy + dy, cx + dx + 1, cy + dy + 1, angle < threshold ? fill : empty);
-                }
-            int minutes = window.minutes();
-            var period = minutes == 10080
-                    ? Component.translatable("atelier.quota.week")
-                    : minutes % 1440 == 0
-                            ? Component.translatable("atelier.quota.days", minutes / 1440)
-                            : minutes % 60 == 0
-                                    ? Component.translatable("atelier.quota.hours", minutes / 60)
-                                    : Component.translatable("atelier.quota.minutes", minutes);
-            if (i > 0)
-                tooltip.append("\n");
-            tooltip.append(Component.translatable("atelier.quota.remaining", period, window.remaining()));
+            var value = windows.get(i);
+            if (value.minutes() != HOURS && value.minutes() != WEEK && (normal || i == slot))
+                return value;
         }
-        if (interactive && Math.abs(mx - cx) <= 7 && Math.abs(my - cy) <= 7)
-            g.setTooltipForNextFrame(font, tooltip, mx, my);
+        return new AccountQuota.Window(minutes, -1, 0);
+    }
+
+    static void allowance(GuiGraphics g, List<AccountQuota.Window> windows, int cx, int cy, float opacity) {
+        for (int i = 0; i < 2; i++) {
+            int remaining = period(windows, i).remaining();
+            int fill = Panel.alpha(COLORS[i], opacity);
+            int empty = Panel.alpha(remaining < 0 ? 0xff2c3a43 : 0xff425c69, opacity);
+            for (var pixel : ARCS.get(i)) {
+                int x = cx + pixel.dx(), y = cy + pixel.dy();
+                g.fill(x, y, x + 1, y + 1, pixel.percent() < remaining ? fill : empty);
+            }
+        }
+        int color = Panel.alpha(0xffc3d1d6, opacity);
+        g.fill(cx, cy - 1, cx + 1, cy + 2, color);
+        g.fill(cx - 1, cy, cx + 2, cy + 1, color);
+    }
+
+    static Component remaining(List<AccountQuota.Window> windows, int slot) {
+        var window = period(windows, slot);
+        int minutes = window.minutes();
+        var period = minutes == WEEK
+                ? Component.translatable("atelier.quota.week")
+                : minutes % 1440 == 0
+                        ? Component.translatable("atelier.quota.days", minutes / 1440)
+                        : minutes % 60 == 0
+                                ? Component.translatable("atelier.quota.hours", minutes / 60)
+                                : Component.translatable("atelier.quota.minutes", minutes);
+        return window.remaining() < 0
+                ? Component.translatable("atelier.quota.unknown", period)
+                : Component.translatable("atelier.quota.remaining", period, window.remaining());
+    }
+
+    static void allowanceTooltip(GuiGraphics g, Font font, List<AccountQuota.Window> windows,
+            int cx, int cy, int mx, int my) {
+        if (Math.abs(mx - cx) > 10 || Math.abs(my - cy) > 11)
+            return;
+        var lines = List.of(remaining(windows, 0), remaining(windows, 1));
+        int w = Math.max(font.width(lines.get(0)), font.width(lines.get(1))) + 27;
+        int x = Math.clamp(cx - w / 2, 3, Math.max(3, g.guiWidth() - w - 3));
+        int y = cy >= 54 ? cy - 51 : cy + 15;
+        g.nextStratum();
+        round(g, x, y, w, 36, 0xff56585c);
+        round(g, x + 1, y + 1, w - 2, 34, 0xff282a2d);
+        for (int i = 0; i < 2; i++) {
+            int row = y + 7 + i * 14;
+            g.fill(x + 9, row + 2, x + 13, row + 6, COLORS[i]);
+            g.drawString(font, lines.get(i), x + 18, row, 0xfff8f8f8, false);
+        }
+    }
+
+    private static void round(GuiGraphics g, int x, int y, int w, int h, int color) {
+        g.fill(x + 5, y, x + w - 5, y + h, color);
+        g.fill(x + 3, y + 1, x + w - 3, y + h - 1, color);
+        g.fill(x + 2, y + 2, x + w - 2, y + h - 2, color);
+        g.fill(x + 1, y + 3, x + w - 1, y + h - 3, color);
+        g.fill(x, y + 5, x + w, y + h - 5, color);
     }
 }

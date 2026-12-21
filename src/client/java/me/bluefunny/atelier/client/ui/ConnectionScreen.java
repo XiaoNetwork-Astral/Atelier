@@ -32,6 +32,12 @@ public final class ConnectionScreen extends Window {
     private Panel.Action resetButton;
     private Component status = Component.empty();
     private int statusColor;
+    private long savedAt;
+
+    void saveFailure() {
+        status = Component.translatable("atelier.settings.failed");
+        statusColor = Panel.RED;
+    }
     private int bottom;
     private final Path registrationDirectory;
 
@@ -42,6 +48,10 @@ public final class ConnectionScreen extends Window {
     private boolean changed() {
         return draft.modified() || draftLimit != null || draftScratch != null
                 || apiEditor != null && apiEditor.modified() || mcpEditor != null && mcpEditor.modified();
+    }
+
+    boolean saving() {
+        return saving;
     }
 
     void guard(Runnable action) {
@@ -69,11 +79,12 @@ public final class ConnectionScreen extends Window {
             mcpEditor.reset();
         checked = false;
         status = Component.empty();
+        statusColor = 0;
         rebuildWidgets();
     }
 
     void showApiError(ApiScreen editor) {
-        status = Component.empty();
+        saveFailure();
         if (editor != form) {
             page = 0;
             view = View.HOME;
@@ -97,6 +108,7 @@ public final class ConnectionScreen extends Window {
 
     private void commitPreferences(Runnable done) {
         if (mcpEditor != null && !mcpEditor.apply()) {
+            saveFailure();
             page = 0;
             show(View.HOME);
             return;
@@ -121,7 +133,7 @@ public final class ConnectionScreen extends Window {
                             return;
                         if (error != null || result == null || !result.has("selectionLimit") || !result.has("revision")
                                 || result.get("selectionLimit").getAsInt() != draftLimit) {
-                            failedSave("atelier.management.failed");
+                            refreshFailedEdit(false);
                             return;
                         }
                         selectionLimit = draftLimit;
@@ -150,7 +162,7 @@ public final class ConnectionScreen extends Window {
                         return;
                     if (error != null || result == null || !result.has("limits") || !result.has("revision") ||
                             !result.getAsJsonObject("limits").equals(draftScratch)) {
-                        failedSave("atelier.scratch.failed");
+                        refreshFailedEdit(true);
                         return;
                     }
                     scratch = result.getAsJsonObject("limits");
@@ -158,6 +170,44 @@ public final class ConnectionScreen extends Window {
                     draftScratch = null;
                     saved(done);
                 }));
+    }
+
+    // Rebase only the fields the player edited. Never retry a rejected write automatically.
+    private void refreshFailedEdit(boolean areas) {
+        saving = true;
+        var query = new JsonObject();
+        query.addProperty("op", "get");
+        var request = areas
+                ? me.bluefunny.atelier.client.AtelierClient.scratch(query)
+                : me.bluefunny.atelier.client.AtelierClient.management(query);
+        request.whenComplete((current, error) -> minecraft.execute(() -> {
+            saving = false;
+            if (!present())
+                return;
+            boolean conflict = false;
+            if (error == null && current != null && current.has("revision")) {
+                int revision = current.get("revision").getAsInt();
+                if (areas && current.has("limits") && revision > scratchRevision) {
+                    var updated = current.getAsJsonObject("limits");
+                    var merged = updated.deepCopy();
+                    draftScratch.entrySet().forEach(entry -> {
+                        if (!entry.getValue().equals(scratch.get(entry.getKey())))
+                            merged.add(entry.getKey(), entry.getValue());
+                    });
+                    scratch = updated;
+                    scratchRevision = revision;
+                    draftScratch = merged.equals(scratch) ? null : merged;
+                    conflict = true;
+                } else if (!areas && current.has("selectionLimit") && revision > selectionRevision) {
+                    selectionLimit = current.get("selectionLimit").getAsInt();
+                    selectionRevision = revision;
+                    if (draftLimit == selectionLimit)
+                        draftLimit = null;
+                    conflict = true;
+                }
+            }
+            failedSave(conflict ? "atelier.settings.conflict" : "atelier.settings.failed");
+        }));
     }
 
     private void failedSave(String key) {
@@ -170,6 +220,7 @@ public final class ConnectionScreen extends Window {
     private void saved(Runnable done) {
         status = Component.translatable("atelier.applied");
         statusColor = Panel.GREEN;
+        savedAt = System.nanoTime();
         active = session.activeMode();
         rebuildWidgets();
         done.run();
@@ -180,20 +231,52 @@ public final class ConnectionScreen extends Window {
     }
 
     private void footer() {
-        int start = x + rail + 12;
-        int available = w - rail - 26;
-        int gap = 4;
-        int side = (available - gap * 2) * 3 / 10;
-        int top = y + bottom + 6;
-        int primary = available - side * 2 - gap * 2;
-        addRenderableWidget(Panel.button(start, top, primary, Component.translatable("atelier.settings.save"),
-                () -> applySettings(true, false)).selected(true)).active = !saving;
-        addRenderableWidget(Panel.button(start + primary + gap, top, side, Component.translatable("atelier.apply"),
-                () -> applySettings(false, false))).active = !saving;
-        resetButton = addRenderableWidget(Panel.button(start + available - side, top, side,
+        int gap = Panel.GAP;
+        int buttonWidth = Math.min(62, (w - rail - 2 * Panel.INSET - 2 * gap) / 3);
+        int top = y + bottom + (Panel.FOOTER - Panel.CONTROL) / 2;
+        int right = x + w - Panel.INSET;
+        int start = right - 3 * buttonWidth - 2 * gap;
+        resetButton = addRenderableWidget(Panel.button(start, top, buttonWidth,
                 Component.translatable("atelier.settings.restore"), this::restoreSettings));
         resetButton.active = changed() && !saving;
+        addRenderableWidget(Panel.button(start + buttonWidth + gap, top, buttonWidth,
+                Component.translatable("atelier.apply"), () -> applySettings(false, false))).active = !saving;
+        var save = Component.translatable("atelier.settings.save");
+        if (font.width(save) + 10 > buttonWidth)
+            save = Component.translatable("atelier.settings.save_short");
+        addRenderableWidget(Panel.button(right - buttonWidth, top, buttonWidth, save,
+                () -> applySettings(true, false)).primary()).active = !saving;
     }
+
+    private void paintStatus(GuiGraphics g, int mx, int my) {
+        boolean failed = !saving && statusColor == Panel.RED;
+        boolean dirty = !saving && !failed && changed();
+        boolean success = !saving && !dirty && !failed && statusColor == Panel.GREEN;
+        if (success && System.nanoTime() - savedAt > 5_000_000_000L)
+            return;
+        Component message = saving
+                ? Component.translatable("atelier.settings.saving")
+                : dirty ? Component.translatable("atelier.settings.dirty") : status;
+        if (message.getString().isBlank())
+            return;
+        int bg = success ? 0xff183a38 : failed ? 0xff402832 : 0xff223d4b;
+        int ink = success ? 0xff93eac0 : failed ? 0xffffa4a8 : Panel.MUTED;
+        var icon = success ? Panel.Icon.CHECK : failed ? Panel.Icon.CLOSE : null;
+        int iconSpan = icon == null ? 0 : 14;
+        String caption = Panel.fit(font, message.getString(), rail - 22 - iconSpan);
+        int content = font.width(caption) + iconSpan;
+        int center = x + (rail + 2) / 2;
+        int middle = y + bottom + Panel.FOOTER / 2;
+        int start = center - content / 2;
+        int half = (content + 13) / 2;
+        Panel.surface(g, center - half, middle - 9, half * 2, 18, tint(bg));
+        if (icon != null)
+            icon.draw(g, start + 5, middle, tint(ink));
+        g.drawString(font, caption, start + iconSpan, middle - 4, tint(ink), false);
+        if (Math.abs(mx - center) <= half && Math.abs(my - middle) <= 9 && !caption.equals(message.getString()))
+            Panel.tooltip(g, font, message, mx, my);
+    }
+
     private final Path packagedJar;
     private Component notice = Component.empty();
     private boolean signingOut;
@@ -255,6 +338,8 @@ public final class ConnectionScreen extends Window {
     private int x, y, w, h, rail, page, scroll, limit;
     private Mode active, pending;
     private boolean resetRules;
+    private static final Panel.Icon[] SECTION_ICONS = {Panel.Icon.LINK, Panel.Icon.BOX, Panel.Icon.CHAT,
+            Panel.Icon.BUILD, Panel.Icon.LAYERS};
     private final String[] sections = {"atelier.tab.ai", "atelier.selections", "atelier.tab.chat", "atelier.rules.tab",
             "atelier.scratch.tab"};
     private JsonObject scratch;
@@ -356,7 +441,7 @@ public final class ConnectionScreen extends Window {
     private View view = View.HOME;
     private int row, catalogRevision;
     private String effortHint = "", speedHint = "";
-    private int effortY, speedY;
+    private int usageY;
     private int messageColor = Panel.MUTED;
 
     @Override
@@ -381,33 +466,50 @@ public final class ConnectionScreen extends Window {
 
     @Override
     protected void init() {
-        w = Math.min(416, width - 16);
-        h = Math.min(278, height - 14);
-        bottom = h - 32;
+        layoutControls();
+        if (saving) {
+            setFocused(null);
+            for (var child : children())
+                if (child instanceof net.minecraft.client.gui.components.AbstractWidget widget)
+                    widget.active = false;
+        }
+    }
+
+    private void layoutControls() {
+        w = Panel.windowWidth(width);
+        h = Panel.windowHeight(height);
+        bottom = h - Panel.FOOTER;
         place(w, h);
-        rail = Math.min(110, Math.max(82, w / 4));
+        rail = Math.clamp(w / 4, 82, 100);
         active = session.activeMode();
         if (active != null)
             session.workspace().mode = active;
         addRenderableWidget(
-                Panel.icon(x + w - 26, y + 5, "screen.atelier.close", Panel.Icon.CLOSE, () -> guard(this::exit)));
+                Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "screen.atelier.close", Panel.Icon.CLOSE,
+                        () -> guard(this::exit)));
         if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.API)
             form = apiEditor == null ? (apiEditor = new ApiScreen(this, session)) : apiEditor;
         if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.MCP)
             form = mcpEditor == null ? (mcpEditor = new McpScreen(this, session)) : mcpEditor;
         footer();
         if (view != View.HOME || !formHome())
-            addRenderableWidget(Panel.icon(x + rail + 5, y + 5, "gui.back", Panel.Icon.BACK, this::onClose));
+            addRenderableWidget(
+                    Panel.icon(x + rail + 6, y + Panel.HEADER_Y, "gui.back", Panel.Icon.BACK, this::onClose));
+        int step = Math.min(Panel.STEP, (bottom - 36) / sections.length);
+        int tabHeight = step - Panel.GAP;
+        boolean icons = java.util.Arrays.stream(sections)
+                .allMatch(key -> font.width(Component.translatable(key)) <= rail - 47);
         for (int i = 0; i < sections.length; i++) {
             int tab = i;
             addRenderableWidget(
-                    Panel.button(x + 7, y + 35 + i * 26, rail - 13, Component.translatable(sections[i]), () -> {
+                    Panel.button(x + 7, y + 36 + i * step, rail - 12, Component.translatable(sections[i]), () -> {
                         if (page != tab)
                             transition(true);
                         resetRules = false;
                         page = tab;
                         show(View.HOME);
-                    }).selected(i == page));
+                    }).bounds(x + 7, y + 36 + i * step, rail - 12, tabHeight)
+                            .navigation(icons ? SECTION_ICONS[i] : null).selected(i == page));
         }
         if (form != null) {
             form.width = w - rail - 1;
@@ -416,7 +518,7 @@ public final class ConnectionScreen extends Window {
             form.init();
             return;
         }
-        row = 40 - scroll;
+        row = 36 - scroll;
         if (page == 0) {
             ai();
         } else if (page == 1) {
@@ -617,9 +719,6 @@ public final class ConnectionScreen extends Window {
                 .value(Panel.level(defaults.effort()).getString()));
         level.active &= !efforts.isEmpty() && !settings.loading();
         effortHint = current == null ? "" : current.effortHint(defaults.effort());
-        effortY = row - 4;
-        if (!effortHint.isEmpty())
-            row += 11;
         var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
         tiers.add(new me.bluefunny.atelier.protocol.ModelChoice.Tier("", auto));
         if (current != null)
@@ -632,7 +731,9 @@ public final class ConnectionScreen extends Window {
                 .aligned().dropdown().value(tiers.get(selected).display()));
         service.active &= current != null && !settings.loading();
         speedHint = current == null ? "" : current.speedHint(draft.codexTier());
-        speedY = row - 4;
+        usageY = row - 2;
+        if (!effortHint.isEmpty())
+            row += 11;
         if (!speedHint.isEmpty())
             row += 11;
         reload(model, "atelier.subscription.reload_models", settings.loading());
@@ -645,8 +746,8 @@ public final class ConnectionScreen extends Window {
     }
 
     private void reload(Panel.Action row, String label, boolean loading) {
-        row.setWidth(row.getWidth() - 26);
-        var icon = addRenderableWidget(Panel.icon(row.getX() + row.getWidth() + 5, row.getY(), label,
+        row.setWidth(row.getWidth() - Panel.STEP);
+        var icon = addRenderableWidget(Panel.icon(row.getX() + row.getWidth() + Panel.GAP, row.getY(), label,
                 Panel.Icon.REFRESH, session::refreshModels));
         icon.visible = row.visible;
         icon.active = row.visible && !loading;
@@ -707,10 +808,10 @@ public final class ConnectionScreen extends Window {
     }
 
     private Panel.Action addRow(Panel.Action button) {
-        addRenderableWidget(button.bounds(x + rail + 12, y + row, w - rail - 26, 20));
-        button.visible = row >= 33 && row + 20 <= bottom - 5;
+        addRenderableWidget(button.bounds(x + rail + Panel.INSET, y + row, w - rail - 2 * Panel.INSET, Panel.CONTROL));
+        button.visible = row >= 33 && row + Panel.CONTROL <= bottom - 5;
         button.active = button.visible && !signingOut;
-        row += 26;
+        row += Panel.STEP;
         return button;
     }
 
@@ -837,9 +938,9 @@ public final class ConnectionScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.frame(g, x, y, w, h, opacity);
-        g.fill(x + 2, y + 1, x + rail, y + h, tint(0x8010212d));
-        g.fill(x + rail, y + 1, x + rail + 1, y + h, tint(0x55568396));
-        g.drawString(font, Component.translatable("atelier.settings"), x + 12, y + 12, tint(Panel.MUTED), false);
+        Panel.surface(g, x + rail + 1, y + Panel.HEADER, w - rail - 5, bottom - Panel.HEADER, tint(0xd9142836));
+        Panel.Icon.GEAR.draw(g, x + 19, y + 15, tint(Panel.AQUA));
+        g.drawString(font, Component.translatable("atelier.settings"), x + 32, y + 11, tint(Panel.INK), false);
         String heading = switch (view) {
             case HOME -> sections[page];
             case MODES -> "atelier.modes";
@@ -850,23 +951,21 @@ public final class ConnectionScreen extends Window {
             case AGENTS -> "atelier.agent.settings";
         };
         int start = x + rail
-                + (view == View.HOME && formHome() ? 12 : 28);
+                + (view == View.HOME && formHome() ? 10 : 30);
         String badge = page == 0 ? Component.translatable(session.connectionKey()).getString() : "";
         int end = x + w - 34 - font.width(badge);
         g.drawString(font,
                 Panel.fit(font, (form == null ? Component.translatable(heading) : form.title).getString(),
                         end - start - 6),
-                start, y + 12,
+                start, y + 11,
                 tint(Panel.INK), false);
-        g.drawString(font, badge, end, y + 12, tint(Panel.connectionColor(session)), false);
-        g.fill(x + rail + 12, y + 29, x + w - 14, y + 30, tint(0x55568396));
+        g.drawString(font, badge, end, y + 11, tint(Panel.connectionColor(session)), false);
         if (form != null)
             form.paint(g, mx, my, delta);
         else {
             g.enableScissor(x + rail, y + 32, x + w, y + bottom - 4);
             if (view == View.MODELS) {
-                CodexScreen.warning(g, font, effortHint, x + rail + 14, y + effortY, w - rail - 30, opacity);
-                CodexScreen.warning(g, font, speedHint, x + rail + 14, y + speedY, w - rail - 30, opacity);
+                CodexScreen.warnings(g, font, effortHint, speedHint, x + rail + 19, y + usageY, w - rail - 38, opacity);
             }
             g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
             g.disableScissor();
@@ -875,21 +974,16 @@ public final class ConnectionScreen extends Window {
                 g.fill(x + w - 6, bar, x + w - 4, bar + 16, tint(Panel.AQUA));
             }
         }
-        g.fill(x + rail + 12, y + bottom, x + w - 14, y + bottom + 1, tint(0x55568396));
-        var footerMessage = saving
-                ? Component.translatable("atelier.settings.saving")
-                : changed() && statusColor != Panel.RED
-                        ? Component.translatable("atelier.settings.dirty")
-                        : status;
-        g.drawString(font, Panel.fit(font, footerMessage.getString(), rail - 16), x + 9, y + bottom + 12,
-                tint(saving || changed() && statusColor != Panel.RED ? Panel.WARN : statusColor), false);
+        paintStatus(g, mx, my);
         widgets(g, mx, my, delta);
         int begin = includeHeading ? 1 : 30;
-        paintRefresh(g, x + rail + 1, y + begin, w - rail - 1, h - begin);
+        paintRefresh(g, x + rail + 1, y + begin, w - rail - 1, bottom - begin);
     }
 
     @Override
     protected boolean scroll(double mx, double my, double dx, double dy) {
+        if (saving)
+            return true;
         if (form != null)
             return form.scroll(mx, my, dx, dy);
         int next = Math.clamp(scroll - 12 * (int) Math.signum(dy), 0, limit);
@@ -902,7 +996,7 @@ public final class ConnectionScreen extends Window {
 
     @Override
     public void onClose() {
-        if (closeMenu())
+        if (saving || closeMenu())
             return;
         if (form instanceof McpScreen) {
             guard(this::exit);

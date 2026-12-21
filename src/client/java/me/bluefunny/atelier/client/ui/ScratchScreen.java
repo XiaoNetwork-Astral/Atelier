@@ -94,18 +94,18 @@ final class ScratchScreen extends ManagementPage {
     }
     @Override
     protected void init() {
-        header();
         filtered = search.filter(entries, item -> name(item) + " " + Values.text(item, "agent", "") + " "
                 + Values.text(item, "title", "") + " " + Values.required(item, "size"));
-        boolean stacked = w < 385;
-        int stride = stacked ? 54 : 31;
-        rows = Math.max(1, (h - 61) / stride);
+        var actions = actions(3, "atelier.scratch.confirm");
+        int stride = actions.stride();
+        header(entries.size(), stride);
+        rows = Math.max(1, (h - 68) / stride);
         pages = Math.max(1, (filtered.size() + rows - 1) / rows);
         page = Math.min(page, pages - 1);
         coordinates = new RegionCoordinates();
         for (int i = page * rows; i < Math.min(filtered.size(), (page + 1) * rows); i++) {
             var entry = filtered.get(i);
-            int top = y + 31 + (i % rows) * stride;
+            int top = y + 35 + (i % rows) * stride;
             String id = Values.required(entry, "lease");
             String state = Values.required(entry, "state");
             boolean allocated = Values.flag(entry, "allocated", false);
@@ -114,16 +114,15 @@ final class ScratchScreen extends ManagementPage {
                 coordinates.measure(font, box.min(), box.max());
             }
             int right = x + w - 10;
-            int confirmWidth = font.width(Component.translatable("atelier.scratch.confirm")) + 14;
-            int step = stacked ? Math.min((w - 20) / 3, (w - 20 - confirmWidth) / 2) : 51;
-            int removeWidth = Math.max(step, confirmWidth);
+            int step = actions.step(), removeWidth = actions.remove();
             int buttons = right - removeWidth - 2 * step;
-            int actionY = top + (stacked ? 28 : 4);
-            addRenderableWidget(new Row(entry, x + 10, top, stacked ? w - 20 : buttons - x - 14)).active = allocated;
-            addRenderableWidget(Panel.button(buttons, actionY, step - 3, Component.translatable("atelier.jump"),
+            int actionY = actions.top(top);
+            addRenderableWidget(
+                    new Row(entry, x + 10, top, actions.stacked() ? w - 20 : buttons - x - 14)).active = allocated;
+            addRenderableWidget(Panel.button(buttons, actionY, step - Panel.GAP, Component.translatable("atelier.jump"),
                     () -> request("visit", id))).active = allocated;
             String op = state.equals("frozen") ? "resume" : "freeze";
-            addRenderableWidget(Panel.button(buttons + step, actionY, step - 3,
+            addRenderableWidget(Panel.button(buttons + step, actionY, step - Panel.GAP,
                     Component.translatable("atelier.scratch." + op), () -> request(op, id))).active = admin
                             || !Values.flag(entry, "adminFrozen", false);
             boolean armed = id.equals(confirming);
@@ -132,7 +131,7 @@ final class ScratchScreen extends ManagementPage {
                     () -> request("destroy", id)).danger(armed).confirm(armed));
         }
         if (minecraft.level != null && minecraft.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
-            addRenderableWidget(Panel.button(x + 11, y + h - 26, Math.min(96, w / 3),
+            addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(96, w / 3),
                     Component.translatable("atelier.scratch.back"), () -> {
                         var back = new JsonObject();
                         back.addProperty("op", "back");
@@ -165,7 +164,7 @@ final class ScratchScreen extends ManagementPage {
             g.pose().popMatrix();
         }
         widgets(g, mx, my, delta);
-        paintRefresh(g, x + 5, y + 31, w - 10, h - 61);
+        paintRefresh(g, x + 5, y + Panel.HEADER, w - 10, h - Panel.HEADER - Panel.FOOTER);
     }
     private static String name(JsonObject item) {
         return Component.translatable("atelier.scratch.name", item.get("number").getAsInt()).getString()
@@ -173,10 +172,15 @@ final class ScratchScreen extends ManagementPage {
     }
     private final class Row extends Button {
         private final JsonObject entry;
+        private final String label, remaining, link;
         Row(JsonObject entry, int left, int top, int width) {
-            super(left, top, width, 28, Component.literal(name(entry)),
+            super(left, top, width, Panel.ITEM, Component.literal(name(entry)),
                     btn -> request("visit", Values.required(entry, "lease")), DEFAULT_NARRATION);
             this.entry = entry;
+            label = Component.translatable("atelier.scratch." + Values.required(entry, "state")).getString();
+            remaining = "~" + entry.get("remaining").getAsInt() + "s";
+            link = me.bluefunny.atelier.client.DraftLabel.fit(entry, font, Integer.MAX_VALUE);
+            measureStatus(label, remaining);
         }
 
         @Override
@@ -189,30 +193,17 @@ final class ScratchScreen extends ManagementPage {
                 case "frozen", "waiting_space" -> Panel.WARN;
                 default -> Panel.AQUA;
             });
-            if (!state.equals("ready") || isHoveredOrFocused()) {
-                g.fill(left, top, right, top + 28, tint(isHoveredOrFocused() ? 0xbb274655 : 0x70254656));
-                g.fill(left, top, left + 2, top + 28, accent);
-            }
-            int end = right - 20;
-            if (active)
-                Panel.Icon.NEXT.draw(g, right - 10, top + 14, tint(isHoveredOrFocused() ? Panel.AQUA : Panel.MUTED));
-            String badge = Component.translatable("atelier.scratch." + state).getString() + "  ~"
-                    + entry.get("remaining").getAsInt() + "s";
-            String linked = me.bluefunny.atelier.client.DraftLabel.fit(entry, font, Math.max(0, (end - left) / 3 - 14));
-            g.drawString(font, badge, end - font.width(badge), top + (linked.isEmpty() ? 10 : 4), accent, false);
-            if (!linked.isEmpty()) {
-                int pos = end - font.width(linked);
-                Panel.Icon.LINK.draw(g, pos - 9, top + 20, tint(Panel.MUTED));
-                g.drawString(font, linked, pos, top + 16, tint(Panel.MUTED), false);
-            }
-            end -= Math.max(font.width(badge), linked.isEmpty() ? 0 : font.width(linked) + 16);
+            Panel.listItem(g, left, top, right - left, isHoveredOrFocused(), state.equals("ready") ? 0 : accent,
+                    opacity);
+            int end = metadata(g, this, mx, my, accent, label, remaining, link, entry);
             int space = Math.max(1, end - left - 14);
-            g.drawString(font, Panel.fit(font, name(entry), space), left + 7, top + 4, tint(Panel.INK), false);
+            g.drawString(font, Panel.fit(font, name(entry), space), left + 7, top + 3, tint(Panel.INK), false);
             if (active) {
                 var box = Values.box(entry);
-                coordinates.draw(g, font, box.min(), box.max(), left + 7, top + 16, space, opacity);
+                coordinates.draw(g, font, box.min(), box.max(), left + 7, top + 15, space, opacity);
             } else
-                g.drawString(font, Values.required(entry, "size"), left + 7, top + 16, tint(Panel.MUTED), false);
+                g.drawString(font, Panel.fit(font, Values.required(entry, "size"), space), left + 7, top + 15,
+                        tint(Panel.MUTED), false);
         }
     }
 }

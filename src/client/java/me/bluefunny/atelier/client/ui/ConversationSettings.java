@@ -15,8 +15,7 @@ final class ConversationSettings extends Window {
     private int catalog;
     private boolean refreshing;
     private String tier = "", effortHint = "", speedHint = "";
-    private int speedRow;
-    private int doneRow;
+    private static final int SPEED_ROW = Panel.PAGE_FIRST + 3 * Panel.STEP;
 
     ConversationSettings(AtelierScreen parent, AtelierSession session) {
         super(Component.translatable("atelier.conversation.settings"), parent);
@@ -52,15 +51,14 @@ final class ConversationSettings extends Window {
         w = body.width();
         h = body.height();
         place(w, h, body.left(), body.top());
-        addRenderableWidget(Panel.icon(x + 5, y + 3, "gui.back", Panel.Icon.BACK, this::onClose));
-        edit(28, "atelier.conversation.name", name, 36, text -> name = text);
+        addRenderableWidget(Panel.icon(x + 6, y + Panel.GAP, "gui.back", Panel.Icon.BACK, this::onClose));
+        edit(Panel.PAGE_FIRST, "atelier.conversation.name", name, 36, text -> name = text);
         boolean remote = session.codexModels() != null || session.planProvider() != null;
-        doneRow = speedRow = adjustable ? 106 : 80;
         effortHint = speedHint = "";
         if (adjustable) {
             List<String> levels;
             if (session.chatApi() != null) {
-                edit(54, "atelier.model", model, 256, text -> model = text);
+                edit(Panel.PAGE_FIRST + Panel.STEP, "atelier.model", model, 256, text -> model = text);
                 levels = session.chatApi().options().levels();
             } else {
                 var codex = session.codexModels();
@@ -82,16 +80,12 @@ final class ConversationSettings extends Window {
                                 : model.isBlank()
                                         ? Component.translatable("atelier.model.auto").getString()
                                         : model.toLowerCase(java.util.Locale.ROOT));
-                addRenderableWidget(pick.bounds(x + 10, y + 54, w - 46, 20)).active = !labels.isEmpty();
+                addRenderableWidget(pick.bounds(x + 10, y + Panel.PAGE_FIRST + Panel.STEP, w - 20 - Panel.STEP,
+                        Panel.CONTROL)).active = !labels
+                                .isEmpty();
                 if (current != null) {
                     effortHint = current.effortHint(effort);
                     speedHint = codex == null ? "" : current.speedHint(tier);
-                    if (!effortHint.isEmpty()) {
-                        doneRow += 11;
-                        speedRow += 11;
-                    }
-                    if (!speedHint.isEmpty())
-                        doneRow += 11;
                 }
                 if (codex != null) {
                     var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
@@ -106,8 +100,8 @@ final class ConversationSettings extends Window {
                             .action(Component.translatable("atelier.service_tier"),
                                     b -> choices(b, names, selected, i -> tier = tiers.get(i).id()))
                             .aligned().dropdown().value(tiers.get(selected).display())
-                            .bounds(x + 10, y + speedRow, w - 46, 20)).active = current != null;
-                    doneRow += 26;
+                            .bounds(x + 10, y + SPEED_ROW, w - 20 - Panel.STEP,
+                                    Panel.CONTROL)).active = current != null;
                 }
                 levels = current == null ? List.of() : current.efforts();
                 if (current != null && !effort.isBlank() && !levels.contains(effort))
@@ -118,29 +112,40 @@ final class ConversationSettings extends Window {
                             b -> choices(b, levels.stream().map(Panel::level).toList(), levels.indexOf(effort),
                                     i -> effort = levels.get(i)))
                     .aligned().dropdown().value(Panel.level(effort).getString());
-            addRenderableWidget(menu.bounds(x + 10, y + 80, w - (remote ? 46 : 20), 20)).active = !levels.isEmpty();
+            addRenderableWidget(
+                    menu.bounds(x + 10, y + Panel.PAGE_FIRST + 2 * Panel.STEP, w - 20 - (remote ? Panel.STEP : 0),
+                            Panel.CONTROL)).active = !levels
+                                    .isEmpty();
         } else if (session.localMcp()) {
             addRenderableWidget(
                     ConnectionScreen.copyConfig(session, session.http() != null, ConnectionScreen::installedJar)
-                            .bounds(x + 10, y + 54, w - 20, 20));
+                            .bounds(x + 10, y + Panel.PAGE_FIRST + Panel.STEP, w - 20, Panel.CONTROL));
             String hook = session.activeMode() == AtelierSession.Mode.CLAUDE
                     ? "atelier.hook.claude"
                     : "atelier.hook.copy";
             addRenderableWidget(
-                    Panel.copy(hook, () -> ConnectionScreen.promptHook(session)).bounds(x + 10, y + 80, w - 20, 20));
-            doneRow += 26;
+                    Panel.copy(hook, () -> ConnectionScreen.promptHook(session)).bounds(x + 10,
+                            y + Panel.PAGE_FIRST + 2 * Panel.STEP,
+                            w - 20, Panel.CONTROL));
         }
         if (remote) {
             boolean enabled = !refreshing && (session.codexModels() == null || !session.codexModels().loading());
             if (session.codexModels() != null)
-                addRenderableWidget(Panel.icon(x + w - 31, y + speedRow, "atelier.reload_tier", Panel.Icon.REFRESH,
-                        this::refresh)).active = enabled;
-            addRenderableWidget(Panel.icon(x + w - 31, y + 54, "atelier.subscription.reload_models", Panel.Icon.REFRESH,
-                    this::refresh)).active = enabled;
-            addRenderableWidget(Panel.icon(x + w - 31, y + 80, "atelier.reload_effort", Panel.Icon.REFRESH,
-                    this::refresh)).active = enabled;
+                addRenderableWidget(
+                        Panel.icon(x + w - Panel.ICON_END, y + SPEED_ROW, "atelier.reload_tier", Panel.Icon.REFRESH,
+                                this::refresh)).active = enabled;
+            addRenderableWidget(
+                    Panel.icon(x + w - Panel.ICON_END, y + Panel.PAGE_FIRST + Panel.STEP,
+                            "atelier.subscription.reload_models", Panel.Icon.REFRESH,
+                            this::refresh)).active = enabled;
+            addRenderableWidget(
+                    Panel.icon(x + w - Panel.ICON_END, y + Panel.PAGE_FIRST + 2 * Panel.STEP, "atelier.reload_effort",
+                            Panel.Icon.REFRESH,
+                            this::refresh)).active = enabled;
         }
-        addRenderableWidget(Panel.button(x + 10, y + doneRow, w - 20, Component.translatable("gui.done"), this::save));
+        addRenderableWidget(
+                Panel.button(x + w - Panel.INSET - 52, y + Panel.GAP, 52, Component.translatable("gui.done"),
+                        this::save).primary());
     }
     private void refresh() {
         notice = "";
@@ -168,7 +173,7 @@ final class ConversationSettings extends Window {
     }
     private void edit(int row, String key, String value, int max, Consumer<String> changed) {
         var field = addRenderableWidget(
-                new Panel.Field(font, x + 104, y + row, w - 114, 20, Component.translatable(key)));
+                new Panel.Field(font, x + 104, y + row, w - 114, Panel.CONTROL, Component.translatable(key)));
         field.setMaxLength(max);
         field.setValue(value);
         field.setResponder(changed);
@@ -218,18 +223,20 @@ final class ConversationSettings extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        g.fill(x, y, x + w, y + h, Panel.alpha(0xff101f2b, opacity));
-        g.drawString(font, getTitle(), x + 31, y + 10, tint(Panel.AQUA), false);
-        g.drawString(font, Component.translatable("atelier.conversation.name"), x + 12, y + 34, tint(Panel.INK), false);
+        Panel.surface(g, x + 2, y, w - 5, h - 3, Panel.alpha(0xff142836, opacity));
+        String heading = !notice.isEmpty() ? Component.translatable(notice).getString() : getTitle().getString();
+        String clipped = Panel.fit(font, heading, w - 96);
+        g.drawString(font, clipped, x + 30, y + 9, tint(notice.isEmpty() ? Panel.AQUA : Panel.RED), false);
+        if (!heading.equals(clipped) && mx >= x + 30 && mx < x + w - 66 && my >= y && my < y + 25)
+            Panel.tooltip(g, font, Component.literal(heading), mx, my);
+        g.drawString(font, Component.translatable("atelier.conversation.name"), x + 19, y + Panel.PAGE_FIRST + 5,
+                tint(Panel.INK), false);
         if (session.chatApi() != null)
-            g.drawString(font, Component.translatable("atelier.model"), x + 12, y + 60, tint(Panel.INK), false);
-        CodexScreen.warning(g, font, effortHint, x + 12, y + 102, w - 24, opacity);
-        CodexScreen.warning(g, font, speedHint, x + 12, y + speedRow + 22, w - 24, opacity);
-        if (!notice.isEmpty())
-            g.drawString(font, Panel.fit(font, Component.translatable(notice).getString(), w - 24), x + 12,
-                    y + Math.min(h - 10, doneRow + 25),
-                    tint(Panel.RED),
+            g.drawString(font, Component.translatable("atelier.model"), x + 19, y + Panel.PAGE_FIRST + 5 + Panel.STEP,
+                    tint(Panel.INK),
                     false);
+        int hints = session.codexModels() != null ? SPEED_ROW : SPEED_ROW - Panel.STEP;
+        CodexScreen.warnings(g, font, effortHint, speedHint, x + 19, y + hints + Panel.CONTROL + 2, w - 38, opacity);
         widgets(g, mx, my, delta);
     }
 }

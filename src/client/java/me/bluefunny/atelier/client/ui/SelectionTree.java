@@ -189,10 +189,10 @@ final class SelectionTree extends Button {
             boolean current = b.node.id() == selected;
             boolean focus = b == hover || isFocused() && cursor == b;
             int accent = color(Anchors.tint(b.node.activity(), b.node.ai()));
-            g.fill(left, top, left + cardWidth, top + CARD_HEIGHT,
+            Panel.surface(g, left, top, cardWidth, CARD_HEIGHT,
                     color(focus ? 0xff294b5c : current ? 0xff204050 : 0xff1a3140));
             if (current || focus)
-                g.renderOutline(left, top, cardWidth, CARD_HEIGHT, color(current ? Panel.AQUA : Panel.MUTED));
+                Panel.outline(g, left, top, cardWidth, CARD_HEIGHT, color(current ? Panel.AQUA : Panel.MUTED));
             String title = Panel.fit(font, b.node.title(), cardWidth - 10);
             g.drawString(font, title, left + (cardWidth - font.width(title)) / 2, top + 4,
                     color(current ? Panel.AQUA : Panel.INK), false);
@@ -201,7 +201,7 @@ final class SelectionTree extends Button {
             g.fill(start, top + 18, start + 4, top + 22, accent);
             g.drawString(font, status, start + 7, top + 16, accent, false);
             if (b == hover && !title.equals(b.node.title()))
-                g.setTooltipForNextFrame(font, Component.literal(b.node.title()), mx, my);
+                Panel.tooltip(g, font, Component.literal(b.node.title()), mx, my);
         }
         if (overflowX > 0) {
             int begin = x + w * panX / (w + overflowX);
