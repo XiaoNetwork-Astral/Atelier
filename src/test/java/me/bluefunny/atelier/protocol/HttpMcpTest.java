@@ -66,6 +66,36 @@ class HttpMcpTest {
             """;
 
     @Test
+    void configuredTokenAndOptionalAuthenticationStillCheckTheOrigin() throws Exception {
+        var custom = new HttpMcp.Settings("127.0.0.1", 0, true, "fixture-token");
+        var disabled = new HttpMcp.Settings("127.0.0.1", 0, false, "unused-token");
+        assertTrue(new HttpMcp.Settings("0.0.0.0", 0, false, "").warnUnprotected());
+        assertTrue(new HttpMcp.Settings("localhost", 0, false, "").warnUnprotected());
+        assertTrue(!disabled.warnUnprotected() && !custom.toString().contains("fixture-token"));
+        try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build();
+                var first = new HttpMcp(custom, peer -> new McpServer(new JsonArray(),
+                        (name, args) -> CompletableFuture.completedFuture(new JsonObject())), peer -> {
+                        });
+                var second = new HttpMcp(disabled, peer -> new McpServer(new JsonArray(),
+                        (name, args) -> CompletableFuture.completedFuture(new JsonObject())), peer -> {
+                        })) {
+            assertEquals("Bearer fixture-token", authorization(first));
+            initialize(client, first);
+            send(client, request(first, INITIALIZE).setHeader("Authorization", "Bearer wrong"), 401);
+            assertTrue(!second.configuration().has("headers"));
+            var request = HttpRequest.newBuilder(URI.create(second.url())).timeout(Duration.ofSeconds(5))
+                    .header("Accept", "application/json, text/event-stream").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(INITIALIZE));
+            send(client, request, 200);
+            send(client, request.header("Origin", "https://untrusted.invalid"), 403);
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new HttpMcp.Settings("127.0.0.1", 65536, true, ""));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new HttpMcp.Settings("127.0.0.1", 0, true, "bad\\ntoken"));
+    }
+
+    @Test
     void legacyLifecycleUsesOnePostPerMessage() throws Exception {
         try (var client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build(); var endpoint = open()) {
             assertTrue(endpoint.url().startsWith("http://127.0.0.1:"));

@@ -21,6 +21,16 @@ import me.bluefunny.atelier.subscription.ResponsesJson;
 /** A single, explicitly selected provider endpoint. Credentials never enter the tool protocol. */
 public final class ChatApi implements ModelConnection {
     private final URI endpoint;
+    private volatile int status;
+
+    /** 0 until the first reply, then the HTTP status or -1 on transport or decoding failure. */
+    public int status() {
+        return status;
+    }
+
+    public ApiProfile profile() {
+        return new ApiProfile(endpoint, key, options);
+    }
     private ApiOptions options;
     private ResponsesJson responses;
     private volatile LiveReply live;
@@ -190,12 +200,18 @@ public final class ChatApi implements ModelConnection {
             try {
                 var response = http.send(request(messages), HttpResponse.BodyHandlers.ofInputStream());
                 try (var body = response.body()) {
-                    result.complete(read(response, progress));
+                    var answer = read(response, progress);
+                    status = response.statusCode();
+                    result.complete(answer);
                 }
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
                 result.cancel(false);
             } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                status = message != null && message.matches("HTTP [0-9]{3}")
+                        ? Integer.parseInt(message.substring(5))
+                        : -1;
                 if (error instanceof Problem problem) {
                     result.completeExceptionally(
                             new ServiceError(error.getMessage(), ServiceError.clean(problem.detail(), key)));
@@ -213,6 +229,8 @@ public final class ChatApi implements ModelConnection {
             pending.remove(result);
             if (live == progress)
                 live = null;
+            if (failure instanceof java.util.concurrent.TimeoutException)
+                status = -1;
             if (result.isCancelled() || failure instanceof java.util.concurrent.TimeoutException)
                 worker.interrupt();
         });

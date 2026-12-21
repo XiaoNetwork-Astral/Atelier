@@ -24,7 +24,7 @@ import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
-/** A temporary loopback listener. The bearer selects a world, never a conversation. */
+/** Each listener belongs to one world. Each HTTP session owns one independent conversation. */
 public final class HttpMcp implements AutoCloseable {
     private static final com.google.gson.Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final int MAX_BYTES = 4 * 1024 * 1024;
@@ -51,7 +51,38 @@ public final class HttpMcp implements AutoCloseable {
             return principal.equals(id);
         }
     }
+    public record Settings(String address, int port, boolean authenticate, String token) {
+        public static final Settings LOCAL = new Settings("127.0.0.1", 0, true, "");
+        public Settings {
+            address = address.strip();
+            if (address.startsWith("[") && address.endsWith("]"))
+                address = address.substring(1, address.length() - 1);
+            if (port < 0 || port > 65535 || address.length() > 253 ||
+                    !(address.matches("[a-zA-Z0-9_.-]+")
+                            || address.indexOf(':') >= 0 && address.matches("[0-9a-fA-F:.]+")))
+                throw new IllegalArgumentException("Invalid MCP listener");
+            token = token.strip();
+            if (token.length() > 4096 || !token.isEmpty() && !token.matches("[A-Za-z0-9._~+/-]+=*"))
+                throw new IllegalArgumentException("Invalid bearer token");
+        }
+
+        public boolean warnUnprotected() {
+            return !authenticate && !address.equals("127.0.0.1");
+        }
+
+        @Override
+        public String toString() {
+            return "MCP HTTP settings";
+        }
+    }
+
     private final String host;
+    private final boolean wildcard;
+    private final Settings settings;
+
+    public Settings settings() {
+        return settings;
+    }
     private final String authorization;
     private final java.util.concurrent.ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean closed;
@@ -61,11 +92,21 @@ public final class HttpMcp implements AutoCloseable {
         });
     }
     public HttpMcp(Function<McpServer.Peer, McpServer> factory, Consumer<McpServer.Peer> onClosed) throws IOException {
+        this(Settings.LOCAL, factory, onClosed);
+    }
+
+    public HttpMcp(Settings settings, Function<McpServer.Peer, McpServer> factory, Consumer<McpServer.Peer> onClosed)
+            throws IOException {
         this.factory = factory;
         this.onClosed = onClosed;
-        authorization = "Bearer " + token();
-        listener = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 16);
-        host = "127.0.0.1:" + listener.getAddress().getPort();
+        this.settings = settings;
+        authorization = settings.authenticate()
+                ? "Bearer " + (settings.token().isEmpty() ? token() : settings.token())
+                : null;
+        listener = HttpServer.create(new InetSocketAddress(settings.address(), settings.port()), 16);
+        wildcard = listener.getAddress().getAddress().isAnyLocalAddress();
+        host = authority(wildcard ? settings.address().contains(":") ? "::1" : "127.0.0.1" : settings.address(),
+                listener.getAddress().getPort());
         listener.createContext("/mcp", this::handle);
         listener.setExecutor(workers);
         listener.start();
@@ -83,9 +124,11 @@ public final class HttpMcp implements AutoCloseable {
         var config = new JsonObject();
         config.addProperty("type", "http");
         config.addProperty("url", url());
-        var headers = new JsonObject();
-        headers.addProperty("Authorization", authorization);
-        config.add("headers", headers);
+        if (authorization != null) {
+            var headers = new JsonObject();
+            headers.addProperty("Authorization", authorization);
+            config.add("headers", headers);
+        }
         return config;
     }
 
@@ -137,11 +180,30 @@ public final class HttpMcp implements AutoCloseable {
         return 204;
     }
 
+    private static String authority(String address, int port) {
+        String hostname = address.contains(":") ? "[" + address + "]" : address;
+        return port == 80 ? hostname : hostname + ":" + port;
+    }
+
+    // A wildcard bind can only accept the literal address of the interface reached by this request.
+    private boolean trusted(HttpExchange exchange) {
+        Headers headers = exchange.getRequestHeaders();
+        var hosts = headers.getOrDefault("Host", List.of());
+        if (hosts.size() != 1)
+            return false;
+        var local = exchange.getLocalAddress();
+        var actual = hosts.getFirst();
+        if (!host.equalsIgnoreCase(actual) &&
+                !(wildcard && authority(local.getAddress().getHostAddress(), local.getPort()).equalsIgnoreCase(actual)))
+            return false;
+        var origins = headers.get("Origin");
+        return origins == null || origins.size() == 1 && ("http://" + actual).equalsIgnoreCase(origins.getFirst());
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
             Headers headers = exchange.getRequestHeaders();
-            if (!headers.getOrDefault("Host", List.of()).equals(List.of(host))
-                    || headers.containsKey("Origin") && !headers.get("Origin").equals(List.of("http://" + host))) {
+            if (!trusted(exchange)) {
                 exchange.sendResponseHeaders(403, -1);
                 return;
             }
@@ -150,8 +212,9 @@ public final class HttpMcp implements AutoCloseable {
                 return;
             }
             var auth = headers.get("Authorization");
-            if (auth == null || auth.size() != 1 || !MessageDigest.isEqual(
-                    authorization.getBytes(StandardCharsets.UTF_8), auth.getFirst().getBytes(StandardCharsets.UTF_8))) {
+            if (authorization != null && (auth == null || auth.size() != 1 || !MessageDigest.isEqual(
+                    authorization.getBytes(StandardCharsets.UTF_8),
+                    auth.getFirst().getBytes(StandardCharsets.UTF_8)))) {
                 exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
                 exchange.sendResponseHeaders(401, -1);
                 return;

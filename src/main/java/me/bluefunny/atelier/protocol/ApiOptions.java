@@ -19,8 +19,8 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
         return levels(format, thinkingSwitch);
     }
     public enum Format {
-        CHAT("Chat Completions", "chat/completions",
-                List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")), RESPONSES("Responses",
+        CHAT("Open AI Chat Completions", "chat/completions",
+                List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")), RESPONSES("Open AI Responses",
                         "responses", CHAT.efforts), MESSAGES("Anthropic Messages", "messages",
                                 List.of("", "off", "adaptive", "low", "medium", "high", "max"));
 

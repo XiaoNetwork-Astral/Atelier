@@ -580,7 +580,7 @@ public final class LocalBridge implements AutoCloseable {
         }
     }
 
-    private static UserPrincipal currentUser() throws IOException {
+    static UserPrincipal currentUser() throws IOException {
         String username = System.getProperty("user.name");
         if (username == null || username.isBlank()) {
             throw new IOException("Cannot identify current user for bridge descriptor verification");
@@ -592,7 +592,7 @@ public final class LocalBridge implements AutoCloseable {
         }
     }
 
-    private static void verifyPrivatePermissions(Path path, UserPrincipal owner) throws IOException {
+    static void verifyPrivatePermissions(Path path, UserPrincipal owner) throws IOException {
         try {
             Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
             if (!permissions.equals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))) {
