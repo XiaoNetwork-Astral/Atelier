@@ -208,16 +208,19 @@ public final class AtelierSession {
     }
 
     void restore(Chat chat, boolean online) {
-        if (!scope.equals(chat.scope().toString())) {
+        boolean newScope = !scope.equals(chat.scope().toString());
+        if (newScope) {
             scope = chat.scope().toString();
             resumeMessages.clear();
             constructionPaused = chat.paused();
+            if (constructionPaused)
+                externalInput.stop(System.currentTimeMillis());
             hadClaims = chat.hadClaims();
         } else {
             constructionPaused |= chat.paused();
             hadClaims |= chat.hadClaims();
         }
-        if (!online || tasks.steps().isEmpty())
+        if (newScope || !online || tasks.steps().isEmpty())
             tasks.restore(chat.steps());
         savedModel = new Workspace.Defaults(chat.model(), chat.effort());
         savedTier = chat.tier();
@@ -532,6 +535,7 @@ public final class AtelierSession {
     private String displayDestination;
     private String pendingDestination;
     private boolean constructionPaused;
+    private boolean externalConversation;
     private final Set<Long> continuations = new HashSet<>();
     private final Set<Long> resumeMessages = new HashSet<>();
     private long stopSequence;
@@ -817,21 +821,36 @@ public final class AtelierSession {
         clearConversation();
     }
 
-    void clearConversation() {
+    private void resetScope() {
         stopSequence++;
-        title = null;
-        savedModel = new Workspace.Defaults("", "");
-        savedTier = "";
-        bridgeId = null;
-        throughTurn = "";
+        link.clearStopObservation();
         pictures.clear();
         team.reset();
         design.reset();
         design.automatic(false);
         tasks.restore(List.of());
-        results.reset();
-        mailbox.clear();
+        remindedStep = null;
+        results.leave();
         continuations.clear();
+        setNotice("");
+        stopNotice = "";
+        lastStop = null;
+        scope = UUID.randomUUID().toString();
+        hadClaims = false;
+        externalConversation = false;
+        constructionPaused = false;
+        resumeMessages.clear();
+        externalInput.clear();
+    }
+
+    void clearConversation() {
+        resetScope();
+        title = null;
+        savedModel = new Workspace.Defaults("", "");
+        savedTier = "";
+        bridgeId = null;
+        throughTurn = "";
+        mailbox.clear();
         outbox.clear();
         outcome = RunState.IDLE;
         pendingLines.clear();
@@ -842,15 +861,8 @@ public final class AtelierSession {
         lines.clear();
         visible = null;
         draft = "";
-        setNotice("");
-        stopNotice = "";
-        lastStop = null;
         stopLine = -1;
         showStopInChat = false;
-        scope = UUID.randomUUID().toString();
-        hadClaims = false;
-        constructionPaused = false;
-        resumeMessages.clear();
     }
 
     public void connectMcp() throws IOException {
@@ -861,10 +873,19 @@ public final class AtelierSession {
         if (localMcp() && claudeChannel == channel) {
             return;
         }
+        // A stopped external host cannot resume by changing transports, even after an explicit disconnect.
+        boolean keepStop = externalConversation && constructionPaused;
         openBridge(channel, descriptor(), false);
         selectDestination(UUID.randomUUID().toString(), null);
+        externalConversation = true;
+        String freshScope = scope;
         if (this == root)
             conversations.attached(activeMode().name(), "");
+        // A restored conversation owns its saved stop, even when it takes over the root.
+        if (keepStop && freshScope.equals(scope)) {
+            constructionPaused = true;
+            externalInput.stop(System.currentTimeMillis());
+        }
     }
 
     private void openBridge(boolean channel, Path file, boolean sync) throws IOException {
@@ -1113,9 +1134,16 @@ public final class AtelierSession {
             String target = codexDestination(endpoint, id);
             var view = codexViews.computeIfAbsent(target, ignored -> new CodexView());
             view.bridgeId = descriptorId;
-            if (shared && this == root)
+            if (this == root && (shared || !id.equals(lastThread)))
                 conversations.closeOthers();
             var retained = id.equals(lastThread) && assignment == null ? snapshot() : recorded;
+            if (shared) {
+                authorization++;
+                mailbox.finishTools();
+                link.cancelWaits();
+                if (activePeer != null && activePeer != peer)
+                    stop();
+            }
             selectDestination(target, pendingDestination);
             while (codexViews.size() > RECENT_THREADS) {
                 codexViews.remove(codexViews.keySet().iterator().next());
@@ -1123,17 +1151,8 @@ public final class AtelierSession {
             pendingDestination = null;
             lastThread = id;
             bridgeId = descriptorId;
-            boolean switchedPeer = activePeer != null && activePeer != peer;
             activePeer = peer;
             codexCatalog = true;
-            if (shared) {
-                authorization++;
-                mailbox.finishTools();
-                link.cancelWaits();
-                if (switchedPeer) {
-                    stop();
-                }
-            }
             codex = new CodexChat(client, mailbox, id, view.transcript,
                     entry -> {
                         String author = entry.user()
@@ -1671,6 +1690,10 @@ public final class AtelierSession {
             previous.lines = List.copyOf(lines);
             previous.receipts = Map.copyOf(pendingLines);
         }
+        // Changing the root conversation must preserve other threads' transcripts and delivery receipts.
+        // A new HTTP peer binds to an already selected, vacant MCP conversation.
+        if (this == root && httpPeer == null)
+            resetScope();
         points.clear();
         lines.clear();
         stopLine = -1;

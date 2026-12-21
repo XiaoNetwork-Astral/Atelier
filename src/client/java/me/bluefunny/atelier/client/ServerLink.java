@@ -104,7 +104,7 @@ public final class ServerLink {
 
         long id = nextId++;
         CompletableFuture<JsonObject> future = new CompletableFuture<>();
-        var check = ReceiptCheck.sent(tool, arguments);
+        var check = ReceiptCheck.sent(tool, arguments, conversation == null ? null : conversation.get());
         var request = new Pending(id, future, System.nanoTime(), currentSession, currentWorld, currentDimension, check);
         pending.put(id, request);
         try {
@@ -156,7 +156,9 @@ public final class ServerLink {
         var actions = new JsonArray();
         var minecraft = Minecraft.getInstance();
         if (minecraft.level == world && minecraft.getConnection() == session) {
-            unconfirmed.values().forEach(check -> actions.add(check.result()));
+            for (var check : unconfirmed.values())
+                if (conversation == null || conversation.get().equals(check.scope()))
+                    actions.add(check.result());
         }
         return actions;
     }
@@ -374,24 +376,24 @@ public final class ServerLink {
         }
     }
 
-    private record ReceiptCheck(String action, String request, boolean readOnly) {
-        private static ReceiptCheck sent(String tool, JsonObject args) {
+    private record ReceiptCheck(String action, String request, boolean readOnly, String scope) {
+        private static ReceiptCheck sent(String tool, JsonObject args, String scope) {
             if (AtelierPackets.readOnly(tool, args))
-                return new ReceiptCheck(null, null, true);
+                return new ReceiptCheck(null, null, true, scope);
             return switch (tool) {
                 case "atelier_build", "atelier_stamp", "atelier_terrain", "axiom_apply", "structure_import",
                         "rewind_apply" ->
-                    newAction(args);
+                    newAction(args, scope);
                 case "atelier_action" -> java.util.Set.of("undo", "redo").contains(text(args, "op"))
-                        ? newAction(args)
-                        : new ReceiptCheck(id(args, "action"), null, false);
-                default -> new ReceiptCheck(null, null, false);
+                        ? newAction(args, scope)
+                        : new ReceiptCheck(id(args, "action"), null, false, scope);
+                default -> new ReceiptCheck(null, null, false, scope);
             };
         }
 
-        private static ReceiptCheck newAction(JsonObject args) {
+        private static ReceiptCheck newAction(JsonObject args, String scope) {
             String request = id(args, "request");
-            return new ReceiptCheck(request, request, false);
+            return new ReceiptCheck(request, request, false, scope);
         }
 
         private static String text(JsonObject args, String key) {

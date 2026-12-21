@@ -22,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.client.Anchors.Permission;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.ConversationTest;
 
 public final class ConnectionScreenTest {
     private ConnectionScreenTest() {
@@ -779,10 +780,12 @@ public final class ConnectionScreenTest {
             require(!listener.isOpen() && session.localMcp() && !session.ready(),
                     "Stopping HTTP did not release ownership");
             press(c, "atelier.http.start");
+            var checkStop = ConversationTest.stopBeforeMcpRestart(session);
             press(c, "atelier.mcp.stop");
             require(!session.connected() && session.http() == null, "MCP shutdown left a listener");
             press(c, "atelier.mcp.start");
             require(session.localMcp() && session.http() == null, "Unexpected HTTP restart");
+            checkStop.run();
         });
         context.runOnClient(c -> {
             c.screen.onClose();

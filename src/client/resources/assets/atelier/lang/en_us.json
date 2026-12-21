@@ -355,6 +355,8 @@
   "atelier.need_selection": "Create a selection first",
   "atelier.conversation.empty": "No sessions yet",
   "atelier.conversation.no_pending": "Nothing pending",
+  "atelier.conversation.delete_failed": "Could not save. The conversation was kept. Please try again.",
+  "atelier.conversation.save_failed": "Could not save conversations. Check available space and write access.",
   "atelier.conversation.delete": "Delete",
   "atelier.conversation.confirm_delete": "Confirm delete",
   "atelier.design.confirm_discard": "Confirm discard",

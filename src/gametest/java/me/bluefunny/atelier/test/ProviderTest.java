@@ -40,24 +40,25 @@ final class ProviderTest {
         }
         var session = AtelierClient.session();
         world.getServer().runOnServer(server -> RiverFixture.reset(server.overworld(), false));
-        var existing = context.computeOnClient(client -> {
-            var list = new JsonObject();
-            list.addProperty("op", "list");
-            return session.link().call("atelier_action", list);
-        });
-        context.waitFor(client -> existing.isDone(), 40);
-        int priorActions = existing.join().get("total").getAsInt();
         var provider = provider(Path.of(keyFile));
         try {
-            context.runOnClient(client -> {
+            var existing = context.computeOnClient(client -> {
                 session.anchors().clear();
                 session.anchors().add(RiverFixture.NORTH);
                 session.anchors().add(RiverFixture.SOUTH);
                 session.connectApi(provider);
-                session.send(PROMPT);
+                session.design().automatic(true);
+                var list = new JsonObject();
+                list.addProperty("op", "list");
+                return session.link().call("atelier_action", list);
             });
+            context.waitFor(client -> existing.isDone(), 40);
+            int priorActions = existing.join().get("total").getAsInt();
+            if (!context.computeOnClient(client -> session.send(PROMPT)))
+                throw new AssertionError("Live provider rejected the bridge request");
             long start = System.nanoTime();
-            for (int i = 0; i < 16_000 && context.computeOnClient(client -> session.busy()); i++) {
+            for (int i = 0; i < 16_000 && context.computeOnClient(client -> session.stoppable()
+                    || session.design().hasDraft() || !session.link().idle()); i++) {
                 if (provider.calls() > 14 || System.nanoTime() - start > TimeUnit.MINUTES.toNanos(3)) {
                     throw new AssertionError("Live provider exceeded this test's request or time budget");
                 }
@@ -67,7 +68,8 @@ final class ProviderTest {
             LOGGER.info("Atelier live API used {} requests, {} input tokens, {} output tokens",
                     provider.calls(), provider.inputTokens(), provider.outputTokens());
             var receipts = context.computeOnClient(client -> {
-                if (session.busy() || session.lines().getLast().author().equals("You")
+                if (session.stoppable() || session.design().hasDraft() || !session.link().idle()
+                        || session.lines().isEmpty() || session.lines().getLast().author().equals("You")
                         || session.status().contains("failed")) {
                     throw new AssertionError("Incomplete provider turn: " + session.status());
                 }
@@ -78,6 +80,8 @@ final class ProviderTest {
             context.waitFor(client -> receipts.isDone(), 30);
             var actions = receipts.join().getAsJsonArray("actions");
             int count = receipts.join().get("total").getAsInt() - priorActions;
+            if (count <= 0)
+                throw new AssertionError("Live provider recorded no new bridge actions");
             for (int i = Math.max(0, actions.size() - count); i < actions.size(); i++) {
                 var action = actions.get(i).getAsJsonObject();
                 LOGGER.info("Live action {} {} planned, {} processed, {} changed, {} conflicts in {}",
@@ -116,7 +120,10 @@ final class ProviderTest {
             });
             LOGGER.info("Atelier live API built the complete five-wide deck and preserved the gold marker");
         } finally {
-            context.runOnClient(client -> session.disconnect());
+            context.runOnClient(client -> {
+                session.disconnect();
+                session.design().automatic(false);
+            });
         }
     }
 

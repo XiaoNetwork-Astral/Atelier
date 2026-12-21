@@ -355,6 +355,8 @@
   "atelier.need_selection": "请先创建一个选区",
   "atelier.conversation.empty": "暂无会话",
   "atelier.conversation.no_pending": "暂无待处理事项",
+  "atelier.conversation.delete_failed": "保存失败，会话未删除。请稍后重试。",
+  "atelier.conversation.save_failed": "会话未能保存到磁盘，请检查存储空间和写入权限。",
   "atelier.conversation.delete": "删除",
   "atelier.conversation.confirm_delete": "确认删除",
   "atelier.design.confirm_discard": "确认放弃方案",

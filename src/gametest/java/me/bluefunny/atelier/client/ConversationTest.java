@@ -1,5 +1,8 @@
 package me.bluefunny.atelier.client;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonArray;
@@ -31,6 +34,22 @@ public final class ConversationTest {
         s.leave();
         s.join(level);
         s.usage(true, serial);
+    }
+
+    public static Runnable stopBeforeMcpRestart(AtelierSession root) {
+        var book = root.conversations();
+        var other = book.all().getLast();
+        require(other != root && !other.constructionPaused(), "Expected an independent HTTP conversation");
+        String stopped = root.scope;
+        String selected = other.scope;
+        root.interrupt();
+        book.select(other);
+        return () -> {
+            require(book.active() == root && selected.equals(root.scope), "The selected HTTP conversation was lost");
+            require(!root.constructionPaused(), "MCP restart transferred a player stop to another conversation");
+            require(book.all().stream().anyMatch(s -> s != root && stopped.equals(s.scope) && s.constructionPaused()),
+                    "MCP restart lost the original conversation's stop");
+        };
     }
 
     static JsonObject tool(ClientGameTestContext ctx, AtelierSession s, String name, String payload) {
@@ -123,6 +142,23 @@ public final class ConversationTest {
                 "Confirmed overwrite missing");
         ctx.runOnClient(c -> s.disconnect());
     }
+    public static String leaveAutomaticApi() {
+        var session = AtelierClient.session();
+        session.connectApi(new Local());
+        session.tasks().update(data("{'op':'set','steps':[{'id':'api','title':'Private API task'}]}"));
+        session.design().automatic(true);
+        require(session.tasks().active().equals("api"), "API task fixture");
+        session.disconnect();
+        return session.scope;
+    }
+
+    public static String checkCodexScope(String apiScope) {
+        var session = AtelierClient.session();
+        require(!apiScope.equals(session.scope) && !session.design().automatic() && session.tasks().steps().isEmpty(),
+                "Codex inherited the API conversation");
+        return session.scope;
+    }
+
     private static final class Local implements ModelConnection {
         private JsonArray history;
         private Local child;
@@ -210,7 +246,7 @@ public final class ConversationTest {
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 15, "Wire stayed unpowered");
-            for (var pos : java.util.List.of(wire, wire.north(), wire.below()))
+            for (var pos : List.of(wire, wire.north(), wire.below()))
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
         });
         context.runOnClient(c -> session.results().discardChild(child));
@@ -220,7 +256,7 @@ public final class ConversationTest {
             // Reload only the translations. A full resource reload also rebuilds Axiom's native font atlas.
             var original = net.minecraft.locale.Language.getInstance();
             var translations = net.minecraft.client.resources.language.ClientLanguage.loadFrom(c.getResourceManager(),
-                    java.util.List.of("en_us", language), false);
+                    List.of("en_us", language), false);
             try {
                 net.minecraft.locale.Language.inject(translations);
                 require(Component.translatable("atelier.waiting_send", 2).getString().equals(expected),
@@ -387,7 +423,7 @@ public final class ConversationTest {
             Button pending = button(c, "atelier.conversation.pending"),
                     manage = button(c, "atelier.conversation.manage");
             pending.onPress();
-            for (var target : java.util.List.of(manage, pending)) {
+            for (var target : List.of(manage, pending)) {
                 require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0)
                         && c.screen.getTitle().getString().equals(target.getMessage().getString()),
                         "Sidebar did not switch to " + target.getMessage().getString());
@@ -825,7 +861,7 @@ public final class ConversationTest {
             if (!anchors.hasSelection())
                 anchors.add(new BlockPos(12, 100, 2));
             require(root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
-                    .equals(java.util.List.of("继续下一阶段", "继续")),
+                    .equals(List.of("继续下一阶段", "继续")),
                     "Earlier instruction and reply were not restored: " + root.lines());
             root.title("消息顺序");
             root.design().automatic(true);
@@ -847,7 +883,7 @@ public final class ConversationTest {
         context.runOnClient(c -> {
             require(root.queued().isEmpty()
                     && root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
-                            .equals(java.util.List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
+                            .equals(List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
                     "Incorrect turn order");
             require(root.results().phase().equals("idle"), "Unexpected workspace activity");
         });
@@ -1081,7 +1117,7 @@ public final class ConversationTest {
             team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
             team.question().answer(1);
             var permissions = team.codexPrompt(new me.bluefunny.atelier.protocol.CodexRequests.Prompt("command",
-                    "sensitive-sample-command", java.util.List.of(), false), null);
+                    "sensitive-sample-command", List.of(), false), null);
             team.question().skip();
             require(root.runState() == AtelierSession.RunState.APPROVAL, "Approval indistinguishable from a question");
             require(!permissions.isDone(), "Skipped native approval");
@@ -1092,6 +1128,93 @@ public final class ConversationTest {
         });
         snap(context, "question-receipts");
         context.runOnClient(c -> c.setScreen(null));
+    }
+
+    private static void failedDeletion(Minecraft client, AtelierSession root) {
+        var files = Path.of("archive-failure-" + java.util.UUID.randomUUID());
+        var folder = files.resolve("conversations");
+        var backup = files.resolve("backup");
+        var archive = new ConversationArchive();
+        String key = "API:" + me.bluefunny.atelier.protocol.ConversationStore.key("test");
+        try {
+            archive.open(files, client);
+            require(archive.available() && archive.save(key, List.of(root), root, false), "Save fixture");
+            Files.move(folder, backup);
+            Files.createFile(folder);
+            require(!archive.save(key, List.of(), root, true) && archive.page(key) != null,
+                    "Reported a deletion that failed to persist");
+            Files.delete(folder);
+            Files.move(backup, folder);
+            archive.close();
+            require(archive.open(files, client) != null, "Failed delete lost history");
+            require(archive.save(key, List.of(), root, true), "Failed to retry deletion");
+            archive.close();
+            require(archive.open(files, client) == null && archive.available(), "Deleted chat returned");
+            try (var entries = Files.list(folder)) {
+                for (var path : entries.toList())
+                    Files.delete(path);
+            }
+            Files.delete(folder);
+            Files.delete(files);
+        } catch (java.io.IOException failure) {
+            throw new AssertionError(failure);
+        } finally {
+            archive.close();
+        }
+    }
+
+    private static void failedSave(ClientGameTestContext context) {
+        var files = Path.of("save-failure-" + java.util.UUID.randomUUID());
+        var folder = files.resolve("conversations");
+        var root = AtelierClient.session();
+        var book = root.conversations();
+        try {
+            Files.createDirectory(files);
+
+            context.runOnClient(c -> {
+                root.disconnect();
+                book.leave();
+                root.clearConversation();
+                root.usage(true, root.accessGeneration());
+                book.enter(files, c);
+                root.connectApi(new Local());
+            });
+            Files.createFile(folder);
+            context.runOnClient(c -> {
+                root.draft("Kept after switch");
+                root.connectApi(new Local());
+                require(root.draft().equals("Kept after switch"), "Lost unsaved draft on reconnect");
+            });
+            context.waitTicks(2);
+            context.runOnClient(c -> {
+                require(c.getToastManager().getToast(net.minecraft.client.gui.components.toasts.SystemToast.class,
+                        ConversationArchive.SAVE_FAILED) != null, "Save warning cleared by session reset");
+                root.draft("Kept after exit");
+                root.leave();
+            });
+            context.waitTicks(2);
+            context.runOnClient(c -> require(c.getToastManager().getToast(
+                    net.minecraft.client.gui.components.toasts.SystemToast.class,
+                    ConversationArchive.SAVE_FAILED) != null, "Save warning cleared on exit"));
+            Files.delete(folder);
+            context.runOnClient(c -> {
+                book.enter(files, c);
+                book.leave();
+                var archive = new ConversationArchive();
+                var saved = archive.open(files, c);
+                require(saved != null && saved.chats().getFirst().draft().equals("Kept after exit"),
+                        "Did not retry unsaved history on re-entry");
+                archive.close();
+            });
+            try (var entries = Files.list(folder)) {
+                for (var path : entries.toList())
+                    Files.delete(path);
+            }
+            Files.delete(folder);
+            Files.delete(files);
+        } catch (java.io.IOException failure) {
+            throw new AssertionError(failure);
+        }
     }
 
     public static void restored(ClientGameTestContext context) {
@@ -1146,11 +1269,32 @@ public final class ConversationTest {
         context.waitFor(c -> check.isDone(), 80);
         require(check.join().size() == 0, "Stashed selections were not consumed");
         context.runOnClient(c -> {
+            failedDeletion(c, root);
+            String first = root.scope;
+            root.design().automatic(true);
+            root.tasks().update(data("{'op':'set','steps':[{'id':'a','title':'A-private'}]}"));
             root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
                     java.net.URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
                     me.bluefunny.atelier.protocol.ApiOptions.defaults("saved-model", false).withModel("saved-model",
                             "high")));
             require(root.lines().isEmpty() && root.draft().isEmpty(), "History leaked to a different API endpoint");
+            String second = root.scope;
+            require(!first.equals(second) && !root.design().automatic() && root.tasks().steps().isEmpty()
+                    && !root.constructionPaused(), "New endpoint inherited permissions, stop or plan");
+            root.tasks().update(data("{'op':'set','steps':[{'id':'b','title':'B-private'}]}"));
+            root.design().automatic(true);
+            var returned = new Local();
+            root.connectApi(returned);
+            require(root.scope.equals(first) && !root.design().automatic() && root.tasks().active().equals("a"),
+                    "Did not restore A in manual mode");
+            require(root.send("恢复") && !returned.history.toString().contains("B-private"), "B plan reached A");
+            returned.turn.complete(data("{'role':'assistant','content':'完成'}"));
+            root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
+                    java.net.URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
+                    me.bluefunny.atelier.protocol.ApiOptions.defaults("saved-model", false).withModel("saved-model",
+                            "high")));
+            require(root.scope.equals(second) && root.tasks().active().equals("b") && !root.design().automatic()
+                    && root.lines().isEmpty(), "B history mixed with A");
             book.syncInitial();
             book.create();
             var selected = book.active();
@@ -1167,5 +1311,6 @@ public final class ConversationTest {
                     && defaults.model().equals("other-model") && defaults.effort().equals("medium"),
                     "Selected conversation or model settings changed");
         });
+        failedSave(context);
     }
 }

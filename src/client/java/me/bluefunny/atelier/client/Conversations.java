@@ -176,9 +176,17 @@ public final class Conversations {
         if (!removable(session))
             return false;
         int index = sessions.indexOf(session);
+        var remaining = new ArrayList<>(sessions);
+        remaining.remove(index);
+        var selected = session != active
+                ? active
+                : remaining.isEmpty() ? root : remaining.get(Math.min(index, remaining.size() - 1));
+        if (!archive.save(provider, remaining, selected, true)) {
+            active.results().notify("failed", I18n.get("atelier.conversation.delete_failed"));
+            return false;
+        }
         sessions.remove(index);
-        if (session == active)
-            active = sessions.isEmpty() ? root : sessions.get(Math.min(index, sessions.size() - 1));
+        active = selected;
         revision++;
         if (session == root) {
             // The first session owns the shared connection. Keep it available for future forks.
@@ -187,7 +195,6 @@ public final class Conversations {
             root.clearConversation();
         } else
             session.retire();
-        archive.save(provider, all(), active);
         return true;
     }
     public AtelierSession active() {
@@ -313,7 +320,7 @@ public final class Conversations {
         var saved = prior.stream().filter(s -> s != pending).toList();
         if (saved.isEmpty() && !rootRemoved && root.hasHistory())
             saved = List.of(root);
-        archive.save(provider, saved, active);
+        archive.save(provider, saved, active, false);
         pending = null;
         provider = null;
         sessions.clear();
@@ -327,6 +334,7 @@ public final class Conversations {
                 s.retire();
     }
     void tick() {
+        archive.tick();
         root.tick();
         syncInitial();
         for (var s : all())

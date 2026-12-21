@@ -51,7 +51,7 @@ final class ApiRecoveryTest {
                 """.formatted(FIRST_BATCH, id, Values.point(start), Values.point(start.east(PLANNED - 1)));
 
         var session = AtelierClient.session();
-        int previousCount = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
+        int priorConversationCount = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
         context.waitFor(c -> !session.anchors().hasLocks(), 240);
         int area = context.computeOnClient(c -> {
             session.anchors().clear();
@@ -64,8 +64,10 @@ final class ApiRecoveryTest {
         String status = actionArgs("status", id);
         String details = actionArgs("details", id);
         try {
+            context.runOnClient(client -> session.connectApi(model));
+            int previousCount = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
+            require(previousCount == 0, "The new recovery conversation inherited earlier actions");
             long displayStart = context.computeOnClient(client -> {
-                session.connectApi(model);
                 session.design().automatic(true);
                 session.send("Build the eight-cell quartz strip in the recovery fixture.");
                 require(session.status().endsWith(I18n.get("atelier.thinking")), "Unexpected initial API timer");
@@ -120,9 +122,11 @@ final class ApiRecoveryTest {
                 require(recorded.equals(model.recovered) && stopped.equals(model.retry),
                         "Resumed API returned different details or receipt: " + model.recovered + " / " + model.retry);
             });
-            require(recorded.equals(query(context, "action", details))
-                    && query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt() == previousCount + 1,
-                    "The same request number rewrote the stopped action or created another action");
+            require(recorded.equals(query(context, "action", details)), "Retry rewrote the stopped action");
+            int afterRetry = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
+            require(afterRetry == previousCount + 1, "Expected exactly one API action, got " + afterRetry);
+            LOGGER.info("Recovery action counts: previous conversation {}, API before {}, after retry {}",
+                    priorConversationCount, previousCount, afterRetry);
 
             context.runOnClient(c -> require(!session.design().hasDraft(),
                     "A receipt replay opened an empty draft after the model finished"));

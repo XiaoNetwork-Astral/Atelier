@@ -11,7 +11,9 @@ import java.util.Locale;
 import org.slf4j.LoggerFactory;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.storage.LevelResource;
 
 import me.bluefunny.atelier.protocol.ConversationStore;
@@ -21,6 +23,9 @@ import me.bluefunny.atelier.protocol.ConversationStore.Page;
 /** One file per player and save or server. Each connection only sees its own transcript group. */
 final class ConversationArchive {
     private final LinkedHashMap<String, Page> pages = new LinkedHashMap<>();
+    private final LinkedHashMap<String, List<Page>> unsaved = new LinkedHashMap<>();
+    static final SystemToast.SystemToastId SAVE_FAILED = new SystemToast.SystemToastId(10000L);
+    private boolean warn;
     private ConversationStore store;
     private String key;
     boolean available() {
@@ -50,11 +55,15 @@ final class ConversationArchive {
             if (world != null) {
                 key = ConversationStore.key(client.player.getUUID() + ":" + world);
                 store = new ConversationStore(directory, client.player.getUUID(), world);
-                for (var page : store.read())
+                var saved = store.read();
+                for (var page : unsaved.getOrDefault(key, saved))
                     pages.put(page.provider(), page);
+                if (unsaved.containsKey(key))
+                    persist(List.copyOf(pages.values()));
             }
         } catch (IOException | RuntimeException failure) {
             store = null;
+            warn = true;
             LoggerFactory.getLogger("Atelier")
                     .warn("Could not load local conversations. The archive will be left intact.");
         }
@@ -72,23 +81,62 @@ final class ConversationArchive {
         return page.chats().stream().filter(chat -> id.equals(chat.thread())).findFirst().orElse(null);
     }
 
-    void save(String provider, List<AtelierSession> sessions, AtelierSession active) {
+    boolean save(String provider, List<AtelierSession> sessions, AtelierSession active, boolean deleting) {
         if (provider == null)
-            return;
+            return true;
+        var next = new LinkedHashMap<>(pages);
         sessions = sessions.stream().filter(AtelierSession::hasHistory).toList();
         if (sessions.isEmpty()) {
-            if (pages.remove(provider) == null)
-                return;
+            if (next.remove(provider) == null)
+                return true;
         } else {
             var chats = sessions.stream().map(AtelierSession::snapshot).toList();
-            pages.putFirst(provider, new Page(provider, Math.max(0, sessions.indexOf(active)), chats));
+            next.putFirst(provider, new Page(provider, Math.max(0, sessions.indexOf(active)), chats));
         }
-        if (store != null)
+        var snapshot = List.copyOf(next.values());
+        boolean saved = persist(snapshot);
+        if (!saved) {
+            if (deleting)
+                return false;
+            // Retry only a previously readable archive, and only for the same player and world.
+            if (store != null)
+                unsaved.put(key, snapshot);
+        }
+        pages.clear();
+        pages.putAll(next);
+        return saved;
+    }
+
+    private boolean persist(List<Page> snapshot) {
+        if (key == null)
+            return true;
+        if (store != null) {
             try {
-                store.write(List.copyOf(pages.values()));
+                store.write(snapshot);
+                unsaved.remove(key);
+                if (unsaved.isEmpty()) {
+                    warn = false;
+                    SystemToast.forceHide(Minecraft.getInstance().getToastManager(), SAVE_FAILED);
+                }
+                return true;
             } catch (IOException | RuntimeException failure) {
                 LoggerFactory.getLogger("Atelier").warn("Could not save local conversations");
             }
+        }
+        warn = true;
+        return false;
+    }
+
+    // The session HUD is cleared on connection changes. Show the warning after that transition.
+    void tick() {
+        if (!warn)
+            return;
+        warn = false;
+        var client = Minecraft.getInstance();
+        var manager = client.getToastManager();
+        if (manager.getToast(SystemToast.class, SAVE_FAILED) == null)
+            manager.addToast(SystemToast.multiline(client, SAVE_FAILED, Component.translatable("screen.atelier.title"),
+                    Component.translatable("atelier.conversation.save_failed")));
     }
 
     void close() {

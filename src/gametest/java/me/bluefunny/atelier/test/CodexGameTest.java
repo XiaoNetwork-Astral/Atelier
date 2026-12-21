@@ -23,6 +23,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.ConversationTest;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.CodexSocket;
 import me.bluefunny.atelier.protocol.CodexThreads;
@@ -44,7 +45,9 @@ final class CodexGameTest {
                         .getAsJsonObject("config");
                 require("fixture".equals(config.get("model_provider").getAsString()), "Unexpected test provider");
                 ConnectionScreenTest.invalidThread(context, fixture.endpoint().getPort());
+                String apiScope = context.computeOnClient(c -> ConversationTest.leaveAutomaticApi());
                 String id = attach(context, fixture, "");
+                String codexScope = context.computeOnClient(c -> ConversationTest.checkCodexScope(apiScope));
                 context.waitFor(client -> !session.codexModels().loading(), 600);
                 context.runOnClient(client -> {
                     require(session.badge().equals(I18n.get("atelier.online") + " / Codex"), "Missing Codex badge");
@@ -121,7 +124,17 @@ final class CodexGameTest {
                 context.waitFor(client -> session.link().idle(), 60);
                 require(attach(context, fixture, id).equals(id), "Reconnected to a different thread");
                 context.waitTicks(5);
-                context.runOnClient(client -> require(session.lines().size() == 6, "Reconnect duplicated messages"));
+                context.runOnClient(client -> {
+                    require(session.lines().size() == 6, "Reconnect duplicated messages");
+                    require(codexScope.equals(ConversationTest.checkCodexScope(apiScope)), "Reconnect changed scope");
+                    require(apiScope.equals(ConversationTest.leaveAutomaticApi()), "Lost API scope");
+                });
+                context.waitFor(client -> session.link().idle(), 60);
+                require(attach(context, fixture, id).equals(id), "Could not return from API");
+                context.runOnClient(client -> {
+                    require(codexScope.equals(ConversationTest.checkCodexScope(apiScope)), "Lost archived Codex scope");
+                    require(session.lines().size() == 6, "Lost archived Codex history");
+                });
                 require(fixture.requests() == 3, "Reconnecting started another turn");
                 var after = await(context, external.request("mcpServer/tool/call", tool));
                 require(after.toString().contains("Codex"), "No working MCP bridge after reconnect");
@@ -381,6 +394,11 @@ final class CodexGameTest {
 
     private static void switchWithQueuedMessage(ClientGameTestContext context, CodexFixture fixture, String thread) {
         var session = AtelierClient.session();
+        context.runOnClient(client -> {
+            // Persist the thread before testing a disconnect in the same tick as two submissions.
+            require(session.send("Open the delivery test thread"), "Cannot initialize the delivery fixture");
+        });
+        context.waitFor(c -> session.lines().size() == 2 && !session.busy(), 600);
         context.runOnClient(client -> {
             require(session.send("First message for Codex"),
                     "Could not start queued delivery on " + session.connectionKey());

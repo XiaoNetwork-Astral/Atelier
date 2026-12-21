@@ -26,8 +26,11 @@ final class ChannelTest {
     static void run(ClientGameTestContext context,
             net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
         channelDelivery(context);
-        switchWithoutRecipient(context);
+        // The isolated integration fixture has no MCP archive. The river workflow already used HTTP.
+        if (Boolean.getBoolean("atelier.test.integrations"))
+            switchWithoutRecipient(context, false);
         ordinaryIsolation(context);
+        switchWithoutRecipient(context, true);
         ordinaryReconnectAfterStop(context);
         scenarios(context);
         int x = 1;
@@ -150,7 +153,7 @@ final class ChannelTest {
         }
     }
 
-    private static void switchWithoutRecipient(ClientGameTestContext context) {
+    private static void switchWithoutRecipient(ClientGameTestContext context, boolean restoredMcp) {
         var session = AtelierClient.session();
         String undelivered = "Keep this request on the selected channel";
         connect(context, true);
@@ -166,9 +169,28 @@ final class ChannelTest {
                 var reply = successor.raw("context", "{}");
                 require(reply.getAsJsonArray("content").size() == 1,
                         "The new bridge received a request intended for the previous channel");
-                require(StdioClient.read(reply, 0).get("constructionPaused").getAsBoolean(),
-                        "Switching transport bypassed the player's stop");
+                boolean paused = StdioClient.read(reply, 0).get("constructionPaused").getAsBoolean();
+                if (restoredMcp) {
+                    context.runOnClient(c -> require(session.lines().stream()
+                            .anyMatch(line -> line.text().equals("I have the original selection")),
+                            "The independent MCP conversation was not restored"));
+                    require(!paused, "Switching transport stopped a different archived conversation");
+                } else {
+                    require(paused, "Switching transport bypassed the player's stop");
+                    require(successor.raw("action", "{\"op\":\"resume\"}").has("isError"),
+                            "A new transport granted itself permission");
+                }
                 successor.assertNoNotifications();
+            }
+            context.runOnClient(game -> session.disconnect());
+            var switched = connect(context, true);
+            try (var channel = new StdioClient(context, switched)) {
+                require(channel.call("context", "{}").get("constructionPaused").getAsBoolean(),
+                        "An explicit disconnect bypassed the player's stop");
+                sendSelected(context, "Resume the external channel", RiverFixture.SOUTH);
+                channelMessage(channel, "Resume the external channel", RiverFixture.SOUTH);
+                require(!channel.call("context", "{}").get("constructionPaused").getAsBoolean(),
+                        "A fresh channel message did not resume work");
             }
         } finally {
             context.runOnClient(game -> session.disconnect());
