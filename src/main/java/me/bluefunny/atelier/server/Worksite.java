@@ -38,7 +38,11 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** All callbacks run on the owning server's thread. Reconnecting does not grant a new action id. */
 final class Worksite {
-    private static final int VIEW_DISTANCE_SQUARED = 128 * 128;
+    private static int viewerRadiusSquared(ServerPlayer player) {
+        int distance = me.bluefunny.atelier.network.ProjectionRange.blocks(Math.min(player.requestedViewDistance(),
+                player.level().getServer().getPlayerList().getViewDistance()));
+        return distance * distance;
+    }
     private final Map<UUID, Set<ServerPlayer>> viewers = new HashMap<>();
 
     private static boolean publicGeometry(BuildAction a) {
@@ -1735,10 +1739,11 @@ final class Worksite {
                     || !WorldSurvey.canRead(viewer))
                 continue;
             var visible = new com.google.gson.JsonArray();
+            int range = viewerRadiusSquared(viewer);
             for (var sample : samples) {
                 var xyz = sample.getAsJsonArray();
-                if (viewer.position().distanceToSqr(xyz.get(0).getAsDouble(), xyz.get(1).getAsDouble(),
-                        xyz.get(2).getAsDouble()) < VIEW_DISTANCE_SQUARED)
+                if (viewer.position().distanceToSqr(xyz.get(0).getAsDouble(), viewer.getY(),
+                        xyz.get(2).getAsDouble()) < range)
                     visible.add(sample);
             }
             if (!visible.isEmpty()) {
@@ -1761,7 +1766,8 @@ final class Worksite {
                 continue;
             }
             boolean watched = known.contains(viewer);
-            if (!WorldSurvey.canRead(viewer) || viewer.blockPosition().distSqr(location) >= VIEW_DISTANCE_SQUARED) {
+            if (!WorldSurvey.canRead(viewer) || viewer.position().distanceToSqr(location.getX(), viewer.getY(),
+                    location.getZ()) >= viewerRadiusSquared(viewer)) {
                 if (watched) {
                     if (dismiss == null) {
                         var removal = new JsonObject();

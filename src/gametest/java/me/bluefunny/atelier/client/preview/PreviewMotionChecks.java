@@ -21,6 +21,7 @@ public final class PreviewMotionChecks {
     }
 
     public static void run() {
+        rangeAndCoverage();
         stableCallouts();
         followsReverseTurn();
         animatesDefaultBatch();
@@ -43,6 +44,35 @@ public final class PreviewMotionChecks {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
+    }
+
+    private static void rangeAndCoverage() {
+        Preview preview = new Preview();
+        preview.apply(window(List.of(new BlockPos(455, 230, 0), new BlockPos(528, 100, 0)), true), START);
+        int far = me.bluefunny.atelier.network.ProjectionRange.blocks(32);
+        preview.collectNearby(Vec3.ZERO, far * far);
+        require(preview.nearby.size() == 1 && preview.nearby.getFirst().cells.getFirst().pos.getX() == 455,
+                "32 chunks must include distant, tall previews and still cull beyond 512");
+        preview.collectNearby(Vec3.ZERO, 128 * 128);
+        require(preview.nearby.isEmpty(), "Reducing view distance retained a distant preview");
+        var mask = new java.util.BitSet();
+        mask.set(0, 4096);
+        mask.clear(128);
+        var removed = new java.util.BitSet();
+        removed.set(60, 76);
+        var json = new JsonObject();
+        json.addProperty("section", 0L);
+        json.addProperty("coverage", java.util.Base64.getEncoder().encodeToString(mask.toByteArray()));
+        json.addProperty("removed", java.util.Base64.getEncoder().encodeToString(removed.toByteArray()));
+        var merged = new ProjectionCoverage(json);
+        for (var span : merged.spans)
+            for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
+                    BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
+                int slot = net.minecraft.core.SectionPos.sectionRelativePos(pos);
+                require(mask.get(slot) && span.removal == removed.get(slot), "Merged across a gap or removal");
+                mask.clear(slot);
+            }
+        require(mask.isEmpty() && merged.spans.size() < 24, "Missing or fragmented distant projection");
     }
 
     private static void stableCallouts() {

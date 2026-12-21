@@ -444,6 +444,7 @@ public final class Anchors {
         airDrag = dragging();
     }
     public void cancelDrag() {
+        rejected = null;
         var current = find(dragging);
         if (current == null || locked(current)) {
             finishDrag();
@@ -517,6 +518,19 @@ public final class Anchors {
         return true;
     }
     private BlockPos offset = BlockPos.ZERO;
+    // Invalid geometry is exclusively a cursor. It must never enter the selection list or snapshots.
+    private Anchor rejected;
+
+    public Anchor rejectedDrag() {
+        return rejected;
+    }
+
+    public static boolean selectable(BlockPos point) {
+        var world = Minecraft.getInstance().level;
+        return point != null && world != null && world.isInWorldBounds(point)
+                && world.getWorldBorder().isWithinBounds(point);
+    }
+
     public boolean movingCorner(Anchor a, boolean first) {
         return dragging(a) && sizing() && (editStart != null && grip.equals(editStart.from())) == first;
     }
@@ -527,33 +541,15 @@ public final class Anchors {
     public void scroll(net.minecraft.core.Direction direction, int steps) {
         if (!sizing() || steps == 0)
             return;
-        var a = find(dragging);
+        var a = rejected != null ? rejected : find(dragging);
         if (a == null)
             return;
-        boolean first = editStart != null && grip.equals(editStart.from());
-        var fixed = first ? a.to() : a.from();
-        var end = first ? a.from() : a.to();
-        var delta = end.subtract(fixed);
-        int signed = delta.getX() * direction.getStepX() + delta.getY() * direction.getStepY()
-                + delta.getZ() * direction.getStepZ();
-        int amount = Math.max(steps, -Math.abs(signed));
-        boolean front = signed < 0 && editStart == null;
-        var next = (front ? fixed : end).relative(direction, signed < 0 && !front ? -amount : amount);
-        var world = Minecraft.getInstance().level;
-        if (amount == 0 || world == null || !world.isInWorldBounds(next)
-                || !world.getWorldBorder().isWithinBounds(next))
-            return;
-        if (front) {
-            anchors.set(anchors.indexOf(a),
-                    new Anchor(a.id(), next, end, true, a.name(), a.number(), false, a.dimension()));
-            if (permission(a) != Permission.WRITE)
-                changed.run();
-            return;
-        }
+        var end = movingCorner(a, true) ? a.from() : a.to();
+        var base = end.subtract(offset);
         var oldOffset = offset;
-        offset = offset.offset(next.subtract(end));
-        drag(next.subtract(offset));
-        if (find(a.id()) == a)
+        offset = offset.relative(direction, steps);
+        drag(base);
+        if (rejected == null && find(a.id()) == a)
             offset = oldOffset;
     }
     private long dragStart;
@@ -565,16 +561,20 @@ public final class Anchors {
         return used.nextClearBit(1);
     }
 
-    public void add(BlockPos point) {
+    public boolean add(BlockPos point) {
+        if (!selectable(point))
+            return false;
         BlockPos fixed = copy(point);
         anchors.add(new Anchor(nextId++, fixed, fixed, false, "", freeNumber(), false, dimension));
         edits.add(new Edit(anchors.size() - 1, null));
         initialize(anchors.getLast());
         finishDrag();
+        return true;
     }
 
     public void begin(BlockPos point) {
-        add(point);
+        if (!add(point))
+            return;
         dragging = lastId();
         dragStart = System.nanoTime();
     }
@@ -588,6 +588,10 @@ public final class Anchors {
     }
 
     public void finishDrag() {
+        if (rejected != null) {
+            cancelDrag();
+            return;
+        }
         airDrag = false;
         offset = BlockPos.ZERO;
         editStart = null;
@@ -596,37 +600,39 @@ public final class Anchors {
     }
 
     public void drag(BlockPos end) {
-        if (end != null && !offset.equals(BlockPos.ZERO)) {
-            end = end.offset(offset);
-            var world = Minecraft.getInstance().level;
-            if (world == null || !world.isInWorldBounds(end) || !world.getWorldBorder().isWithinBounds(end))
-                return;
-        }
+        if (!dragging() || end == null)
+            return;
+        end = end.offset(offset);
+        rejected = null;
         if (editStart != null) {
             var current = find(dragging);
             if (!editable(current)) {
                 finishDrag();
                 return;
             }
-            if (end == null)
-                return;
             var delta = end.subtract(grip);
             var a = editStart;
             var next = new Anchor(a.id(), shiftBox ? a.from().offset(delta) : grip.equals(a.from()) ? end : a.from(),
                     shiftBox ? a.to().offset(delta) : grip.equals(a.from()) ? a.to() : end, true, a.name(), a.number(),
                     false, a.dimension());
+            if (!selectable(next.from()) || !selectable(next.to())) {
+                rejected = next;
+                return;
+            }
             if (replaceGeometry(current, next, !recorded))
                 recorded = true;
             return;
         }
-        if (!dragging())
-            return;
         int index = lastPlayer();
         if (index < 0)
             return;
         var start = anchors.get(index);
-        if (start.id() != dragging || end == null || start.to().equals(end))
+        if (start.id() != dragging || start.to().equals(end))
             return;
+        if (!selectable(end)) {
+            rejected = start.withEnd(copy(end), true);
+            return;
+        }
         dragStart = 0;
         // A drag is one edit, even if it crosses many blocks.
         anchors.set(index, start.withEnd(copy(end), true));
@@ -655,7 +661,7 @@ public final class Anchors {
 
     public boolean extend(BlockPos second) {
         Anchor last = extendablePoint();
-        if (last == null)
+        if (last == null || !selectable(second))
             return false;
         int index = lastPlayer();
         edits.add(new Edit(index, last));

@@ -21,6 +21,7 @@ public final class AnchorsTest {
 
     public static void run(Minecraft client) {
         checkEditing();
+        checkViewRelativeWheel(client);
         var single = new Anchors();
         single.begin(BlockPos.ZERO);
         single.begin(BlockPos.ZERO.above());
@@ -55,7 +56,9 @@ public final class AnchorsTest {
         var up = net.minecraft.core.Direction.UP;
         require(a.beginEdit(box, box.to(), false), "Resize grip");
         a.scroll(up, -1);
-        require(a.find(box.id()).equals(box), "Single layer");
+        require(a.find(box.id()).to().equals(box.to().below()), "Backwards from one layer");
+        a.scroll(up, 1);
+        require(a.find(box.id()).equals(box), "Return to one layer");
         a.scroll(up, 2);
         a.drag(box.to());
         a.finishDrag();
@@ -68,7 +71,7 @@ public final class AnchorsTest {
         a.scroll(up, 1);
         a.scroll(net.minecraft.core.Direction.SOUTH, -20);
         var changed = a.find(current.id());
-        require(changed.to().equals(current.to()) && changed.from().equals(new BlockPos(7, 69, 1)),
+        require(changed.to().equals(current.to()) && changed.from().equals(new BlockPos(3, 71, -14)),
                 "Old grip, reversed look, axis change and thin layer " + changed);
         a.cancelDrag();
         require(a.beginEdit(current, current.from(), false), "First corner");
@@ -104,9 +107,60 @@ public final class AnchorsTest {
         a.scroll(up, -1);
         a.drag(box.to());
         var drawn = a.find(a.lastId());
-        require(drawn.from().equals(box.from().south()) && drawn.to().equals(box.to()), "Wheel clamp and direction");
+        require(drawn.from().equals(box.from()) && drawn.to().equals(box.to().south().below(3)),
+                "Wheel changed the fixed endpoint");
         a.finishDrag();
     }
+    private static void checkViewRelativeWheel(Minecraft client) {
+        var center = new BlockPos(4, 77, 3);
+        for (var dir : net.minecraft.core.Direction.values()) {
+            for (boolean first : new boolean[]{true, false}) {
+                var a = new Anchors();
+                var behind = center.relative(dir, -2);
+                a.add(first ? behind : center);
+                a.extend(first ? center : behind);
+                var original = a.entries().getFirst();
+                require(a.beginEdit(original, behind, false), "Grab corner " + dir);
+                int position = -2;
+                for (int steps : new int[]{1, 1, 1, -1, -1, 3, -4}) {
+                    a.scroll(dir, steps);
+                    a.drag(behind);
+                    position += steps;
+                    var current = a.find(original.id());
+                    require((first ? current.to() : current.from()).equals(center)
+                            && (first ? current.from() : current.to()).equals(center.relative(dir, position)),
+                            "Reversed endpoint at " + dir + " first=" + first + " step=" + steps);
+                }
+                a.cancelDrag();
+                require(a.find(original.id()).equals(original), "Cancel lost original corner");
+            }
+        }
+        var a = new Anchors();
+        var top = new BlockPos(0, client.level.getMaxY(), 0);
+        var low = new BlockPos(0, client.level.getMinY(), 0);
+        require(!a.add(top.above()) && !a.add(low.below()) && a.size() == 0, "Invalid point stored");
+        a.begin(top);
+        a.drag(top.above());
+        require(a.rejectedDrag() != null && a.entries().getFirst().to().equals(top), "Invalid drag entered model");
+        a.finishDrag();
+        require(a.size() == 0 && !a.undo(), "Released invalid region created an undo entry");
+        a.add(low);
+        require(!a.extend(low.below()) && a.extend(top), "Invalid extension");
+        var box = a.entries().getFirst();
+        require(a.beginEdit(box, top, false), "Top grip");
+        a.scroll(net.minecraft.core.Direction.UP, 2);
+        require(a.rejectedDrag().to().equals(top.above(2)), "Red preview did not follow scroll");
+        a.scroll(net.minecraft.core.Direction.UP, -3);
+        require(a.rejectedDrag() == null && a.find(box.id()).to().equals(top.below()), "Drag did not recover");
+        a.drag(top.above(2));
+        a.finishDrag();
+        require(a.find(box.id()).equals(box) && a.rejectedDrag() == null, "Invalid edit must restore both endpoints");
+        require(a.beginEdit(box, low, true), "Move grip");
+        a.drag(low.below());
+        require(a.rejectedDrag() != null && a.find(box.id()).equals(box), "Move through floor was accepted");
+        a.finishDrag();
+    }
+
     private static void builderMode(Minecraft client) {
         int original = BuilderToolManager.getToolSlotSelected();
         var player = client.player;

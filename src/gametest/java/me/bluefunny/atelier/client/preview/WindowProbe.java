@@ -24,6 +24,15 @@ public final class WindowProbe {
                 count += preview.cells.size();
         return count;
     }
+    public long overview() {
+        long count = 0;
+        for (var preview : previews.values())
+            if (preview.coverage != null)
+                for (var span : preview.coverage.spans)
+                    count += (long) (span.box.getXsize() * span.box.getYsize() * span.box.getZsize());
+        return count;
+    }
+
     public double ceiling(BlockPos pos) {
         for (var p : previews.values())
             if (p.projection)

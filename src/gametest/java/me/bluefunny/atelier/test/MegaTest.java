@@ -58,7 +58,7 @@ final class MegaTest {
             GameMeasurements.end();
             if (!response.has("awaitingPlayer") || !plan.ready())
                 throw new AssertionError("Missing single confirmation " + response);
-            ctx.waitFor(c -> probe.resident() > 0, 120);
+            ctx.waitFor(c -> probe.resident() > 0 && probe.overview() > 0, 140);
             ctx.runOnClient(c -> {
                 if (probe.resident() > 32768 || probe.loaded(new BlockPos(106, 106, 133)))
                     throw new AssertionError("Projection exceeded resident budget");
@@ -66,7 +66,9 @@ final class MegaTest {
             if (!mcp.call("section", "{\"from\":[106,106,133],\"to\":[106,106,133]}").toString().contains("gold_block"))
                 throw new AssertionError("Missing far design cell");
             ctx.runOnClient(c -> plan.discard());
-            ctx.waitFor(c -> probe.resident() == 0 && session.link().idle() && !anchors.hasLocks(), 240);
+            ctx.waitFor(
+                    c -> probe.resident() == 0 && probe.overview() == 0 && session.link().idle() && !anchors.hasLocks(),
+                    240);
             if (files() > initial)
                 throw new AssertionError("Temporary design survived discard");
             mcp.call("action", "{\"op\":\"claim\",\"regions\":" + ids + "}");

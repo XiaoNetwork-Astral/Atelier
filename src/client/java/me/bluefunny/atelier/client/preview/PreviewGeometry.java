@@ -46,12 +46,14 @@ final class PreviewGeometry {
         }
     }
 
-    // Clip to a fixed distance even for huge regions. Both faces can be ahead of an inside camera.
-    static void grid(PoseStack poses, VertexConsumer out, AABB box, float r, float g, float b, float opacity) {
+    // Bound work by view distance. Keep the full vertical extent of the dimension.
+    static void grid(PoseStack poses, VertexConsumer out, AABB box, int range, float r, float g, float b,
+            float opacity) {
         for (int axis = 0; axis < 3; axis++) {
             var t = AXES[axis];
-            float start = (float) Math.max(-14, box.min(t));
-            float end = (float) Math.min(14, box.max(t));
+            int extent = t == Direction.Axis.Y ? 4096 : range;
+            float start = (float) Math.max(-extent, box.min(t));
+            float end = (float) Math.min(extent, box.max(t));
             if (end <= start)
                 continue;
             for (int side = 1; side <= 2; side++) {
@@ -62,13 +64,15 @@ final class PreviewGeometry {
                     if (!box.contains(0, 0, 0) && lower != (Math.abs(box.min(normal)) <= Math.abs(box.max(normal))))
                         continue;
                     float plane = (float) (lower ? box.min(normal) : box.max(normal));
-                    float alpha = opacity * (1 - Math.abs(plane) / 14);
-                    if (alpha <= 0)
+                    if (normal != Direction.Axis.Y && Math.abs(plane) > range + 1)
                         continue;
+                    float alpha = opacity * (1 - .65f * Math.min(1, Math.abs(plane) / range));
                     double first = box.min(across) + .014;
-                    int from = Math.max(1, (int) Math.ceil(-14 - first));
-                    int to = (int) Math.floor(Math.min(14, box.max(across) - .5) - first);
-                    for (int i = from; i <= to; i++) {
+                    int span = across == Direction.Axis.Y ? 4096 : range;
+                    int from = Math.max(1, (int) Math.ceil(-span - first));
+                    int to = (int) Math.floor(Math.min(span, box.max(across) - .5) - first);
+                    int step = Math.abs(plane) > 256 ? 4 : Math.abs(plane) > 128 ? 2 : 1;
+                    for (int i = ((from + step - 1) / step) * step; i <= to; i += step) {
                         float tick = (float) (first + i);
                         float u = side == 1 ? plane : tick, v = side == 1 ? tick : plane;
                         lineVertex(poses, out, axis, start, u, v, r, g, b, alpha);

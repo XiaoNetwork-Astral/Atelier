@@ -253,14 +253,17 @@ public final class AtelierControls {
                     client.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER, client.player));
             return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : selected;
         }
-        BlockPos pos = BlockPos.containing(eye.add(ray.scale(SelectionTool.distance())));
-        return client.level.isInWorldBounds(pos) && client.level.getWorldBorder().isWithinBounds(pos) ? pos : null;
+        return BlockPos.containing(eye.add(ray.scale(SelectionTool.distance())));
     }
 
     private static void target(Minecraft client, Anchors anchors, boolean second, HitResult hit) {
         BlockPos point = aim(client, Screen.hasAltDown(), hit);
         if (point == null)
             return;
+        if (!Anchors.selectable(point)) {
+            feedback(client, "atelier.hint.out_of_bounds");
+            return;
+        }
         if (second) {
             if (!anchors.extend(point))
                 feedback(client, "message.atelier.no_point");

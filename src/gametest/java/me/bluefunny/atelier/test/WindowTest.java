@@ -29,7 +29,10 @@ final class WindowTest {
         var far = new BlockPos(160, 83, 0);
         var display = ctx.computeOnClient(c -> renderer());
         var probe = ctx.computeOnClient(c -> new WindowProbe(display));
+        int originalDistance = ctx.computeOnClient(c -> c.options.renderDistance().get());
         var path = ctx.computeOnClient(c -> {
+            c.options.renderDistance().set(5);
+            c.options.broadcastOptions();
             anchors.clear();
             anchors.add(near);
             anchors.extend(new BlockPos(31, 213, 31));
@@ -54,9 +57,19 @@ final class WindowTest {
                          {"from":[1,200,1],"block":"gold_block"},
                          {"from":[160,83,0],"to":[175,110,15],"block":"iron_block"}]}
                     """);
-            ctx.waitFor(c -> probe.resident() == 13312 && probe.loaded(near), 160);
+            ctx.waitFor(c -> probe.resident() == 13313 && probe.loaded(near) && probe.loaded(high), 160);
             ctx.runOnClient(c -> {
-                require(plan.size() == 20481 && !probe.loaded(far) && !probe.loaded(high), "Far cells received");
+                require(plan.size() == 20481 && !probe.loaded(far) && probe.loaded(high), "Incorrect column range");
+                c.options.renderDistance().set(12);
+                c.options.broadcastOptions();
+            });
+            ctx.waitFor(c -> probe.resident() == 20481 && probe.loaded(far), 200);
+            ctx.runOnClient(c -> {
+                c.options.renderDistance().set(5);
+                c.options.broadcastOptions();
+            });
+            ctx.waitFor(c -> probe.resident() == 13313 && !probe.loaded(far), 200);
+            ctx.runOnClient(c -> {
                 display.layer(-2, plan);
             });
             ctx.waitFor(c -> Math.abs(probe.ceiling(near) - 199) < .02, 60);
@@ -93,6 +106,11 @@ final class WindowTest {
             });
             ctx.waitFor(c -> probe.resident() == 0 && session.link().idle() && !anchors.hasLocks(), 80);
             GameMeasurements.end();
+        } finally {
+            ctx.runOnClient(c -> {
+                c.options.renderDistance().set(originalDistance);
+                c.options.broadcastOptions();
+            });
         }
     }
 }

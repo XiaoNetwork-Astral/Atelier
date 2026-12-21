@@ -108,6 +108,20 @@ final class ProjectionLayers {
                         layer.include(area, row.get(2).getAsInt());
                     }
                 }
+                if (preview.coverage != null) {
+                    for (var span : preview.coverage.spans) {
+                        Object key = preview.streamRoot;
+                        var pos = BlockPos.containing(span.box.getCenter());
+                        for (var anchor : regions)
+                            if (anchor.bounds().contains(pos)) {
+                                key = anchor.id();
+                                break;
+                            }
+                        span.layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
+                        span.layer.include(span.box, (int) span.box.minY);
+                        span.layer.include(span.box, (int) span.box.maxY - 1);
+                    }
+                }
                 for (var cell : preview.cells) {
                     Object key = preview.streamRoot == null ? preview : preview.streamRoot;
                     AABB area = cell.box;

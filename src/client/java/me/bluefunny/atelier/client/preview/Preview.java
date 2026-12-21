@@ -19,6 +19,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.network.ProjectionRange;
+
 final class Preview {
     me.bluefunny.atelier.client.Design design;
     boolean projectionVisible() {
@@ -40,6 +42,7 @@ final class Preview {
     String streamRoot;
     long revision;
     JsonArray heights;
+    ProjectionCoverage coverage;
     boolean personal;
     AABB bounds;
     boolean removal;
@@ -220,7 +223,7 @@ final class Preview {
         if (showsSelection() && projectionVisible()) {
             for (Section section : sections) {
                 section.distance = section.bounds.distanceToSqr(camera);
-                if (section.distance <= maxDistanceSquared) {
+                if (ProjectionRange.horizontalSquared(section.bounds, camera) <= maxDistanceSquared) {
                     nearby.add(section);
                 }
             }

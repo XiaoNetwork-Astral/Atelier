@@ -76,6 +76,7 @@ final class RegionOverlay {
     private final Anchors anchors;
     private long frame;
     private float fraction;
+    private int gridRange;
     private boolean through;
 
     RegionOverlay(Anchors anchors) {
@@ -200,28 +201,33 @@ final class RegionOverlay {
             previous.clear();
         var camera = context.camera().getPosition();
         double far = client.gameRenderer.getDepthFar();
+        gridRange = me.bluefunny.atelier.network.ProjectionRange.blocks(client.options.renderDistance().get());
+        var sight = camera.add(client.player.getViewVector(1).scale(gridRange));
         var live = new java.util.HashSet<Integer>();
         var pointed = new java.util.HashSet<>(hits);
         for (var a : entries) {
-            var target = a.bounds().aabb().inflate(.014);
+            boolean invalid = anchors.dragging(a) && anchors.rejectedDrag() != null;
+            var geometry = invalid ? anchors.rejectedDrag() : a;
+            var target = geometry.bounds().aabb().inflate(.014);
             if (target.distanceToSqr(camera) > far * far)
                 continue;
             live.add(a.id());
-            var from = follow(a.id(), new AABB(a.from()));
-            var to = follow(-a.id(), new AABB(a.to()));
+            var from = follow(a.id(), new AABB(geometry.from()));
+            var to = follow(-a.id(), new AABB(geometry.to()));
             live.add(-a.id());
             var box = from.minmax(to).inflate(.014);
             // From inside there is no exterior silhouette to point at. Keep the outline and manual details.
             boolean inside = target.contains(camera) || box.contains(camera);
             boolean hover = !inside && pointed.contains(a);
             String activity = anchors.activity(a, now);
-            int color = anchors.color(a, activity);
+            int color = invalid ? 0xffff4357 : anchors.color(a, activity);
             visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color,
                     hover || (!inside && anchors.dragging(a)),
-                    (hover || inside || anchors.dragging(a)) && target.distanceToSqr(camera) <= 196
-                            ? box.move(-camera.x, -camera.y, -camera.z)
-                            : null));
-            if (anchors.editable(a) && SelectionTool.active(client)) {
+                    (hover || inside || anchors.dragging(a)
+                            || SelectionTool.active(client) && target.clip(camera, sight).isPresent())
+                                    ? box.move(-camera.x, -camera.y, -camera.z)
+                                    : null));
+            if (!invalid && anchors.editable(a) && SelectionTool.active(client)) {
                 visible.add(new Outline(from.inflate(.032).move(-camera.x, -camera.y, -camera.z),
                         anchors.movingCorner(a, true) ? 0xffffd760 : 0xffff5362, true, null));
                 visible.add(new Outline(to.inflate(.032).move(-camera.x, -camera.y, -camera.z),
@@ -239,11 +245,13 @@ final class RegionOverlay {
                         color, through, now);
             }
         }
-        var air = SelectionTool.airPreview(client);
+        var air = SelectionTool.cursorPreview(client);
         if (air != null && !anchors.dragging() && hits.stream().noneMatch(a -> a.isPoint() && a.from().equals(air))) {
             live.add(0);
             var cursor = follow(0, new AABB(air).inflate(.014));
-            visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z), Anchors.IDLE_COLOR, false, null));
+            boolean valid = Anchors.selectable(air);
+            visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z),
+                    valid ? Anchors.IDLE_COLOR : 0xffff4357, !valid, null));
         }
         previous.keySet().retainAll(live);
         cards.entrySet().removeIf(e -> !live.contains(e.getKey()) || e.getValue().expired(now));
@@ -326,7 +334,7 @@ final class RegionOverlay {
             int tint = item.color;
             if (type == GRID || type == THROUGH_GRID) {
                 if (item.grid != null)
-                    PreviewGeometry.grid(poses, out, item.grid, .35f + .65f * ((tint >> 16) & 255) / 255f,
+                    PreviewGeometry.grid(poses, out, item.grid, gridRange, .35f + .65f * ((tint >> 16) & 255) / 255f,
                             .35f + .65f * ((tint >> 8) & 255) / 255f, .35f + .65f * (tint & 255) / 255f, alpha);
                 continue;
             }

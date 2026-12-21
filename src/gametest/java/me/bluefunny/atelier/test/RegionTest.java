@@ -481,6 +481,11 @@ final class RegionTest {
                 require(air != null && c.level.isEmptyBlock(air), "Alt did not show air preview");
                 require(tool.scroll(40) && SelectionTool.airPreview(c).distSqr(air) > 32 * 32 && tool.scroll(-40),
                         "Air target capped or not reversible");
+                require(tool.scroll(512) && SelectionTool.airPreview(c) != null
+                        && !me.bluefunny.atelier.client.Anchors.selectable(SelectionTool.airPreview(c)),
+                        "Out-of-world air cursor was hidden");
+                BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
+                require(a.size() == 0 && tool.scroll(-512), "Invalid air cursor created a region");
                 require(tool.scroll(3), "Scroll ignored in air");
                 var next = SelectionTool.airPreview(c);
                 require(!air.equals(next), "Scroll did not move the air target");
@@ -526,16 +531,17 @@ final class RegionTest {
             require(a.dragHints(), "Drag did not switch hints");
             var wheel = (me.bluefunny.atelier.test.mixin.TestScrollInvoker) (Object) c.mouseHandler;
             int slot = c.player.getInventory().getSelectedSlot();
-            var original = a.entries().getFirst().bounds();
+            var original = a.entries().getFirst();
             var window = c.getWindow().getWindow();
             wheel.atelier$scroll(window, 0, 1);
-            var larger = a.entries().getFirst().bounds();
-            require(larger.sizeX() + larger.sizeY() + larger.sizeZ() == original.sizeX() + original.sizeY()
-                    + original.sizeZ() + 1
+            var changed = a.entries().getFirst();
+            var move = changed.to().subtract(original.to());
+            require(changed.from().equals(original.from()) && changed.to().distSqr(original.to()) == 1
+                    && Vec3.atLowerCornerOf(move).dot(c.player.getViewVector(1)) > 0
                     && c.player.getInventory().getSelectedSlot() == slot && SelectionTool.active(c),
-                    "Scroll escaped into hotbar or changed multiple axes");
+                    "Wheel must move the selected endpoint along the view without changing the hotbar");
             wheel.atelier$scroll(window, 0, -1);
-            require(a.entries().getFirst().bounds().equals(original)
+            require(a.entries().getFirst().equals(original)
                     && c.player.getInventory().getSelectedSlot() == slot, "Reverse scroll failed");
 
         });

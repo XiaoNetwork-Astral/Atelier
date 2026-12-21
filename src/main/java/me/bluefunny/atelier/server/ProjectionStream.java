@@ -23,17 +23,19 @@ import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.network.ProjectionRange;
 import me.bluefunny.atelier.network.ProjectionWire;
 
 /** Approval names complete server actions. View windows have no effect on the approval set. */
 final class ProjectionStream {
-    static final int RANGE = 80, LIVE_CELLS = 32768, SEND_CELLS = 4096;
+    static final int LIVE_CELLS = 32768, SEND_CELLS = 4096;
     private static final int LIVE_SECTIONS = 256, SEND_SECTIONS = 12;
     private final Map<UUID, Source> sources = new LinkedHashMap<>();
     private final Set<UUID> enabled = new HashSet<>();
     private final Set<Tile> visible = new HashSet<>();
     private final ArrayList<Tile> waiting = new ArrayList<>();
     private Vec3 center;
+    private int radius;
     private int next;
     private long sequence;
 
@@ -47,7 +49,7 @@ final class ProjectionStream {
             return this == other;
         }
     }
-    private record Tile(Source source, EditPages.Page page) {
+    private record Tile(Source source, EditPages.Page page, boolean overview) {
         JsonObject packet(boolean add) {
             var action = source.action();
             var event = new JsonObject();
@@ -56,7 +58,20 @@ final class ProjectionStream {
             event.addProperty("action", action.id().toString());
             event.addProperty("stream", source.revision());
             event.addProperty("section", page.section());
-            if (add) {
+            if (add && overview) {
+                // The outline only describes edited locations. Keep per-block models in the detail budget.
+                var removed = new java.util.BitSet();
+                if (page.uniform() == 1)
+                    removed.or(page.cells());
+                else if (page.uniform() < 0)
+                    for (int i = page.start(); i < page.start() + page.count(); i++) {
+                        var edit = source.pages().get(i);
+                        if (edit.target().state().isAir())
+                            removed.set(SectionPos.sectionRelativePos(edit.pos()));
+                    }
+                event.addProperty("coverage", java.util.Base64.getEncoder().encodeToString(page.cells().toByteArray()));
+                event.addProperty("removed", java.util.Base64.getEncoder().encodeToString(removed.toByteArray()));
+            } else if (add) {
                 event.addProperty("runs", ProjectionWire.encode(source.pages(), page));
                 if (page.linked()) {
                     var biomes = new JsonObject();
@@ -158,28 +173,30 @@ final class ProjectionStream {
     }
 
     private void refresh(ServerPlayer player, Vec3 eye) {
+        radius = ProjectionRange.blocks(player.requestedViewDistance());
         var candidates = new ArrayList<Candidate>();
         for (var source : sources.values()) {
             if (!enabled.contains(source.action().design()))
                 continue;
             for (var page : source.pages.pages()) {
-                double distance = page.bounds().aabb().distanceToSqr(eye);
-                if (distance <= RANGE * RANGE)
-                    candidates.add(new Candidate(new Tile(source, page), distance));
+                var bounds = page.bounds().aabb();
+                if (ProjectionRange.horizontalSquared(bounds, eye) <= (radius + 2) * (radius + 2))
+                    candidates.add(new Candidate(new Tile(source, page, false), bounds.distanceToSqr(eye)));
             }
         }
         candidates.sort(Comparator.comparingDouble(Candidate::distance));
         var desired = new HashSet<Tile>();
         waiting.clear();
         next = 0;
-        int remaining = LIVE_CELLS;
+        int remaining = LIVE_CELLS, detailed = 0;
         for (var c : candidates) {
             var tile = c.tile();
-            if (remaining <= 0 || desired.size() >= LIVE_SECTIONS)
-                break;
-            if (tile.page.count() > remaining)
-                continue;
-            remaining -= tile.page.count();
+            if (tile.page.count() > remaining || detailed >= LIVE_SECTIONS)
+                tile = new Tile(tile.source, tile.page, true);
+            else {
+                remaining -= tile.page.count();
+                detailed++;
+            }
             desired.add(tile);
             if (!visible.contains(tile))
                 waiting.add(tile);
@@ -196,17 +213,19 @@ final class ProjectionStream {
         if (sources.isEmpty())
             return;
         var eye = player.getEyePosition();
-        if (center == null || center.distanceToSqr(eye) >= 4)
+        if (center == null || center.distanceToSqr(eye) >= 4
+                || radius != ProjectionRange.blocks(player.requestedViewDistance()))
             refresh(player, eye);
         int left = SEND_CELLS;
         for (int sent = 0; sent < SEND_SECTIONS && next < waiting.size(); sent++) {
             var tile = waiting.get(next);
-            if (left < tile.page.count())
+            int cost = tile.overview && tile.page.uniform() >= 0 ? 1 : tile.page.count();
+            if (left < cost)
                 break;
             next++;
             if (access.privateArea(tile.page.bounds()) && access.privateAction(tile.source.action()))
                 continue;
-            left -= tile.page.count();
+            left -= cost;
             send(player, tile.packet(true));
             visible.add(tile);
         }

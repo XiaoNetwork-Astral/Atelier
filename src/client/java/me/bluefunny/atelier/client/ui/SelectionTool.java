@@ -145,6 +145,18 @@ public final class SelectionTool implements BuilderTool {
         return AtelierControls.aim(client, true);
     }
 
+    public static BlockPos cursorPreview(Minecraft client) {
+        if (client.player == null || client.level == null || !active(client))
+            return null;
+        var target = AtelierControls.aim(client, true);
+        if (Screen.hasAltDown())
+            return target;
+        // Outside the build height there is no solid block to hit.
+        return !me.bluefunny.atelier.client.Anchors.selectable(target) && AtelierControls.aim(client, false) == null
+                ? target
+                : null;
+    }
+
     @Override
     public String getName() {
         return I18n.get("atelier.tool");
@@ -165,8 +177,7 @@ public final class SelectionTool implements BuilderTool {
     public boolean setPos1(BlockPos pos) {
         if (Minecraft.getInstance().options.hideGui || !AtelierControls.inReach(pos))
             return false;
-        AtelierClient.session().anchors().add(pos);
-        return true;
+        return AtelierClient.session().anchors().add(pos);
     }
     @Override
     public boolean setPos2(BlockPos pos) {
@@ -233,7 +244,10 @@ public final class SelectionTool implements BuilderTool {
         if (mc.screen != null || mc.player == null)
             return;
         var anchors = AtelierClient.session().anchors();
-        boolean air = airPreview(mc) != null;
+        var cursor = cursorPreview(mc);
+        boolean air = cursor != null && Screen.hasAltDown();
+        boolean invalid = anchors.rejectedDrag() != null
+                || !anchors.dragging() && cursor != null && !me.bluefunny.atelier.client.Anchors.selectable(cursor);
         var point = anchors.dragging() ? null : anchors.extendablePoint();
         // Keep the hints below the selected block when Alt is released.
         float distance = air ? airDistance : 0;
@@ -249,6 +263,8 @@ public final class SelectionTool implements BuilderTool {
                 : 0;
         int hintHeight = height + clearance * 2;
         int row = 0;
+        if (invalid)
+            hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.out_of_bounds"));
         if (anchors.dragHints()) {
             inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.cancel_drag"), mc.options.keyUse);
             if (!air && anchors.sizing())

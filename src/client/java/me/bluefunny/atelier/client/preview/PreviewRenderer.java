@@ -39,14 +39,14 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.client.ui.Workspace;
+import me.bluefunny.atelier.network.ProjectionRange;
 
 public final class PreviewRenderer {
     private static final ResourceLocation HOVER_HUD = ResourceLocation.fromNamespaceAndPath(
             "atelier", "preview_hover");
     private static final int MAX_TRANSIENT_ACTIONS = 32;
     private static final int FRAME_CELLS = 4096;
-    private static final double MAX_DISTANCE_SQUARED = 128 * 128;
-    private static final double MODEL_DISTANCE_SQUARED = 48 * 48;
+    private double rangeSquared;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final RenderPipeline MODEL_PIPELINE = RenderPipelines.register(RenderPipeline.builder(
             RenderPipelines.ENTITY_SNIPPET).withLocation("atelier/preview_model")
@@ -256,7 +256,7 @@ public final class PreviewRenderer {
             var old = previews.remove(key);
             if (old != null && old == hoverSource)
                 clearHover();
-            if (event.has("runs")) {
+            if (event.has("runs") || event.has("coverage")) {
                 var section = new Preview();
                 section.streamRoot = id;
                 section.design = design;
@@ -265,6 +265,8 @@ public final class PreviewRenderer {
                 section.bounds = preview.bounds;
                 event.addProperty("phase", "preview");
                 section.apply(event, System.nanoTime());
+                if (event.has("coverage"))
+                    section.coverage = new ProjectionCoverage(event);
                 previews.put(key, section);
             }
             return;
@@ -350,16 +352,18 @@ public final class PreviewRenderer {
             me.bluefunny.atelier.client.AtelierClient.session().conversations().active().editorOverlays()
                     .render(context, now);
         VertexConsumer lines = context.consumers().getBuffer(RenderType.secondaryBlockOutline());
+        int range = ProjectionRange.blocks(client.options.renderDistance().get());
+        rangeSquared = range * range;
         int visible = 0;
         for (Preview preview : previews.values()) {
-            preview.collectNearby(camera, MAX_DISTANCE_SQUARED);
+            preview.collectNearby(camera, rangeSquared);
             if (!preview.nearby.isEmpty()) {
                 visible++;
             }
         }
         int allowance = FRAME_CELLS / Math.max(1, visible);
         for (Preview preview : previews.values()) {
-            if (!preview.showsSelection() || !preview.projectionVisible()) {
+            if (preview.coverage != null || !preview.showsSelection() || !preview.projectionVisible()) {
                 continue;
             }
             double reveal = preview.reveal(now);
@@ -379,8 +383,7 @@ public final class PreviewRenderer {
                 float height = thickness(preview, cell);
                 boolean cut = preview.projection && cell.pos.getY() + 1 >= cell.layer.ceiling;
                 if (!cell.biomeOnly() && !cell.removal() && (cell.hiddenFaces != 63 || cut)
-                        && cell.distance + 1 <= reveal
-                        && (preview.projection || cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED)) {
+                        && cell.distance + 1 <= reveal) {
                     if (cell.state.getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
                         poses.pushPose();
                         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
@@ -401,6 +404,8 @@ public final class PreviewRenderer {
         float strength = (float) Math.clamp(Math.sqrt(16d / Math.max(1, effects.size())), .46, 1);
         VertexConsumer color = context.consumers().getBuffer(COLOR_TYPE);
         for (Preview preview : previews.values()) {
+            if (preview.coverage != null && preview.projectionVisible())
+                drawCoverage(context, poses, color, preview.coverage, camera);
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 double fraction = Math.min(1, reveal - cell.distance);
@@ -429,6 +434,24 @@ public final class PreviewRenderer {
         poses.popPose();
     }
 
+    private void drawCoverage(WorldRenderContext context, PoseStack poses, VertexConsumer out,
+            ProjectionCoverage coverage, Vec3 camera) {
+        if (ProjectionRange.horizontalSquared(coverage.bounds, camera) > rangeSquared
+                || context.frustum() != null && !context.frustum().isVisible(coverage.bounds))
+            return;
+        for (var span : coverage.spans) {
+            var box = span.box;
+            if (span.layer != null && span.layer.ceiling < box.maxY) {
+                if (span.layer.ceiling <= box.minY)
+                    continue;
+                box = box.setMaxY(span.layer.ceiling);
+            }
+            if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared)
+                PreviewGeometry.boxFaces(poses, out, box, span.removal ? 1 : .46f, span.removal ? .36f : .76f,
+                        span.removal ? .31f : .96f, .25f);
+        }
+    }
+
     private boolean drawSelection(WorldRenderContext context, PoseStack poses, VertexConsumer lines,
             Preview preview, Vec3 camera, double reveal, int allowance, Hover hover) {
         boolean limited = false;
@@ -442,7 +465,8 @@ public final class PreviewRenderer {
                 if (height <= 0)
                     continue;
                 double fraction = reveal - cell.distance;
-                if (fraction <= 0 || !preview.pending(cell) || cell.box.distanceToSqr(camera) > MAX_DISTANCE_SQUARED) {
+                if (fraction <= 0 || !preview.pending(cell)
+                        || ProjectionRange.horizontalSquared(cell.box, camera) > rangeSquared) {
                     continue;
                 }
                 AABB first = cell.box;
@@ -484,7 +508,7 @@ public final class PreviewRenderer {
                 && preview.cells.stream().anyMatch(cell -> cell.layer.partial()))
             return limited;
         for (AABB box : preview.retained) {
-            if (box.distanceToSqr(camera) <= MAX_DISTANCE_SQUARED) {
+            if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared) {
                 ShapeRenderer.renderLineBox(poses, lines, box, 0.52f, 0.9f, 0.62f, 0.88f);
                 hover.test(preview, box, null, true, false);
             }
@@ -492,8 +516,8 @@ public final class PreviewRenderer {
         return limited;
     }
 
-    private static void drawEstimate(PoseStack poses, VertexConsumer lines, Preview preview, Vec3 camera, Hover hover) {
-        if (preview.bounds == null || preview.bounds.distanceToSqr(camera) > MAX_DISTANCE_SQUARED) {
+    private void drawEstimate(PoseStack poses, VertexConsumer lines, Preview preview, Vec3 camera, Hover hover) {
+        if (preview.bounds == null || ProjectionRange.horizontalSquared(preview.bounds, camera) > rangeSquared) {
             return;
         }
         boolean removal = preview.removal && !preview.placement;
@@ -503,7 +527,7 @@ public final class PreviewRenderer {
         PreviewGeometry.dashedBox(poses, lines, preview.bounds.inflate(0.023), removal ? 1f : 0.53f,
                 removal ? 0.46f : 0.78f, removal ? 0.46f : 0.95f, 0.61f);
         for (Preview.Region region : preview.regions) {
-            if (region.box().distanceToSqr(camera) <= MAX_DISTANCE_SQUARED) {
+            if (ProjectionRange.horizontalSquared(region.box(), camera) <= rangeSquared) {
                 if (!region.box().equals(preview.bounds)) {
                     ShapeRenderer.renderLineBox(poses, lines, region.box().inflate(0.023),
                             region.removal() ? 1f : 0.53f,
@@ -651,8 +675,8 @@ public final class PreviewRenderer {
         }
     }
 
-    private static boolean inView(WorldRenderContext context, Preview.Cell cell, Vec3 camera) {
-        return cell.box.distanceToSqr(camera) <= MODEL_DISTANCE_SQUARED
+    private boolean inView(WorldRenderContext context, Preview.Cell cell, Vec3 camera) {
+        return ProjectionRange.horizontalSquared(cell.box, camera) <= rangeSquared
                 && (context.frustum() == null || context.frustum().isVisible(cell.box));
     }
 
