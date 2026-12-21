@@ -276,8 +276,8 @@ public final class ChatApi implements ModelConnection {
         }
         if (options.stream()) {
             if (responses != null)
-                return ResponsesEvents.read(response.body(), responses, null, progress);
-            return new EventStream(progress).read(response.body(), options.format() == ApiOptions.Format.MESSAGES);
+                return ResponsesEvents.read(response.body(), responses, null, progress, key);
+            return new EventStream(progress).read(response.body(), options.format() == ApiOptions.Format.MESSAGES, key);
         }
         int maxBytes = 16 * 1024 * 1024;
         byte[] body = response.body().readNBytes(maxBytes + 1);

@@ -21,7 +21,7 @@ public final class ResponsesEvents {
     }
 
     public static JsonObject read(InputStream body, ResponsesJson json, String requestId,
-            me.bluefunny.atelier.protocol.LiveReply live) throws IOException {
+            me.bluefunny.atelier.protocol.LiveReply live, String... secrets) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
         var data = new StringBuilder();
         var reasoning = new HashMap<String, JsonObject>();
@@ -57,12 +57,12 @@ public final class ResponsesEvents {
                                 var response = ResponsesJson.object(event, "response");
                                 var error = response == null ? null : ResponsesJson.object(response, "error");
                                 throw PlanInference.remoteFailure("Responses stream failed", 200, error, requestId,
-                                        "error");
+                                        "error", secrets);
                             }
                             case "response.incomplete", "response.cancelled" -> throw PlanInference.responseFailure(
                                     "Responses stream was incomplete", 200, requestId);
                             case "error" -> throw PlanInference.remoteFailure(
-                                    "Responses stream failed", 200, event, requestId, "error");
+                                    "Responses stream failed", 200, event, requestId, "error", secrets);
                             case "response.output_item.done" -> {
                                 var item = ResponsesJson.object(event, "item");
                                 if (item != null && "reasoning".equals(ResponsesJson.string(item, "type"))) {

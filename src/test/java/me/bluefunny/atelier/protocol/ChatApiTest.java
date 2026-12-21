@@ -86,6 +86,30 @@ final class ChatApiTest {
     }
 
     @Test
+    void removesCredentialsBeforeClippingStreamErrors() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var message = "ok ".repeat(112) + KEY;
+        var event = "data: {\"type\":\"error\",\"error\":{\"code\":\"bad_field\",\"message\":\"" + message + "\"}}\n\n";
+        server.createContext("/stream", exchange -> respond(exchange, 200, event));
+        server.start();
+        try {
+            var history = JsonParser.parseString("[{\"role\":\"user\",\"content\":\"hello\"}]").getAsJsonArray();
+            for (var format : ApiOptions.Format.values()) {
+                var options = new ApiOptions(format, "test", false, true, "", null, null, null, 30);
+                try (var api = new ChatApi(uri(server, "/stream"), KEY, options)) {
+                    var failure = assertThrows(ExecutionException.class,
+                            () -> api.complete(history).get(5, TimeUnit.SECONDS));
+                    var detail = ((ModelConnection.Problem) failure.getCause()).detail();
+                    assertTrue(detail.contains("bad_field"), format.name());
+                    assertFalse(detail.contains("synthetic"), format.name());
+                }
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void noVisionOmitsCaptureAndImagePayload() throws Exception {
         AtomicReference<String> body = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

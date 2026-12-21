@@ -26,7 +26,7 @@ final class EventStream {
         this.live = live;
     }
 
-    JsonObject read(InputStream input, boolean messages) throws IOException {
+    JsonObject read(InputStream input, boolean messages, String... secrets) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8.newDecoder()));
         int budget = 8 * 1024 * 1024;
         String line;
@@ -45,7 +45,7 @@ final class EventStream {
                 return finishChat();
             var event = JsonParser.parseString(json).getAsJsonObject();
             if (event.has("error") && !event.get("error").isJsonNull())
-                throw new ServiceError("Provider stream error", ServiceError.http(200, event));
+                throw new ServiceError("Provider stream error", ServiceError.http(200, event, secrets));
             if (messages) {
                 if (message(event)) {
                     var result = new JsonObject();

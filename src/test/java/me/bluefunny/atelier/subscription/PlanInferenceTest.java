@@ -209,6 +209,16 @@ final class PlanInferenceTest {
     }
 
     @Test
+    void stripsReflectedCredentialBeforeShorteningTheProviderMessage() {
+        var body = "{\"error\":{\"code\":\"bad_field\",\"message\":\"" + "ok ".repeat(112) + TOKEN + "\"}}";
+        var failure = assertThrows(PlanInference.Failure.class,
+                () -> PlanInference.checkStatus(400, bytes(body), REQUEST_ID, TOKEN));
+        assertTrue(failure.detail().contains("HTTP 400"));
+        assertTrue(failure.detail().contains("bad_field"));
+        assertFalse(failure.detail().contains(TOKEN.substring(0, 8)));
+    }
+
+    @Test
     void cancelsWhileWaitingForAuthorizationAndRedactsItsFailure() {
         var token = new CompletableFuture<String>();
         var inference = new PlanInference(() -> token, MODEL, false);

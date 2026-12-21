@@ -151,13 +151,13 @@ public final class PlanInference implements ModelConnection {
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (var body = response.body()) {
                 String id = requestId(response, credential);
-                checkStatus(response.statusCode(), body, id);
+                checkStatus(response.statusCode(), body, id, credential);
                 String contentType = response.headers().firstValue("Content-Type").orElse("");
                 if (!"text/event-stream".equalsIgnoreCase(contentType.split(";", 2)[0].strip())) {
                     throw responseFailure("Unexpected Responses content type", 200, id);
                 }
                 try {
-                    return ResponsesEvents.read(body, json, id, progress);
+                    return ResponsesEvents.read(body, json, id, progress, credential);
                 } catch (IOException interrupted) {
                     throw responseFailure("Responses stream was interrupted", 200, id);
                 }
@@ -175,7 +175,7 @@ public final class PlanInference implements ModelConnection {
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (var body = response.body()) {
                 String id = requestId(response, credential);
-                checkStatus(response.statusCode(), body, id);
+                checkStatus(response.statusCode(), body, id, credential);
                 var data = body.readNBytes(MAX_CATALOG_BYTES + 1);
                 if (data.length > MAX_CATALOG_BYTES) {
                     throw responseFailure("ChatGPT model catalog is too large", 200, id);
@@ -210,7 +210,7 @@ public final class PlanInference implements ModelConnection {
                 .orElse(null);
     }
 
-    static void checkStatus(int status, InputStream body, String requestId) {
+    static void checkStatus(int status, InputStream body, String requestId, String... secrets) {
         if (status == 200) {
             return;
         }
@@ -234,15 +234,16 @@ public final class PlanInference implements ModelConnection {
         } catch (IOException | RuntimeException ignored) {
             // An unreadable error body still leaves a usable HTTP status.
         }
-        throw remoteFailure("HTTP " + status, status, error, requestId, shape);
+        throw remoteFailure("HTTP " + status, status, error, requestId, shape, secrets);
     }
 
-    static Failure remoteFailure(String message, int status, JsonObject error, String requestId, String bodyShape) {
+    static Failure remoteFailure(String message, int status, JsonObject error, String requestId, String bodyShape,
+            String... secrets) {
         String code = error == null ? "" : ResponsesJson.string(error, "code");
         String param = error == null ? "" : ResponsesJson.string(error, "param");
         return new Failure(message, status, ERROR_CODES.contains(code) ? code : null,
                 param.length() <= 128 && ERROR_PARAMETER.matcher(param).matches() ? param : null, requestId, bodyShape,
-                ServiceError.http(status, error));
+                ServiceError.http(status, error, secrets));
     }
 
     static Failure responseFailure(String message, int status, String requestId) {
