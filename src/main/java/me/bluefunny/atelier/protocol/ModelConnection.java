@@ -32,5 +32,9 @@ public interface ModelConnection extends AutoCloseable {
     /** Codes may reach the player. Provider response bodies and credentials must never appear here. */
     interface Problem {
         String code();
+
+        default String detail() {
+            return code();
+        }
     }
 }

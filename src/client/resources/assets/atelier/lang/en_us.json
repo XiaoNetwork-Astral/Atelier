@@ -177,6 +177,7 @@
   "message.atelier.no_point": "Select a point before extending it",
   "atelier.subscription.title": "ChatGPT subscription (experimental)",
   "atelier.subscription.explanation": "Eligibility depends on account and app access. Requests, chats and required world data go to OpenAI and may use plan allowance. No automatic switch to paid API.",
+  "atelier.subscription.other_account": "Sign in with another account",
   "atelier.subscription.sign_in": "Sign in",
   "atelier.subscription.opening": "Preparing sign-in…",
   "atelier.subscription.waiting": "Complete sign-in and authorization in your browser.",

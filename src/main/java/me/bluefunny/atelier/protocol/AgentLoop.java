@@ -430,8 +430,8 @@ public final class AgentLoop {
             failure = failure.getCause();
         }
         String reason = failure.getMessage();
-        if (failure instanceof ModelConnection.Problem problem && problem.code() != null) {
-            failed.accept(problem.code());
+        if (failure instanceof ModelConnection.Problem problem && problem.detail() != null) {
+            failed.accept(problem.detail());
         } else if (reason != null && reason.matches("HTTP [0-9]{3}")) {
             failed.accept(reason);
         } else {

@@ -350,6 +350,114 @@ final class SignInTest {
         }
     }
 
+    @Test
+    void boundsClockSkewAndVerifiesRefreshNonceWhenReturned() throws Exception {
+        Instant now = Instant.now();
+        for (String field : java.util.List.of("nbf", "iat")) {
+            var claims = clientClaims(FIRST_CLIENT, "expected-nonce", SUBJECT);
+            claims.addProperty("exp", now.getEpochSecond() + 600);
+            claims.addProperty(field, now.getEpochSecond() + 60);
+            assertEquals(SUBJECT,
+                    OpenAiIdentity.verify(asToken(claims), jwks(), FIRST_CLIENT, "expected-nonce", now).subject());
+            claims.addProperty(field, now.getEpochSecond() + 61);
+            var failure = assertThrows(SignIn.Failure.class,
+                    () -> OpenAiIdentity.verify(asToken(claims), jwks(), FIRST_CLIENT, "expected-nonce", now));
+            assertTrue(failure.detail().contains(field));
+        }
+        var refresh = clientClaims(FIRST_CLIENT, "other", SUBJECT);
+        assertThrows(SignIn.Failure.class,
+                () -> OpenAiIdentity.verify(asToken(refresh), jwks(), FIRST_CLIENT, "original", now, true));
+        refresh.remove("nonce");
+        assertEquals(SUBJECT,
+                OpenAiIdentity.verify(asToken(refresh), jwks(), FIRST_CLIENT, "original", now, true).subject());
+        assertThrows(SignIn.Failure.class,
+                () -> OpenAiIdentity.verify(asToken(refresh), jwks(), FIRST_CLIENT, "original", now));
+    }
+
+    @Test
+    void refreshedSubjectCannotSwitchAccounts() throws Exception {
+        var provider = new Provider();
+        provider.expiresIn = 3;
+        var claims = clientClaims(FIRST_CLIENT, "unused", "other-account");
+        claims.remove("nonce");
+        provider.refresh = CompletableFuture
+                .completedFuture(tokenReply("new-access", "new-refresh", SCOPES, 3600, asToken(claims)));
+        try (var signIn = provider.signIn(directory)) {
+            login(signIn, provider, null, FIRST_CLIENT, SUBJECT);
+            provider.clock.now = Instant.now().plusSeconds(5);
+            assertFailure(SignIn.Reason.ACCOUNT_MISMATCH, signIn.accessToken());
+            assertFalse(signIn.hasPlanAccess());
+            assertFailure(SignIn.Reason.ACCOUNT_MISMATCH, signIn.accessToken());
+            assertEquals(1, provider.refreshCalls.get());
+        }
+    }
+
+    @Test
+    void callbackPageShowsOnlyTheVerifiedOutcomeAndPreferredClientIsReused() throws Exception {
+        var provider = new Provider();
+        provider.codeResponse = new CompletableFuture<>();
+        try (var signIn = provider.signIn(directory)) {
+            var attempt = signIn.beginPreferred(true);
+            var authorize = form(attempt.uri().getRawQuery());
+            var page = success(authorize, FIRST_CLIENT);
+            assertEquals(200, page.statusCode());
+            assertTrue(page.body().contains("正在验证登录"));
+            assertTrue(page.body().contains("history.replaceState"));
+            assertTrue(
+                    page.headers().firstValue("Content-Security-Policy").orElseThrow().contains("connect-src 'self'"));
+            assertFalse(page.body().contains(CODE));
+            assertFalse(page.body().contains(authorize.get("state")));
+            assertFalse(page.body().contains("登录成功"));
+            assertTrue(status(page).contains("VERIFYING"));
+            provider.codeResponse.complete(tokenReply("token", "refresh", SCOPES, 600,
+                    asToken(clientClaims(FIRST_CLIENT, authorize.get("nonce"), SUBJECT))));
+            await(attempt.completion());
+            assertTrue(status(page).contains("登录成功"));
+            assertTrue(await(signIn.signOut()));
+            provider.codeResponse = null;
+            provider.scopes = "openid profile email offline_access resource.invoke";
+            var retry = signIn.beginPreferred(false);
+            var parameters = form(retry.uri().getRawQuery());
+            assertEquals(FIRST_CLIENT, parameters.get("client_id"));
+            provider.token = asToken(clientClaims(FIRST_CLIENT, parameters.get("nonce"), SUBJECT));
+            var limited = success(parameters, null);
+            await(retry.completion());
+            assertTrue(status(limited).contains("LIMITED"));
+        }
+    }
+
+    @Test
+    void failedCallbackReportsRedactedRemoteDetailsOnlyInGame() throws Exception {
+        var provider = new Provider();
+        provider.codeResponse = CompletableFuture.completedFuture(new OpenAiOAuth.Reply(403,
+                "{\"error\":\"access_blocked\",\"error_description\":\"permission denied for " + CODE + "\"}"));
+        try (var signIn = provider.signIn(directory)) {
+            var attempt = signIn.beginPreferred(false);
+            var authorize = form(attempt.uri().getRawQuery());
+            var page = success(authorize, FIRST_CLIENT);
+            var error = assertThrows(ExecutionException.class, () -> await(attempt.completion()));
+            var failure = (SignIn.Failure) error.getCause();
+            assertTrue(failure.detail().contains("HTTP 403"));
+            assertTrue(failure.detail().contains("access_blocked"));
+            assertTrue(failure.detail().contains("permission denied"));
+            assertFalse(failure.detail().contains(CODE));
+            assertFalse(failure.toString().contains("permission denied"));
+            String result = status(page);
+            assertTrue(result.contains("FAILED"));
+            assertFalse(result.contains("denied"));
+        }
+    }
+
+    private static String status(HttpResponse<String> page) throws Exception {
+        var match = java.util.regex.Pattern.compile("/auth/result/[A-Za-z0-9_-]+").matcher(page.body());
+        assertTrue(match.find());
+        var request = HttpRequest.newBuilder(page.uri().resolve(match.group())).timeout(Duration.ofSeconds(5)).GET()
+                .build();
+        try (var local = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build()) {
+            return local.send(request, HttpResponse.BodyHandlers.ofString()).body();
+        }
+    }
+
     private static SignIn.Account login(SignIn signIn, Provider provider, String accountId, String clientId,
             String subject) throws Exception {
         var attempt = signIn.begin(accountId, false);

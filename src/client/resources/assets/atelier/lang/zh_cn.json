@@ -177,6 +177,7 @@
   "message.atelier.no_point": "请先选择一个点，再拉框",
   "atelier.subscription.title": "ChatGPT 订阅（实验性）",
   "atelier.subscription.explanation": "授权受账户和应用资格限制，可能消耗订阅额度。委托、对话和必要的世界内容会发送给 OpenAI，不自动切换到付费 API。",
+  "atelier.subscription.other_account": "使用其他账户登录",
   "atelier.subscription.sign_in": "登录",
   "atelier.subscription.opening": "正在准备登录…",
   "atelier.subscription.waiting": "请在浏览器完成登录与授权。",

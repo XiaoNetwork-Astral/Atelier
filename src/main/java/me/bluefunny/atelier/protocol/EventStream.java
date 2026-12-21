@@ -44,8 +44,8 @@ final class EventStream {
             if (!messages && json.equals("[DONE]"))
                 return finishChat();
             var event = JsonParser.parseString(json).getAsJsonObject();
-            if (event.has("error"))
-                throw invalid();
+            if (event.has("error") && !event.get("error").isJsonNull())
+                throw new ServiceError("Provider stream error", ServiceError.http(200, event));
             if (messages) {
                 if (message(event)) {
                     var result = new JsonObject();

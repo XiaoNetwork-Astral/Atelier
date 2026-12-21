@@ -24,6 +24,10 @@ import java.util.function.Supplier;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import me.bluefunny.atelier.protocol.ModelConnection;
+import me.bluefunny.atelier.protocol.ServiceError;
+import me.bluefunny.atelier.subscription.SignInPage.Result;
+
 /** User-initiated Sign in with ChatGPT for the local game client. */
 public final class SignIn implements AutoCloseable {
     private static final String CALLBACK_PATH = "/auth/callback";
@@ -39,6 +43,7 @@ public final class SignIn implements AutoCloseable {
         return thread;
     });
 
+    private final java.util.Set<Pending> listeners = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private Pending pending;
     private Session active;
     private CompletableFuture<Boolean> ending;
@@ -66,7 +71,16 @@ public final class SignIn implements AutoCloseable {
     }
 
     /** Starts the loopback listener. The caller may then open the returned URI in the system browser. */
-    public synchronized Attempt begin(String accountId, boolean requestConsent) {
+    public Attempt begin(String accountId, boolean requestConsent) {
+        return begin(accountId, requestConsent, false);
+    }
+
+    public synchronized Attempt beginPreferred(boolean chinese) {
+        var saved = registrations.accounts();
+        return begin(saved.isEmpty() ? null : saved.getLast().account().id(), false, chinese);
+    }
+
+    public synchronized Attempt begin(String accountId, boolean requestConsent, boolean chinese) {
         if (closed) {
             throw new Failure(Reason.CLOSED);
         }
@@ -85,13 +99,15 @@ public final class SignIn implements AutoCloseable {
         try {
             InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
             HttpServer server = HttpServer.create(new InetSocketAddress(loopback, 0), 4);
-            var attempt = new Pending(server, selected, hostId, clientId);
+            var attempt = new Pending(server, selected, hostId, clientId, chinese);
+            listeners.add(attempt);
             pending = attempt;
             try {
                 URI authorize = OpenAiOAuth.authorize(clientId == null ? OpenAiOAuth.DYNAMIC_CLIENT_ID : clientId,
                         hostId, attempt.redirect, attempt.state, attempt.nonce,
                         OpenAiIdentity.base64(OpenAiIdentity.sha256(attempt.verifier)), requestConsent);
                 server.createContext(CALLBACK_PATH, exchange -> receive(attempt, exchange));
+                server.createContext(attempt.resultPath, exchange -> result(attempt, exchange));
                 server.start();
                 attempt.timeout = timer.schedule(() -> fail(attempt, new Failure(Reason.TIMEOUT)), timeout.toMillis(),
                         TimeUnit.MILLISECONDS);
@@ -99,11 +115,11 @@ public final class SignIn implements AutoCloseable {
                 return new Attempt(authorize, attempt.completion.copy());
             } catch (RuntimeException failed) {
                 pending = null;
-                attempt.finish();
-                throw new Failure(Reason.LOOPBACK_UNAVAILABLE);
+                attempt.stopListener();
+                throw new Failure(Reason.LOOPBACK_UNAVAILABLE, ServiceError.local(failed));
             }
         } catch (IOException failed) {
-            throw new Failure(Reason.LOOPBACK_UNAVAILABLE);
+            throw new Failure(Reason.LOOPBACK_UNAVAILABLE, ServiceError.local(failed));
         }
     }
 
@@ -184,26 +200,29 @@ public final class SignIn implements AutoCloseable {
     private CompletableFuture<OpenAiOAuth.Credentials> startRefresh(Session session, OpenAiOAuth.Credentials previous) {
         var completion = new CompletableFuture<OpenAiOAuth.Credentials>();
         session.refresh = completion;
-        oauth.refresh(session.registration.clientId(), previous).whenComplete((updated, error) -> {
-            Failure failure = error == null ? null : safeFailure(error);
-            synchronized (this) {
-                if (session == active || session.revoking) {
-                    if (failure == null) {
-                        session.credentials = updated;
-                    } else if (failure.reason() == Reason.SIGN_IN_REQUIRED) {
-                        session.credentials = null;
-                    } else if (failure.reason() == Reason.INVALID_CLIENT) {
-                        session.disabled = Reason.INVALID_CLIENT;
+        oauth.refresh(session.registration.clientId(), previous, session.nonce,
+                subject -> session.registration.matches(session.hostId, subject)).whenComplete((updated, error) -> {
+                    Failure failure = error == null ? null : safeFailure(error);
+                    synchronized (this) {
+                        if (session == active || session.revoking) {
+                            if (failure == null) {
+                                session.credentials = updated;
+                            } else if (failure.reason() == Reason.SIGN_IN_REQUIRED) {
+                                session.credentials = null;
+                            } else if (failure.reason() == Reason.INVALID_CLIENT
+                                    || failure.reason() == Reason.INVALID_IDENTITY
+                                    || failure.reason() == Reason.ACCOUNT_MISMATCH) {
+                                session.disabled = failure.reason();
+                            }
+                        }
+                        session.refresh = null;
                     }
-                }
-                session.refresh = null;
-            }
-            if (failure == null) {
-                completion.complete(updated);
-            } else {
-                completion.completeExceptionally(failure);
-            }
-        });
+                    if (failure == null) {
+                        completion.complete(updated);
+                    } else {
+                        completion.completeExceptionally(failure);
+                    }
+                });
         return completion;
     }
 
@@ -262,23 +281,37 @@ public final class SignIn implements AutoCloseable {
                 : oauth.revoke(session.registration.clientId(), refreshToken);
     }
 
+    private static boolean valid(Pending attempt, HttpExchange exchange, String path) {
+        return "GET".equals(exchange.getRequestMethod())
+                && path.equals(exchange.getRequestURI().getRawPath())
+                && exchange.getRequestURI().getRawAuthority() == null
+                && List.of(attempt.redirect.getAuthority()).equals(exchange.getRequestHeaders().get("Host"));
+    }
+
+    private void result(Pending attempt, HttpExchange exchange) throws IOException {
+        try (exchange) {
+            if (!valid(attempt, exchange, attempt.resultPath) || exchange.getRequestURI().getRawQuery() != null) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            SignInPage.status(exchange, attempt.result, attempt.chinese);
+        }
+    }
+
     private void receive(Pending attempt, HttpExchange exchange) {
         Map<String, String> parameters = null;
         try (exchange) {
-            if (!"GET".equals(exchange.getRequestMethod())
-                    || !CALLBACK_PATH.equals(exchange.getRequestURI().getRawPath())
-                    || exchange.getRequestURI().getRawAuthority() != null
-                    || !List.of(attempt.redirect.getAuthority()).equals(exchange.getRequestHeaders().get("Host"))) {
-                reply(exchange, 400, "Invalid ChatGPT authorization callback.");
+            if (!valid(attempt, exchange, CALLBACK_PATH)) {
+                SignInPage.page(exchange, false, attempt.chinese, "", randomValue(18));
                 return;
             }
             Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
             if (!OpenAiIdentity.constantTimeEquals(attempt.state, query.get("state")) || !claim(attempt)) {
-                reply(exchange, 400, "Invalid or expired ChatGPT authorization callback.");
+                SignInPage.page(exchange, false, attempt.chinese, "", randomValue(18));
                 return;
             }
             parameters = query;
-            reply(exchange, 200, "Return to Atelier to see the ChatGPT sign-in result.");
+            SignInPage.page(exchange, true, attempt.chinese, attempt.resultPath, randomValue(18));
         } catch (IOException | RuntimeException ignored) {
             // A closed browser window does not invalidate an already authenticated callback.
         }
@@ -297,14 +330,18 @@ public final class SignIn implements AutoCloseable {
     }
 
     private void exchange(Pending attempt, Map<String, String> query) {
-        attempt.stopListener();
         if (!isPending(attempt)) {
             return;
         }
+        if (query.containsKey("iss") && !OpenAiIdentity.ISSUER.equals(query.get("iss"))) {
+            fail(attempt, new Failure(Reason.INVALID_CALLBACK, "Invalid OAuth callback issuer (iss)"));
+            return;
+        }
         if (query.containsKey("error")) {
-            fail(attempt, new Failure("access_denied".equals(query.get("error"))
-                    ? Reason.DECLINED
-                    : Reason.INVALID_CALLBACK));
+            var reason = "access_denied".equals(query.get("error")) ? Reason.DECLINED : Reason.INVALID_CALLBACK;
+            String detail = ServiceError.fields(query.get("error"), query.get("error_description"),
+                    attempt.state, attempt.verifier, attempt.nonce, query.get("code"), query.get("client_id")).strip();
+            fail(attempt, new Failure(reason, detail));
             return;
         }
         String clientId = query.get("client_id");
@@ -355,14 +392,14 @@ public final class SignIn implements AutoCloseable {
                 var name = authorization.profile().displayName();
                 if (name != null && !name.isBlank())
                     account = new Account(account.id(), name);
-                active = new Session(registration, authorization.credentials(), account);
+                active = new Session(registration, authorization.credentials(), account, attempt.hostId, attempt.nonce);
                 pending = null;
             }
         } catch (RuntimeException invalid) {
             fail(attempt, safeFailure(invalid));
             return;
         }
-        attempt.finish();
+        attempt.finish(authorization.credentials().planGranted() ? Result.APPROVED : Result.LIMITED);
         attempt.completion.complete(account);
     }
 
@@ -378,13 +415,13 @@ public final class SignIn implements AutoCloseable {
             pending = null;
             retryClientId = retryClient;
         }
-        attempt.finish();
+        attempt.finish(failure.reason() == Reason.DECLINED ? Result.CANCELLED : Result.FAILED);
         attempt.completion.completeExceptionally(failure);
     }
 
     private static void cancel(Pending attempt) {
         if (attempt != null) {
-            attempt.finish();
+            attempt.finish(Result.CANCELLED);
             attempt.completion.completeExceptionally(new Failure(Reason.CANCELLED));
         }
     }
@@ -410,18 +447,6 @@ public final class SignIn implements AutoCloseable {
             return Map.of();
         }
         return parameters;
-    }
-
-    private static void reply(HttpExchange exchange, int status, String message) throws IOException {
-        var headers = exchange.getResponseHeaders();
-        headers.set("Cache-Control", "no-store");
-        headers.set("Content-Type", "text/plain; charset=utf-8");
-        headers.set("Referrer-Policy", "no-referrer");
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
-        byte[] body = message.getBytes(StandardCharsets.UTF_8);
-        exchange.sendResponseHeaders(status, body.length);
-        exchange.getResponseBody().write(body);
     }
 
     private static String randomValue(int length) {
@@ -456,6 +481,7 @@ public final class SignIn implements AutoCloseable {
         cancel(attempt);
         oauth.close();
         timer.shutdownNow();
+        listeners.forEach(Pending::stopListener);
         if (signOut != null) {
             signOut.complete(false);
         }
@@ -498,12 +524,28 @@ public final class SignIn implements AutoCloseable {
         }
     }
 
-    public static final class Failure extends IllegalStateException {
+    public static final class Failure extends IllegalStateException implements ModelConnection.Problem {
+        private final String detail;
         private final Reason reason;
 
         Failure(Reason reason) {
+            this(reason, reason.message);
+        }
+
+        Failure(Reason reason, String detail) {
             super(reason.message);
+            this.detail = detail == null || detail.isBlank() ? reason.message : detail;
             this.reason = reason;
+        }
+
+        @Override
+        public String code() {
+            return reason.name();
+        }
+
+        @Override
+        public String detail() {
+            return detail;
         }
 
         public Reason reason() {
@@ -511,7 +553,10 @@ public final class SignIn implements AutoCloseable {
         }
     }
 
-    private static final class Pending {
+    private final class Pending {
+        private final String resultPath = "/auth/result/" + randomValue(24);
+        private volatile Result result = Result.VERIFYING;
+        private final boolean chinese;
         private final HttpServer server;
         private final URI redirect;
         private final String hostId;
@@ -526,7 +571,8 @@ public final class SignIn implements AutoCloseable {
         private boolean callbackReceived;
 
         private Pending(HttpServer server, SubscriptionRegistrations.Registration selected, String hostId,
-                String clientId) {
+                String clientId, boolean chinese) {
+            this.chinese = chinese;
             this.server = server;
             this.selected = selected;
             this.hostId = hostId;
@@ -536,13 +582,20 @@ public final class SignIn implements AutoCloseable {
 
         private void stopListener() {
             if (stopped.compareAndSet(false, true)) {
+                listeners.remove(this);
                 server.stop(0);
             }
         }
 
-        private void finish() {
-            if (timeout != null) {
+        private void finish(Result outcome) {
+            result = outcome;
+            if (timeout != null)
                 timeout.cancel(false);
+            synchronized (SignIn.this) {
+                if (callbackReceived && !closed) {
+                    timer.schedule(this::stopListener, 30, TimeUnit.SECONDS);
+                    return;
+                }
             }
             stopListener();
         }
@@ -551,13 +604,17 @@ public final class SignIn implements AutoCloseable {
     private static final class Session {
         private final SubscriptionRegistrations.Registration registration;
         private final Account account;
+        private final String hostId;
+        private final String nonce;
         private OpenAiOAuth.Credentials credentials;
         private CompletableFuture<OpenAiOAuth.Credentials> refresh;
         private Reason disabled;
         private boolean revoking;
 
         private Session(SubscriptionRegistrations.Registration registration, OpenAiOAuth.Credentials credentials,
-                Account account) {
+                Account account, String hostId, String nonce) {
+            this.hostId = hostId;
+            this.nonce = nonce;
             this.account = account;
             this.registration = registration;
             this.credentials = credentials;

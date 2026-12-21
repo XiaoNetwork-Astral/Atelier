@@ -26,6 +26,8 @@ import java.util.stream.Stream;
 
 import com.google.gson.JsonObject;
 
+import me.bluefunny.atelier.protocol.ServiceError;
+
 /** The public native OAuth client communicates only with OpenAI's production auth issuer. */
 final class OpenAiOAuth implements AutoCloseable {
     static final String DYNAMIC_CLIENT_ID = "dynamic_agent_client";
@@ -90,10 +92,10 @@ final class OpenAiOAuth implements AutoCloseable {
                     if (!pending.getAsBoolean()) {
                         throw new SignIn.Failure(SignIn.Reason.CANCELLED);
                     }
-                    JsonObject tokens = tokenResponse(reply, false);
+                    JsonObject tokens = tokenResponse(reply, false, clientId, code, verifier, nonce);
                     String identity = OpenAiIdentity.string(tokens, "id_token");
                     if (identity == null || identity.isBlank()) {
-                        throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY);
+                        throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY, "Missing id_token");
                     }
                     Credentials credentials = credentials(tokens, null);
                     return get(JWKS).thenApply(keys -> new Authorization(
@@ -102,10 +104,26 @@ final class OpenAiOAuth implements AutoCloseable {
                 });
     }
 
-    CompletableFuture<Credentials> refresh(String clientId, Credentials previous) {
+    CompletableFuture<Credentials> refresh(String clientId, Credentials previous, String nonce,
+            java.util.function.Predicate<String> sameSubject) {
         return post(TOKEN, Map.of("grant_type", "refresh_token", "client_id", clientId,
                 "refresh_token", previous.refreshToken(), "resource", RESOURCE))
-                .thenApply(reply -> credentials(tokenResponse(reply, true), previous));
+                .thenCompose(reply -> {
+                    var tokens = tokenResponse(reply, true, clientId, previous.refreshToken(), previous.accessToken(),
+                            nonce);
+                    var updated = credentials(tokens, previous);
+                    if (!tokens.has("id_token"))
+                        return CompletableFuture.completedFuture(updated);
+                    String identity = OpenAiIdentity.string(tokens, "id_token");
+                    return get(JWKS).thenApply(keys -> {
+                        var profile = OpenAiIdentity.verify(identity, successObject(keys), clientId, nonce,
+                                Instant.now(), true);
+                        if (!sameSubject.test(profile.subject()))
+                            throw new SignIn.Failure(SignIn.Reason.ACCOUNT_MISMATCH,
+                                    "Refreshed id_token subject changed");
+                        return updated;
+                    });
+                });
     }
 
     CompletableFuture<Boolean> revoke(String clientId, String refreshToken) {
@@ -176,7 +194,9 @@ final class OpenAiOAuth implements AutoCloseable {
                 requests.remove(result);
             }
             if (error != null) {
-                throw new SignIn.Failure(isClosed() ? SignIn.Reason.CLOSED : SignIn.Reason.UNAVAILABLE);
+                throw isClosed()
+                        ? new SignIn.Failure(SignIn.Reason.CLOSED)
+                        : new SignIn.Failure(SignIn.Reason.UNAVAILABLE, ServiceError.local(error));
             }
             return reply;
         });
@@ -193,7 +213,7 @@ final class OpenAiOAuth implements AutoCloseable {
 
     private static JsonObject successObject(Reply reply) {
         if (reply.status() != 200) {
-            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE);
+            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE, ServiceError.http(reply.status(), reply.body()));
         }
         return object(reply);
     }
@@ -202,14 +222,16 @@ final class OpenAiOAuth implements AutoCloseable {
         try {
             return OpenAiIdentity.parseObject(reply.body());
         } catch (IOException | RuntimeException failed) {
-            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE);
+            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE,
+                    "HTTP " + reply.status() + "  Invalid OAuth response (" + failed.getClass().getSimpleName() + ")");
         }
     }
 
-    private static JsonObject tokenResponse(Reply reply, boolean refreshing) {
+    private static JsonObject tokenResponse(Reply reply, boolean refreshing, String... secrets) {
         if (reply.status() == 200) {
             return object(reply);
         }
+        String detail = ServiceError.http(reply.status(), reply.body(), secrets);
         if (reply.status() == 400 || reply.status() == 401) {
             JsonObject response = object(reply);
             String error = OpenAiIdentity.string(response, "error");
@@ -217,16 +239,16 @@ final class OpenAiOAuth implements AutoCloseable {
                 error = OpenAiIdentity.string(response.getAsJsonObject("error"), "code");
             }
             if ("invalid_client".equals(error)) {
-                throw new SignIn.Failure(SignIn.Reason.INVALID_CLIENT);
+                throw new SignIn.Failure(SignIn.Reason.INVALID_CLIENT, detail);
             }
             if (refreshing && error != null && TERMINAL_REFRESH_ERRORS.contains(error)) {
-                throw new SignIn.Failure(SignIn.Reason.SIGN_IN_REQUIRED);
+                throw new SignIn.Failure(SignIn.Reason.SIGN_IN_REQUIRED, detail);
             }
             if ("invalid_grant".equals(error)) {
-                throw new SignIn.Failure(SignIn.Reason.INVALID_GRANT);
+                throw new SignIn.Failure(SignIn.Reason.INVALID_GRANT, detail);
             }
         }
-        throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE);
+        throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE, detail);
     }
 
     private static Credentials credentials(JsonObject tokens, Credentials previous) {
@@ -252,7 +274,8 @@ final class OpenAiOAuth implements AutoCloseable {
             return new Credentials(accessToken, refreshToken, scopes, expiresAt,
                     expiresAt.minusSeconds(Math.min(seconds / 10, 60)));
         } catch (RuntimeException invalid) {
-            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE);
+            throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE,
+                    "Invalid OAuth token fields (" + invalid.getClass().getSimpleName() + ")");
         }
     }
 

@@ -38,10 +38,18 @@ final class OpenAiIdentity {
     }
 
     static Profile verify(String token, JsonObject jwks, String clientId, String nonce, Instant now) {
+        return verify(token, jwks, clientId, nonce, now, false);
+    }
+
+    private static void require(boolean valid, String message) {
+        if (!valid)
+            throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY, message);
+    }
+
+    static Profile verify(String token, JsonObject jwks, String clientId, String nonce, Instant now,
+            boolean refreshing) {
         try {
-            if (token.length() > MAX_ID_TOKEN_LENGTH) {
-                throw new IllegalArgumentException();
-            }
+            require(token != null && token.length() <= MAX_ID_TOKEN_LENGTH, "Missing or oversized id_token");
             String[] parts = token.split("\\.", -1);
             if (parts.length != 3) {
                 throw new IllegalArgumentException();
@@ -53,21 +61,23 @@ final class OpenAiIdentity {
             var signature = Signature.getInstance("SHA256withRSA");
             signature.initVerify(KeyFactory.getInstance("RSA").generatePublic(key(jwks, string(header, "kid"))));
             signature.update((parts[0] + '.' + parts[1]).getBytes(StandardCharsets.US_ASCII));
-            if (!signature.verify(decode(parts[2]))) {
-                throw new IllegalArgumentException();
-            }
+            require(signature.verify(decode(parts[2])), "Invalid id_token signature");
 
             JsonObject claims = parseObject(utf8(decode(parts[1])));
             long expiration = integer(claims, "exp");
             long issuedAt = integer(claims, "iat");
             long current = now.getEpochSecond();
             String subject = string(claims, "sub");
-            if (!ISSUER.equals(string(claims, "iss")) || !audience(claims, clientId) || expiration <= current
-                    || issuedAt >= expiration || issuedAt > current + 5
-                    || (claims.has("nbf") && integer(claims, "nbf") > current + 5)
-                    || !constantTimeEquals(nonce, string(claims, "nonce")) || subject == null || subject.isBlank()) {
-                throw new IllegalArgumentException();
-            }
+            require(ISSUER.equals(string(claims, "iss")), "Invalid id_token issuer (iss)");
+            require(audience(claims, clientId), "Invalid id_token audience (aud or azp)");
+            require(expiration > current, "Expired id_token (exp)");
+            require(issuedAt < expiration, "Invalid id_token lifetime (iat >= exp)");
+            require(issuedAt <= current + 60, "Invalid id_token issued-at claim (iat)");
+            require(!claims.has("nbf") || integer(claims, "nbf") <= current + 60,
+                    "Invalid id_token not-before claim (nbf)");
+            require((refreshing && !claims.has("nonce")) || constantTimeEquals(nonce, string(claims, "nonce")),
+                    "Invalid id_token nonce");
+            require(subject != null && !subject.isBlank(), "Missing id_token subject (sub)");
             String name = string(claims, "name");
             if (name == null || name.isBlank()) {
                 String email = string(claims, "email");
@@ -77,8 +87,11 @@ final class OpenAiIdentity {
             if (name != null)
                 name = name.replaceAll("[\\p{Cc}\\p{Cf}§]", "").strip();
             return new Profile(subject, name);
+        } catch (SignIn.Failure failure) {
+            throw failure;
         } catch (GeneralSecurityException | IOException | RuntimeException invalid) {
-            throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY);
+            throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY,
+                    "Invalid id_token or signing key (" + invalid.getClass().getSimpleName() + ")");
         }
     }
 

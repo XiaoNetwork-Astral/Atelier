@@ -76,7 +76,10 @@ public final class SubscriptionScreen extends ConnectionForm {
         y += textHeight(notice) + 8;
         var account = signIn == null ? null : signIn.activeAccount();
         if (account == null) {
-            y = action(Component.translatable("atelier.subscription.sign_in"), y, !busy, () -> signIn(false));
+            y = action(Component.translatable("atelier.subscription.sign_in"), y, !busy, () -> signIn(false, false));
+            if (signIn != null && !busy)
+                y = action(Component.translatable("atelier.subscription.other_account"), y, true,
+                        () -> signIn(false, true));
         } else if (!authorizedSelection) {
             y = action(Component.translatable("atelier.subscription.signed_in_as", account.label()), y, false, () -> {
             });
@@ -84,7 +87,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         }
         if (consentAvailable) {
             y = action(Component.translatable("atelier.subscription.grant_access"), y, !busy,
-                    () -> signIn(true));
+                    () -> signIn(true, false));
         }
         if (authorizedSelection && signIn != null && signIn.hasPlanAccess()) {
             if (!loadingStarted) {
@@ -166,7 +169,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         rebuildWidgets();
     }
 
-    private void signIn(boolean requestConsent) {
+    private void signIn(boolean requestConsent, boolean other) {
         if (busy || requestConsent && (!consentAvailable || signIn == null || !signIn.needsPlanConsent()))
             return;
         if (!browserAvailable()) {
@@ -184,10 +187,13 @@ public final class SubscriptionScreen extends ConnectionForm {
             signIn = new SignIn(registrationDirectory);
         String id = requestConsent ? signIn.activeAccount().id() : null;
         SignIn current = signIn;
+        boolean chinese = minecraft.getLanguageManager().getSelected().startsWith("zh_");
         rebuildWidgets();
         CompletableFuture.supplyAsync(() -> {
             try {
-                return current.begin(id, requestConsent);
+                return requestConsent || other
+                        ? current.begin(id, requestConsent, chinese)
+                        : current.beginPreferred(chinese);
             } catch (Exception failure) {
                 throw new CompletionException(failure);
             }
@@ -366,52 +372,20 @@ public final class SubscriptionScreen extends ConnectionForm {
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
-        if (cause instanceof SignIn.Failure) {
-            return error(cause);
-        }
-        if (cause instanceof PlanInference.Failure plan) {
-            String code = plan.code() == null ? "" : plan.code();
-            String key = switch (code) {
-                case "invalid_api_key", "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
-                        "chatpass_v2_invalid_authorization_context" ->
-                    "atelier.subscription.error_authorization";
-                case "subscription_sharing_user_not_eligible" -> "atelier.subscription.no_access";
-                case "rate_limit_exceeded", "subscription_sharing_usage_limit_exceeded" ->
-                    "atelier.subscription.usage_limited";
-                case "model_not_found", "subscription_sharing_unsupported_capability",
-                        "subscription_sharing_route_not_supported" ->
-                    "atelier.subscription.model_unsupported";
-                case "context_length_exceeded" -> "atelier.subscription.context_limit";
-                default -> switch (plan.statusCode()) {
-                    case 401 -> "atelier.subscription.error_authorization";
-                    case 403 -> "atelier.subscription.no_access";
-                    case 429 -> "atelier.subscription.usage_limited";
-                    default -> "atelier.subscription.models_failed";
-                };
-            };
-            return Component.translatable(key);
-        }
-        return Component.translatable("atelier.subscription.models_failed");
+        if (cause instanceof me.bluefunny.atelier.protocol.ModelConnection.Problem problem)
+            return Component.literal(problem.detail());
+        return Component.translatable("atelier.subscription.models_failed")
+                .append(" (" + cause.getClass().getSimpleName() + ")");
     }
 
     private static Component error(Throwable failure) {
         Throwable cause = failure;
-        while (cause instanceof CompletionException && cause.getCause() != null) {
+        while (cause instanceof CompletionException && cause.getCause() != null)
             cause = cause.getCause();
-        }
-        if (cause instanceof SignIn.Failure signInFailure) {
-            String reason = signInFailure.reason().name();
-            return Component.translatable(switch (reason) {
-                case "LOCAL_STORAGE" -> "atelier.subscription.error_storage";
-                case "ACCOUNT_MISMATCH" -> "atelier.subscription.error_account";
-                case "INVALID_CLIENT" -> "atelier.subscription.error_client";
-                case "PLAN_REQUIRED" -> "atelier.subscription.no_access";
-                case "INVALID_GRANT", "SIGN_IN_REQUIRED", "TIMEOUT", "DECLINED" ->
-                    "atelier.subscription.error_authorization";
-                default -> "atelier.subscription.error_generic";
-            });
-        }
-        return Component.translatable("atelier.subscription.error_generic");
+        if (cause instanceof SignIn.Failure auth)
+            return Component.literal(auth.detail());
+        return Component.translatable("atelier.subscription.error_generic")
+                .append(" (" + cause.getClass().getSimpleName() + ")");
     }
 
     private void connect() {

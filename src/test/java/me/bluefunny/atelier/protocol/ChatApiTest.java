@@ -65,6 +65,27 @@ final class ChatApiTest {
     }
 
     @Test
+    void preservesDiagnosticFieldsWithoutEchoingSecretsOrResponsePayloads() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var body = "{\"error\":{\"code\":\"model_not_found\",\"message\":\"Unknown model " + KEY +
+                " user@example.org https://example.org/path?token=123 Bearer SECRET\"},\"payload\":\"do not show\"}";
+        server.createContext("/failure", exchange -> respond(exchange, 404, body));
+        server.start();
+        try (var api = new ChatApi(uri(server, "/failure"), "test", KEY, true)) {
+            var error = assertThrows(ExecutionException.class,
+                    () -> api.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            var detail = ((ModelConnection.Problem) error.getCause()).detail();
+            assertTrue(detail.contains("HTTP 404"));
+            assertTrue(detail.contains("model_not_found"));
+            assertTrue(detail.contains("Unknown model"));
+            for (String secret : java.util.List.of(KEY, "example.org", "123", "SECRET", "do not show"))
+                assertFalse(detail.contains(secret));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void noVisionOmitsCaptureAndImagePayload() throws Exception {
         AtomicReference<String> body = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

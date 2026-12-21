@@ -196,11 +196,17 @@ public final class ChatApi implements ModelConnection {
                 Thread.currentThread().interrupt();
                 result.cancel(false);
             } catch (IOException | RuntimeException error) {
-                String message = error.getMessage();
-                result.completeExceptionally(
-                        new IllegalStateException(message != null && message.matches("HTTP [0-9]{3}")
-                                ? message
-                                : "Invalid provider response"));
+                if (error instanceof Problem problem) {
+                    result.completeExceptionally(
+                            new ServiceError(error.getMessage(), ServiceError.clean(problem.detail(), key)));
+                } else {
+                    String detail = error instanceof IOException
+                            ? ServiceError.local(error, key)
+                            : "Response length limit".equals(error.getMessage())
+                                    ? error.getMessage()
+                                    : "Invalid provider response (" + error.getClass().getSimpleName() + ")";
+                    result.completeExceptionally(new ServiceError("Invalid provider response", detail));
+                }
             }
         });
         result.whenComplete((value, failure) -> {
@@ -238,8 +244,18 @@ public final class ChatApi implements ModelConnection {
     }
 
     private JsonObject read(HttpResponse<InputStream> response, LiveReply progress) throws IOException {
-        if (response.statusCode() != 200)
-            throw new IllegalStateException("HTTP " + response.statusCode());
+        if (response.statusCode() != 200) {
+            int status = response.statusCode();
+            String detail = "HTTP " + status;
+            try {
+                byte[] data = response.body().readNBytes(65_537);
+                if (data.length <= 65_536)
+                    detail = ServiceError.http(status, new String(data, StandardCharsets.UTF_8), key);
+            } catch (IOException ignored) {
+                // A partial response still has a useful HTTP status.
+            }
+            throw new ServiceError("HTTP " + status, detail);
+        }
         if (options.stream()) {
             if (responses != null)
                 return ResponsesEvents.read(response.body(), responses, null, progress);
@@ -254,6 +270,8 @@ public final class ChatApi implements ModelConnection {
 
     private JsonObject readBody(String raw) {
         var body = JsonParser.parseString(raw).getAsJsonObject();
+        if (body.has("error") && !body.get("error").isJsonNull())
+            throw new ServiceError("Provider error", ServiceError.http(200, body, key));
         if (responses != null)
             return responses.reply(body, java.util.Map.of());
         if (options.format() == ApiOptions.Format.MESSAGES)

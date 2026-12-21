@@ -1289,7 +1289,10 @@ public final class AtelierSession {
                 default -> key;
             };
         }
-        setNotice(I18n.get("atelier.failed", I18n.get(key)));
+        String detail = reason == null || reason.isBlank() ? I18n.get(key) : reason;
+        if (!"atelier.model_unavailable".equals(key) && !detail.equals(I18n.get(key)))
+            detail = I18n.get(key) + "  " + detail;
+        setNotice(I18n.get("atelier.failed", detail));
     }
 
     public SignIn subscriptionLogin() {

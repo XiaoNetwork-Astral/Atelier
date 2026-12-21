@@ -25,6 +25,7 @@ import me.bluefunny.atelier.protocol.ApiOptions;
 import me.bluefunny.atelier.protocol.LiveReply;
 import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ModelConnection;
+import me.bluefunny.atelier.protocol.ServiceError;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.ToolRole;
 
@@ -223,8 +224,10 @@ public final class PlanInference implements ModelConnection {
                     error = ResponsesJson.object(document, "error");
                     if (error != null) {
                         shape = "error";
-                    } else if (document.has("detail")) {
-                        shape = "detail";
+                    } else {
+                        if (document.has("detail"))
+                            shape = "detail";
+                        error = document;
                     }
                 }
             }
@@ -238,7 +241,8 @@ public final class PlanInference implements ModelConnection {
         String code = error == null ? "" : ResponsesJson.string(error, "code");
         String param = error == null ? "" : ResponsesJson.string(error, "param");
         return new Failure(message, status, ERROR_CODES.contains(code) ? code : null,
-                param.length() <= 128 && ERROR_PARAMETER.matcher(param).matches() ? param : null, requestId, bodyShape);
+                param.length() <= 128 && ERROR_PARAMETER.matcher(param).matches() ? param : null, requestId, bodyShape,
+                ServiceError.http(status, error));
     }
 
     static Failure responseFailure(String message, int status, String requestId) {
@@ -255,7 +259,12 @@ public final class PlanInference implements ModelConnection {
                     return;
                 }
                 if (unavailable != null || credential == null || credential.isBlank()) {
-                    result.completeExceptionally(new Failure("ChatGPT plan authorization is unavailable"));
+                    var cause = unavailable instanceof java.util.concurrent.CompletionException
+                            ? unavailable.getCause()
+                            : unavailable;
+                    result.completeExceptionally(cause instanceof SignIn.Failure
+                            ? cause
+                            : new Failure("ChatGPT plan authorization is unavailable"));
                     return;
                 }
                 var worker = Thread.ofVirtual().unstarted(() -> {
@@ -265,13 +274,16 @@ public final class PlanInference implements ModelConnection {
                     try {
                         result.complete(send.run(credential));
                     } catch (Failure failure) {
-                        result.completeExceptionally(failure);
+                        result.completeExceptionally(failure.redacted(credential));
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         result.completeExceptionally(new Failure("ChatGPT plan request was interrupted"));
                     } catch (IOException | RuntimeException failure) {
                         // Do not chain transport or JSON exceptions, which may contain credentials or payloads.
-                        result.completeExceptionally(new Failure("ChatGPT plan request failed"));
+                        result.completeExceptionally(failure instanceof IOException
+                                ? new ServiceError("ChatGPT plan request failed",
+                                        ServiceError.local(failure, credential))
+                                : new Failure("ChatGPT plan request failed"));
                     }
                 });
                 result.whenComplete((value, failure) -> {
@@ -305,6 +317,7 @@ public final class PlanInference implements ModelConnection {
         private final String parameter;
         private final String requestId;
         private final String bodyShape;
+        private final String detail;
 
         private Failure(String message) {
             this(message, 0, null, null, null, null);
@@ -312,12 +325,28 @@ public final class PlanInference implements ModelConnection {
 
         private Failure(String message, int statusCode, String code, String parameter, String requestId,
                 String bodyShape) {
+            this(message, statusCode, code, parameter, requestId, bodyShape, message);
+        }
+
+        private Failure(String message, int statusCode, String code, String parameter, String requestId,
+                String bodyShape, String detail) {
             super(message);
+            this.detail = detail;
             this.statusCode = statusCode;
             this.code = code;
             this.parameter = parameter;
             this.requestId = requestId;
             this.bodyShape = bodyShape;
+        }
+
+        @Override
+        public String detail() {
+            return detail;
+        }
+
+        private Failure redacted(String credential) {
+            return new Failure(getMessage(), statusCode, code, parameter, requestId, bodyShape,
+                    ServiceError.clean(detail, credential));
         }
 
         public int statusCode() {
