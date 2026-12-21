@@ -592,10 +592,6 @@ public final class BuildPlan {
                 if (protection.getValue().contains(pos)) {
                     projectProtected = true;
                     matchedProtections.add(protection.getKey());
-                    // Once every candidate has matched, the first hit at later positions is enough.
-                    if (matchedProtections.size() == nearbyProtections.size()) {
-                        break;
-                    }
                 }
             }
             if (projectProtected) {
