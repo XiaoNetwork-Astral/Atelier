@@ -2,6 +2,8 @@ package me.bluefunny.atelier.protocol;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -31,6 +33,7 @@ public final class AgentLoop {
     }
     private final JsonArray history = new JsonArray();
     private final List<Mailbox.Message> waiting = new ArrayList<>();
+    private Set<Long> held = Set.of();
     private CompletableFuture<JsonObject> thinking;
     private boolean working;
     private ActiveTools active;
@@ -108,6 +111,24 @@ public final class AgentLoop {
         boundaries.keySet().removeIf(key -> key >= id);
     }
 
+    public Set<Long> hold(Set<Long> ids) {
+        var selected = new java.util.HashSet<Long>();
+        for (var message : waiting)
+            if (ids.contains(message.id()))
+                selected.add(message.id());
+        held = Set.copyOf(selected);
+        return held;
+    }
+
+    public void release(Map<Long, String> edits) {
+        waiting.replaceAll(message -> held.contains(message.id()) ? message.revised(edits) : message);
+        held = Set.of();
+    }
+
+    public void redact(java.util.function.Consumer<JsonObject> filter) {
+        waiting.forEach(message -> message.redact(filter));
+    }
+
     public boolean withdraw(long id) {
         return waiting.removeIf(message -> message.id() == id);
     }
@@ -134,6 +155,9 @@ public final class AgentLoop {
 
     private void next() {
         if (!waiting.isEmpty()) {
+            // The API consumes a whole batch, including when tool completion calls next directly.
+            if (!held.isEmpty() && waiting.stream().anyMatch(message -> held.contains(message.id())))
+                return;
             for (var entry : waiting) {
                 var input = new JsonObject();
                 input.addProperty("text", entry.text());

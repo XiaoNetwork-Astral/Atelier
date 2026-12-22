@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -26,6 +27,36 @@ public final class Mailbox {
         @Override
         public JsonObject context() {
             return context.deepCopy();
+        }
+
+        void redact(java.util.function.Consumer<JsonObject> filter) {
+            filter.accept(context);
+        }
+
+        Message revised(Map<Long, String> edits) {
+            String value = edits.get(id);
+            return value == null || value.isBlank() || text.equals(value) ? this : new Message(id, value, context);
+        }
+    }
+
+    // Hold only the player's unsent entries. A child may still need to ask the lead a question.
+    public synchronized Set<Long> hold(Set<Long> ids) {
+        var held = new HashSet<Long>();
+        for (var entry : messages) {
+            if (ids.contains(entry.message.id())) {
+                entry.held = true;
+                held.add(entry.message.id());
+            }
+        }
+        return held;
+    }
+
+    public synchronized void release(Map<Long, String> edits) {
+        for (var entry : messages) {
+            if (entry.held) {
+                entry.message = entry.message.revised(edits);
+                entry.held = false;
+            }
         }
     }
 
@@ -111,6 +142,8 @@ public final class Mailbox {
         Iterator<QueuedMessage> iterator = messages.iterator();
         while (iterator.hasNext()) {
             QueuedMessage queued = iterator.next();
+            if (queued.held)
+                break;
             if (queued.waitingFor.isEmpty()) {
                 if (!accept.test(queued.message)) {
                     break;
@@ -129,7 +162,7 @@ public final class Mailbox {
     /** Redact unpublished snapshots when the player hides a region. */
     public synchronized void redact(java.util.function.Consumer<JsonObject> filter) {
         for (var queued : messages)
-            filter.accept(queued.message.context);
+            queued.message.redact(filter);
     }
 
     public synchronized boolean executing() {
@@ -141,7 +174,7 @@ public final class Mailbox {
     }
 
     public synchronized Message pollReady() {
-        if (messages.isEmpty() || !messages.getFirst().waitingFor.isEmpty()) {
+        if (messages.isEmpty() || messages.getFirst().held || !messages.getFirst().waitingFor.isEmpty()) {
             return null;
         }
         return messages.removeFirst().message;
@@ -167,7 +200,8 @@ public final class Mailbox {
     }
 
     private static final class QueuedMessage {
-        private final Message message;
+        private Message message;
+        private boolean held;
         private final Set<Long> waitingFor;
         private String destination;
 

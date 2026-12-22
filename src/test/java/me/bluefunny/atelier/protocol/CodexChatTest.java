@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonArray;
@@ -232,6 +234,26 @@ final class CodexChatTest {
         revert.reply().complete(new JsonObject());
         result.join();
         assertFalse(h.chat.canRewind(message.id()));
+    }
+
+    @Test
+    void editingSkipsTheAwaitingReceiptAndKeepsTheQueuedSteer() {
+        var harness = new Harness();
+        var first = harness.mailbox.submit("same", null);
+        harness.chat.deliver();
+        var start = harness.onlyRequest("turn/start");
+        var second = harness.mailbox.submit("same", null);
+        assertEquals(Set.of(second.id()), harness.mailbox.hold(Set.of(first.id(), second.id())));
+        start.reply().complete(turn("turn-1"));
+        harness.chat.deliver();
+        assertEquals("same", inputText(harness.onlyRequest("turn/start").params()));
+        harness.mailbox.release(Map.of(first.id(), "missed", second.id(), "new"));
+        harness.chat.deliver();
+        var steer = harness.requestAt(1, "turn/steer");
+        assertEquals("new", inputText(steer.params()));
+        steer.reply().complete(new JsonObject());
+        assertEquals(List.of(new Receipt(first.id(), CodexChat.Delivery.ACCEPTED),
+                new Receipt(second.id(), CodexChat.Delivery.ACCEPTED)), harness.receipts);
     }
 
     @Test

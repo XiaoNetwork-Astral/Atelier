@@ -197,6 +197,8 @@
   "atelier.offline": "未连接",
   "atelier.you": "你",
   "atelier.waiting_send": "等待发送（%s）",
+  "atelier.queue.edit": "编辑待发消息",
+  "atelier.queue.save": "保存队列修改",
   "atelier.pending": "待发",
   "atelier.attached": "已附在工具回复中",
   "atelier.stopping": "正在叫停",

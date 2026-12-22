@@ -46,6 +46,8 @@ abstract class Window extends Screen {
             window.dragging = false;
             window.dragParent = null;
             window.closeMenu();
+            if (window instanceof AtelierScreen chat)
+                chat.cancelQueueEdit();
         }
         workspace.suspend(this);
         switchTo(null);

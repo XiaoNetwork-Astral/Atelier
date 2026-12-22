@@ -162,6 +162,7 @@ public final class AtelierScreen extends Window {
             return;
         refreshContent();
         offsets.put(view(), scroll);
+        cancelQueueEdit();
         root.conversations().select(target);
         rewindLine = null;
         restoring = false;
@@ -357,6 +358,7 @@ public final class AtelierScreen extends Window {
     protected void init() {
         if (root.conversations().active() != session) {
             offsets.put(view(), scroll);
+            cancelQueueEdit();
             session = root.conversations().active();
             int activeIndex = root.conversations().all().indexOf(session);
             if (activeIndex >= 0 && rail >= 55)
@@ -397,11 +399,14 @@ public final class AtelierScreen extends Window {
             promptPage = 0;
             promptSeen = false;
             confirmingDiscard = false;
-            collapsed = false;
+            // A new question must not release the message currently being edited.
+            collapsed = edit != null && edit.active();
             footerChange = System.nanoTime();
         }
         prompt = session.team().question();
         review = session.design().ready();
+        if (edit != null && (!edit.active() || worker != null || showGuide))
+            cancelQueueEdit();
         footer = 9 + Panel.STEP;
         if (ready || !root.conversations().all().isEmpty())
             navigation();
@@ -452,6 +457,19 @@ public final class AtelierScreen extends Window {
                     () -> fold(false)).aligned().arrow());
         }
         int composer = bottom - 9 - Panel.CONTROL;
+        if (edit != null) {
+            var pending = edit;
+            input = field(x, composer, w - Panel.STEP, pending.text(pending.selected()), pending::text,
+                    "atelier.queue.edit");
+            var save = addRenderableWidget(Panel.icon(x + w - Panel.CONTROL, composer, "atelier.queue.save",
+                    Panel.Icon.CHECK, this::send).selected(true));
+            save.active = pending.valid();
+            input.setResponder(value -> {
+                pending.text(value);
+                save.active = pending.valid();
+            });
+            return;
+        }
         input = field(x, composer, w - Panel.STEP, session.draft(), session::draft,
                 review ? "atelier.design.revise" : "screen.atelier.input_hint");
         var button = addRenderableWidget(
@@ -475,8 +493,10 @@ public final class AtelierScreen extends Window {
     }
     private EditBox field(int x, int y, int w, String value, java.util.function.Consumer<String> change, String hint) {
         Object owner = prompt != null && !collapsed ? prompt : session;
-        var box = addRenderableWidget(new DraftField(font, x, y, w,
-                histories.computeIfAbsent(owner, ignored -> new DraftField.History()), value));
+        var history = !editingQueue()
+                ? histories.computeIfAbsent(owner, ignored -> new DraftField.History())
+                : editHistories.computeIfAbsent(edit.selected(), ignored -> new DraftField.History());
+        var box = addRenderableWidget(new DraftField(font, x, y, w, history, value));
         box.setResponder(change);
         box.setHint(Component.translatable(hint));
         setInitialFocus(box);
@@ -668,9 +688,51 @@ public final class AtelierScreen extends Window {
     private int treeRows() {
         return Math.max(1, (panelHeight - 62) / Panel.STEP);
     }
+    private AtelierSession.QueueEdit edit;
+    private final Map<Line, DraftField.History> editHistories = new java.util.IdentityHashMap<>();
+
+    private boolean editingQueue() {
+        return edit != null && (collapsed || prompt == null && !review);
+    }
+
+    private boolean navigateQueue(int direction) {
+        if (queueRows() == 0)
+            return false;
+        if (edit == null) {
+            edit = session.editQueued();
+            if (edit == null)
+                return false;
+            if (direction < 0)
+                edit.move(-1);
+        } else {
+            if (!edit.valid())
+                return true;
+            edit.move(direction);
+        }
+        rebuildWidgets();
+        return true;
+    }
+
+    private void finishQueueEdit(boolean save) {
+        var previous = edit;
+        edit = null;
+        editHistories.clear();
+        previous.finish(save);
+    }
+
+    void cancelQueueEdit() {
+        if (edit != null)
+            finishQueueEdit(false);
+    }
+
+    @Override
+    protected void dispose() {
+        cancelQueueEdit();
+    }
+
     private int queueStart;
     private int queueRows() {
-        if (worker != null || showGuide || !ready || input == null)
+        if (worker != null || showGuide || !ready || input == null || (prompt != null || review) && !collapsed)
             return 0;
         int available = panelHeight - footer - HISTORY - 20;
         return Math.min(session.queued().size(), Math.max(available >= 13 ? 1 : 0, (available - 50) / 13));
@@ -688,6 +750,11 @@ public final class AtelierScreen extends Window {
             queueStart = 0;
             return;
         }
+        var selected = edit == null ? null : edit.selected();
+        if (selected != null)
+            for (int i = 0; i < queue.size(); i++)
+                if (queue.get(i) == selected)
+                    queueStart = Math.clamp(queueStart, i - rows + 1, i);
         queueStart = Math.clamp(queueStart, 0, queue.size() - rows);
         int x = bodyLeft() + Panel.INSET, right = bodyRight() - Panel.INSET;
         Panel.surface(g, x, y, right - x, queueHeight() - 3, Panel.alpha(0xff183544, opacity));
@@ -695,12 +762,16 @@ public final class AtelierScreen extends Window {
         g.drawString(font, Panel.fit(font, label, right - x - 14), x + 6, y + 4, Panel.alpha(Panel.AQUA, opacity),
                 false);
         for (int i = 0; i < rows; i++) {
-            var text = queue.get(queueStart + i).text();
+            var line = queue.get(queueStart + i);
+            var text = edit == null ? line.text() : edit.text(line);
             int top = y + 17 + 13 * i;
             String number = (queueStart + i + 1) + "  ";
             int width = right - x - 14 - font.width(number);
             String fitted = Panel.fit(font, text, width);
-            g.drawString(font, number + fitted, x + 6, top, Panel.alpha(Panel.INK, opacity), false);
+            if (line == selected)
+                Panel.surface(g, x + 3, top - 2, right - x - 6, 12, Panel.alpha(0xff294c5c, opacity));
+            g.drawString(font, number + fitted, x + 6, top,
+                    Panel.alpha(line == selected ? Panel.AQUA : Panel.INK, opacity), false);
             if (!fitted.equals(text) && mx >= x && mx < right && my >= top && my < top + 13)
                 Panel.tooltip(g, font, Component.literal(text), mx, my);
         }
@@ -830,7 +901,7 @@ public final class AtelierScreen extends Window {
     }
     @Override
     protected void update() {
-        if (hasSelection != anchors.hasSelection() || showGuide != needsGuide()
+        if (edit != null && !edit.active() || hasSelection != anchors.hasSelection() || showGuide != needsGuide()
                 || bookRevision != root.conversations().revision()
                 || teamRevision != session.team().revision()
                 || taskRevision != session.tasks().revision()
@@ -854,6 +925,13 @@ public final class AtelierScreen extends Window {
     }
 
     private void send() {
+        if (editingQueue()) {
+            if (edit.valid()) {
+                finishQueueEdit(true);
+                rebuildWidgets();
+            }
+            return;
+        }
         if (prompt != null && !collapsed) {
             prompt.answer(-1);
             rebuildWidgets();
@@ -871,6 +949,15 @@ public final class AtelierScreen extends Window {
         if (menuOpen())
             return super.keyPressed(key, scan, mods);
         if (key == GLFW.GLFW_KEY_ESCAPE) {
+            if (edit != null) {
+                if (!editingQueue())
+                    fold(true);
+                else {
+                    cancelQueueEdit();
+                    rebuildWidgets();
+                }
+                return true;
+            }
             if (confirmingDiscard) {
                 confirmingDiscard = false;
                 rebuildWidgets();
@@ -884,6 +971,11 @@ public final class AtelierScreen extends Window {
             return true;
         }
         if (input != null && getFocused() == input && session.ready()) {
+            if ((key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN)
+                    && (mods & (GLFW.GLFW_MOD_SHIFT | GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_ALT
+                            | GLFW.GLFW_MOD_SUPER)) == 0
+                    && navigateQueue(key == GLFW.GLFW_KEY_UP ? -1 : 1))
+                return true;
             if (key == GLFW.GLFW_KEY_I && Screen.hasControlDown()) {
                 open(new SelectionScreen(this, anchors, this::insert));
                 return true;
@@ -1189,10 +1281,18 @@ public final class AtelierScreen extends Window {
                 } else if (i == wrappedRows.size() - 1 && !activity.isBlank()) {
                     boolean stopped = activity.equals(Component.translatable("atelier.paused").getString());
                     if (stopped || session.busy()) {
+                        if (!passive && i >= first + 2
+                                && wrappedRows.get(i - 1).text() == FormattedCharSequence.EMPTY) {
+                            var above = wrappedRows.get(i - 2);
+                            int previousBottom = y - 24 + (above.player() || above.event() != null ? 13 : 8);
+                            int nextTop = limit + (queueHeight() == 0 ? Panel.GAP : 0);
+                            // Balance a short gap without pulling the status away from a short transcript.
+                            y = Math.min(y + 2, (previousBottom + nextTop - 8) / 2);
+                        }
                         indent = 23;
                         float pulse = stopped ? 1f : .6f + .4f * (float) Math.sin(System.nanoTime() / 180_000_000d);
                         color = stopped ? Panel.RED : Panel.AQUA;
-                        g.fill(body + 12, y + 2, body + 17, y + 7, Panel.alpha(color, pulse * opacity));
+                        g.fill(body + 12, y + 2, body + 16, y + 6, Panel.alpha(color, pulse * opacity));
                     }
                 }
                 g.drawString(font, row.text(), body + indent, y, Panel.alpha(color, opacity), false);

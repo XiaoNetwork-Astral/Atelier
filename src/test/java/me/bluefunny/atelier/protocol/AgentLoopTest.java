@@ -10,6 +10,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,6 +22,45 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
 final class AgentLoopTest {
+    @Test
+    void editingAQueuedBatchBlocksBothReplyPathsUntilThePlayerFinishes() {
+        for (var response : List.of(reply("Done"), replyWithTool("Survey", "call", "survey", "{}"))) {
+            var initial = new CompletableFuture<JsonObject>();
+            var requests = new ArrayList<JsonArray>();
+            var delivered = new ArrayList<Long>();
+            var loop = new AgentLoop(Runnable::run, history -> {
+                requests.add(history);
+                return requests.size() == 1 ? initial : CompletableFuture.completedFuture(reply("OK"));
+            }, (tool, args) -> {
+                throw new AssertionError("A superseded tool ran");
+            }, text -> {
+            }, failure -> {
+                throw new AssertionError(failure);
+            }, accepted -> accepted.forEach(entry -> delivered.add(entry.id())));
+            var selection = new JsonObject();
+            selection.addProperty("private", "hidden");
+            loop.submit(List.of(message(1, "sent")));
+            loop.submit(List.of(new Mailbox.Message(2, "old", selection), message(3, "same")));
+            assertEquals(Set.of(2L, 3L), loop.hold(Set.of(1L, 2L, 3L)));
+            initial.complete(response);
+            loop.resumeQueued();
+            assertEquals(1, requests.size());
+            assertEquals(List.of(1L), delivered);
+            loop.redact(value -> value.remove("private"));
+            loop.release(Map.of(1L, "late", 2L, "new"));
+            loop.resumeQueued();
+            loop.resumeQueued();
+            assertEquals(List.of(1L, 2L, 3L), delivered);
+            assertEquals(2, requests.size());
+            var last = requests.getLast();
+            assertUserText(last.get(1).getAsJsonObject(), "sent");
+            assertUserText(last.get(last.size() - 2).getAsJsonObject(), "new");
+            assertUserText(last.get(last.size() - 1).getAsJsonObject(), "same");
+            assertFalse(last.toString().contains("hidden"));
+            assertTrue(loop.canRewind(2));
+        }
+    }
+
     @Test
     void completesToolCycleKeepsToolDetailsHiddenAndSendsSelectionContext() {
         CompletableFuture<JsonObject> initial = new CompletableFuture<>();

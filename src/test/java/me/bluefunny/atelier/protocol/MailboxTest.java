@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -17,6 +19,46 @@ import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 final class MailboxTest {
+    @Test
+    void editingKeepsDeliveryBarriersAndTheLatestRedactedContext() {
+        var mailbox = new Mailbox();
+        var sent = mailbox.submit("same", null);
+        assertEquals(sent, mailbox.pollReady());
+        long tool = mailbox.beginTool();
+        var context = new JsonObject();
+        context.addProperty("private", "old");
+        var first = mailbox.submit("same", context, "current");
+        var last = mailbox.submit("same", null, "current");
+        assertEquals(Set.of(first.id(), last.id()), mailbox.hold(Set.of(sent.id(), first.id(), last.id())));
+        mailbox.redact(value -> value.remove("private"));
+        var question = mailbox.submitAgentRequest("question", null, "current");
+        assertEquals(question, mailbox.pollReady());
+        mailbox.release(Map.of(sent.id(), "late", last.id(), "corrected"));
+        assertTrue(mailbox.takeReady().isEmpty());
+        assertTrue(mailbox.select("current", null).isEmpty());
+        mailbox.hold(Set.of(first.id(), last.id()));
+        mailbox.finishTool(tool);
+        assertTrue(mailbox.takeReadyIf(entry -> {
+            throw new AssertionError("A held message was offered to a channel");
+        }).isEmpty());
+        assertEquals(null, mailbox.pollReady());
+        mailbox.release(Map.of(first.id(), "updated", last.id(), "  "));
+        assertEquals(List.of(new Mailbox.Message(first.id(), "updated", null),
+                new Mailbox.Message(last.id(), "corrected", null)), mailbox.takeReady());
+        assertTrue(mailbox.takeReady().isEmpty());
+    }
+
+    @Test
+    void releasingAnEditCannotResurrectDiscardedMessages() {
+        var mailbox = new Mailbox();
+        var pending = mailbox.submit("old", null, "old endpoint");
+        mailbox.hold(Set.of(pending.id()));
+        assertEquals(List.of(pending), mailbox.discard("old endpoint"));
+        var next = mailbox.submit("new", null, "new endpoint");
+        mailbox.release(Map.of(pending.id(), "late"));
+        assertEquals(List.of(next), mailbox.takeReady());
+    }
+
     @Test
     void aChildQuestionCanReachTheLeadWhileWaitingForThatChild() {
         var mailbox = new Mailbox();

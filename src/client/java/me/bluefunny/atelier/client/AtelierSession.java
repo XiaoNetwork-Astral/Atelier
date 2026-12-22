@@ -500,6 +500,79 @@ public final class AtelierSession {
     public List<Line> queued() {
         return List.copyOf(outbox.values());
     }
+    // A published message can still be in the outbox while its receipt is in flight.
+    private QueueEdit queueEdit;
+
+    public QueueEdit editQueued() {
+        if (!ready() || outbox.isEmpty() || queueEdit != null)
+            return null;
+        var ids = mailbox.hold(outbox.keySet());
+        if (loop != null)
+            ids.addAll(loop.hold(outbox.keySet()));
+        if (ids.isEmpty())
+            return null;
+        queueEdit = new QueueEdit(outbox.keySet().stream().filter(ids::contains).toList());
+        return queueEdit;
+    }
+
+    public final class QueueEdit {
+        private final List<Long> ids;
+        private final Map<Long, String> changes = new HashMap<>();
+        private int index;
+
+        private QueueEdit(List<Long> ids) {
+            this.ids = ids;
+        }
+
+        public boolean active() {
+            return queueEdit == this && ready() && ids.stream().allMatch(outbox::containsKey);
+        }
+
+        public void move(int direction) {
+            index = Math.floorMod(index + direction, ids.size());
+        }
+
+        public Line selected() {
+            return outbox.get(ids.get(index));
+        }
+
+        public String text(Line line) {
+            var point = points.get(line);
+            return point == null ? line.text() : changes.getOrDefault(point.id(), line.text());
+        }
+
+        public void text(String value) {
+            changes.put(ids.get(index), value);
+        }
+
+        public boolean valid() {
+            return changes.values().stream().noneMatch(String::isBlank);
+        }
+
+        public void finish(boolean save) {
+            if (queueEdit != this)
+                return;
+            queueEdit = null;
+            if (!save || !valid() || !ready() || !ids.stream().allMatch(outbox::containsKey))
+                changes.clear();
+            for (var entry : changes.entrySet()) {
+                var line = outbox.get(entry.getKey());
+                if (line.text().equals(entry.getValue()))
+                    continue;
+                var updated = new Line(line.author(), entry.getValue(), "", true);
+                outbox.put(entry.getKey(), updated);
+                points.put(updated, points.remove(line));
+            }
+            mailbox.release(changes);
+            if (loop != null)
+                loop.release(changes);
+            link.wake();
+            deliver();
+            if (loop != null)
+                loop.resumeQueued();
+        }
+    }
+
     private final Path directory = AtelierPaths.directory(FabricLoader.getInstance().getConfigDir());
     private ClientLevel world;
     private LocalBridge bridge;
@@ -853,6 +926,8 @@ public final class AtelierSession {
             item.cancelRecheck();
             item.cancelContinuations();
             item.mailbox.redact(anchors::redact);
+            if (item.loop != null)
+                item.loop.redact(anchors::redact);
         }
     }
     CompletableFuture<Void> accessReady() {
@@ -1585,10 +1660,10 @@ public final class AtelierSession {
                 }
                 constructionPaused = true;
                 stop(true, design.interruptReview());
-            } else
+            } else if (queueEdit == null)
                 design.finishTurn();
         }
-        if (loop != null && apiWorking && !loop.busy() && outcome == RunState.WORKING) {
+        if (loop != null && apiWorking && !loop.busy() && outcome == RunState.WORKING && queueEdit == null) {
             finishRun(true);
             design.finishTurn();
         }
@@ -1609,6 +1684,7 @@ public final class AtelierSession {
         disconnect(all, false);
     }
     private void disconnect(boolean all, boolean recovering) {
+        queueEdit = null;
         overlays.clear();
         rememberSettings();
         quota.clear();
@@ -1648,6 +1724,7 @@ public final class AtelierSession {
         destination = null;
         activePeer = null;
         codexCatalog = false;
+        mailbox.release(Map.of());
         mailbox.finishTools();
         if (socket != null) {
             conversations.codex.detach(socket);

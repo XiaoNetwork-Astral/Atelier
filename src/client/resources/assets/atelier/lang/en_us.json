@@ -197,6 +197,8 @@
   "atelier.offline": "Offline",
   "atelier.you": "You",
   "atelier.waiting_send": "Waiting to send (%s)",
+  "atelier.queue.edit": "Edit queued message",
+  "atelier.queue.save": "Save queue edits",
   "atelier.pending": "Queued",
   "atelier.attached": "Attached to tool result",
   "atelier.stopping": "Stopping",

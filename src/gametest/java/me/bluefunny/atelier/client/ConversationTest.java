@@ -895,18 +895,18 @@ public final class ConversationTest {
                             + root.queued().size() + " in " + root.runState());
         });
         snap(context, "queue");
+        editQueue(context, root, local);
         context.runOnClient(c -> {
-            c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, 1);
             c.screen.onClose();
             require(c.screen == null, "Could not leave chat in the background");
         });
-        context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
         context.waitFor(c -> root.runState() == AtelierSession.RunState.COMPLETE, 80);
         context.runOnClient(c -> {
             require(root.queued().isEmpty()
                     && root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
-                            .equals(List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条", "第三条", "已收到")),
+                            .equals(List.of("继续下一阶段", "继续", "第一条", "已收到", "第二条已改", "第三条", "已收到")),
                     "Incorrect turn order");
+            require(local.history.toString().contains("第二条已改"), "Model did not receive the edit");
             require(root.results().phase().equals("idle"), "Unexpected workspace activity");
         });
         snap(context, "completed-passive");
@@ -1101,6 +1101,65 @@ public final class ConversationTest {
                     && book.active() == other && notices.bounds(width) == null, "Dismiss changed the chat");
             c.setScreen(null);
             book.select(root);
+        });
+    }
+
+    private static void editQueue(ClientGameTestContext context, AtelierSession root, Local local) {
+        context.runOnClient(c -> {
+            var screen = c.screen;
+            var draft = root.draft();
+            var input = (EditBox) screen.getFocused();
+            require(input != null && input.getValue().equals(draft), "Missing original draft");
+            require(screen.keyPressed(GLFW.GLFW_KEY_UP, 0, 0), "Did not enter queue editing");
+            var last = (EditBox) screen.getFocused();
+            require(last.getValue().equals("第三条"), "Up did not choose the newest queued message");
+            last.insertText("撤销");
+            screen.keyPressed(GLFW.GLFW_KEY_UP, 0, 0);
+            require(((EditBox) screen.getFocused()).getValue().equals("第二条"), "Up did not move to older input");
+            screen.keyPressed(GLFW.GLFW_KEY_DOWN, 0, 0);
+            require(((EditBox) screen.getFocused()).getValue().equals("第三条撤销"), "Queue navigation lost edits");
+            screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(c.screen == screen && ((EditBox) screen.getFocused()).getValue().equals(draft)
+                    && root.draft().equals(draft) && root.queued().getLast().text().equals("第三条"),
+                    "Cancel changed chat, draft or queued text");
+            screen.keyPressed(GLFW.GLFW_KEY_DOWN, 0, 0);
+            var first = (EditBox) screen.getFocused();
+            require(first.getValue().equals("第二条"), "Down did not choose the oldest queued message");
+            first.setValue("");
+            screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+            require(root.queued().size() == 2 && button(c, "atelier.queue.save") != null
+                    && !button(c, "atelier.queue.save").active, "Empty edit was accepted or interrupted the model");
+            first.setValue("第二条");
+            screen.keyPressed(GLFW.GLFW_KEY_LEFT, 0, 0);
+            require(first.getCursorPosition() == 2, "Left did not move inside queued text");
+            screen.keyPressed(GLFW.GLFW_KEY_RIGHT, 0, 0);
+            first.insertText("已改");
+            require(first.getValue().equals("第二条已改") && root.draft().equals(draft), "Queue changed ordinary draft");
+        });
+        snap(context, "queue-edit");
+        context.runOnClient(c -> {
+            var question = root.team().call(null, data("{'op':'ask','question':'继续铺路？','choices':['继续','暂停']}"));
+            c.screen.tick();
+            require(((EditBox) c.screen.getFocused()).getValue().equals("第二条已改")
+                    && root.queued().size() == 2, "New question displaced the pending edit");
+            ConnectionScreenTest.press(c, "继续铺路？");
+            var answer = (EditBox) c.screen.getFocused();
+            answer.insertText("靠左");
+            c.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+            require(question.isDone() && "靠左".equals(question.join().get("answer").getAsString())
+                    && root.queued().size() == 2, "Answer committed queued text");
+            require(((EditBox) c.screen.getFocused()).getValue().equals("第二条已改"), "Answer erased queued draft");
+        });
+        context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
+        context.waitFor(c -> !root.busy(), 40);
+        context.waitTicks(4);
+        context.runOnClient(c -> {
+            require(root.queued().size() == 2 && !local.history.toString().contains("第二条"),
+                    "Pending edit was delivered when the previous response arrived");
+            require(((EditBox) c.screen.getFocused()).getValue().equals("第二条已改"), "Reply erased queued draft");
+            c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, 1);
+            c.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+            require(((EditBox) c.screen.getFocused()).getValue().equals(root.draft()), "Save lost ordinary draft");
         });
     }
 
