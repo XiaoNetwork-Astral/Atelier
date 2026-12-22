@@ -153,6 +153,7 @@ public final class ConnectionScreenTest {
     }
 
     public static void checkCodexModels(ClientGameTestContext context) {
+        LayoutChecks.quota();
         var session = AtelierClient.session();
         boolean add = context.computeOnClient(client -> !session.anchors().hasSelection());
         context.runOnClient(client -> {

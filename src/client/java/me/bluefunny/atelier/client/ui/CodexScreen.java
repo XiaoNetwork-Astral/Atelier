@@ -47,19 +47,25 @@ final class CodexScreen {
     private static final int HOURS = 300, WEEK = 10080;
     private static final int[] COLORS = {0xff91e7ed, 0xff96e4b8};
 
-    private record Pixel(int dx, int dy, double percent) {
+    record Pixel(int dx, int dy, int threshold) {
     }
-    private static final List<List<Pixel>> ARCS = List.of(arc(7), arc(4));
+    static final List<List<Pixel>> ARCS = List.of(arc(7), arc(4));
 
     private static List<Pixel> arc(int radius) {
         var pixels = new java.util.ArrayList<Pixel>();
-        for (int dx = -radius; dx <= radius; dx++)
-            for (int dy = -radius; dy <= radius; dy++) {
-                int square = dx * dx + dy * dy;
-                if (square > radius * radius + radius || square < (radius - 1) * (radius - 1))
+        // The header center lies between pixels. Map the two sides of twelve o'clock to 0 and 99.
+        double first = Math.atan2(.5, radius - .5);
+        for (int dx = -radius; dx < radius; dx++)
+            for (int dy = -radius; dy < radius; dy++) {
+                double x = dx + .5, y = dy + .5;
+                double distance = Math.hypot(x, y);
+                if (distance > radius || distance < radius - 1.5)
                     continue;
-                double angle = Math.atan2(dx, -dy);
-                pixels.add(new Pixel(dx, dy, (angle < 0 ? angle + 2 * Math.PI : angle) * 50 / Math.PI));
+                double angle = Math.atan2(x, -y);
+                if (angle < 0)
+                    angle += 2 * Math.PI;
+                int threshold = (int) Math.round(99 * (angle - first) / (2 * (Math.PI - first)));
+                pixels.add(new Pixel(dx, dy, threshold));
             }
         return List.copyOf(pixels);
     }
@@ -86,12 +92,11 @@ final class CodexScreen {
             int empty = Panel.alpha(remaining < 0 ? 0xff2c3a43 : 0xff425c69, opacity);
             for (var pixel : ARCS.get(i)) {
                 int x = cx + pixel.dx(), y = cy + pixel.dy();
-                g.fill(x, y, x + 1, y + 1, pixel.percent() < remaining ? fill : empty);
+                g.fill(x, y, x + 1, y + 1, pixel.threshold() < remaining ? fill : empty);
             }
         }
         int color = Panel.alpha(0xffc3d1d6, opacity);
-        g.fill(cx, cy - 1, cx + 1, cy + 2, color);
-        g.fill(cx - 1, cy, cx + 2, cy + 1, color);
+        g.fill(cx - 1, cy - 1, cx + 1, cy + 1, color);
     }
 
     static Component remaining(List<AccountQuota.Window> windows, int slot) {

@@ -158,9 +158,9 @@ final class Panel {
 
         PEOPLE(0, 0x1c0, 0x1ce, 0x1ce, 0xe, 0x1c0, 0x3e0, 0x7df, 0x7df, 0, 0),
 
-        FOLD(0, 0, 0, 32, 112, 248, 508, 1022, 0, 0, 0),
+        FOLD(0, 0, 0, 0x60, 0xf0, 0x1f8, 0x3fc, 0, 0, 0, 0),
 
-        UNFOLD(0, 0, 0, 1022, 508, 248, 112, 32, 0, 0, 0),
+        UNFOLD(0, 0, 0, 0x3fc, 0x1f8, 0xf0, 0x60, 0, 0, 0, 0),
 
         BUILD(0x70, 0xf8, 0x1fc, 0x38e, 0x707, 0x6e2, 0x1c0, 0x380, 0x700, 0x600, 0),
 
@@ -476,14 +476,12 @@ final class Panel {
                 if (state != null) {
                     int color = Panel.alpha(state.get().color, alpha);
                     int sx = x + w - 13, sy = y + h / 2 - 2;
-                    g.fill(sx, sy, sx + 5, sy + 5, color);
+                    g.fill(sx, sy, sx + 4, sy + 4, color);
                     if (question)
                         g.drawString(font, "?", sx - font.width("?") - 2, sy - 2, color, false);
-                } else if (dropdown) {
-                    for (int i = 0; i < 4; i++)
-                        g.fill(x + w - 15 + i, y + h / 2 - 2 + i, x + w - 8 - i, y + h / 2 - 1 + i,
-                                Panel.alpha(over ? AQUA : MUTED, alpha));
-                } else if (arrow)
+                } else if (dropdown)
+                    Icon.UNFOLD.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
+                else if (arrow)
                     Icon.NEXT.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
                 if (isHovered() && !suffix.equals(value))
                     Panel.tooltip(g, font, Component.literal(value), mouseX, mouseY);

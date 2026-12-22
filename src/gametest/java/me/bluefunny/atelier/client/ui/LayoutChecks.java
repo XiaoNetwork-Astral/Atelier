@@ -11,6 +11,21 @@ public final class LayoutChecks {
     private LayoutChecks() {
     }
 
+    static void quota() {
+        for (var arc : CodexScreen.ARCS) {
+            var thresholds = arc.stream().mapToInt(CodexScreen.Pixel::threshold).summaryStatistics();
+            if (thresholds.getMin() != 0 || thresholds.getMax() != 99
+                    || arc.stream().filter(p -> p.threshold() < 50).count() * 2 != arc.size())
+                throw new AssertionError("Quota must distinguish empty, partial and full rings");
+            for (var pixel : arc) {
+                var mirror = new CodexScreen.Pixel(-1 - pixel.dx(), pixel.dy(), 99 - pixel.threshold());
+                if (!arc.contains(mirror)
+                        || arc.stream().noneMatch(p -> p.dx() == pixel.dx() && p.dy() == -1 - pixel.dy()))
+                    throw new AssertionError("Off-center quota pixel " + pixel);
+            }
+        }
+    }
+
     static void motion() {
         if (Motion.progress(-1, Motion.OPEN) != 0 || Motion.progress(Motion.OPEN + 1, Motion.OPEN) != 1)
             throw new AssertionError("Transition time must clamp at both ends");
