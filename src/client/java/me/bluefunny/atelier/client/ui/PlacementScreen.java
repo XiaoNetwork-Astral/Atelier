@@ -251,7 +251,7 @@ final class PlacementScreen extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, opacity);
+        frame(g, x, y, w, h, opacity);
         Panel.divisions(g, x, y, w, h, opacity);
         var heading = Component.translatable(
                 selected != null ? "atelier.rules.detail" : adding ? "atelier.rules.add" : "atelier.rules.manage");

@@ -11,6 +11,39 @@ public final class LayoutChecks {
     private LayoutChecks() {
     }
 
+    static void motion() {
+        if (Motion.progress(-1, Motion.OPEN) != 0 || Motion.progress(Motion.OPEN + 1, Motion.OPEN) != 1)
+            throw new AssertionError("Transition time must clamp at both ends");
+        var center = Motion.Origin.CENTER;
+        var fromLeft = new Motion.Origin(0, 0);
+        var fromRight = new Motion.Origin(800, 480);
+        for (int w : new int[]{148, 304, 380}) {
+            var first = center.bounds(24, 18, w, 180, Motion.spring(0));
+            var peak = center.bounds(24, 18, w, 180, Motion.spring(.6f));
+            var last = center.bounds(24, 18, w, 180, Motion.spring(1));
+            if (first.left() <= 24 || first.top() <= 18 || first.width() >= w || first.height() >= 180
+                    || peak.width() <= w || peak.height() <= 180 || last.left() != 24 || last.top() != 18
+                    || last.width() != w || last.height() != 180)
+                throw new AssertionError("Window did not grow and settle at its layout bounds");
+            var left = fromLeft.bounds(24, 18, w, 180, 0);
+            var right = fromRight.bounds(24, 18, w, 180, 0);
+            if (left.left() >= first.left() || left.top() >= first.top()
+                    || right.left() <= first.left() || right.top() <= first.top())
+                throw new AssertionError("Dialog ignored the triggering control");
+        }
+        int previous = 134;
+        for (int i = 0; i <= 100; i++) {
+            int open = Motion.sidebar(0, 134, i / 100f);
+            int close = Motion.sidebar(134, 0, i / 100f);
+            if (open < 0 || open > 138 || close < 0 || close > previous)
+                throw new AssertionError("Sidebar overshot its safe bounds");
+            previous = close;
+        }
+        int halfway = Motion.sidebar(0, 134, .2f);
+        if (Motion.sidebar(halfway, 0, 0) != halfway || Motion.sidebar(0, 134, 1) != 134 || previous != 0)
+            throw new AssertionError("Sidebar jumped when reversed or settled at the wrong width");
+    }
+
     private record Box(int x, int y, int right, int bottom) {
         void beside(Box next) {
             if (next.x - right != 4 || y != next.y || bottom != next.bottom)

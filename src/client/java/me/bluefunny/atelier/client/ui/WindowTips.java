@@ -57,6 +57,7 @@ final class WindowTips {
     private int previous, following;
     private final Panel.Action skip, back, next;
     private boolean showing;
+    private long entered;
 
     private WindowTips(Workspace workspace, String topic, Step... steps) {
         this.workspace = workspace;
@@ -72,6 +73,7 @@ final class WindowTips {
         if (step < 0 || step == index)
             return;
         index = Math.min(step, steps.size());
+        entered = System.nanoTime();
         workspace.tipStep(topic, index);
         showing = index < steps.size();
     }
@@ -191,15 +193,28 @@ final class WindowTips {
         if (!place(window, l, t, r, b))
             return;
         showing = true;
+        if (entered == 0)
+            entered = System.nanoTime();
+        float progress = Motion.progress(System.nanoTime() - entered, Motion.MENU);
+        float alpha = Motion.fade(progress * 2);
         g.nextStratum();
-        int shade = 0x99020d16;
+        int shade = Panel.alpha(0x99020d16, alpha);
         g.fill(0, 0, window.width, t, shade);
         g.fill(0, b, window.width, window.height, shade);
         g.fill(0, t, l, b, shade);
         g.fill(r, t, window.width, b, shade);
         Panel.outline(g, l - 1, t - 1, r - l + 2, b - t + 2, 0x7075dbe8);
         Panel.outline(g, l, t, r - l, b - t, Panel.AQUA);
-        Panel.frame(g, x, y, w, h, 1f);
+        int page = number, pages = total;
+        var origin = new Motion.Origin((l + r) / 2, (t + b) / 2);
+        origin.panel(g, x, y, w, h, Motion.spring(progress), alpha, () -> {
+            drawCard(g, font, mx, my, delta, lines, page, pages);
+            Motion.veil(g, x + 3, y + 3, w - 6, h - 6, 1 - alpha);
+        });
+    }
+
+    private void drawCard(GuiGraphics g, Font font, int mx, int my, float delta,
+            List<net.minecraft.util.FormattedCharSequence> lines, int number, int total) {
         int lineY = y + 6;
         for (var line : lines) {
             g.drawString(font, line, x + 8, lineY, Panel.INK, false);

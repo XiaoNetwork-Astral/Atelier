@@ -90,7 +90,7 @@ final class ConversationMenu {
         }
         @Override
         protected void paint(GuiGraphics g, int mx, int my, float delta) {
-            Panel.frame(g, x, y, w, 78, opacity);
+            frame(g, x, y, w, 78, opacity);
             g.drawString(font, title, x + 10, y + 11, tint(Panel.AQUA), false);
             widgets(g, mx, my, delta);
         }

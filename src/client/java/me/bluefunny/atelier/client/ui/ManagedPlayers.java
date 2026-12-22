@@ -113,7 +113,7 @@ final class ManagedPlayers extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, opacity);
+        frame(g, x, y, w, h, opacity);
         Panel.divisions(g, x, y, w, h, opacity);
         g.drawString(font, title, x + 11, y + 11, tint(Panel.INK), false);
         if (visible.isEmpty() && !pending)

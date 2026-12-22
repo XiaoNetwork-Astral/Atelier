@@ -165,7 +165,7 @@ abstract class ManagementPage extends Window {
     }
 
     protected final void frame(GuiGraphics g) {
-        Panel.frame(g, x, y, w, h, opacity);
+        frame(g, x, y, w, h, opacity);
         Panel.divisions(g, x, y, w, h, opacity);
         g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (admin ? 42 : 20)),
                 x + 11, y + 11, tint(Panel.INK), false);

@@ -42,6 +42,13 @@ final class DraftField extends Panel.Field {
         if (history != null)
             history.reset(getValue());
     }
+    void restoreSelection(DraftField previous) {
+        if (history == previous.history && getValue().equals(previous.getValue())) {
+            setCursorPosition(previous.getCursorPosition());
+            setHighlightPos(previous.selection);
+        }
+    }
+
     private Change capture() {
         return new Change(getValue(), getCursorPosition(), selection);
     }

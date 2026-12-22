@@ -302,7 +302,11 @@ public final class ConnectionScreenTest {
             }
             throw new AssertionError("Task summary not visible");
         });
-        context.waitTicks(7);
+        for (int frame = 0; frame < 3; frame++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-motion-sidebar-" + frame);
+        }
+        context.waitTicks(4);
         context.takeScreenshot("atelier-task-sidebar");
         context.runOnClient(c -> {
             require(c.screen == chat && !visibleButton(c, "atelier.agent.main")
@@ -315,6 +319,16 @@ public final class ConnectionScreenTest {
             press(c, "atelier.task.title");
             require(!visibleButton(c, "atelier.agent.main") && c.screen == chat
                     && session.draft().equals("准备补充的消息"), "Opening task progress discarded input");
+            press(c, "atelier.agents");
+            press(c, "atelier.design.manual");
+        });
+        context.waitTicks(6);
+        context.runOnClient(c -> {
+            require(chat.menuOpen() && visibleButton(c, "atelier.design.automatic"),
+                    "Sidebar animation closed the permission menu");
+            chat.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(!chat.menuOpen() && c.screen == chat && !session.design().automatic(),
+                    "Dismissing a moving menu changed the selection or closed chat");
             session.draft("");
             session.workspace().sidebars(true, false);
             c.setScreen(null);
@@ -740,6 +754,7 @@ public final class ConnectionScreenTest {
         }
         context.runOnClient(client -> {
             session.anchors().clear();
+            LayoutChecks.motion();
             client.setScreen(GuideScreen.setup(null, session));
             require(session.lines().isEmpty() && !session.send("Offline draft"), "Offline submission accepted");
         });
@@ -749,7 +764,11 @@ public final class ConnectionScreenTest {
             navigate(client, CommonComponents.GUI_CONTINUE);
             press(client, "atelier.setup");
         });
-        context.waitTicks(9);
+        for (int frame = 0; frame < 4; frame++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-motion-open-" + frame);
+        }
+        context.waitTicks(5);
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-settings");
         context.runOnClient(client -> {
@@ -760,7 +779,11 @@ public final class ConnectionScreenTest {
             client.screen.init(client, client.screen.width, client.screen.height);
             require(visibleButton(client, "atelier.forbidden"), "Same-size refresh closed the permission menu");
         });
-        context.waitTicks(8);
+        for (int frame = 0; frame < 3; frame++) {
+            context.waitTick();
+            context.takeScreenshot("atelier-motion-menu-" + frame);
+        }
+        context.waitTicks(5);
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-default-player");
         context.runOnClient(client -> {
@@ -841,7 +864,7 @@ public final class ConnectionScreenTest {
         });
         for (int frame = 0; frame < 5; frame++) {
             context.waitTick();
-            context.takeScreenshot("atelier-wipe-" + frame);
+            context.takeScreenshot("atelier-motion-page-" + frame);
         }
         context.waitTicks(4);
         context.takeScreenshot("atelier-modes");

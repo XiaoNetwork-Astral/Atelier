@@ -386,6 +386,7 @@ public final class ApiScreen extends ConnectionForm {
                     }
 
                     private final long opened = System.nanoTime();
+                    private final Motion.Origin origin = host.trigger();
 
                     @Override
                     public void renderBackground(GuiGraphics g, int mx, int my, float delta) {
@@ -394,25 +395,14 @@ public final class ApiScreen extends ConnectionForm {
                     @Override
                     public void render(GuiGraphics g, int mx, int my, float delta) {
                         host.render(g, -1, -1, delta);
-                        g.nextStratum();
-                        float t = Math.clamp((System.nanoTime() - opened) / 175000000f, 0f, 1f);
-                        g.fill(0, 0, width, height, Panel.alpha(0x8706101a, t));
-                        int x = layout.getX() - 10, y = layout.getY() - 10, w = layout.getWidth() + 20,
-                                h = layout.getHeight() + 20;
-                        Window.revealPanel(g, x, y, w, h, opened, () -> {
-                            Panel.frame(g, x, y, w, h, 1);
-                            super.render(g, mx, my, delta);
-                        });
+                        origin.dialog(g, width, height, layout.getX() - 10, layout.getY() - 10, layout.getWidth() + 20,
+                                layout.getHeight() + 20, opened, () -> super.render(g, mx, my, delta));
                     }
 
                     @Override
                     public void removed() {
-                        session.workspace().exit(new Window.Exit(layout.getX() - 10, layout.getY() - 10,
-                                layout.getWidth() + 20, layout.getHeight() + 20, System.nanoTime(), g -> {
-                                    Panel.frame(g, layout.getX() - 10, layout.getY() - 10, layout.getWidth() + 20,
-                                            layout.getHeight() + 20, 1f);
-                                    super.render(g, -1, -1, 0f);
-                                }));
+                        host.closeDialog(layout.getX() - 10, layout.getY() - 10, layout.getWidth() + 20,
+                                layout.getHeight() + 20, origin, opened);
                         super.removed();
                     }
                 });

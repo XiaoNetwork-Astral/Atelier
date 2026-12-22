@@ -418,7 +418,7 @@ final class SelectionDetails extends Window {
         if (embedded())
             Panel.surface(g, x + 2, y, fullWidth - 5, h - 3, Panel.alpha(0xff142836, opacity));
         else
-            Panel.frame(g, x, y, fullWidth, h, opacity);
+            frame(g, x, y, fullWidth, h, opacity);
         if (delegated())
             ManagementPage.ownerFrame(g, font, x, y, fullWidth, h, managed.owner.name(), opacity);
         int titleY = y + (embedded() ? 9 : 11);

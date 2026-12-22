@@ -16,14 +16,14 @@ abstract class Window extends Screen {
     private Window dragParent;
     private long opened, refreshed, raised;
     private float raisedFrom;
-    private Window previousPage;
+    private Motion.Origin origin = Motion.Origin.CENTER;
+    private Motion.Origin trigger;
+    private boolean framed;
     private WindowTips tips;
 
     final void replacePage(Window next) {
         var chat = find(AtelierScreen.class);
-        previousPage = null;
         dismiss(false);
-        next.previousPage = this;
         chat.open(next);
     }
 
@@ -110,44 +110,27 @@ abstract class Window extends Screen {
         }
     }
 
-    private static final float OPEN_NS = 185_000_000f;
-
     protected final void refreshContent() {
         refreshed = System.nanoTime();
     }
     protected final void paintRefresh(GuiGraphics g, int left, int top, int w, int h) {
         if (refreshed == 0)
             return;
-        float t = (System.nanoTime() - refreshed) / 215_000_000f;
-        if (t >= 1)
-            return;
-        // The new page is revealed only behind the trailing edge of the opaque wipe.
-        float progress = t * t * (3 - 2 * t);
-        int leading = Math.round(w * Math.min(1, progress * 2));
-        int trailing = Math.round(w * Math.max(0, progress * 2 - 1));
-        g.nextStratum();
-        if (leading < w)
-            g.fill(left + leading, top, left + w, top + h, 0xff101f2b);
-        g.fill(left + trailing, top, left + leading, top + h, 0xff304b5b);
+        float t = Motion.progress(System.nanoTime() - refreshed, Motion.CHANGE);
+        Motion.veil(g, left, top, w, h, opacity * (1 - Motion.fade(t)));
     }
 
     // Keep outgoing content visual only. Never keep credential forms for the exit transition.
-    record Exit(int x, int y, int w, int h, long start, java.util.function.Consumer<GuiGraphics> outgoing) {
+    record Exit(int x, int y, int w, int h, long start, Motion.Origin origin, float extent, float alpha,
+            java.util.function.BiConsumer<GuiGraphics, Float> outgoing) {
         boolean render(GuiGraphics g) {
-            float t = (System.nanoTime() - start) / 155_000_000f;
+            float t = Motion.progress(System.nanoTime() - start, Motion.CLOSE);
             if (t >= 1)
                 return false;
-            int width = Math.max(2, Math.round(w * (1 - t) * (1 - t)));
+            float opacity = alpha * (1 - Motion.fade(t));
             g.nextStratum();
-            if (outgoing == null)
-                Panel.frame(g, x, y, width, h, 1 - t);
-            else {
-                g.enableScissor(x, y, x + width, y + h + 3);
-                outgoing.accept(g);
-                g.fill(x, y, x + width, y + h, Panel.alpha(0xff101f2b, t));
-                g.disableScissor();
-            }
-            g.fill(x + width - 2, y, x + width, y + h, Panel.alpha(Panel.AQUA, 1 - t));
+            origin.panel(g, x, y, w, h, extent * (1 - t * t), opacity,
+                    outgoing == null ? null : () -> outgoing.accept(g, opacity));
             return true;
         }
     }
@@ -212,7 +195,7 @@ abstract class Window extends Screen {
     protected final void resumeWindow() {
         if (windows.isEmpty())
             windows.add(this);
-        opened = System.nanoTime() - (long) OPEN_NS;
+        opened = System.nanoTime() - Motion.OPEN;
         refreshed = 0;
     }
 
@@ -223,6 +206,7 @@ abstract class Window extends Screen {
             return;
         }
         AtelierClient.session().workspace().exit(null);
+        next.origin = trigger();
         next.windows = windows;
         next.fallback = null;
         next.raise();
@@ -269,7 +253,7 @@ abstract class Window extends Screen {
 
     protected final boolean exposed() {
         return minecraft.screen == this && !minecraft.options.hideGui && menu == null && closingMenu.isEmpty()
-                && System.nanoTime() - opened >= OPEN_NS;
+                && System.nanoTime() - opened >= Motion.OPEN;
     }
 
     protected final boolean present() {
@@ -281,18 +265,25 @@ abstract class Window extends Screen {
     public void onClose() {
         dismiss(true);
     }
+    final void closeDialog(int x, int y, int w, int h, Motion.Origin pivot, long start) {
+        long now = System.nanoTime();
+        float t = Motion.progress(now - start, Motion.OPEN);
+        AtelierClient.session().workspace()
+                .exit(new Exit(x, y, w, h, now, pivot, Motion.spring(t), Motion.fade(t * 2), null));
+    }
+
     protected final void dismiss(boolean animate) {
         if (!windows.remove(this))
             return;
         if (animate && !embedded() && minecraft.screen == this && frameWidth > 0) {
             refreshed = 0;
             long now = System.nanoTime();
-            float t = Math.clamp((now - opened) / OPEN_NS, 0f, 1f);
-            AtelierClient.session().workspace().exit(new Exit(frameX, frameY,
-                    Math.round(frameWidth * (1 - (1 - t) * (1 - t) * (1 - t))), frameHeight, now,
+            float t = Motion.progress(now - opened, Motion.OPEN);
+            AtelierClient.session().workspace().exit(new Exit(frameX, frameY, frameWidth, frameHeight, now,
+                    origin, Motion.spring(t), Motion.fade(t * 2),
                     this instanceof ConnectionScreen settings && settings.form != null
                             ? null
-                            : g -> paint(g, -1, -1, 0f)));
+                            : (g, alpha) -> paintContents(g, -1, -1, 0f, alpha)));
         }
         dispose();
         if (minecraft.screen == this)
@@ -394,16 +385,17 @@ abstract class Window extends Screen {
     }
 
     private long menuChanged;
+    private boolean menuUp;
     private List<Panel.Action> closingMenu = List.of();
-    private float closingAlpha;
-    private float menuOpacity() {
-        return Math.clamp((System.nanoTime() - menuChanged) / 125_000_000f, 0, 1);
+    private float closingProgress;
+    private float menuProgress() {
+        return Motion.progress(System.nanoTime() - menuChanged, menu == null ? Motion.CLOSE : Motion.MENU);
     }
     private void retireMenu() {
         if (menu == null)
             return;
         closingMenu = menu.stream().filter(item -> item.visible).toList();
-        closingAlpha = menuOpacity();
+        closingProgress = menuProgress();
         menuChanged = System.nanoTime();
         menu = null;
     }
@@ -446,6 +438,7 @@ abstract class Window extends Screen {
         int below = frameY + frameHeight - bottom - 5;
         boolean up = below < labels.size() * Panel.CONTROL && above > below;
         menuRows = Math.min(labels.size(), Math.max(1, (up ? above : below) / Panel.CONTROL));
+        menuUp = up;
         menuY = up ? top - Panel.GAP - menuRows * Panel.CONTROL : bottom + Panel.GAP;
         int widest = labels.stream().mapToInt(font::width).max().orElse(0) + 38;
         int width = Math.min(frameWidth - 14, Math.max(108, widest));
@@ -455,12 +448,13 @@ abstract class Window extends Screen {
                 widget.active = false;
         closingMenu = List.of();
         menuChanged = System.nanoTime();
+        refreshed = 0;
         menu = new ArrayList<>();
         menuWidth = this.width;
         menuHeight = this.height;
         for (int i = 0; i < labels.size(); i++) {
             int index = i;
-            menu.add(addRenderableWidget(Panel.button(left, menuY, width, labels.get(i), () -> {
+            menu.add(addWidget(Panel.button(left, menuY, width, labels.get(i), () -> {
                 retireMenu();
                 select.accept(index);
                 rebuildWidgets();
@@ -507,8 +501,25 @@ abstract class Window extends Screen {
         return super.keyPressed(key, scan, mods);
     }
 
+    final Motion.Origin trigger() {
+        if (trigger != null)
+            return trigger;
+        if (getFocused() instanceof AbstractWidget widget)
+            return new Motion.Origin(widget.getX() + widget.getWidth() / 2, widget.getY() + widget.getHeight() / 2);
+        return Motion.Origin.CENTER;
+    }
+
     @Override
     public final boolean mouseClicked(double x, double y, int button) {
+        trigger = new Motion.Origin((int) x, (int) y);
+        try {
+            return clickWindow(x, y, button);
+        } finally {
+            trigger = null;
+        }
+    }
+
+    private boolean clickWindow(double x, double y, int button) {
         if (guiding() && tips.click(x, y, button))
             return true;
         if (menu != null) {
@@ -638,15 +649,7 @@ abstract class Window extends Screen {
                 g.nextStratum();
             }
         }
-        if (previousPage != null) {
-            if (System.nanoTime() - opened < OPEN_NS && previousPage.frameX == frameX
-                    && previousPage.frameWidth == frameWidth) {
-                previousPage.paint(g, -1, -1, delta);
-                g.nextStratum();
-            } else
-                previousPage = null;
-        }
-        float fade = Math.clamp((System.nanoTime() - raised) / OPEN_NS, 0f, 1f);
+        float fade = Motion.progress(System.nanoTime() - raised, Motion.OPEN);
         opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
         tooltip = null;
         if (guiding())
@@ -656,7 +659,7 @@ abstract class Window extends Screen {
         opacity = 1;
         var workspace = AtelierClient.session().workspace();
         workspace.renderExit(g);
-        if (menu == null && !dragging && !minecraft.options.hideGui && System.nanoTime() - opened >= OPEN_NS
+        if (menu == null && !dragging && !minecraft.options.hideGui && System.nanoTime() - opened >= Motion.OPEN
                 && workspace.flag("intro") && !workspace.flag("tips.off") && find(GuideScreen.class) == null) {
             if (tips == null)
                 tips = WindowTips.forWindow(this, workspace);
@@ -668,30 +671,41 @@ abstract class Window extends Screen {
     }
 
     private void reveal(GuiGraphics g, int mx, int my, float delta) {
-        if (dragging || System.nanoTime() - opened >= OPEN_NS)
-            paintFront(g, mx, my, delta);
-        else
-            revealPanel(g, frameX, frameY, frameWidth, frameHeight, opened, () -> paintFront(g, mx, my, delta));
-    }
-
-    private void paintFront(GuiGraphics g, int mx, int my, float delta) {
-        coverBelow(g);
-        paint(g, mx, my, delta);
-    }
-
-    static void revealPanel(GuiGraphics g, int x, int y, int w, int h, long opened, Runnable paint) {
-        float t = Math.clamp((System.nanoTime() - opened) / OPEN_NS, 0f, 1f);
-        if (t >= 1) {
-            paint.run();
-            return;
+        float t = Motion.progress(System.nanoTime() - opened, Motion.OPEN);
+        backdrop(g, opacity * Motion.fade(t * 2));
+        if (dragging || t >= 1) {
+            coverBelow(g);
+            paint(g, mx, my, delta);
+        } else if (embedded()) {
+            paint(g, mx, my, delta);
+            Motion.veil(g, frameX, frameY, frameWidth, frameHeight, 1 - Motion.fade(t * 1.6f));
+        } else {
+            float alpha = opacity * Motion.fade(t * 2);
+            origin.panel(g, frameX, frameY, frameWidth, frameHeight, Motion.spring(t), alpha,
+                    () -> paintContents(g, mx, my, delta, alpha));
         }
-        float eased = 1 - (1 - t) * (1 - t) * (1 - t);
-        int edge = x + Math.max(2, Math.round(w * eased));
-        g.enableScissor(x, y, edge, y + h + 3);
-        paint.run();
-        g.fill(Math.max(x, edge - 10), y, edge, y + h, Panel.alpha(Panel.AQUA, (1 - t) * .7f));
-        g.fill(edge - 2, y, edge, y + h, Panel.alpha(Panel.AQUA, 1 - t));
-        g.disableScissor();
+    }
+
+    private void paintContents(GuiGraphics g, int mx, int my, float delta, float alpha) {
+        float previous = opacity;
+        framed = true;
+        opacity = alpha;
+        try {
+            // Hide the text of overlapped windows inside the moving clip from the first frame.
+            coverBelow(g);
+            paint(g, mx, my, delta);
+        } finally {
+            framed = false;
+            opacity = previous;
+        }
+    }
+
+    protected final void frame(GuiGraphics g, int x, int y, int w, int h, float alpha) {
+        if (!framed)
+            Panel.frame(g, x, y, w, h, alpha);
+    }
+
+    protected void backdrop(GuiGraphics g, float alpha) {
     }
 
     protected abstract void paint(GuiGraphics g, int mx, int my, float delta);
@@ -701,23 +715,44 @@ abstract class Window extends Screen {
             for (var child : children())
                 if (child instanceof AbstractWidget widget)
                     widget.setAlpha(opacity);
-        float t = menuOpacity();
-        if (menu != null)
-            for (var entry : menu)
-                entry.setAlpha(opacity * t);
-        if (!closingMenu.isEmpty() && t >= 1)
-            closingMenu = List.of();
         super.render(g, mx, my, delta);
-        for (var entry : closingMenu) {
-            entry.setAlpha(opacity * closingAlpha * (1 - t));
-            entry.render(g, -1, -1, delta);
+        if (menu == null && closingMenu.isEmpty())
+            return;
+        float t = menuProgress();
+        if (menu == null && t >= 1) {
+            closingMenu = List.of();
+            return;
         }
-        if (menu != null && menu.size() > menuRows) {
-            var item = menu.get(menuStart);
-            int x = item.getX() + item.getWidth() - 2;
-            int top = menuY + menuStart * menuRows * Panel.CONTROL / menu.size();
-            g.fill(x, top, x + 2, top + Math.max(2, menuRows * menuRows * Panel.CONTROL / menu.size()),
-                    Panel.alpha(Panel.AQUA, t * opacity));
+        var items = menu == null ? closingMenu : menu.subList(menuStart, menuStart + menuRows);
+        var item = items.getFirst();
+        float extent = menu != null ? Motion.spring(t) : Motion.spring(closingProgress) * (1 - t * t);
+        float alpha = opacity
+                * (menu != null ? Motion.fade(t * 2) : Motion.fade(closingProgress * 2) * (1 - Motion.fade(t)));
+        int height = items.size() * Panel.CONTROL;
+        int visible = Math.round(height * Math.min(1, extent));
+        if (visible < 1 || alpha < .02f)
+            return;
+        int x = item.getX(), y = item.getY() + (menuUp ? height - visible : 0);
+        int lift = Math.min(3, Math.max(0, Math.round(height * (extent - 1))));
+        g.nextStratum();
+        Panel.surface(g, x + 1, y + 2 - (menuUp ? lift : 0), item.getWidth(), visible + lift,
+                Panel.alpha(0x6203070e, alpha));
+        if (alpha < 1)
+            Panel.surface(g, x, y, item.getWidth(), visible, Panel.alpha(0xff1e3646, Math.min(1, alpha * 4)));
+        g.enableScissor(x, y, x + item.getWidth(), y + visible);
+        try {
+            for (var entry : items) {
+                entry.setAlpha(alpha);
+                entry.render(g, menu == null ? -1 : mx, menu == null ? -1 : my, delta);
+            }
+            if (menu != null && menu.size() > menuRows) {
+                int right = x + item.getWidth();
+                int top = menuY + menuStart * height / menu.size();
+                g.fill(right - 2, top, right, top + Math.max(2, menuRows * height / menu.size()),
+                        Panel.alpha(Panel.AQUA, alpha));
+            }
+        } finally {
+            g.disableScissor();
         }
     }
 

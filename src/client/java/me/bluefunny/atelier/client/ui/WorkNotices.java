@@ -14,7 +14,7 @@ import me.bluefunny.atelier.client.AtelierSession;
 
 /** One queue per workspace. Time is charged only to cards that were painted. */
 public final class WorkNotices {
-    private static final long LIFETIME = 5_000_000_000L, SLIDE = 160_000_000L;
+    private static final long LIFETIME = 5_000_000_000L;
     private final ArrayDeque<Toast> queue = new ArrayDeque<>();
     private final Workspace workspace;
     private long lastFrame;
@@ -45,20 +45,25 @@ public final class WorkNotices {
                 default -> Anchors.state(state);
             };
             int w = width(width), height = 21 + rows.size() * 11;
-            double slide = Math.max(0, 1 - Math.min(shown, LIFETIME - shown) / (double) SLIDE);
-            int x = width - w - 6 + (int) ((w + 6) * slide * slide);
+            float enter = Motion.progress(shown, Motion.OPEN);
+            float leave = 1 - Motion.progress(LIFETIME - shown, Motion.CLOSE);
+            float alpha = Motion.fade(enter * 2) * (1 - Motion.fade(leave));
+            int x = width - w - 6 + Math.round(16 * (1 - Motion.spring(enter) + leave * leave));
             hit = new ScreenRectangle(x, top, w, height);
-            Panel.surface(g, x + 2, top + 2, w, height, 0x55050c12);
-            Panel.surface(g, x, top, w, height, 0xf6162d3b);
+            if (alpha < .02f)
+                return;
+            color = Panel.alpha(color, alpha);
+            Panel.surface(g, x + 2, top + 2, w, height, Panel.alpha(0x55050c12, alpha));
+            Panel.surface(g, x, top, w, height, Panel.alpha(0xf6162d3b, alpha));
             g.fill(x, top + 6, x + 2, top + height - 6, color);
             String label = Panel.fit(font, title, w - 32);
             g.drawString(font, label, x + 9, top + 6, color, false);
             int offset = font.width(label) + 16;
             g.drawString(font, Panel.fit(font, source.conversation().title(), w - offset - 20), x + offset, top + 6,
-                    Panel.MUTED, false);
-            Panel.Icon.CLOSE.draw(g, x + w - 10, top + 10, Panel.MUTED);
+                    Panel.alpha(Panel.MUTED, alpha), false);
+            Panel.Icon.CLOSE.draw(g, x + w - 10, top + 10, Panel.alpha(Panel.MUTED, alpha));
             for (int i = 0; i < rows.size(); i++)
-                g.drawString(font, rows.get(i), x + 9, top + 18 + i * 11, Panel.INK, false);
+                g.drawString(font, rows.get(i), x + 9, top + 18 + i * 11, Panel.alpha(Panel.INK, alpha), false);
             int remaining = (int) ((w - 12) * (LIFETIME - shown) / LIFETIME);
             g.fill(x + 6, top + height - 2, x + 6 + remaining, top + height - 1, color);
         }

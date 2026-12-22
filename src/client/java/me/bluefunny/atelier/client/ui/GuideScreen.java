@@ -156,13 +156,16 @@ public final class GuideScreen extends Window {
     }
 
     @Override
+    protected void backdrop(GuiGraphics g, float alpha) {
+        g.fill(0, 0, width, height, Panel.alpha(0x82030d16, alpha));
+    }
+
+    @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         int x = left + w / 2;
         float t = Math.clamp((System.nanoTime() - entered) / 290_000_000f, 0f, 1f);
-        float eased = 1 - (1 - t) * (1 - t) * (1 - t);
-        if (minecraft.screen == this)
-            g.fill(0, 0, width, height, tint(0x82030d16));
-        Panel.frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
+        float eased = Motion.fade(t * 1.75f);
+        frame(g, left, top, w, h, opacity * (page() == Page.AREA && direction > 0 ? .25f + .75f * eased : 1));
         int track = w - 28;
         boolean choice = page() == Page.CONNECT;
         int contentTop = top + Panel.HEADER + 2;
@@ -173,17 +176,17 @@ public final class GuideScreen extends Window {
         g.fill(trackX, top + 26, trackX + track * (index + 1) / pages.size(), top + 28, tint(Panel.AQUA));
         String counter = (index + 1) + " / " + pages.size();
         g.drawString(font, counter, left + w - 14 - font.width(counter), top + 12, tint(Panel.MUTED), false);
-        int offset = Math.round(direction * 13 * (1 - eased));
+        int offset = Math.round(direction * 9 * (1 - Motion.spring(t)));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
         int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);
-        g.drawString(font, heading, x - font.width(heading) / 2 + offset, top + 12, ink, false);
+        g.drawString(font, heading, x - font.width(heading) / 2, top + 12 + offset, ink, false);
         var lines = font.split(body(), track - 6);
         int start = Math.min(top + (choice ? 70 : 86), end - lines.size() * 11);
         int y = Math.max(top + 35, start + (end - start - lines.size() * 11) / 2);
         if (y - top >= 59)
-            illustrate(g, x + offset, (contentTop + y) / 2, eased);
+            illustrate(g, x, (contentTop + y) / 2 + offset, eased);
         for (var line : lines) {
-            g.drawString(font, line, x - font.width(line) / 2 + offset, y, ink, false);
+            g.drawString(font, line, x - font.width(line) / 2, y, ink, false);
             y += 11;
         }
         widgets(g, mx, my, delta);

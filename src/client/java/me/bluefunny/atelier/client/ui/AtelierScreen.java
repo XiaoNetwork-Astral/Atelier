@@ -337,17 +337,21 @@ public final class AtelierScreen extends Window {
         tree = showRight && dock ? Math.min(134, Math.max(104, width - 212)) : 0;
         if (width - 16 - rail - tree < 190 && tree != 0)
             rail = 0;
+        int body = Math.clamp(width * 3 / 8, 284, 328);
         if (slide != 0) {
-            float t = Math.clamp((System.nanoTime() - slide) / 185_000_000f, 0f, 1f);
+            float t = Motion.progress(System.nanoTime() - slide, Motion.OPEN);
             if (t >= 1 || !dock || minecraft.screen != this || menuOpen())
                 slide = 0;
             else {
-                float ease = t * t * (3 - 2 * t);
-                rail = Math.round(fromRail + (rail - fromRail) * ease);
-                tree = Math.round(fromTree + (tree - fromTree) * ease);
+                // Spend the overshoot on free space, never on another reflow of the transcript.
+                int available = width - 16;
+                int space = Math.clamp(Math.max(Math.max(rail + tree, fromRail + fromTree), available - body), 0,
+                        Math.max(0, available - 190));
+                rail = Math.min(space, Motion.sidebar(fromRail, rail, t));
+                tree = Math.min(space - rail, Motion.sidebar(fromTree, tree, t));
             }
         }
-        panelWidth = Math.min(Math.clamp(width * 3 / 8, 284, 328) + rail + tree, Math.max(1, width - 16));
+        panelWidth = Math.min(body + rail + tree, Math.max(1, width - 16));
         panelHeight = Math.min(Math.clamp(height / 2, 202, 248), Math.max(1, height - 16));
         left = Math.clamp(state.left, 4, Math.max(4, width - panelWidth - 4));
         top = Math.clamp(state.top < 0 ? (height - panelHeight) / 2 : state.top, 4,
@@ -901,6 +905,9 @@ public final class AtelierScreen extends Window {
     }
     @Override
     protected void update() {
+        if (menuOpen() && ready == session.ready() && root.conversations().active() == session
+                && (edit == null || edit.active()))
+            return;
         if (edit != null && !edit.active() || hasSelection != anchors.hasSelection() || showGuide != needsGuide()
                 || bookRevision != root.conversations().revision()
                 || teamRevision != session.team().revision()
@@ -1059,13 +1066,12 @@ public final class AtelierScreen extends Window {
 
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        if (slide != 0) {
-            int cursor = input != null && input.isFocused() ? input.getCursorPosition() : -1;
+        if (slide != 0 && !menuOpen()) {
+            var previous = input != null && input.isFocused() ? input : null;
             rebuildWidgets();
-            if (cursor >= 0 && input != null) {
-                setFocused(input);
-                input.setCursorPosition(cursor);
-                input.setHighlightPos(cursor);
+            if (previous instanceof DraftField old && input instanceof DraftField current) {
+                setFocused(current);
+                current.restoreSelection(old);
             }
         }
         float t = resumed == 0 ? 1f : Math.clamp((System.nanoTime() - resumed) / 180_000_000f, 0f, 1f);
@@ -1149,7 +1155,7 @@ public final class AtelierScreen extends Window {
     private void drawPanel(GuiGraphics g, int mx, int my, float opacity, boolean passive, boolean covered) {
         int right = left + panelWidth, bottom = top + panelHeight;
         int ink = Panel.alpha(Panel.INK, opacity), muted = Panel.alpha(Panel.MUTED, opacity);
-        Panel.frame(g, left, top, panelWidth, panelHeight, opacity);
+        frame(g, left, top, panelWidth, panelHeight, opacity);
         header(g, mx, my, opacity, passive, covered);
         if (covered && passive)
             return;

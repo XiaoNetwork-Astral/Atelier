@@ -939,7 +939,7 @@ public final class ConnectionScreen extends Window {
 
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.frame(g, x, y, w, h, opacity);
+        frame(g, x, y, w, h, opacity);
         Panel.surface(g, x + rail + 1, y + Panel.HEADER, w - rail - 5, bottom - Panel.HEADER, tint(0xd9142836));
         Panel.Icon.GEAR.draw(g, x + 19, y + 15, tint(Panel.AQUA));
         g.drawString(font, Component.translatable("atelier.settings"), x + 32, y + 11, tint(Panel.INK), false);

@@ -7,6 +7,8 @@ import net.minecraft.network.chat.Component;
 /** Keep the underlying editor alive until the player has made a choice. */
 final class SettingsPrompt extends Screen {
     private final ConnectionScreen editor;
+    private final long opened = System.nanoTime();
+    private final Motion.Origin origin;
     private final Runnable save;
     private final Runnable discard;
     private int x, y, w, h;
@@ -14,6 +16,7 @@ final class SettingsPrompt extends Screen {
     SettingsPrompt(ConnectionScreen editor, Runnable save, Runnable discard) {
         super(Component.translatable("atelier.settings.unsaved"));
         this.editor = editor;
+        origin = editor.trigger();
         this.save = save;
         this.discard = discard;
     }
@@ -39,15 +42,20 @@ final class SettingsPrompt extends Screen {
 
     @Override
     public void onClose() {
+        editor.closeDialog(x, y, w, h, origin, opened);
         minecraft.setScreen(editor);
     }
 
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
+    }
+
+    @Override
+    public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         editor.render(g, -1, -1, delta);
-        g.nextStratum();
-        g.fill(0, 0, width, height, 0x9906101a);
-        Panel.frame(g, x, y, w, h, 1f);
-        g.drawString(font, Panel.fit(font, title.getString(), w - 20), x + Panel.INSET, y + 10, Panel.INK, false);
+        origin.dialog(g, width, height, x, y, w, h, opened, () -> {
+            g.drawString(font, Panel.fit(font, title.getString(), w - 20), x + Panel.INSET, y + 10, Panel.INK, false);
+            super.render(g, mouseX, mouseY, delta);
+        });
     }
 }

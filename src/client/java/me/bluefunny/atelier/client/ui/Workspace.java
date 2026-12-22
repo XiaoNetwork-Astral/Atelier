@@ -350,7 +350,7 @@ public final class Workspace {
 
     void register() {
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (exit != null && System.nanoTime() - exit.start() > 160_000_000L)
+            if (exit != null && System.nanoTime() - exit.start() >= Motion.CLOSE)
                 exit = null;
         });
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
