@@ -372,7 +372,7 @@ public final class ConnectionScreen extends Window {
                         selectionLimit = result.get("selectionLimit").getAsInt();
                         selectionRevision = result.get("revision").getAsInt();
                     }
-                    if (page == 1 && prior != selectionLimit)
+                    if (page == 1 && prior != selectionLimit && !menuOpen())
                         rebuildWidgets();
                 }));
     }
@@ -380,7 +380,7 @@ public final class ConnectionScreen extends Window {
     private void permission() {
         if (minecraft.level == null || minecraft.player == null)
             return;
-        if (saving || checked && System.nanoTime() < nextPermission)
+        if (saving || menuOpen() || checked && System.nanoTime() < nextPermission)
             return;
         checked = true;
         nextPermission = System.nanoTime() + 5_000_000_000L;
@@ -393,11 +393,13 @@ public final class ConnectionScreen extends Window {
                         if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision)) {
                             scratch = result.getAsJsonObject("limits");
                             scratchRevision = result.get("revision").getAsInt();
-                            rebuildWidgets();
+                            if (page == 4 && !menuOpen())
+                                rebuildWidgets();
                         }
                     } else if (scratch != null) {
                         scratch = null;
-                        rebuildWidgets();
+                        if (page == 4 && !menuOpen())
+                            rebuildWidgets();
                     }
                 }));
     }
@@ -919,7 +921,7 @@ public final class ConnectionScreen extends Window {
         permission();
         if (resetButton != null && !menuOpen())
             resetButton.active = changed() && !saving;
-        if (view == View.MODELS && session.codexModels() != null
+        if (!menuOpen() && view == View.MODELS && session.codexModels() != null
                 && catalogRevision != session.codexModels().revision())
             rebuildWidgets();
         if (active != session.activeMode()) {

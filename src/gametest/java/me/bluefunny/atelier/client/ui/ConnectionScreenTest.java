@@ -750,12 +750,18 @@ public final class ConnectionScreenTest {
             press(client, "atelier.setup");
         });
         context.waitTicks(9);
+        context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-settings");
         context.runOnClient(client -> {
             press(client, "atelier.selections");
             press(client, "atelier.default.player");
+            require(visibleButton(client, "atelier.forbidden"), "Missing initial permission menu");
+            // Resource packs can trigger a same-size refresh while the menu is open.
+            client.screen.init(client, client.screen.width, client.screen.height);
+            require(visibleButton(client, "atelier.forbidden"), "Same-size refresh closed the permission menu");
         });
         context.waitTicks(8);
+        context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-default-player");
         context.runOnClient(client -> {
             require(visibleButton(client, "atelier.forbidden"), "Player cannot default to private");

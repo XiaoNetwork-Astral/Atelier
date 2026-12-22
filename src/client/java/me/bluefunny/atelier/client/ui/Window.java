@@ -407,6 +407,14 @@ abstract class Window extends Screen {
     }
     private List<Panel.Action> menu;
     private int menuStart, menuRows, menuY;
+    private int menuWidth, menuHeight;
+
+    @Override
+    protected void repositionElements() {
+        // LoadingOverlay reinitializes the screen after a resource reload, even at the same size.
+        if (menu == null || width != menuWidth || height != menuHeight)
+            super.repositionElements();
+    }
 
     final boolean menuOpen() {
         return menu != null;
@@ -446,6 +454,8 @@ abstract class Window extends Screen {
         closingMenu = List.of();
         menuChanged = System.nanoTime();
         menu = new ArrayList<>();
+        menuWidth = this.width;
+        menuHeight = this.height;
         for (int i = 0; i < labels.size(); i++) {
             int index = i;
             menu.add(addRenderableWidget(Panel.button(left, menuY, width, labels.get(i), () -> {
