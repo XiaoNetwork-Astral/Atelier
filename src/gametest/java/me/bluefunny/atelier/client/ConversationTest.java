@@ -1135,6 +1135,15 @@ public final class ConversationTest {
             screen.keyPressed(GLFW.GLFW_KEY_RIGHT, 0, 0);
             first.insertText("已改");
             require(first.getValue().equals("第二条已改") && root.draft().equals(draft), "Queue changed ordinary draft");
+            first.setCursorPosition(1);
+            first.setHighlightPos(3);
+            int w = screen.width, h = screen.height;
+            screen.resize(c, w + 32, h + 12);
+            screen.resize(c, w, h);
+            var resized = (EditBox) screen.getFocused();
+            require(resized.getCursorPosition() == 1 && resized.getHighlighted().equals("二条"),
+                    "Resizing lost the selection inside a queued message");
+            resized.moveCursorToEnd(false);
         });
         snap(context, "queue-edit");
         context.runOnClient(c -> {

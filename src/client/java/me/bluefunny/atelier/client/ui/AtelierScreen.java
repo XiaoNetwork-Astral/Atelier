@@ -1065,15 +1065,19 @@ public final class AtelierScreen extends Window {
     }
 
     @Override
-    protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        if (slide != 0 && !menuOpen()) {
-            var previous = input != null && input.isFocused() ? input : null;
-            rebuildWidgets();
-            if (previous instanceof DraftField old && input instanceof DraftField current) {
-                setFocused(current);
-                current.restoreSelection(old);
-            }
+    protected void rebuildWidgets() {
+        var previous = input instanceof DraftField field && field.isFocused() ? field : null;
+        super.rebuildWidgets();
+        if (previous != null && input instanceof DraftField current) {
+            setFocused(current);
+            current.restoreSelection(previous);
         }
+    }
+
+    @Override
+    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+        if (slide != 0 && !menuOpen())
+            rebuildWidgets();
         float t = resumed == 0 ? 1f : Math.clamp((System.nanoTime() - resumed) / 180_000_000f, 0f, 1f);
         if (hasSessionRail() && pendingButton != null && manageButton != null) {
             var manager = find(ConversationManager.class);
