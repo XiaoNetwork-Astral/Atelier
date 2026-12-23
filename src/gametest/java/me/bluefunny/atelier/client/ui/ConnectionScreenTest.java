@@ -270,6 +270,7 @@ public final class ConnectionScreenTest {
             if (add)
                 session.anchors().undo();
         });
+        LayoutChecks.opticalAlignment();
     }
 
     public static void schedule(ClientGameTestContext context) {

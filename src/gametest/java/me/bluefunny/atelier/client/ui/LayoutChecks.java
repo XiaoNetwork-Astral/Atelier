@@ -293,4 +293,27 @@ public final class LayoutChecks {
             throw new AssertionError("Clear search or focus restoration failed");
         stable(bounds, box(c, "atelier.search"), "atelier.search");
     }
+
+    static void opticalAlignment() {
+        for (int scale = 1; scale <= 6; scale++) {
+            // Odd ink spans start half a cell to the right or below the button center.
+            for (var icon : List.of(Panel.Icon.SUBMIT, Panel.Icon.LEFT, Panel.Icon.RIGHT, Panel.Icon.TREE,
+                    Panel.Icon.CHECK)) {
+                if (Math.abs(scale + 2 * icon.offsetX(scale)) > 1)
+                    throw new AssertionError("Off-center " + icon + " at GUI " + scale);
+            }
+            if (Panel.Icon.LEFT.offsetX(scale) + Panel.Icon.RIGHT.offsetX(scale) != -scale)
+                throw new AssertionError("Sidebar buttons do not mirror at GUI " + scale);
+            for (var icon : List.of(Panel.Icon.SUBMIT, Panel.Icon.PLAY, Panel.Icon.WARNING)) {
+                if (Math.abs(scale + 2 * icon.offsetY(scale)) > 1)
+                    throw new AssertionError("Vertical drift of " + icon + " at GUI " + scale);
+            }
+            if (Math.abs(scale - 2 * Panel.Icon.PLAY.offsetX(scale)) > 1)
+                throw new AssertionError("Play triangle lost its optical inset at GUI " + scale);
+            for (var icon : List.of(Panel.Icon.PAUSE, Panel.Icon.STOP, Panel.Icon.CLOSE)) {
+                if (icon.offsetX(scale) != 0 || icon.offsetY(scale) != 0)
+                    throw new AssertionError("Unexpected movement of " + icon + " at GUI " + scale);
+            }
+        }
+    }
 }

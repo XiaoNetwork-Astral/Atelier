@@ -106,7 +106,7 @@ final class SettingsPrompt extends Screen {
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         editor.render(g, -1, -1, delta);
         origin.dialog(g, width, height, x, y, w, h, opened, () -> {
-            (discard == null ? Panel.Icon.WARNING : Panel.Icon.EDIT).draw(g, x + 16, y + 16,
+            (discard == null ? Panel.Icon.WARNING : Panel.Icon.EDIT).drawAligned(g, x + 16, y + 16,
                     discard == null ? Panel.WARN : Panel.AQUA);
             g.drawString(font, Panel.fit(font, title.getString(), w - 40), x + 30, y + 12, Panel.INK, false);
             int lineY = y + 32;

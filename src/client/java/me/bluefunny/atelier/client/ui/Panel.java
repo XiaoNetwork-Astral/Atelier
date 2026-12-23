@@ -278,6 +278,40 @@ public final class Panel {
             originY = (top + bottom) / 2;
         }
 
+        // Snap half-cell corrections to physical pixels. Round paired icons in opposite directions.
+        int offsetX(int scale) {
+            return switch (this) {
+                case SUBMIT, LEFT, TREE, CHECK -> -(scale / 2);
+                case RIGHT -> -((scale + 1) / 2);
+                case PLAY -> (scale + 1) / 2;
+                default -> 0;
+            };
+        }
+
+        int offsetY(int scale) {
+            return switch (this) {
+                case SUBMIT, PLAY -> -(scale / 2);
+                case WARNING -> -((scale + 1) / 2);
+                default -> 0;
+            };
+        }
+
+        void drawAligned(GuiGraphics g, int cx, int cy, int color) {
+            int scale = Minecraft.getInstance().getWindow().getGuiScale();
+            int dx = offsetX(scale), dy = offsetY(scale);
+            if (dx == 0 && dy == 0) {
+                draw(g, cx, cy, color);
+                return;
+            }
+            g.pose().pushMatrix();
+            try {
+                g.pose().translate((float) dx / scale, (float) dy / scale);
+                draw(g, cx, cy, color);
+            } finally {
+                g.pose().popMatrix();
+            }
+        }
+
         void draw(GuiGraphics g, int cx, int cy, int color) {
             for (int row = 0; row < rows.length; row++) {
                 int bits = rows[row];
@@ -582,7 +616,7 @@ public final class Panel {
                 return;
             }
             if (icon != null) {
-                icon.draw(g, x + w / 2, y + h / 2, ink);
+                icon.drawAligned(g, x + w / 2, y + h / 2, ink);
             } else {
                 Font font = Minecraft.getInstance().font;
                 if (leading != null) {

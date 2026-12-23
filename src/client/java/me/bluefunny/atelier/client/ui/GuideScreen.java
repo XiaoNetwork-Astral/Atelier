@@ -171,11 +171,11 @@ public final class GuideScreen extends Window {
         var icon = switch (page()) {
             case AREA, REFERENCE -> Panel.Icon.BOX;
             case CONNECT -> Panel.Icon.LINK;
-            case SEND -> Panel.Icon.SEND;
+            case SEND -> Panel.Icon.SUBMIT;
             case FOCUS -> Panel.Icon.CHAT;
             case FINISH -> Panel.Icon.CHECK;
         };
-        icon.draw(g, left + 16, top + Panel.HEADER / 2, tint(Panel.AQUA));
+        icon.drawAligned(g, left + 16, top + Panel.HEADER / 2, tint(Panel.AQUA));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(java.util.Locale.ROOT));
         String counter = (index + 1) + " / " + pages.size();
         int countX = left + w - Panel.INSET - font.width(counter);
@@ -235,14 +235,8 @@ public final class GuideScreen extends Window {
             case SEND, FOCUS -> {
                 Panel.Shape.ROUND.fill(g, x - 38, y - 10, 76, 20, tint(Panel.CANVAS));
                 g.fill(x - 34, y, x - 34 + span, y + 1, aqua);
-                if (page() == Page.SEND) {
-                    if (t < .5f)
-                        Panel.Icon.SEND.draw(g, x + 29, y, aqua);
-                    else
-                        Panel.Icon.STOP.draw(g, x + 29, y, tint(Panel.WARN));
-                } else {
-                    Panel.Icon.CLOSE.draw(g, x + 27, y, aqua);
-                }
+                var action = page() == Page.FOCUS ? Panel.Icon.CLOSE : t < .5f ? Panel.Icon.SUBMIT : Panel.Icon.STOP;
+                action.drawAligned(g, x + 29, y, action == Panel.Icon.STOP ? tint(Panel.WARN) : aqua);
             }
             case FINISH -> {
                 g.renderOutline(x - 10, y - 2, 20, 12, aqua);
