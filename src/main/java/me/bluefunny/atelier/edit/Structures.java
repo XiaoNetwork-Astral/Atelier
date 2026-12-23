@@ -209,7 +209,7 @@ public final class Structures {
         });
     }
 
-    private static boolean canReadContents(ServerPlayer player) {
+    public static boolean canReadContents(ServerPlayer player) {
         return player.isCreative() && AtelierPermission.STRUCTURE_CONTENTS.allowed(player)
                 && AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)
                 && AxiomServer.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);

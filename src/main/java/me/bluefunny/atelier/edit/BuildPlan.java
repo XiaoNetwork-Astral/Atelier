@@ -40,7 +40,44 @@ public final class BuildPlan {
     public static final int MAX_TARGETS = 4 * MAX_BLOCKS;
     private static final int PROTECTION_SAMPLE = 4;
 
-    private record Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask) {
+    private NbtBatch nbt;
+    private boolean inheritsNbt;
+
+    public boolean requiresNbt() {
+        return nbt != null || inheritsNbt;
+    }
+    public NbtBatch nbt() {
+        return nbt;
+    }
+    private NbtPatch patch(JsonObject part) {
+        if (!part.has("nbt"))
+            return null;
+        if (!part.get("nbt").isJsonObject())
+            throw new IllegalArgumentException("Expected nbt object");
+        if (nbt == null)
+            nbt = new NbtBatch();
+        return new NbtPatch(part.getAsJsonObject("nbt"));
+    }
+
+    public static BuildPlan patchExisting(JsonObject args) {
+        var plan = new BuildPlan();
+        plan.constraints(args);
+        var patch = plan.patch(args);
+        if (patch == null)
+            throw new IllegalArgumentException("Missing nbt patch");
+        var pos = Values.point(args, "at");
+        if (plan.tile != null && !plan.tile.contains(pos))
+            throw new IllegalArgumentException("Outside requested tile");
+        plan.put(pos, new Part((at, state) -> BlockImage.of(state), (at, state) -> true, patch));
+        plan.checkTargets();
+        return plan;
+    }
+
+    private record Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask,
+            NbtPatch patch) {
+        private Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask) {
+            this(material, mask, null);
+        }
         private Part(BlockImage image) {
             this((pos, before) -> image, (pos, before) -> true);
         }
@@ -103,7 +140,7 @@ public final class BuildPlan {
             var part = item.getAsJsonObject();
             var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), plan.pins);
             var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
-            var target = new Part(materials, (pos, state) -> mask.test(state));
+            var target = new Part(materials, (pos, state) -> mask.test(state), plan.patch(part));
             if (stream && Values.text(part, "shape", part.has("width") ? "line" : "box").equals("box")) {
                 var from = Values.point(part, "from");
                 var to = part.has("to") ? Values.point(part, "to") : from;
@@ -570,16 +607,24 @@ public final class BuildPlan {
             }
             var target = part.material.apply(pos, visible);
             var prior = view.planned(pos);
+            boolean guarded = prior != null && prior.target().data() != null && !prior.onlyBiome()
+                    && view.plannedNbt(pos);
+            boolean carry = false;
             if (target.biome() != null) {
                 if (before.biome() == null)
                     throw new IllegalArgumentException("No biome at this position");
                 target = (prior == null ? before : prior.target()).withBiome(target.biome());
                 if (prior == null && target.matches(before))
                     continue;
-            } else if (prior != null && prior.changesBiome()) {
-                target = target.withBiome(prior.target().biome());
+                // This action takes over the prior write, including its authorization through redo.
+                inheritsNbt |= guarded;
+            } else if (prior != null) {
+                if (prior.changesBiome())
+                    target = target.withBiome(prior.target().biome());
+                carry = guarded && part.patch == null && target.data() == null
+                        && target.state().getBlock() == prior.target().state().getBlock();
             }
-            if (target.matches(before) && part.mask.test(pos, visible)
+            if (!carry && part.patch == null && target.matches(before) && part.mask.test(pos, visible)
                     && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)) {
                 continue;
             }
@@ -601,6 +646,20 @@ public final class BuildPlan {
             if (checkStampTargets && !Stamp.safeTarget(pos, before.state())) {
                 throw new IllegalArgumentException(
                         "Placement would replace a sensitive block at " + pos.toShortString());
+            }
+            if (part.patch != null) {
+                var previous = prior == null ? before : prior.target();
+                if (previous.state().getBlock() == before.state().getBlock() && previous.data() == null)
+                    previous = before;
+                var next = nbt.apply(target.state(), previous, part.patch);
+                target = target.biome() == null ? next : next.withBiome(target.biome());
+                if (target.matches(before) && prior == null)
+                    continue;
+            } else if (carry) {
+                // Resample a changed state before it can replace a staged block entity.
+                if (nbt == null)
+                    nbt = new NbtBatch();
+                target = nbt.track(new BlockImage(target.state(), prior.target().data(), target.biome()));
             }
             var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
             edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,

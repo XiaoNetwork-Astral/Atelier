@@ -22,6 +22,8 @@ public enum ToolRole {
             case "atelier_action" -> operation == null || WORKER_QUERY.contains(operation);
             case "atelier_team" -> operation == null || WORKER_TEAM.contains(operation);
             case "atelier_scratch" -> this == BUILDER || !"export".equals(operation);
+            case "atelier_nbt" ->
+                this == BUILDER || operation == null || Set.of("inspect", "read", "diff").contains(operation);
             case "atelier_axiom_edit", "atelier_build", "atelier_shape", "atelier_terrain", "atelier_stamp" ->
                 this == BUILDER;
             default -> false;
@@ -49,7 +51,7 @@ public enum ToolRole {
             switch (name) {
                 case "atelier_context" -> {
                     fields.remove("message_id");
-                    tool.addProperty("description", "查当前分工和范围。help=工具短名查参数并加载。可查 axiom 原生工具、scratch 草稿区试验。"
+                    tool.addProperty("description", "查当前分工和范围。help=工具短名查参数并加载。可查 axiom 原生工具、scratch 草稿区试验、nbt 方块实体。"
                             + (this == BUILDER ? "另有 shape 造型、stamp 复制、terrain 地形。" : "仅观察，不能申请真实施工。"));
                 }
                 case "atelier_action" -> {

@@ -29,6 +29,50 @@ final class ScratchLimitsTest {
         assertEquals(0, ScratchLimits.read(file).capacity(7));
     }
     @Test
+    void needsConsentAndPrivilegeAndPreservesAcknowledgement(@TempDir Path dir) throws Exception {
+        var file = dir.resolve("scratch.properties");
+        Files.writeString(file, "perPlayer=3\nmaxAreas=24\nnbtEdit=true\n");
+        var initial = ScratchLimits.read(file);
+        assertEquals(false, initial.nbtEdit());
+        var args = initial.data();
+        args.addProperty("nbtEdit", true);
+        args.addProperty("nbtRiskAcknowledged", true);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, true));
+        args.addProperty("acceptNbtRisk", true);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, false));
+        var active = initial.update(args, true);
+        assertEquals(true, active.nbtEdit());
+        var disabled = active.update(initial.data(), true);
+        disabled.store(file);
+        var restored = ScratchLimits.read(file);
+        assertEquals(false, restored.nbtEdit());
+        assertEquals(active, restored.update(active.data(), true));
+        assertEquals("atelier.nbt.edit", AtelierPermission.NBT_EDIT.node);
+    }
+    @Test
+    void advertisedPresetsRespectBothCaps() {
+        var limits = new ScratchLimits(1, 3, 32, 4096, false, false);
+        var presets = limits.options().getAsJsonObject("presets");
+        assertEquals(java.util.Set.of("small", "medium"), presets.keySet());
+        var tiny = new ScratchLimits(1, 3, 7, 262144, false, false);
+        assertEquals(true, tiny.options().getAsJsonObject("presets").isEmpty());
+        assertEquals(false, new ScratchLimits(1, 0).options().get("enabled").getAsBoolean());
+    }
+
+    @Test
+    void limitsAreEnforcedBeforeAllocatingAnything() {
+        var limits = new ScratchLimits(2, 10, 20, 512, false, false);
+        limits.check(8, 8, 8);
+        limits.check(20, 1, 10);
+        for (var size : new int[][]{{0, 1, 1}, {1, 1, -1}, {1, 21, 1}, {8, 8, 9}, {Integer.MAX_VALUE, 10, 10}}) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> limits.check(size[0], size[1], size[2]));
+        }
+        var args = limits.data();
+        args.addProperty("maxVolume", ScratchLimits.HARD_VOLUME + 1);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> limits.update(args, true));
+    }
+    @Test
     void cpuOverrunsMustBeSustainedAndLocal() {
         var cpu = new java.util.concurrent.atomic.AtomicLong();
         var budget = new ScratchBudget(cpu::get);

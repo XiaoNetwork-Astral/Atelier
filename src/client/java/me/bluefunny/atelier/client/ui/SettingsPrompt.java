@@ -12,6 +12,15 @@ final class SettingsPrompt extends Screen {
     private final Runnable save;
     private final Runnable discard;
     private int x, y, w, h;
+    private java.util.List<net.minecraft.util.FormattedCharSequence> risk = java.util.List.of();
+
+    SettingsPrompt(ConnectionScreen editor, Runnable enable) {
+        super(Component.translatable("atelier.scratch.nbtEdit"));
+        this.editor = editor;
+        this.origin = editor.trigger();
+        this.save = enable;
+        this.discard = null;
+    }
 
     SettingsPrompt(ConnectionScreen editor, Runnable save, Runnable discard) {
         super(Component.translatable("atelier.settings.unsaved"));
@@ -24,6 +33,17 @@ final class SettingsPrompt extends Screen {
     @Override
     protected void init() {
         w = Math.min(Math.clamp(font.width(title) + 28, 192, 260), width - 16);
+        if (discard == null) {
+            w = Math.min(288, width - 16);
+            risk = font.split(Component.translatable("atelier.scratch.nbtRisk"), w - 2 * Panel.INSET);
+            h = 32 + risk.size() * (font.lineHeight + 2) + Panel.STEP + Panel.CONTROL + 10;
+            x = (width - w) / 2;
+            y = (height - h) / 2;
+            action("atelier.scratch.nbtEnable", y + h - 10 - Panel.CONTROL - Panel.STEP, save).danger(true);
+            action("gui.cancel", y + h - 10 - Panel.CONTROL, () -> {
+            }).primary();
+            return;
+        }
         h = 28 + 2 * Panel.STEP + Panel.CONTROL + 10;
         x = (width - w) / 2;
         y = (height - h) / 2;
@@ -55,6 +75,11 @@ final class SettingsPrompt extends Screen {
         editor.render(g, -1, -1, delta);
         origin.dialog(g, width, height, x, y, w, h, opened, () -> {
             g.drawString(font, Panel.fit(font, title.getString(), w - 20), x + Panel.INSET, y + 10, Panel.INK, false);
+            int lineY = y + 26;
+            for (var line : risk) {
+                g.drawString(font, line, x + Panel.INSET, lineY, Panel.INK, false);
+                lineY += font.lineHeight + 2;
+            }
             super.render(g, mouseX, mouseY, delta);
         });
     }

@@ -18,10 +18,8 @@ import com.google.gson.JsonObject;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -44,8 +42,143 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Runs short, isolated vanilla block tests. No forced chunks or persistent scheduled work. */
 public final class ScratchSpace {
-    public static final ResourceKey<Level> KEY = ResourceKey.create(Registries.DIMENSION,
-            ResourceLocation.fromNamespaceAndPath("atelier", "scratch"));
+    public static boolean isScratch(ResourceKey<Level> key) {
+        var id = key.location();
+        return "atelier".equals(id.getNamespace())
+                && ("scratch".equals(id.getPath()) || id.getPath().startsWith("scratch/"));
+    }
+    public static boolean temporary(ServerLevel level) {
+        return level instanceof ScratchLevel;
+    }
+    public static void saveOrigin(ServerPlayer p, net.minecraft.world.level.storage.ValueOutput out) {
+        if (p.level() instanceof ScratchLevel level) {
+            var origin = level.origins.get(p.getUUID());
+            if (origin != null)
+                origin.write(out);
+        }
+    }
+
+    private final Map<UUID, ScratchLevel> dimensions = new HashMap<>();
+    private final Map<UUID, NbtTrial> validations = new LinkedHashMap<>();
+
+    boolean canEditNbt(ServerPlayer player) {
+        load();
+        return limits.nbtEdit() && AtelierPermission.NBT_EDIT.allowed(player) && canUse(player)
+                && NativeBatch.canBuild(player) && me.bluefunny.atelier.edit.Structures.canReadContents(player);
+    }
+
+    void requireNbt(ServerPlayer player) {
+        load();
+        if (!limits.nbtEdit())
+            throw new IllegalStateException("NBT editing is disabled by the administrator");
+        if (!canEditNbt(player))
+            throw new IllegalStateException(
+                    "NBT editing needs atelier.nbt.edit, scratch, build and block entity access");
+    }
+
+    CompoundTag defaults(ServerPlayer player, BlockState state) {
+        requireNbt(player);
+        NbtCodec.check(player, state);
+        if (limits.maxAreas() == 0)
+            throw new IllegalStateException("Scratch disabled by server");
+        capacity(player);
+        var level = world(player);
+        try {
+            var entity = NbtCodec.create(new BlockPos(2, 64, 2), state);
+            entity.setLevel(level);
+            return NbtCodec.save(entity, level.registryAccess());
+        } catch (NbtCodec.Invalid invalid) {
+            throw invalid;
+        } catch (RuntimeException | LinkageError | AssertionError | StackOverflowError failure) {
+            level.fault("default block entity", failure);
+            throw new ScratchLevel.Reset(level.failure());
+        }
+    }
+
+    CompletableFuture<JsonObject> validate(ServerPlayer player, List<me.bluefunny.atelier.edit.NbtBatch.Sample> samples,
+            int ticks, boolean diagnostic, Runnable guard) {
+        requireNbt(player);
+        capacity(player);
+        var owner = player.getUUID();
+        var source = player.level();
+        var job = new NbtTrial(world(player), player, samples, ticks, diagnostic, () -> {
+            if (player.hasDisconnected() || player.level() != source || !canEditNbt(player))
+                throw new IllegalStateException("NBT access changed");
+            guard.run();
+        });
+        validations.put(owner, job);
+        return job.receipt.whenComplete((result, error) -> {
+            validations.remove(owner, job);
+            assign(source.getServer().getTickCount());
+        });
+    }
+
+    private void capacity(ServerPlayer player) {
+        var owner = player.getUUID();
+        if (!plots.containsKey(owner))
+            join(player);
+        if (validations.containsKey(owner))
+            throw new IllegalStateException("Wait for your previous NBT trial to finish");
+        long total = validations.size() + trials.values().stream().filter(t -> t.base != null).count();
+        if (total >= limits.capacity(plots.size()) ||
+                trials.values().stream().filter(t -> t.base != null && t.owner.player.equals(owner)).count() >= limits
+                        .perPlayer())
+            throw new IllegalStateException("NBT validation needs a free scratch slot");
+    }
+    ScratchLevel world(ServerPlayer player) {
+        return world(player.getServer(), player.getUUID());
+    }
+    ScratchLevel world(net.minecraft.server.MinecraftServer server, UUID player) {
+        var world = dimensions.computeIfAbsent(player, owner -> ScratchLevel.create(server, owner));
+        if (world.failed())
+            throw new ScratchLevel.Reset(world.failure());
+        world.idleSince = -1;
+        return world;
+    }
+
+    // Runs outside the iteration over server levels. Never unregister a level containing a visitor.
+    void maintain(net.minecraft.server.MinecraftServer server) {
+        for (var level : List.copyOf(dimensions.values()))
+            level.register();
+        advance(server.overworld(), server.getTickCount());
+        for (var job : List.copyOf(validations.values()))
+            job.advance();
+        for (var level : List.copyOf(dimensions.values())) {
+            var owner = level.owner;
+            if (level.failed()) {
+                for (var trial : List.copyOf(trials.values()))
+                    if (trial.world == level)
+                        abort(trial, level.failure());
+            }
+            boolean occupied = validations.containsKey(owner)
+                    || trials.values().stream().anyMatch(t -> t.world == level);
+            if (!occupied && level.idleSince < 0)
+                level.idleSince = server.getTickCount();
+            if (occupied)
+                level.idleSince = -1;
+            if (level.failed() || !plots.containsKey(owner)
+                    || !occupied && server.getTickCount() - level.idleSince >= 200) {
+                visits.evacuate(level);
+                if (level.players().isEmpty()) {
+                    dimensions.remove(owner, level);
+                    level.dispose();
+                    assign(server.getTickCount());
+                }
+            }
+        }
+    }
+
+    private void abort(Trial trial, String phase) {
+        trials.remove(trial.id);
+        trial.loading = null;
+        if (trial.players != null)
+            trial.players.detach(trial.frames);
+        if (trial.run != null) {
+            var job = trial.run;
+            trial.run = null;
+            job.completeExceptionally(new ScratchLevel.Reset(phase));
+        }
+    }
     private static final ThreadLocal<Trial> ACTIVE = new ThreadLocal<>();
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final Set<Block> CIRCUIT = Set.of(Blocks.REDSTONE_BLOCK, Blocks.REDSTONE_WIRE, Blocks.REPEATER,
@@ -94,7 +227,8 @@ public final class ScratchSpace {
     private void assign(long now) {
         if (limits == null)
             return;
-        int free = limits.capacity(plots.size()) - (int) trials.values().stream().filter(t -> t.base != null).count();
+        int free = limits.capacity(plots.size()) - validations.size()
+                - (int) trials.values().stream().filter(t -> t.base != null).count();
         if (free <= 0)
             return;
         var occupied = new BitSet();
@@ -106,21 +240,41 @@ public final class ScratchSpace {
                 continue;
             var used = trials.values().stream().filter(q -> q.slot == t.slot && q.base != null)
                     .map(q -> at(q.box, q.offset)).toList();
-            if (used.size() >= limits.perPlayer())
+            if (used.size() + (validations.containsKey(t.owner.player) ? 1 : 0) >= limits.perPlayer())
                 continue;
             var offset = fit(t.box, used);
             if (offset == null)
                 continue;
+            var player = t.server.getPlayerList().getPlayer(t.owner.player);
+            if (player == null)
+                continue;
+            try {
+                t.world = world(player);
+            } catch (IllegalStateException failed) {
+                t.issue = failed.getMessage();
+                continue;
+            }
+            t.issue = "";
             t.offset = offset;
             t.cell = occupied.nextClearBit(0);
             occupied.set(t.cell);
-            t.base = new BlockPos(2050 + t.cell * 128, 64, 2050);
+            t.base = new BlockPos(2050 + t.cell * 192, 64, 2050);
             t.expires = now + 6000;
             if (--free <= 0)
                 break;
         }
     }
     static BlockPos fit(BlockBox box, List<BlockBox> used) {
+        // Group small circuits in the compact viewer. Give larger drafts their own full-size bay.
+        if (box.sizeX() > 12 || box.sizeZ() > 12 || box.sizeY() > 32) {
+            for (int i = 0; i < 8; i++) {
+                var origin = new BlockPos(16 + i * (ScratchLimits.HARD_EDGE + 4), 0, 0);
+                var bounds = at(box, origin).aabb();
+                if (used.stream().noneMatch(b -> b.aabb().intersects(bounds)))
+                    return origin;
+            }
+            return null;
+        }
         var xs = new BitSet();
         var ys = new BitSet();
         var zs = new BitSet();
@@ -148,7 +302,10 @@ public final class ScratchSpace {
     }
     private static final class Trial {
         final Owner owner;
-        final ServerLevel world;
+        final net.minecraft.server.MinecraftServer server;
+        ScratchLevel world;
+        final Set<BlockPos> touched = new LinkedHashSet<>();
+        final Set<net.minecraft.world.level.ChunkPos> tickets = new LinkedHashSet<>();
         final UUID id = UUID.randomUUID();
         final BlockBox box;
         final int slot;
@@ -161,11 +318,15 @@ public final class ScratchSpace {
         ScratchPlayers players;
         boolean overBudget, correction, inspect;
         final ScratchBudget budget = new ScratchBudget();
-        final net.minecraft.server.level.TicketType ticket = new net.minecraft.server.level.TicketType(120, false,
+        final net.minecraft.server.level.TicketType ticket = new net.minecraft.server.level.TicketType(0, false,
                 net.minecraft.server.level.TicketType.TicketUse.LOADING);
 
         final Map<BlockPos, CompoundTag> pistons = new HashMap<>();
-        final Set<BlockPos> edits = new LinkedHashSet<>();
+        // Remember deletions for neighbor notifications without charging empty space or growing a trail of air.
+        final Map<BlockPos, BlockState> edits = new LinkedHashMap<>();
+        java.util.Iterator<Map.Entry<BlockPos, BlockState>> mounting;
+        BlockPos initialPress;
+        int waiting;
         boolean frozen;
         long elapsed;
         final Map<BlockPos, BlockState> plan = new LinkedHashMap<>();
@@ -199,9 +360,9 @@ public final class ScratchSpace {
         String issue = "";
         CompletableFuture<JsonObject> run;
         Map<BlockPos, BlockState> snapshot;
-        Trial(Owner owner, ServerLevel world, BlockPos size, int slot, long now) {
+        Trial(Owner owner, net.minecraft.server.MinecraftServer server, BlockPos size, int slot, long now) {
             this.owner = owner;
-            this.world = world;
+            this.server = server;
             this.slot = slot;
 
             box = BlockBox.of(BlockPos.ZERO, size.offset(-1, -1, -1));
@@ -257,19 +418,44 @@ public final class ScratchSpace {
                 return "running";
             return issue.isEmpty() ? "ready" : "halted";
         }
+        private static boolean fits(Map<BlockPos, BlockState> current, Map<BlockPos, BlockState> changes) {
+            int count = current.size();
+            for (var change : changes.entrySet()) {
+                if (current.containsKey(change.getKey()))
+                    count--;
+                if (!change.getValue().isAir())
+                    count++;
+            }
+            return count <= ScratchLimits.ACTIVE_BLOCKS;
+        }
+
+        private static void store(Map<BlockPos, BlockState> states, BlockPos pos, BlockState state) {
+            if (state.isAir())
+                states.remove(pos);
+            else
+                states.put(pos, state);
+        }
+
         void edit(Map<BlockPos, BlockState> changes) {
-            if (correction
-                    && changes.entrySet().stream().anyMatch(e -> plan.getOrDefault(e.getKey(), AIR) != e.getValue())) {
+            boolean rebuild = correction
+                    && changes.entrySet().stream().anyMatch(e -> plan.getOrDefault(e.getKey(), AIR) != e.getValue());
+            if (!fits(plan, changes) || snapshot != null && !rebuild && !fits(snapshot, changes))
+                throw new IllegalArgumentException("Scratch draft exceeds 4096 active positions");
+            if (rebuild) {
                 correction = false;
                 // A budget cut can leave a partially loaded world. Rebuild from the corrected plan.
                 reset();
             }
-            plan.putAll(changes);
+            changes.forEach((p, state) -> store(plan, p, state));
             if (snapshot == null)
                 return;
-            snapshot.putAll(changes);
-            edits.addAll(changes.keySet());
-            for (var p : changes.keySet()) {
+            for (var change : changes.entrySet()) {
+                var p = change.getKey();
+                var state = change.getValue();
+                var original = edits.computeIfAbsent(p, key -> snapshot.getOrDefault(key, AIR));
+                if (original.isAir() && state.isAir())
+                    edits.remove(p);
+                store(snapshot, p, state);
                 moving.remove(base.offset(p));
                 pistons.remove(base.offset(p));
             }
@@ -296,33 +482,56 @@ public final class ScratchSpace {
         void clear() {
             clearing = true;
             try {
-                for (var p : box)
+                for (var p : touched)
                     world.setBlock(base.offset(p), AIR, SILENT, 0);
+                touched.clear();
             } finally {
                 clearing = false;
             }
         }
         void finish(String problem) {
+            try {
+                if (!world.failed())
+                    finishClean(problem);
+            } catch (RuntimeException | StackOverflowError | AssertionError | LinkageError ex) {
+                world.fault("simulation cleanup", ex);
+            }
+            if (world.failed() && run != null) {
+                var pending = run;
+                run = null;
+                pending.completeExceptionally(
+                        new ScratchLevel.Reset(world.failure()));
+            }
+        }
+        private void finishClean(String problem) {
             var f = run;
             if (f == null)
                 return;
             if (!problem.isEmpty())
                 issue = problem;
-            run = null;
             if (players != null)
                 players.detach(frames);
-            snapshot = new LinkedHashMap<>();
-            pistons.clear();
-            for (var p : box) {
-                var at = base.offset(p);
-                snapshot.put(p.immutable(), world.getBlockState(at));
-                if (world.getBlockEntity(at) instanceof PistonMovingBlockEntity be)
-                    pistons.put(at, be.saveWithFullMetadata(world.registryAccess()));
+            // A freeze or cancellation while staging inert blocks must not replace a complete snapshot with a prefix.
+            if (mounting == null) {
+                snapshot = new LinkedHashMap<>();
+                pistons.clear();
+                for (var p : touched) {
+                    var at = base.offset(p);
+                    var state = world.getBlockState(at);
+                    if (!state.isAir())
+                        snapshot.put(p.immutable(), state);
+                    if (world.getBlockEntity(at) instanceof PistonMovingBlockEntity be)
+                        pistons.put(at, be.saveWithFullMetadata(world.registryAccess()));
+                }
             }
+            mounting = null;
+            initialPress = null;
             try {
                 clear();
             } finally {
-                world.getChunkSource().removeTicketWithRadius(ticket, new net.minecraft.world.level.ChunkPos(base), 0);
+                for (var chunk : tickets)
+                    world.getChunkSource().removeTicketWithRadius(ticket, chunk, 0);
+                tickets.clear();
             }
             if (overBudget) {
                 overBudget = false;
@@ -335,11 +544,16 @@ public final class ScratchSpace {
                                 "atelier.scratch.inspect", number).withStyle(net.minecraft.ChatFormatting.GOLD));
                 }
             }
+            run = null;
             f.complete(info());
         }
         void step() {
             ACTIVE.set(this);
             try {
+                if (mounting != null) {
+                    mount();
+                    return;
+                }
                 updates = 0;
                 budget.begin(false);
                 elapsed++;
@@ -377,8 +591,8 @@ public final class ScratchSpace {
                     finish("");
             } catch (IllegalArgumentException ex) {
                 finish("Simulation stopped: " + ex.getMessage());
-            } catch (RuntimeException ex) {
-                finish("Simulation stopped: " + ex.getClass().getSimpleName());
+            } catch (RuntimeException | StackOverflowError | AssertionError | LinkageError ex) {
+                world.fault("simulation", ex);
             } finally {
                 ACTIVE.remove();
             }
@@ -414,17 +628,70 @@ public final class ScratchSpace {
                 log.remove(log.size() - 1);
             var f = new CompletableFuture<JsonObject>();
             run = f;
-            ACTIVE.set(this);
+            initialPress = press;
+            waiting = 0;
+            var initial = snapshot == null ? plan : snapshot;
+            mounting = initial.entrySet().iterator();
             try {
-                quiet = true;
-                world.getChunkSource().addTicketWithRadius(ticket, new net.minecraft.world.level.ChunkPos(base), 0);
-                world.getChunkAt(base);
-                clear();
+                for (var pos : initial.keySet())
+                    hold(base.offset(pos));
+                for (var pos : edits.keySet())
+                    if (CIRCUIT.contains(edits.get(pos).getBlock()))
+                        hold(base.offset(pos));
+            } catch (RuntimeException | StackOverflowError | AssertionError | LinkageError ex) {
+                world.fault("initialization", ex);
+            }
+            return f;
+        }
+
+        private void hold(BlockPos pos) {
+            var chunk = new net.minecraft.world.level.ChunkPos(pos);
+            if (tickets.add(chunk))
+                world.getChunkSource().addTicketWithRadius(ticket, chunk, 0);
+        }
+
+        private static boolean dynamic(BlockState state) {
+            return CIRCUIT.contains(state.getBlock()) || state.is(Blocks.MOVING_PISTON) || state.is(Blocks.PISTON_HEAD);
+        }
+
+        private static boolean notifyCircuit(Map<BlockPos, BlockState> initial, BlockPos pos) {
+            if (dynamic(initial.getOrDefault(pos, AIR)))
+                return true;
+            for (var side : net.minecraft.core.Direction.values())
+                if (dynamic(initial.getOrDefault(pos.relative(side), AIR)))
+                    return true;
+            return false;
+        }
+
+        // Load only occupied chunks, then place inert blocks in slices. The simulation clock starts after activation.
+        private void mount() {
+            for (var chunk : tickets)
+                if (world.getChunkSource().getChunkNow(chunk.x, chunk.z) == null) {
+                    if (++waiting > 200)
+                        finish("Timed out loading scratch chunks");
+                    return;
+                }
+            updates = 0;
+            quiet = true;
+            try {
+                for (int i = 0; i < 256 && mounting.hasNext(); i++) {
+                    var entry = mounting.next();
+                    if (!dynamic(entry.getValue()))
+                        world.setBlock(base.offset(entry.getKey()), entry.getValue(), SILENT, 0);
+                    if (!issue.isEmpty()) {
+                        finish("");
+                        return;
+                    }
+                }
+                if (mounting.hasNext())
+                    return;
+                mounting = null;
                 var initial = snapshot == null ? plan : snapshot;
+                updates = 0;
                 for (var entry : initial.entrySet()) {
-                    if (!entry.getValue().isAir())
+                    if (dynamic(entry.getValue()))
                         world.setBlock(base.offset(entry.getKey()), entry.getValue(),
-                                snapshot == null || edits.contains(entry.getKey())
+                                snapshot == null || edits.containsKey(entry.getKey())
                                         ? Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS
                                         : SILENT,
                                 0);
@@ -442,32 +709,29 @@ public final class ScratchSpace {
                 }
                 quiet = false;
                 budget.begin(true);
-                for (var pos : snapshot == null ? plan.keySet() : edits) {
+                for (var pos : snapshot == null ? plan.keySet() : edits.keySet()) {
                     if (!issue.isEmpty())
                         break;
-                    var state = initial.get(pos);
-                    if (snapshot != null || CIRCUIT.contains(state.getBlock())) {
+                    var state = initial.getOrDefault(pos, AIR);
+                    if (snapshot == null ? dynamic(state) : notifyCircuit(initial, pos)) {
                         var p = base.offset(pos);
                         world.updateNeighborsAt(p, state.getBlock());
                         world.neighborChanged(p, state.getBlock(), null);
                     }
                 }
                 edits.clear();
-                if (press != null && issue.isEmpty())
-                    press(press);
+                if (initialPress != null && issue.isEmpty())
+                    press(initialPress);
+                initialPress = null;
                 if (!issue.isEmpty())
                     finish("");
-            } catch (RuntimeException ex) {
-                finish("Initialization stopped: " + ex.getClass().getSimpleName());
             } finally {
                 quiet = false;
-                ACTIVE.remove();
             }
-            return f;
         }
     }
     public static List<Entity> probes(Level world, AABB area) {
-        if (world.dimension() != KEY || world.isClientSide())
+        if (!isScratch(world.dimension()) || world.isClientSide())
             return null;
         var t = ACTIVE.get();
         if (t == null || t.world != world)
@@ -478,11 +742,11 @@ public final class ScratchSpace {
         return result;
     }
     public static boolean mutate(Level world, BlockPos pos, BlockState state) {
-        if (world.isClientSide() || world.dimension() != KEY)
+        if (world.isClientSide() || !isScratch(world.dimension()))
             return true;
         var t = ACTIVE.get();
         if (t == null || t.world != world)
-            return false;
+            return NbtTrial.permit(world, pos, state);
         var local = pos.subtract(t.base);
         if (!t.box.contains(local)
                 || !(allowed(state) || state.is(Blocks.MOVING_PISTON) || state.is(Blocks.PISTON_HEAD))) {
@@ -492,6 +756,15 @@ public final class ScratchSpace {
         }
         if (!t.count(pos, "write"))
             return false;
+        if (!t.clearing) {
+            if (!t.touched.contains(local) && t.touched.size() >= ScratchLimits.ACTIVE_BLOCKS) {
+                t.overBudget = true;
+                t.issue = "Scratch active position limit";
+                return false;
+            }
+            t.hold(pos);
+            t.touched.add(local.immutable());
+        }
         if (state.is(Blocks.MOVING_PISTON))
             t.moving.add(pos.immutable());
         if (!t.quiet && !t.clearing && t.log.size() < 64)
@@ -499,15 +772,17 @@ public final class ScratchSpace {
         return true;
     }
     public static boolean neighbor(Level level, BlockPos pos) {
-        if (level.dimension() != KEY)
+        if (!isScratch(level.dimension()))
             return true;
         var t = ACTIVE.get();
         return t != null && t.world == level && !t.clearing && t.box.contains(pos.subtract(t.base))
                 && t.count(pos, "neighbor");
     }
     public static boolean event(ServerLevel level, BlockPos p, Block block, int type, int data) {
-        if (level.dimension() != KEY)
+        if (!isScratch(level.dimension()))
             return false;
+        if (NbtTrial.event(level, p, block, type, data))
+            return true;
         var t = ACTIVE.get();
         if (neighbor(level, p))
             t.events.add(new Event(p.immutable(), block, type, data));
@@ -516,7 +791,7 @@ public final class ScratchSpace {
     public static boolean schedule(Object scheduler, ScheduledTick<?> tick) {
         var t = ACTIVE.get();
         if (t == null || scheduler != t.world.getBlockTicks())
-            return false;
+            return NbtTrial.schedule(scheduler, tick);
         if (tick.type() instanceof Block block && neighbor(t.world, tick.pos())
                 && t.keys.add(List.of(tick.pos(), block))) {
             if (t.scheduled.size() >= 256) {
@@ -532,16 +807,14 @@ public final class ScratchSpace {
     boolean visiting(UUID player) {
         return visits.active(player);
     }
-    void tick(ServerLevel world) {
-        if (world.dimension() != KEY)
-            return;
-        advance(world, world.getServer().getTickCount());
-    }
     void advance(ServerLevel world, long now) {
         boolean freed = false;
         for (var t : List.copyOf(trials.values())) {
             var player = world.getServer().getPlayerList().getPlayer(t.owner.player);
-            if (now >= t.expires || player == null) {
+            if (t.world != null && t.world.failed()) {
+                abort(t, t.world.failure());
+                freed = true;
+            } else if (now >= t.expires || player == null) {
                 close(t);
                 freed = true;
             } else if (!canUse(player)) {
@@ -565,6 +838,9 @@ public final class ScratchSpace {
     }
 
     void revoke(UUID owner) {
+        var validation = validations.get(owner);
+        if (validation != null)
+            validation.cancel("NBT access revoked");
         for (var t : List.copyOf(trials.values()))
             if (owner.equals(t.owner.player))
                 freezeForAccess(t);
@@ -585,6 +861,8 @@ public final class ScratchSpace {
             return;
         var job = new JsonObject();
         job.addProperty("ticks", t.remaining);
+        if (t.initialPress != null)
+            job.add("press", Values.point(t.initialPress));
         var sequence = new JsonArray();
         t.presses.forEach((tick, pos) -> {
             if (tick >= t.frames) {
@@ -624,16 +902,21 @@ public final class ScratchSpace {
 
     private ScratchVisits.Scene scene(ServerPlayer viewer, UUID id) {
         var target = trials.get(id);
-        if (target == null || target.base == null || !mayVisit(viewer, target.owner.player))
+        if (target == null || target.base == null || target.world != viewer.level() || target.world.failed()
+                || !mayVisit(viewer, target.owner.player))
             return null;
         var player = target.world.getServer().getPlayerList().getPlayer(target.owner.player);
         if (player == null)
             return null;
         var states = new HashMap<BlockPos, BlockState>();
         var children = new JsonArray();
+        var high = new BlockPos(11, 31, 11);
         for (var t : trials.values()) {
             if (t.base == null || !t.owner.player.equals(target.owner.player))
                 continue;
+            var highPoint = at(t.box, t.offset).max();
+            high = new BlockPos(Math.max(high.getX(), highPoint.getX()), Math.max(high.getY(), highPoint.getY()),
+                    Math.max(high.getZ(), highPoint.getZ()));
             var child = describe(t);
             if (t.run != null && t.players != null)
                 child.add("probes", t.players.visible());
@@ -644,13 +927,13 @@ public final class ScratchSpace {
                         states.put(t.offset.offset(p), s);
                 });
             else
-                for (var p : t.box) {
+                for (var p : t.touched) {
                     var state = t.world.getBlockState(t.base.offset(p));
                     if (!state.isAir())
                         states.put(t.offset.offset(p), state);
                 }
         }
-        var layout = Values.box(BlockBox.of(BlockPos.ZERO, new BlockPos(11, 31, 11)));
+        var layout = Values.box(BlockBox.of(BlockPos.ZERO, high));
         layout.addProperty("player", player.getGameProfile().getName());
 
         layout.add("drafts", children);
@@ -658,10 +941,18 @@ public final class ScratchSpace {
     }
 
     void leave(UUID owner) {
+        for (var entry : List.copyOf(validations.entrySet()))
+            if (owner == null || entry.getKey().equals(owner))
+                entry.getValue().cancel("NBT trial cancelled on disconnect");
         for (var t : List.copyOf(trials.values()))
             if (owner == null || owner.equals(t.owner.player))
                 close(t);
         if (owner == null) {
+            for (var level : dimensions.values()) {
+                visits.evacuate(level);
+                level.dispose();
+            }
+            dimensions.clear();
             plots.clear();
             requests.clear();
             saves.clear();
@@ -673,7 +964,7 @@ public final class ScratchSpace {
             plots.remove(owner);
             requests.remove(owner);
             if (!trials.isEmpty())
-                assign(trials.values().iterator().next().world.getServer().getTickCount());
+                assign(trials.values().iterator().next().server.getTickCount());
         }
     }
     JsonObject manage(ServerPlayer player, JsonObject args) {
@@ -710,13 +1001,16 @@ public final class ScratchSpace {
                 saves.removeFirst();
             if (Values.integer(args, "revision", -1, 0, Integer.MAX_VALUE) != revision || saves.size() >= 12)
                 throw new IllegalStateException("Refresh scratch settings before saving");
-            var next = ScratchLimits.parse(args);
+            var next = limits.update(args, AtelierPermission.NBT_CONFIGURE.allowed(player));
             try {
                 next.store(file());
             } catch (java.io.IOException ex) {
                 throw new IllegalStateException("Could not save scratch settings", ex);
             }
             limits = next;
+            if (!limits.nbtEdit())
+                for (var job : List.copyOf(validations.values()))
+                    job.cancel("NBT editing disabled");
             saves.addLast(now);
             revision++;
             assign(now);
@@ -728,7 +1022,7 @@ public final class ScratchSpace {
                 case "visit" -> {
                     if (t.base == null || !mayVisit(player, target))
                         throw new IllegalStateException("Waiting for scratch space or visitor permission");
-                    visits.enter(player, t.id, plots.get(player.getUUID()), t.offset,
+                    visits.enter(player, t.world, t.id, plots.get(player.getUUID()), t.offset,
                             new BlockPos(t.box.sizeX(), t.box.sizeY(), t.box.sizeZ()));
                     return reply;
                 }
@@ -761,6 +1055,8 @@ public final class ScratchSpace {
         }
         if (configure) {
             reply.add("limits", limits.data());
+            reply.addProperty("nbtAcknowledged", limits.acknowledged());
+            reply.addProperty("nbtConfigure", AtelierPermission.NBT_CONFIGURE.allowed(player));
             reply.addProperty("revision", revision);
         }
         reply.addProperty("visiting", visits.watching(player));
@@ -803,10 +1099,11 @@ public final class ScratchSpace {
         return BlockBox.of(target, target.offset(src.sizeX() - 1, src.sizeY() - 1, src.sizeZ() - 1));
     }
     private static void limit(BlockBox area) {
-        if (area.sizeX() <= 0 || area.sizeY() <= 0 || area.sizeZ() <= 0 || area.sizeX() > 12 || area.sizeY() > 24
-                || area.sizeZ() > 12
+        if (area.sizeX() <= 0 || area.sizeY() <= 0 || area.sizeZ() <= 0 || area.sizeX() > ScratchLimits.HARD_EDGE
+                || area.sizeY() > ScratchLimits.HARD_EDGE
+                || area.sizeZ() > ScratchLimits.HARD_EDGE
                 || area.sizeX() * area.sizeY() * area.sizeZ() > 1024)
-            throw new IllegalArgumentException("Max 12x24x12 and 1024 blocks");
+            throw new IllegalArgumentException("Copy at most 1024 blocks inside the scratch bounds");
     }
     private static String conversationTitle(JsonObject args) {
         return label(args, "conversationTitle");
@@ -817,14 +1114,13 @@ public final class ScratchSpace {
     }
     public static boolean local(JsonObject args) {
         return switch (Values.text(args, "op", "")) {
-            case "allocate", "read", "write", "reset", "run", "release" -> true;
+            case "limits", "allocate", "read", "write", "reset", "run", "release" -> true;
             default -> false;
         };
     }
     CompletableFuture<JsonObject> call(ServerPlayer player, Worksite site, JsonObject args) {
         var level = player.level();
-        var world = level.getServer().getLevel(KEY);
-        if (world == null || level == world && (!visits.watching(player) || !local(args))
+        if (isScratch(level.dimension()) && (!visits.watching(player) || !local(args))
                 || !canUse(player))
             throw new IllegalStateException("Scratch dimension or Axiom permissions unavailable");
         long now = level.getServer().getTickCount();
@@ -832,13 +1128,12 @@ public final class ScratchSpace {
                 Values.integer(args, "operator", 0, 0, Integer.MAX_VALUE));
         String op = Values.required(args, "op");
         load();
+        if (op.equals("limits"))
+            return CompletableFuture.completedFuture(limits.options());
         if (!plots.containsKey(owner.player))
             join(player);
         if (op.equals("allocate")) {
-            var size = Values.point(args, "size");
-            if (size.getX() < 1 || size.getY() < 1 || size.getZ() < 1)
-                throw new IllegalArgumentException("Use positive dimensions");
-            limit(BlockBox.of(BlockPos.ZERO, size.offset(-1, -1, -1)));
+            var size = limits.size(args);
             if (limits.maxAreas() == 0)
                 throw new IllegalStateException("Scratch disabled by server");
             var recent = requests.computeIfAbsent(owner.player, key -> new java.util.ArrayDeque<>());
@@ -849,7 +1144,7 @@ public final class ScratchSpace {
                             .count() >= 4)
                 throw new IllegalStateException("Scratch queue full. Release unused leases or poll read.");
             recent.addLast(now);
-            var t = new Trial(owner, world, size, plots.get(owner.player), now);
+            var t = new Trial(owner, player.getServer(), size, plots.get(owner.player), now);
             t.number = ++serial;
             t.group = trials.values().stream().filter(row -> row.owner.equals(owner))
                     .mapToInt(row -> row.group).findFirst().orElse(t.number);
@@ -863,6 +1158,9 @@ public final class ScratchSpace {
         var t = trials.get(Values.id(args, "lease"));
         if (t == null || !owner.equals(t.owner))
             throw new IllegalArgumentException("Invalid or expired lease");
+        var world = t.world;
+        if (world != null && world.failed())
+            throw new ScratchLevel.Reset(world.failure());
         if (t.inspect && !op.equals("read"))
             throw new IllegalStateException("Repeated overload. Wait for the player to inspect this trial.");
         if (t.correction && !Set.of("read", "write", "import", "release").contains(op))
@@ -892,11 +1190,10 @@ public final class ScratchSpace {
             var result = t.info();
             var blocks = new JsonArray();
             var states = t.snapshot == null ? t.plan : t.snapshot;
-            for (var pos : area) {
-                var s = states.getOrDefault(pos, AIR);
-                if (!s.isAir())
+            states.forEach((pos, s) -> {
+                if (area.contains(pos) && !s.isAir())
                     blocks.add(pos.toShortString() + " " + BlockStateParser.serialize(s));
-            }
+            });
             result.add("blocks", blocks);
             return CompletableFuture.completedFuture(result);
         }
@@ -974,10 +1271,14 @@ public final class ScratchSpace {
                     copy.put(target.offset(p.subtract(area.min())),
                             new Source(level.dimension(), p.immutable(), original, s));
                 }
-                t.sources.putAll(copy);
                 var states = new LinkedHashMap<BlockPos, BlockState>();
                 copy.forEach((p, s) -> states.put(p, s.design));
+                // Source comparisons are retained even for air, so bound them independently of block occupancy.
+                if (t.sources.size() + copy.keySet().stream().filter(p -> !t.sources.containsKey(p))
+                        .count() > ScratchLimits.ACTIVE_BLOCKS)
+                    throw new IllegalArgumentException("Import at most 4096 distinct source positions per lease");
                 t.edit(states);
+                t.sources.putAll(copy);
                 return t.info();
             }).whenComplete((r, e) -> {
                 if (t.loading == token)

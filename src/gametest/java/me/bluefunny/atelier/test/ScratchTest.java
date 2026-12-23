@@ -170,6 +170,82 @@ final class ScratchTest {
         require(reply.has("limits") && !reply.getAsJsonObject("limits").has("parallel"), reply);
         return reply;
     }
+    private static JsonObject capacityCall(ClientGameTestContext ctx, String request) {
+        return await(ctx, trial(ctx, "capacity", request));
+    }
+
+    private static void slab(ClientGameTestContext ctx, String key, int y, String block) {
+        ctx.waitTicks(2);
+        var reply = capacityCall(ctx, key + """
+                "op":"write","parts":[{"from":[0,%d,0],"to":[31,%d,31],"block":"%s"}]}
+                """.formatted(y, y, block));
+        require(!reply.has("error"), reply);
+    }
+
+    private static void capacity(ClientGameTestContext ctx) {
+        var allocated = capacityCall(ctx, "{\"op\":\"allocate\",\"preset\":\"large\"}");
+        String lease = allocated.get("lease").getAsString();
+        String key = "{\"lease\":\"" + lease + "\",";
+        String run = key + "\"op\":\"run\",\"ticks\":2}";
+        try {
+            for (int y = 0; y < 4; y++)
+                slab(ctx, key, y, "stone");
+            ctx.waitTicks(2);
+            var rejected = capacityCall(ctx, key + """
+                    "op":"write","parts":[{"from":[0,4,0],"block":"stone"}]}
+                    """);
+            require(rejected.has("error") && rejected.toString().contains("4096"), rejected);
+            ctx.waitTicks(2);
+            var loading = trial(ctx, "capacity", run);
+            ctx.waitTicks(5);
+            admin(ctx, "freeze", lease, null);
+            var paused = await(ctx, loading);
+            require(paused.get("elapsed").getAsInt() == 0 && "frozen".equals(paused.get("state").getAsString()),
+                    paused);
+            admin(ctx, "resume", lease, null);
+            var result = new JsonObject();
+            for (int i = 0; i < 50; i++) {
+                ctx.waitTicks(5);
+                result = capacityCall(ctx, key + """
+                        "op":"read","from":[0,0,0],"to":[0,0,0]}
+                        """);
+                if (!"running".equals(result.get("state").getAsString()))
+                    break;
+            }
+            require(result.get("resultReady").getAsBoolean() && result.get("elapsed").getAsInt() == 2, result);
+            for (int y = 0; y < 4; y++) {
+                var slice = capacityCall(ctx, key + """
+                        "op":"read","from":[0,%d,0],"to":[31,%d,31]}
+                        """.formatted(y, y));
+                require(slice.getAsJsonArray("blocks").size() == 1024, "Lost part of a frozen draft");
+            }
+            ctx.waitTicks(20);
+            for (int y = 0; y < 4; y++)
+                slab(ctx, key, y, "air");
+            require(capacityCall(ctx, waitRequest(lease)).getAsJsonArray("blocks").isEmpty(), "Empty cells retained");
+            for (int y = 4; y < 8; y++)
+                slab(ctx, key, y, "stone");
+            var moved = capacityCall(ctx, run);
+            require(moved.get("resultReady").getAsBoolean() && moved.get("elapsed").getAsInt() == 4, moved);
+            ctx.waitTicks(20);
+            slab(ctx, key, 4, "redstone_block");
+            ctx.waitTicks(2);
+            var cut = capacityCall(ctx, run);
+            require(!cut.get("resultReady").getAsBoolean() && cut.get("overloads").getAsInt() == 1
+                    && cut.get("halted").getAsString().contains("budget"), cut);
+            require(capacityCall(ctx, run).has("error"), "Overload did not require a correction");
+            ctx.waitTicks(20);
+            slab(ctx, key, 4, "stone");
+            ctx.waitTicks(2);
+            var fixed = capacityCall(ctx, run);
+            require(fixed.get("resultReady").getAsBoolean() && fixed.get("ticks").getAsInt() == 2, fixed);
+            System.out.println(
+                    "Atelier scratch: 4096 blocks, 4097 rejected, freeze during loading, clear, move and circuit overload recovery passed");
+        } finally {
+            admin(ctx, "destroy", lease, null);
+        }
+    }
+
     private static void simultaneous(ClientGameTestContext context) {
         var leases = new java.util.ArrayList<String>();
         var jobs = new java.util.ArrayList<java.util.concurrent.CompletableFuture<JsonObject>>();
@@ -254,7 +330,7 @@ final class ScratchTest {
         });
         try (var mcp = new StdioClient(context, path)) {
             mcp.call("context", "{}");
-            require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[12,24,12]}").has("isError"), "Volume limit");
+            require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[65,64,64]}").has("isError"), "Volume limit");
             var permission = new java.util.concurrent.atomic.AtomicReference<>(
                     net.fabricmc.fabric.api.util.TriState.DEFAULT);
             var configure = new java.util.concurrent.atomic.AtomicReference<>(
@@ -377,6 +453,7 @@ final class ScratchTest {
             admin(context, "destroy", waiting, null);
             require(mcp.raw("scratch", waitRequest(waiting)).has("isError"), "Destroyed lease remained");
             freezeRunning(context);
+            capacity(context);
             simultaneous(context);
             require(mcp.raw("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"tnt\",\"from\":[0,0,0]}]}")
                     .has("isError"), "TNT");
@@ -413,7 +490,8 @@ final class ScratchTest {
                     after);
             var pos = new BlockPos(3, 192, 1);
             world.getServer().runOnServer(server -> {
-                var scratch = server.getLevel(ScratchSpace.KEY);
+                var scratch = java.util.stream.StreamSupport.stream(server.getAllLevels().spliterator(), false)
+                        .filter(ScratchSpace::temporary).findFirst().orElseThrow();
                 require(scratch != null && scratch.getBlockState(new BlockPos(2051, 65, 2051)).isAir(), "Scratch leak");
                 require(!scratch.setBlock(new BlockPos(2051, 65, 2051), Blocks.TNT.defaultBlockState(), 3),
                         "Unowned write");
@@ -461,9 +539,23 @@ final class ScratchTest {
                 visit.addProperty("lease", lease);
                 me.bluefunny.atelier.client.AtelierClient.scratch(visit);
             });
-            context.waitFor(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY && c.player.isSpectator(),
+            context.waitFor(
+                    c -> c.level != null && ScratchSpace.isScratch(c.level.dimension()) && c.player.isSpectator(),
                     150);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(-4094, 64, -4094)).is(Blocks.GLASS), 160);
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                var output = net.minecraft.world.level.storage.TagValueOutput
+                        .createWithContext(net.minecraft.util.ProblemReporter.DISCARDING, server.registryAccess());
+                player.saveWithoutId(output);
+                var tag = output.buildResult();
+                require(tag.getStringOr("Dimension", "").equals("minecraft:overworld"), "Saved a temporary dimension");
+                require(tag.read("Pos", net.minecraft.world.phys.Vec3.CODEC).orElseThrow().distanceTo(before) < 1,
+                        "Visitor position persisted");
+                require(tag.read("playerGameType", net.minecraft.world.level.GameType.LEGACY_ID_CODEC)
+                        .orElseThrow() == mode, "Spectator mode persisted");
+                System.out.println("Atelier scratch: saved the visitor's permanent position, mode and dimension");
+            });
             context.waitFor(c -> c.level.getBlockState(new BlockPos(-4085, 64, -4093)).is(Blocks.IRON_BLOCK), 160);
             context.waitTicks(85);
             context.runOnClient(c -> require(me.bluefunny.atelier.client.ui.SelectionTool.hintBounds() != null,
@@ -495,7 +587,7 @@ final class ScratchTest {
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
             context.waitTicks(12);
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.back"));
-            context.waitFor(c -> c.level != null && c.level.dimension() != ScratchSpace.KEY
+            context.waitFor(c -> c.level != null && !ScratchSpace.isScratch(c.level.dimension())
                     && c.gameMode.getPlayerMode() == mode && c.player.position().distanceTo(before) < 2, 160);
             context.waitTicks(6);
             require(session.design().hasDraft(), "Visit removed the design");
@@ -505,11 +597,12 @@ final class ScratchTest {
                 visit.addProperty("lease", lease);
                 AtelierClient.scratch(visit);
             });
-            context.waitFor(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY && c.player.isSpectator(),
+            context.waitFor(
+                    c -> c.level != null && ScratchSpace.isScratch(c.level.dimension()) && c.player.isSpectator(),
                     150);
             permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
             context.waitTicks(25);
-            require(context.computeOnClient(c -> c.level != null && c.level.dimension() == ScratchSpace.KEY),
+            require(context.computeOnClient(c -> c.level != null && ScratchSpace.isScratch(c.level.dimension())),
                     "Own visit required an administrative grant");
             require(mcp.call("scratch", token + "\"op\":\"read\"}").has("blocks"), "Visiting read failed");
             var progress = mcp.call("scratch", token + "\"op\":\"run\",\"ticks\":8}");
@@ -522,7 +615,7 @@ final class ScratchTest {
                 back.addProperty("op", "back");
                 AtelierClient.scratch(back);
             });
-            context.waitFor(c -> c.level != null && c.level.dimension() != ScratchSpace.KEY
+            context.waitFor(c -> c.level != null && !ScratchSpace.isScratch(c.level.dimension())
                     && c.gameMode.getPlayerMode() == mode && c.player.position().distanceTo(before) < 2, 160);
             context.waitTicks(6);
             require(admin(context, "destroy", other, null).get("allowed").getAsBoolean(),

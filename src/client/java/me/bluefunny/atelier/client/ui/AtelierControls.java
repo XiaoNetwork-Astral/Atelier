@@ -66,7 +66,7 @@ public final class AtelierControls {
                 (graphics, tick) -> {
                     var client = Minecraft.getInstance();
                     if (client.screen == null && client.level != null
-                            && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
+                            && me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension()))
                         SelectionTool.scratchHints(graphics, manager, open);
                 });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
@@ -111,7 +111,7 @@ public final class AtelierControls {
                 session.workspace().resetTips();
                 client.setScreen(GuideScreen.setup(null, session));
             }
-            if (client.level != null && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+            if (client.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
                 while (manager.consumeClick()) {
                     if (client.screen == null) {
                         var back = new com.google.gson.JsonObject();

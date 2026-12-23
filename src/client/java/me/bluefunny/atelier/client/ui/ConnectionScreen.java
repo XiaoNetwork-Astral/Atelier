@@ -29,6 +29,12 @@ public final class ConnectionScreen extends Window {
     }
     private Integer draftLimit;
     private JsonObject draftScratch;
+    private boolean nbtConfigure, nbtAcknowledged, nbtAccepted;
+
+    private void scratchPermissions(JsonObject result) {
+        nbtConfigure = result.has("nbtConfigure") && result.get("nbtConfigure").getAsBoolean();
+        nbtAcknowledged = result.has("nbtAcknowledged") && result.get("nbtAcknowledged").getAsBoolean();
+    }
     private Panel.Action resetButton;
     private Component status = Component.empty();
     private int statusColor;
@@ -71,6 +77,7 @@ public final class ConnectionScreen extends Window {
         draft = session.workspace().edit();
         draftLimit = null;
         draftScratch = null;
+        nbtAccepted = false;
         if (form instanceof SubscriptionScreen subscription)
             subscription.reset();
         if (apiEditor != null)
@@ -151,6 +158,8 @@ public final class ConnectionScreen extends Window {
             return;
         }
         var args = draftScratch.deepCopy();
+        if (nbtAccepted && draftScratch.has("nbtEdit") && draftScratch.get("nbtEdit").getAsBoolean())
+            args.addProperty("acceptNbtRisk", true);
         args.addProperty("revision", scratchRevision);
         args.addProperty("op", "save");
         saving = true;
@@ -165,9 +174,11 @@ public final class ConnectionScreen extends Window {
                         refreshFailedEdit(true);
                         return;
                     }
+                    scratchPermissions(result);
                     scratch = result.getAsJsonObject("limits");
                     scratchRevision = result.get("revision").getAsInt();
                     draftScratch = null;
+                    nbtAccepted = false;
                     saved(done);
                 }));
     }
@@ -194,6 +205,7 @@ public final class ConnectionScreen extends Window {
                         if (!entry.getValue().equals(scratch.get(entry.getKey())))
                             merged.add(entry.getKey(), entry.getValue());
                     });
+                    scratchPermissions(current);
                     scratch = updated;
                     scratchRevision = revision;
                     draftScratch = merged.equals(scratch) ? null : merged;
@@ -390,7 +402,10 @@ public final class ConnectionScreen extends Window {
                     if (minecraft.screen != this || draftScratch != null || saving)
                         return;
                     if (error == null && result != null && result.has("limits")) {
-                        if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision)) {
+                        if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision
+                                || result.has("nbtConfigure")
+                                        && result.get("nbtConfigure").getAsBoolean() != nbtConfigure)) {
+                            scratchPermissions(result);
                             scratch = result.getAsJsonObject("limits");
                             scratchRevision = result.get("revision").getAsInt();
                             if (page == 4 && !menuOpen())
@@ -413,6 +428,40 @@ public final class ConnectionScreen extends Window {
                     if (min + i != value)
                         saveScratch(field, min + i);
                 })).value(Integer.toString(value)).aligned().dropdown()).active &= !saving;
+    }
+
+    private void scratchVolume() {
+        String key = "maxVolume";
+        int current = (draftScratch == null ? scratch : draftScratch).get(key).getAsInt();
+        var sizes = java.util.stream.IntStream
+                .of(64, 512, 1024, 4096, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152, current)
+                .distinct().sorted().boxed().toList();
+        var labels = sizes.stream().map(n -> (Component) Component.literal(n.toString())).toList();
+        addRow(Panel.action(Component.translatable("atelier.scratch.maxVolume"),
+                src -> choices(src, labels, sizes.indexOf(current), i -> saveScratch(key, sizes.get(i))))
+                .value(Integer.toString(current)).aligned().dropdown()).active &= !saving;
+    }
+    private void nbtSetting() {
+        boolean enabled = (draftScratch == null ? scratch : draftScratch).get("nbtEdit").getAsBoolean();
+        Runnable change = () -> {
+            if (saving || scratch == null || !nbtConfigure)
+                return;
+            if (draftScratch == null)
+                draftScratch = scratch.deepCopy();
+            draftScratch.addProperty("nbtEdit", !enabled);
+            if (draftScratch.equals(scratch))
+                draftScratch = null;
+            rebuildWidgets();
+        };
+        option("atelier.scratch.nbtEdit", () -> {
+            if (enabled || nbtAcknowledged || nbtAccepted)
+                change.run();
+            else
+                switchTo(new SettingsPrompt(this, () -> {
+                    nbtAccepted = true;
+                    change.run();
+                }));
+        }).toggle(enabled).active &= !saving;
     }
 
     private void saveScratch(String field, int value) {
@@ -550,6 +599,12 @@ public final class ConnectionScreen extends Window {
             if (scratch != null) {
                 scratchSetting("perPlayer", 1, 8);
                 scratchSetting("maxAreas", 0, 256);
+                if (scratch.has("maxEdge"))
+                    scratchSetting("maxEdge", 1, 128);
+                if (scratch.has("maxVolume"))
+                    scratchVolume();
+                if (nbtConfigure)
+                    nbtSetting();
             }
         } else if (page == 3) {
             option("atelier.rules.manage", () -> {

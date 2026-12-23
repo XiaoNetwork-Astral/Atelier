@@ -66,6 +66,10 @@ public final class WorldSurvey {
 
     public interface PlannedEdits {
         me.bluefunny.atelier.edit.NativeBatch.Edit find(BlockPos pos);
+        boolean requiresNbt(BlockPos pos);
+    }
+    public boolean plannedNbt(BlockPos pos) {
+        return projection instanceof PlannedEdits edits && edits.requiresNbt(pos);
     }
     public me.bluefunny.atelier.edit.NativeBatch.Edit planned(BlockPos pos) {
         return projection instanceof PlannedEdits edits ? edits.find(pos) : null;

@@ -381,6 +381,9 @@ public final class ServerLink {
             if (AtelierPackets.readOnly(tool, args))
                 return new ReceiptCheck(null, null, true, scope);
             return switch (tool) {
+                case "atelier_nbt" -> "patch".equals(text(args, "op"))
+                        ? newAction(args, scope)
+                        : new ReceiptCheck(null, null, false, scope);
                 case "atelier_build", "atelier_stamp", "atelier_terrain", "axiom_apply", "structure_import",
                         "rewind_apply" ->
                     newAction(args, scope);

@@ -14,7 +14,8 @@ public enum AtelierPermission {
             "scratch.use"), SCRATCH_VISIT("scratch.visit"), STRUCTURE_EXPORT("structure.export"), STRUCTURE_IMPORT(
                     "structure.import"), STRUCTURE_CONTENTS("structure.contents",
                             2), SELECTION_MANAGE("selection.manage", 4), SELECTION_CONFIGURE("selection.configure",
-                                    4), SCRATCH_MANAGE("scratch.manage", 4), SCRATCH_CONFIGURE("scratch.configure", 4);
+                                    4), SCRATCH_MANAGE("scratch.manage", 4), SCRATCH_CONFIGURE("scratch.configure",
+                                            4), NBT_CONFIGURE("nbt.configure", 4), NBT_EDIT("nbt.edit", 2);
 
     final String node;
     final int level;

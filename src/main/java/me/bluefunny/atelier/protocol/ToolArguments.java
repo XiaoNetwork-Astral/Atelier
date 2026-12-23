@@ -27,7 +27,7 @@ final class ToolArguments {
         return String.join("、", names);
     }
 
-    private static final Set<String> PART = Set.of("shape", "block", "palette", "seed", "waxed", "only");
+    private static final Set<String> PART = Set.of("shape", "block", "palette", "seed", "waxed", "only", "nbt");
 
     static void check(String tool, JsonObject args) {
         String op = Values.text(args, "op", "");
@@ -75,9 +75,28 @@ final class ToolArguments {
                     if (!Set.of("worker", "op", "options").contains(key) && !allowed.contains(key))
                         invalid("action." + op, key);
             }
+            case "nbt" -> {
+                switch (op) {
+                    case "inspect" -> fields("nbt.inspect", args, "op", "block");
+                    case "read" -> fields("nbt.read", args, "op", "at", "source");
+                    case "diff" -> fields("nbt.diff", args, "op", "at", "other", "source");
+                    case "simulate" -> {
+                        fields("nbt.simulate", args, "op", "at", "block", "nbt", "ticks", "source");
+                        if (args.has("at") == args.has("block") || args.has("block") && args.has("source"))
+                            invalid("nbt.simulate", "choose one of at or block");
+                    }
+                    case "patch" -> fields("nbt.patch", args, "op", "at", "nbt", "options");
+                    default -> throw new IllegalArgumentException("Unknown NBT operation");
+                }
+            }
             case "scratch" -> {
                 switch (op) {
-                    case "allocate" -> fields("scratch.allocate", args, "op", "size");
+                    case "limits" -> fields("scratch.limits", args, "op");
+                    case "allocate" -> {
+                        fields("scratch.allocate", args, "op", "size", "preset");
+                        if (args.has("size") == args.has("preset"))
+                            invalid("scratch.allocate", "choose exactly one of preset or size");
+                    }
                     case "read" -> fields("scratch.read", args, "op", "lease", "from", "to");
                     case "write" -> {
                         fields("scratch.write", args, "op", "lease", "parts");
@@ -112,6 +131,7 @@ final class ToolArguments {
         boolean edit = switch (tool) {
             case "axiom_edit", "build", "shape", "stamp", "terrain" -> true;
             case "structure" -> "import".equals(op);
+            case "nbt" -> "patch".equals(op);
             default -> false;
         };
         Set<String> allowed = switch (tool) {

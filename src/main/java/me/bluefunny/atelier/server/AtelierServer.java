@@ -51,6 +51,7 @@ public final class AtelierServer {
                         ? CONTROL
                         : AtelierPackets.readOnly(tool, args) ? READ : BUILD;
                 case "atelier_project", "atelier_survey", "axiom_scene", "scene", "structure_export" -> READ;
+                case "atelier_nbt" -> AtelierPackets.readOnly(tool, args) ? READ : BUILD;
                 case "atelier_scratch" -> "export".equals(Values.text(args, "op", "")) ? SCRATCH_EXPORT : SCRATCH;
                 case "structure_import" -> Values.flag(args, "contents", false) ? IMPORT_CONTENTS : IMPORT;
                 default -> BUILD;
@@ -159,8 +160,10 @@ public final class AtelierServer {
                         || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE))
                     refresh(player);
         });
+        ServerTickEvents.END_SERVER_TICK.register(scratch::maintain);
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING
+                .register(server -> scratch.leave(null));
         ServerTickEvents.END_WORLD_TICK.register(level -> {
-            scratch.tick(level);
             var sites = worlds.get(level);
             if (sites != null) {
                 long active = Math.max(1, sites.values().stream().filter(Worksite::active).count());
@@ -183,8 +186,6 @@ public final class AtelierServer {
             stopPlayer(handler.player.getUUID(), "Disconnected");
         });
         ServerWorldEvents.UNLOAD.register((server, level) -> {
-            if (level.dimension() == ScratchSpace.KEY)
-                scratch.leave(null);
             replies.values().forEach(cache -> cache.values().removeIf(reply -> reply.level() == level));
             var sites = worlds.remove(level);
             if (sites != null) {
@@ -293,7 +294,7 @@ public final class AtelierServer {
             return CompletableFuture.completedFuture(scratch.manage(player, args));
         if (tool.equals("atelier_scratch") && ScratchSpace.local(args))
             return scratch.call(player, null, args);
-        if (player.level().dimension() == ScratchSpace.KEY)
+        if (ScratchSpace.isScratch(player.level().dimension()))
             throw new IllegalStateException("Return from the scratch area before using tools");
         return switch (tool) {
             case "repair_check" -> site(player).verify(player, args);
@@ -356,6 +357,7 @@ public final class AtelierServer {
                         () -> CompletableFuture.completedFuture(BuildPlan.workspace(args, data, revision)));
             }
             case "scene" -> SceneData.read(player, args, site(player).projection(args));
+            case "atelier_nbt" -> NbtTools.call(player, site(player), scratch, args);
             case "atelier_scratch" -> scratch.call(player, site(player), args);
             case "atelier_survey" -> site(player).measure(player, args);
             case "atelier_build" -> {
@@ -399,7 +401,7 @@ public final class AtelierServer {
         var sites = worlds.computeIfAbsent(player.level(), level -> new HashMap<>());
         var storage = histories.computeIfAbsent(player.level(),
                 ignored -> new HistoryStorage());
-        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites, storage));
+        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites, storage, scratch));
     }
 
     private static JsonObject failed(Throwable failure) {
@@ -408,6 +410,8 @@ public final class AtelierServer {
         }
         if (failure instanceof IllegalArgumentException || failure instanceof IllegalStateException) {
             var result = Values.error(failure.getMessage());
+            if (failure instanceof ScratchLevel.Reset)
+                result.addProperty("code", "scratch_reset");
             if (failure instanceof SelectionAccess.MissingPermission)
                 result.addProperty("code", "selection_required");
             return result;

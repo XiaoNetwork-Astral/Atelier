@@ -21,7 +21,7 @@ abstract class ScratchEventsMixin {
     }
     @Inject(method = "addFreshEntity", at = @At("HEAD"), cancellable = true)
     private void atelier$noEntities(Entity entity, CallbackInfoReturnable<Boolean> ci) {
-        if (((ServerLevel) (Object) this).dimension() == ScratchSpace.KEY)
+        if (ScratchSpace.isScratch(((ServerLevel) (Object) this).dimension()))
             ci.setReturnValue(false);
     }
 }

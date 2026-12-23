@@ -130,7 +130,7 @@ final class ScratchScreen extends ManagementPage {
                     Component.translatable(armed ? "atelier.scratch.confirm" : "atelier.scratch.destroy"),
                     () -> request("destroy", id)).danger(armed).confirm(armed));
         }
-        if (minecraft.level != null && minecraft.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
+        if (minecraft.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(minecraft.level.dimension()))
             addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(96, w / 3),
                     Component.translatable("atelier.scratch.back"), () -> {
                         var back = new JsonObject();
@@ -152,7 +152,7 @@ final class ScratchScreen extends ManagementPage {
             g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
         boolean visiting = minecraft.level != null
-                && minecraft.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY;
+                && me.bluefunny.atelier.server.ScratchSpace.isScratch(minecraft.level.dimension());
         if (failed || !visiting && !filtered.isEmpty()) {
             String tip = Component.translatable(failed ? "atelier.scratch.failed" : "atelier.fast").getString();
             int left = visiting ? x + 115 : x + 11;

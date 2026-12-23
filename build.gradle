@@ -142,6 +142,7 @@ tasks.named('runClientGameTest') {
     }
     systemProperty 'atelier.test.integrations', providers.gradleProperty('atelierIntegrations').getOrElse('false')
     systemProperty 'atelier.test.scratch', providers.gradleProperty('atelierScratch').getOrElse('false')
+    systemProperty 'atelier.test.nbt', providers.gradleProperty('atelierNbt').getOrElse('false')
     // Start in Chinese. Reloading the atlas mid-test can deadlock Axiom's native font loader.
     def isolated = layout.buildDirectory.dir('run/clientGameTest')
     def expected = layout.projectDirectory.asFile.canonicalFile.toPath().resolve('build/run/clientGameTest')

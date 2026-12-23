@@ -146,7 +146,7 @@ public final class PreviewRenderer {
                     if (Minecraft.getInstance().screen != null || !workspace.showCards())
                         return;
                     var level = Minecraft.getInstance().level;
-                    if (level != null && level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+                    if (level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(level.dimension())) {
                         overlay.hud(graphics, 0, 0);
                         return;
                     }
@@ -334,7 +334,7 @@ public final class PreviewRenderer {
         }
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.level == null
-                || client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+                || me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
             return;
         }
         long now = System.nanoTime();
@@ -546,7 +546,7 @@ public final class PreviewRenderer {
             overlay.clear();
             return;
         }
-        if (client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+        if (me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
             overlay.prepareScratch(context, System.nanoTime());
             overlay.render(context, COLOR_TYPE);
             return;

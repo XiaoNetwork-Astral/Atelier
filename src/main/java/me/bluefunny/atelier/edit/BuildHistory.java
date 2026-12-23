@@ -206,6 +206,8 @@ public final class BuildHistory {
         verify.accept(edits);
         var label = (redo ? "Redo " : "Undo ") + original.label();
         var inverse = add(new BuildAction(request, owner, agent, label, 256, edits, Map.of()));
+        if (redo)
+            inverse.applyProtections(List.of(original));
         var step = new Step(originalId, inverse, !redo);
         inverses.put(inverse.id(), step);
         steps.computeIfAbsent(originalId, id -> new ArrayList<>()).add(step);

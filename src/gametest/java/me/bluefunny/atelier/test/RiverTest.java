@@ -144,6 +144,10 @@ public final class RiverTest implements FabricClientGameTest {
                 LOGGER.info("Atelier access checks passed");
                 return;
             }
+            if (Boolean.getBoolean("atelier.test.nbt")) {
+                NbtTest.run(context, world);
+                return;
+            }
             if (Boolean.getBoolean("atelier.test.scratch")) {
                 ScratchTest.run(context, world);
                 return;

@@ -92,6 +92,7 @@ public final class AtelierPackets {
             case "atelier_axiom", "axiom_scene", "repair_page", "receipt_lookup", "selection_masks", "scene",
                     "atelier_survey", "structure_export" ->
                 true;
+            case "atelier_nbt" -> Set.of("read", "diff", "inspect", "simulate").contains(op);
             case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait").contains(op);
             case "atelier_project" -> Set.of("", "resume", "list", "history", "projects", "get").contains(op);
             default -> false;

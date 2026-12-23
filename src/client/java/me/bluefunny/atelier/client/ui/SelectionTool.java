@@ -119,7 +119,7 @@ public final class SelectionTool implements BuilderTool {
         var mc = Minecraft.getInstance();
         if (mc.options.hideGui)
             return null;
-        if (mc.level != null && mc.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY)
+        if (mc.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(mc.level.dimension()))
             return mc.screen == null && !mc.options.hideGui ? hints : null;
         return BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
                 && !ContextMenuManager.getInstance().isActive() ? hints : null;
@@ -235,7 +235,7 @@ public final class SelectionTool implements BuilderTool {
     public void renderScreen(GuiGraphics graphics, int width, int height, float tick) {
         var mc = Minecraft.getInstance();
         if (!mc.options.hideGui && mc.level != null
-                && mc.level.dimension() != me.bluefunny.atelier.server.ScratchSpace.KEY)
+                && !me.bluefunny.atelier.server.ScratchSpace.isScratch(mc.level.dimension()))
             drawHints(graphics, width, height);
     }
 

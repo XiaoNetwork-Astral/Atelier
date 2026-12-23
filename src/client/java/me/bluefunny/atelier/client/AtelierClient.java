@@ -90,7 +90,7 @@ public final class AtelierClient implements ClientModInitializer {
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
             previews.scratch(null);
             TRIALS.followVisit(world);
-            if (world.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY) {
+            if (me.bluefunny.atelier.server.ScratchSpace.isScratch(world.dimension())) {
                 SESSION.visiting();
                 return;
             }
@@ -109,7 +109,7 @@ public final class AtelierClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ADMIN.tick();
             TRIALS.tick();
-            if (client.level == null || client.level.dimension() != me.bluefunny.atelier.server.ScratchSpace.KEY)
+            if (client.level == null || !me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension()))
                 SESSION.conversations().tick();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());

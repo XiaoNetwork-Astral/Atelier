@@ -11,10 +11,37 @@ public final class ScratchLeaseTest {
     private ScratchLeaseTest() {
     }
 
+    public static void owners(ServerPlayer player) {
+        var space = new ScratchSpace();
+        var server = player.getServer();
+        var otherId = java.util.UUID.randomUUID();
+        var first = space.world(player);
+        try {
+            var second = space.world(server, otherId);
+            if (first == second || first.dimension() == second.dimension() || first != space.world(player)
+                    || second != space.world(server, otherId) || !first.noSave() || !second.noSave())
+                throw new AssertionError("Shared or persistent scratch level");
+            first.fault("test", new IllegalArgumentException());
+            if (second.failed() || !first.failed())
+                throw new AssertionError("Cross-owner fault");
+        } finally {
+            space.leave(null);
+        }
+        try {
+            var restarted = space.world(player);
+            if (restarted.dimension() == first.dimension() || restarted.failed())
+                throw new AssertionError("Reused temporary world");
+            System.out.println(
+                    "Atelier NBT: distinct private dimensions per UUID, owner-local fault and fresh restart passed");
+        } finally {
+            space.leave(null);
+        }
+    }
+
     public static void run(ServerPlayer player) {
         // Use the real server player and a separate set of leases. Advance this set only.
         var server = player.level().getServer();
-        var world = server.getLevel(ScratchSpace.KEY);
+        var world = server.overworld();
         long now = server.getTickCount();
         var space = new ScratchSpace();
         var request = new JsonObject();

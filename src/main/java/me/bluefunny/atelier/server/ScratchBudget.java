@@ -39,6 +39,11 @@ final class ScratchBudget {
             return true;
         if (loading || updates < 128 || start < 0 || updates % 32 != 0)
             return false;
+        return overTime();
+    }
+    boolean overTime() {
+        if (start < 0)
+            return false;
         long spent = clock.getAsLong() - start;
         if (spent <= limit)
             return false;

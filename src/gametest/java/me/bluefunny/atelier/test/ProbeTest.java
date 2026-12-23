@@ -137,7 +137,8 @@ final class ProbeTest {
             var data = (ScratchPlayerData) list;
             require(list.getPlayerCount() == counts[0] && data.atelier$advancements().size() == counts[1]
                     && data.atelier$stats().size() == counts[2], "Probe leaked into player records");
-            require(server.getLevel(ScratchSpace.KEY).players().isEmpty(), "Persistent scratch probe");
+            require(java.util.stream.StreamSupport.stream(server.getAllLevels().spliterator(), false)
+                    .filter(ScratchSpace::temporary).allMatch(w -> w.players().isEmpty()), "Persistent scratch probe");
         });
         System.out.println(
                 "Atelier scratch probes: pressure plate, timed lever, blocked path, frozen passenger, boundary, identity cleanup passed");

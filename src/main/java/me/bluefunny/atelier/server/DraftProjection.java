@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.edit.SectionCells;
 
 /** A read-only overlay. Surveys typically touch only a small fraction of a staged design. */
 final class DraftProjection extends AbstractMap<BlockPos, BlockState>
@@ -19,8 +20,15 @@ final class DraftProjection extends AbstractMap<BlockPos, BlockState>
             me.bluefunny.atelier.survey.WorldSurvey.PlannedEdits {
     private final Map<BlockPos, Edit> small = new HashMap<>();
     private final Map<Long, java.util.List<EditPages>> large = new HashMap<>();
+    private final SectionCells nbt = new SectionCells();
     private int size;
+    @Override
+    public boolean requiresNbt(BlockPos pos) {
+        return nbt.contains(pos);
+    }
     void include(BuildAction action) {
+        if (action.requiresNbt())
+            action.targetsFrom(0).sections(nbt::add);
         var pages = action.pages();
         if (pages == null) {
             for (var edit : action.edits())

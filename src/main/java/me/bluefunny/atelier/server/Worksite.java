@@ -584,6 +584,7 @@ final class Worksite {
     }
 
     private final HistoryStorage storage;
+    private final ScratchSpace scratch;
     private final Map<UUID, Worksite> peers;
     private final Map<UUID, Claim> claims = new HashMap<>();
 
@@ -597,6 +598,10 @@ final class Worksite {
     }
 
     Worksite(ServerPlayer player, Map<UUID, Worksite> peers, HistoryStorage storage) {
+        this(player, peers, storage, null);
+    }
+    Worksite(ServerPlayer player, Map<UUID, Worksite> peers, HistoryStorage storage, ScratchSpace scratch) {
+        this.scratch = scratch;
         this.storage = storage;
         this.peers = peers;
         level = player.level();
@@ -979,6 +984,12 @@ final class Worksite {
             make.get().thenCompose(plan -> {
                 if (receipt.isDone())
                     throw new IllegalStateException("Cancelled before survey");
+                if (plan.nbt() != null) {
+                    if (scratch == null || !preview)
+                        throw new IllegalStateException("Use a reviewed design for NBT edits");
+                    scratch.requireNbt(player);
+                    plan.nbt().bind(state -> scratch.defaults(player, state));
+                }
                 var revision = design == null ? null : revisions.get(design);
                 var overlay = projection(args);
                 var protections = book.protections();
@@ -992,6 +1003,11 @@ final class Worksite {
                 Runnable guard = () -> {
                     requireBuild(player);
                     plan.importAccess().require(player);
+                    if (plan.requiresNbt()) {
+                        if (!preview || scratch == null)
+                            throw new IllegalStateException("Use a reviewed design for NBT edits");
+                        scratch.requireNbt(player);
+                    }
                     if (receipt.isDone() || design != null && revision != revisions.get(design)
                             || !rules.equals(access()) || !protections.equals(book.protections()))
                         throw new IllegalStateException(
@@ -1025,27 +1041,43 @@ final class Worksite {
                         return plan.paged();
                     });
                 };
-                Supplier<JsonObject> finish = () -> {
+                Supplier<CompletableFuture<JsonObject>> finish = () -> {
                     guard.run();
                     var changes = marks.stale(scope, reader, assembled.observed);
                     if (!changes.isEmpty())
-                        return reread(changes);
+                        return CompletableFuture.completedFuture(reread(changes));
                     var draft = assembled.finish(plan);
                     var neighbors = assembled.updates();
                     var replaced = assembled.replaced;
                     changes = marks.stale(scope, reader, assembled.observed);
                     if (!changes.isEmpty())
-                        return reread(changes);
+                        return CompletableFuture.completedFuture(reread(changes));
                     checkAssignment(args, draft.edits());
-                    if (!preview)
+                    if (!preview || plan.requiresNbt())
                         checkConstruction(reader, draft.edits());
-                    return accept(player, args, request, agent, label, pace, interval, design, preview,
-                            plan, draft, neighbors, replaced, assembled);
+                    if (plan.nbt() != null && !draft.edits().isEmpty()) {
+                        var samples = plan.nbt().samples(draft.edits());
+                        if (!samples.isEmpty())
+                            return scratch.validate(player, samples, NbtTrial.MIN_TICKS, false, guard)
+                                    .thenApply(report -> {
+                                        guard.run();
+                                        var stale = marks.stale(scope, reader, assembled.observed);
+                                        if (!stale.isEmpty())
+                                            return reread(stale);
+                                        checkConstruction(reader, draft.edits());
+                                        plan.feedback().add("nbtTrial", report);
+                                        return accept(player, args, request, agent, label, pace, interval, design, true,
+                                                plan, draft, neighbors, replaced, assembled);
+                                    });
+                    }
+                    return CompletableFuture.completedFuture(
+                            accept(player, args, request, agent, label, pace, interval, design, preview,
+                                    plan, draft, neighbors, replaced, assembled));
                 };
                 receipt.whenComplete((ignored, failure) -> assembled.close());
                 if (plan.paged())
-                    return slices.run(step, finish);
-                return step.get().thenApply(last -> finish.get());
+                    return slices.run(step, finish).thenCompose(future -> future);
+                return step.get().thenCompose(last -> finish.get());
             }).whenComplete((result, failure) -> {
                 planning.remove(request, pending);
                 releaseRevision(design);
@@ -1071,6 +1103,8 @@ final class Worksite {
         if (design != null)
             action.stage(design);
         action.requireImport(plan.importAccess());
+        if (plan.requiresNbt())
+            action.requireNbt(scratch::canEditNbt);
         if (args.has("instrument"))
             action.instruments(me.bluefunny.atelier.axiom.AxiomCanvas.tools(args));
         action.checkInstruments(player);
@@ -1448,6 +1482,8 @@ final class Worksite {
         if (history.contains(original)) {
             var target = history.get(original);
             checkOwner(args, target);
+            if (redo)
+                target.checkInstruments(player);
             checkAssignment(args, target.edits().stream().filter(e -> area == null || area.contains(e.pos())).toList());
         }
         requireBuild(player);

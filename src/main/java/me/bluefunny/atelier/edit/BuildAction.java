@@ -225,6 +225,8 @@ public final class BuildAction {
     public void applyProtections(List<BuildAction> original) {
         for (var source : original) {
             instruments.addAll(source.instruments);
+            if (source.nbtAccess != null)
+                requireNbt(source.nbtAccess);
             if (source.importAccess == Structures.ImportAccess.CONTENTS || importAccess == Structures.ImportAccess.NONE)
                 importAccess = source.importAccess;
         }
@@ -750,6 +752,13 @@ public final class BuildAction {
     }
 
     private final EnumSet<AxiomTool> instruments = EnumSet.noneOf(AxiomTool.class);
+    private java.util.function.Predicate<ServerPlayer> nbtAccess;
+    public boolean requiresNbt() {
+        return nbtAccess != null;
+    }
+    public void requireNbt(java.util.function.Predicate<ServerPlayer> allowed) {
+        nbtAccess = allowed;
+    }
     private Structures.ImportAccess importAccess = Structures.ImportAccess.NONE;
     public void requireImport(Structures.ImportAccess access) {
         importAccess = access;
@@ -757,19 +766,25 @@ public final class BuildAction {
     public void instruments(java.util.Set<AxiomTool> required) {
         instruments.addAll(required);
     }
+    public void checkNbt(ServerPlayer player) {
+        if (nbtAccess != null && !nbtAccess.test(player))
+            throw new IllegalStateException("NBT editing disabled or permission revoked");
+    }
     public void checkInstruments(ServerPlayer player) {
+        checkNbt(player);
         importAccess.require(player);
         instruments.forEach(t -> t.require(player));
     }
     private boolean toolsAllowed(ServerPlayer player) {
-        return player != null && importAccess.allowed(player) && instruments.stream().allMatch(t -> t.allowed(player));
+        return player != null && (nbtAccess == null || nbtAccess.test(player)) && importAccess.allowed(player)
+                && instruments.stream().allMatch(t -> t.allowed(player));
     }
 
     boolean canWriteBatch(ServerLevel level) {
         if (phase != Phase.RUNNING) {
             return false;
         }
-        if ((!instruments.isEmpty() || importAccess != Structures.ImportAccess.NONE)
+        if ((nbtAccess != null || !instruments.isEmpty() || importAccess != Structures.ImportAccess.NONE)
                 && !toolsAllowed(level.getServer().getPlayerList().getPlayer(owner))) {
             markStopping("Tool or import permission revoked");
             return false;

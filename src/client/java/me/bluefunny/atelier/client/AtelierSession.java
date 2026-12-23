@@ -2432,7 +2432,7 @@ public final class AtelierSession {
         if (world == client.level)
             return true;
         return root.visiting && client.level != null
-                && client.level.dimension() == me.bluefunny.atelier.server.ScratchSpace.KEY
+                && me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())
                 && tool.equals("atelier_scratch") && me.bluefunny.atelier.server.ScratchSpace.local(args);
     }
 
@@ -2788,7 +2788,14 @@ public final class AtelierSession {
             }
             case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape",
                     "atelier_terrain",
-                    "atelier_structure" -> {
+                    "atelier_structure", "atelier_nbt" -> {
+                if (tool.equals("atelier_nbt") && !changesWorld(tool, args)) {
+                    var version = design.readVersion(args);
+                    if (version != null)
+                        args.addProperty("review", version);
+                    args.addProperty("conversation", scope);
+                    return link.call(tool, args).thenApply(data -> toolResult(worker, data));
+                }
                 if (tool.equals("atelier_action") && "resume".equals(Values.text(args, "op", ""))) {
                     if (codex != null || api != null) {
                         return CompletableFuture
@@ -2839,7 +2846,7 @@ public final class AtelierSession {
                                                             link,
                                                             args, liveFile)
                                                     : link.call(operation, args))
-                            .thenApply(AtelierSession::content);
+                            .thenApply(data -> toolResult(worker, data));
                 }
                 if (tool.equals("atelier_structure")) {
                     return StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link, args, liveFile)
@@ -2868,7 +2875,7 @@ public final class AtelierSession {
                 return (me.bluefunny.atelier.server.ScratchSpace.local(args)
                         ? AtelierClient.trial(args)
                         : link.call(tool, args))
-                        .thenApply(AtelierSession::content);
+                        .thenApply(data -> toolResult(worker, data));
             }
             case "atelier_section", "atelier_survey" -> {
                 if (tool.equals("atelier_section"))
@@ -2954,6 +2961,7 @@ public final class AtelierSession {
         return switch (tool) {
             case "atelier_action" -> !Set.of("list", "status", "details", "parameters", "wait").contains(op);
             case "atelier_mark", "atelier_team", "atelier_agent_reply", "atelier_structure", "atelier_scratch" -> true;
+            case "atelier_nbt" -> "simulate".equals(op) || "patch".equals(op);
             case "atelier_task" -> !"get".equals(op);
             case "atelier_project" -> Set.of("put", "remove", "ack", "select").contains(op);
             default -> changesWorld(tool, args);
@@ -2965,6 +2973,7 @@ public final class AtelierSession {
         return switch (tool) {
             case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;
             case "atelier_structure" -> "import".equals(op);
+            case "atelier_nbt" -> "patch".equals(op);
             case "atelier_action" -> switch (op) {
                 case "start", "replace_remaining", "undo", "redo" -> true;
                 default -> false;
@@ -3050,6 +3059,13 @@ public final class AtelierSession {
 
     private static JsonObject error(String description) {
         return content(Values.error(description));
+    }
+
+    private JsonObject toolResult(Team.Agent worker, JsonObject data) {
+        if (worker != null && worker.active() && data.has("error")
+                && "scratch_reset".equals(Values.text(data, "code", "")))
+            continueQuestion("[Atelier] 子代理 " + worker.id() + " 的草稿试验异常，此玩家的临时草稿维度已重置，原租约已失效，请先核对任务状态再调整方案");
+        return content(data);
     }
 
     private static JsonObject content(JsonObject data) {

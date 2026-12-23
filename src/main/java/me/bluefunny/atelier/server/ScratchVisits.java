@@ -21,11 +21,14 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.network.AtelierPackets;
@@ -51,6 +54,19 @@ final class ScratchVisits {
                     Float.parseFloat(v[4]), Float.parseFloat(v[5]), GameType.byName(v[6]), Boolean.parseBoolean(v[7]));
         }
     }
+    record Origin(Return home, GameType previous, Abilities.Packed abilities) {
+        void write(ValueOutput out) {
+            out.putString("Dimension", home.level.location().toString());
+            out.store("Pos", Vec3.CODEC, home.pos);
+            out.store("Motion", Vec3.CODEC, Vec3.ZERO);
+            out.store("Rotation", Vec2.CODEC, new Vec2(home.yaw, home.pitch));
+            out.store("playerGameType", GameType.LEGACY_ID_CODEC, home.mode);
+            out.discard("previousPlayerGameType");
+            out.storeNullable("previousPlayerGameType", GameType.LEGACY_ID_CODEC, previous);
+            out.store("abilities", Abilities.Packed.CODEC, abilities);
+        }
+    }
+
     private static final class View {
         final Return home;
         final UUID lease;
@@ -90,7 +106,7 @@ final class ScratchVisits {
     }
     void recover(ServerPlayer p) {
         var file = ticket(p);
-        if (p.level().dimension() != ScratchSpace.KEY) {
+        if (!ScratchSpace.isScratch(p.level().dimension())) {
             // Only retire the ticket after a login proves the player data was saved outside the test dimension.
             try {
                 Files.deleteIfExists(file);
@@ -108,8 +124,15 @@ final class ScratchVisits {
         visitors.put(p.getUUID(), new View(home, null, BlockPos.ZERO));
         back(p);
     }
-    void enter(ServerPlayer p, UUID lease, int slot, BlockPos offset, BlockPos size) {
-        var world = p.level().getServer().getLevel(ScratchSpace.KEY);
+    void evacuate(ServerLevel world) {
+        for (var player : java.util.List.copyOf(world.players())) {
+            if (watching(player))
+                back(player);
+            else
+                recover(player);
+        }
+    }
+    void enter(ServerPlayer p, ScratchLevel world, UUID lease, int slot, BlockPos offset, BlockPos size) {
         if (world != null && p.level() == world && watching(p)) {
             var previous = visitors.get(p.getUUID());
             var view = new View(previous.home, lease, previous.base);
@@ -124,7 +147,7 @@ final class ScratchVisits {
         if (world == null || p.level() == world || watching(p) || !p.isAlive() || p.isPassenger() || p.isSleeping()
                 || !p.canTeleport(p.level(), world))
             throw new IllegalStateException("Visit unavailable");
-        var base = new BlockPos(-4094 - slot * 128, 64, -4094);
+        var base = new BlockPos(-4094 - slot * 2048, 64, -4094);
         var home = Return.capture(p);
         try {
             Files.createDirectories(ticket(p).getParent());
@@ -138,6 +161,8 @@ final class ScratchVisits {
         } catch (IOException e) {
             throw new IllegalStateException("Cannot record return position", e);
         }
+        world.origins.put(p.getUUID(),
+                new Origin(home, p.gameMode.getPreviousGameModeForPlayer(), p.getAbilities().pack()));
         visitors.put(p.getUUID(), new View(home, lease, base));
         try {
             if (!p.isSpectator() && !p.setGameMode(GameType.SPECTATOR))
@@ -147,6 +172,8 @@ final class ScratchVisits {
             p.resetFallDistance();
         } catch (RuntimeException ex) {
             back(p);
+            if (p.level() != world)
+                world.origins.remove(p.getUUID());
             throw ex;
         }
     }
@@ -163,12 +190,15 @@ final class ScratchVisits {
         if (v == null)
             return;
         var home = v.home;
-        if (home.level == ScratchSpace.KEY || p.level().getServer().getLevel(home.level) == null)
+        if (ScratchSpace.isScratch(home.level) || p.level().getServer().getLevel(home.level) == null)
             home = fallback(p, home.mode);
-        var level = p.level().getServer().getLevel(home.level);
+        var from = p.level();
+        var level = from.getServer().getLevel(home.level);
         if (level == null
                 || !p.teleportTo(level, home.pos.x, home.pos.y, home.pos.z, Set.of(), home.yaw, home.pitch, true))
             return;
+        if (from instanceof ScratchLevel scratch)
+            scratch.origins.remove(p.getUUID());
         p.setGameMode(home.mode);
         p.getAbilities().flying = home.flying && p.getAbilities().mayfly;
         p.onUpdateAbilities();
@@ -186,7 +216,7 @@ final class ScratchVisits {
                 visitors.remove(id);
                 continue;
             }
-            if (p.level() != world || !p.isSpectator() || !p.blockPosition().closerThan(view.base, 44)
+            if (!ScratchSpace.temporary(p.level()) || !p.isSpectator() || !p.blockPosition().closerThan(view.base, 1200)
                     || view.lease == null) {
                 back(p);
                 continue;
