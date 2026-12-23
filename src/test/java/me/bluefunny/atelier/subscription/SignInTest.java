@@ -455,7 +455,27 @@ final class SignInTest {
             assertFalse(failure.toString().contains("permission denied"));
             String result = status(page);
             assertTrue(result.contains("FAILED"));
+            assertTrue(result.contains("Authorization request failed"));
+            assertTrue(result.contains("Return to the game"));
             assertFalse(result.contains("denied"));
+            assertFalse(result.contains("access_blocked"));
+            assertFalse(result.contains(CODE));
+        }
+    }
+
+    @Test
+    void browserDistinguishesIdentityFailureWithoutLeakingRawDetails() throws Exception {
+        var provider = new Provider();
+        try (var signIn = provider.signIn(directory)) {
+            var attempt = signIn.beginPreferred(true);
+            var authorize = form(attempt.uri().getRawQuery());
+            provider.token = asToken(clientClaims(FIRST_CLIENT, "other-nonce", SUBJECT));
+            var page = success(authorize, FIRST_CLIENT);
+            assertFailure(SignIn.Reason.INVALID_IDENTITY, attempt.completion());
+            var result = status(page);
+            assertTrue(result.contains("FAILED") && result.contains("账户身份验证失败") && result.contains("回到游戏中"));
+            for (var raw : java.util.List.of("nonce", CODE, SUBJECT, provider.token, authorize.get("state")))
+                assertFalse(result.contains(raw));
         }
     }
 

@@ -415,7 +415,7 @@ public final class SignIn implements AutoCloseable {
             pending = null;
             retryClientId = retryClient;
         }
-        attempt.finish(failure.reason() == Reason.DECLINED ? Result.CANCELLED : Result.FAILED);
+        attempt.finish(Result.failure(failure.reason()));
         attempt.completion.completeExceptionally(failure);
     }
 

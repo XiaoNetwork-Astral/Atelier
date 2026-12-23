@@ -24,14 +24,42 @@ final class SignInPage {
         CANCELLED("登录已取消", "可以关闭此页，回到游戏中重新登录", "Sign-in cancelled",
                 "Close this tab and return to the game to try again"),
 
-        FAILED("登录失败", "请回到游戏中查看具体错误，然后重试", "Sign-in failed",
-                "Return to the game to see the error and try again"),
+        FAILED_AUTHORIZATION("授权请求失败", "请回到游戏中查看错误详情，再重新登录", "Authorization request failed",
+                "Return to the game for details and try signing in again"),
+
+        FAILED_IDENTITY("账户身份验证失败", "请回到游戏中查看验证错误，再重新登录", "Account verification failed",
+                "Check the verification error in the game and sign in again"),
+
+        FAILED_ACCOUNT("登录账户与所选账户不符", "请回到游戏中选择对应的账户，再重新登录", "Different account selected",
+                "Return to the game and select the matching account before signing in again"),
+
+        FAILED_EXPIRED("登录授权已失效", "请关闭此页，回到游戏中重新登录", "Sign-in authorization expired",
+                "Close this tab and start a new sign-in from the game"),
+
+        FAILED_STORAGE("无法保存本地登录信息", "请检查游戏目录的写入权限，再重新登录", "Could not save sign-in details",
+                "Check write access to the game folder and try signing in again"),
+
+        FAILED_CLIENT("客户端注册信息未获接受", "请回到游戏中重新授权，或选择其他连接方式", "Client registration rejected",
+                "Return to the game to authorize again or choose another connection"),
 
         INVALID("登录链接无效或已过期", "请关闭此页，从游戏中重新发起登录", "Invalid or expired callback",
                 "Close this tab and start a new sign-in from the game"),
 
         LOST("未能获取登录结果", "请回到游戏中查看登录状态", "Could not retrieve the result",
                 "Return to the game to check your sign-in status");
+
+        static Result failure(SignIn.Reason reason) {
+            return switch (reason) {
+                case CANCELLED, DECLINED, CLOSED -> CANCELLED;
+                case INVALID_CALLBACK -> INVALID;
+                case TIMEOUT, INVALID_GRANT -> FAILED_EXPIRED;
+                case INVALID_CLIENT -> FAILED_CLIENT;
+                case INVALID_IDENTITY -> FAILED_IDENTITY;
+                case ACCOUNT_MISMATCH -> FAILED_ACCOUNT;
+                case LOCAL_STORAGE -> FAILED_STORAGE;
+                default -> FAILED_AUTHORIZATION;
+            };
+        }
 
         private final String zhTitle;
         private final String zhMessage;
@@ -56,7 +84,7 @@ final class SignInPage {
 
     static void status(HttpExchange exchange, Result result, boolean zh) throws IOException {
         var body = new JsonObject();
-        body.addProperty("result", result.name());
+        body.addProperty("result", result.name().startsWith("FAILED_") ? "FAILED" : result.name());
         body.addProperty("title", result.title(zh));
         body.addProperty("message", result.message(zh));
         send(exchange, 200, "application/json", body.toString());
