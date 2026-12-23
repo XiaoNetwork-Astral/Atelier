@@ -65,8 +65,7 @@ abstract class Window extends Screen {
         for (var window : List.copyOf(windows)) {
             if (minecraft.options.hideGui && !(window instanceof AtelierScreen) || window.embedded() && window != page)
                 continue;
-            if (window.width != g.guiWidth() || window.height != g.guiHeight())
-                window.resize(minecraft, g.guiWidth(), g.guiHeight());
+            window.syncSize(g.guiWidth(), g.guiHeight());
             window.coverBelow(g);
             if (window instanceof AtelierScreen chat)
                 chat.hudChat(g, covered);
@@ -634,13 +633,20 @@ abstract class Window extends Screen {
     protected void update() {
     }
 
+    private void syncSize(int width, int height) {
+        if (this.width != width || this.height != height)
+            resize(minecraft, width, height);
+    }
+
     @Override
     public final void render(GuiGraphics g, int mx, int my, float delta) {
+        // Minecraft resizes only the current screen, which may be a dialog above this window.
+        if (minecraft.screen != this)
+            syncSize(g.guiWidth(), g.guiHeight());
         var page = activePage();
         for (var window : windows) {
             if (window != this && (!window.embedded() || window == page)) {
-                if (window.width != width || window.height != height)
-                    window.resize(minecraft, width, height);
+                window.syncSize(width, height);
                 window.coverBelow(g);
                 if (embedded() && window instanceof AtelierScreen)
                     window.paint(g, -1, -1, delta);

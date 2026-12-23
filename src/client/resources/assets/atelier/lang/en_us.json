@@ -173,7 +173,6 @@
   "atelier.api.model": "Model name",
   "atelier.api.model_hint": "Provider model ID",
   "atelier.api.key": "API key",
-  "atelier.api.connect": "Connect",
   "atelier.api.vision_auto": "Auto (text if unknown)",
   "atelier.api.thinking_switch": "DeepSeek compatibility",
   "atelier.api.vision_on": "Text, measurements and camera images",

@@ -160,22 +160,22 @@ public final class LayoutChecks {
     }
 
     static void switchTransport(Minecraft c) {
-        var fixed = List.of("atelier.mcp.transport", "atelier.advanced", "atelier.copy", "atelier.mcp.stop",
-                "atelier.mcp.restart");
+        var fixed = List.of("atelier.mcp.transport", "atelier.mcp.manage", "atelier.advanced");
         var before = fixed.stream().map(key -> box(c, key)).toList();
         before.get(0).beside(before.get(1));
         before.get(0).above(before.get(2));
-        before.get(2).beside(before.get(3));
-        before.get(3).beside(before.get(4));
         ConnectionScreenTest.press(c, "atelier.mcp.transport");
         ConnectionScreenTest.press(c, "HTTP");
         for (int i = 0; i < fixed.size(); i++)
             stable(before.get(i), box(c, fixed.get(i)), fixed.get(i));
+        ConnectionScreenTest.press(c, "atelier.mcp.manage");
+        controls(c, "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart");
         box(c, "atelier.mcp.restart").above(box(c, "atelier.mcp.address"));
         box(c, "atelier.mcp.address").above(box(c, "atelier.mcp.auth"));
         box(c, "atelier.mcp.auth").above(box(c, "atelier.mcp.token"));
         for (int i = 0; i < 2; i++)
-            switchPage(c, "atelier.mcp.auth", fixed.toArray(String[]::new));
+            switchPage(c, "atelier.mcp.auth", "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart",
+                    "atelier.mcp.address", "atelier.mcp.port", "atelier.mcp.auth");
     }
 
     static void notification(Minecraft c) {

@@ -67,7 +67,7 @@ public final class ConnectionScreen extends Window {
             action.run();
             return;
         }
-        switchTo(new SettingsPrompt(this, () -> save(action, false), () -> {
+        switchTo(new SettingsPrompt(this, () -> save(action), () -> {
             restoreSettings();
             action.run();
         }));
@@ -99,15 +99,16 @@ public final class ConnectionScreen extends Window {
         }
     }
 
-    void applySettings(boolean close, boolean connectApi) {
+    void applySettings(boolean close) {
         save(close ? this::exit : () -> {
-        }, connectApi);
+        });
     }
 
-    private void save(Runnable done, boolean connectApi) {
+    private void save(Runnable done) {
         if (saving)
             return;
-        if (apiEditor != null && (connectApi || apiEditor.modified()))
+        // A saved profile can be reconnected from the API page without touching a field.
+        if (apiEditor != null && (apiEditor.modified() || form == apiEditor && session.activeMode() == null))
             apiEditor.apply(() -> commitPreferences(done));
         else
             commitPreferences(done);
@@ -118,6 +119,7 @@ public final class ConnectionScreen extends Window {
             saveFailure();
             page = 0;
             show(View.HOME);
+            mcpEditor.manage();
             return;
         }
         try {
@@ -252,12 +254,12 @@ public final class ConnectionScreen extends Window {
                 Component.translatable("atelier.settings.restore"), this::restoreSettings));
         resetButton.active = changed() && !saving;
         addRenderableWidget(Panel.button(start + buttonWidth + gap, top, buttonWidth,
-                Component.translatable("atelier.apply"), () -> applySettings(false, false))).active = !saving;
+                Component.translatable("atelier.apply"), () -> applySettings(false))).active = !saving;
         var save = Component.translatable("atelier.settings.save");
         if (font.width(save) + 10 > buttonWidth)
             save = Component.translatable("atelier.settings.save_short");
         addRenderableWidget(Panel.button(right - buttonWidth, top, buttonWidth, save,
-                () -> applySettings(true, false)).primary()).active = !saving;
+                () -> applySettings(true)).primary()).active = !saving;
     }
 
     private void paintStatus(GuiGraphics g, int mx, int my) {

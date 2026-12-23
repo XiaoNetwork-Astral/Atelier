@@ -155,10 +155,8 @@ public final class ApiScreen extends ConnectionForm {
             case HOME -> {
                 action("atelier.modes", host::modes).value("API").arrow();
                 group(Page.MODEL, model);
-                group(Page.ADVANCED, format.title);
-                if (session.chatApi() == null)
-                    action("atelier.api.connect", () -> host.applySettings(false, true)).selected(true);
-                else
+                group(Page.ADVANCED, "");
+                if (session.chatApi() != null)
                     action("atelier.disconnect", () -> host.guard(() -> {
                         session.disconnect();
                         host.apiChanged();

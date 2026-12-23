@@ -520,7 +520,9 @@ public final class ConnectionScreenTest {
         resize(client);
         press(client, "atelier.modes");
         press(client, "atelier.mcp.other");
+        press(client, "atelier.mcp.manage");
         press(client, "atelier.mcp.start");
+        client.screen.onClose();
         var session = AtelierClient.session();
         require(session.connected() && session.localMcp(), "Ordinary MCP connection did not open");
         require(!session.ready(), "MCP bridge reported ready before peer handshake");
@@ -566,7 +568,7 @@ public final class ConnectionScreenTest {
             require(secretField(client).getValue().isEmpty(), "Key carried over to a new endpoint");
             secretField(client).setValue("synthetic-test-value");
             fromEndpoint(client);
-            press(client, "atelier.api.connect");
+            press(client, "atelier.apply");
             require(!session.connected(), "Empty model connected");
             press(client, "atelier.api.model_settings");
             field(client, "atelier.api.model").setValue("synthetic-model");
@@ -579,14 +581,31 @@ public final class ConnectionScreenTest {
             EditBox submittedSecret = secretField(client);
             require(submittedSecret.getValue().equals("synthetic-test-value"), "Subpage erased temporary key");
             fromEndpoint(client);
-            Button submit = reveal(client, "atelier.api.connect");
-            require(submit.active, "Connect button was not active");
-            require(client.font.width(submit.getMessage()) <= submit.getWidth() - 4, "API connection label clipped");
-            submit.onPress();
+            press(client, "atelier.apply");
             require(session.connected() && session.chatApi().options().stream()
                     && "high".equals(session.chatApi().options().effort()), "Corrected API settings did not connect");
             require(submittedSecret.getValue().isEmpty(), "Submitted API key was not cleared");
             require(session.badge().endsWith(" / API"), "API badge did not follow the selected provider");
+            var current = session.chatApi();
+            press(client, "atelier.apply");
+            require(current == session.chatApi(), "Reapplying unchanged settings replaced a live connection");
+            press(client, "atelier.disconnect");
+            press(client, "atelier.tab.chat");
+            press(client, "atelier.apply");
+            require(!session.connected(), "An unrelated settings page reconnected the API");
+            press(client, "atelier.tab.ai");
+            press(client, "atelier.apply");
+            require(session.connected() && session.chatApi().options().model().equals("synthetic-model"),
+                    "Apply did not reconnect the saved profile");
+            press(client, "atelier.disconnect");
+            press(client, visibleButton(client, "atelier.settings.save")
+                    ? "atelier.settings.save"
+                    : "atelier.settings.save_short");
+            require(!(client.screen instanceof ConnectionScreen) && session.connected()
+                    && session.chatApi().options().model().equals("synthetic-model"),
+                    "Save and close did not reconnect the saved profile");
+            client.setScreen(new ConnectionScreen(client.screen, session, registration, Path.of(jar)));
+            resize(client);
             var api = session.chatApi();
             press(client, "atelier.api.model_settings");
             field(client, "atelier.api.model").setValue("next");
@@ -614,7 +633,9 @@ public final class ConnectionScreenTest {
             require(session.connected() && !session.localMcp(), "Browsing interrupted API connection");
             press(client, "atelier.confirm_switch");
             require(!session.connected(), "Transport selection started a listener");
+            press(client, "atelier.mcp.manage");
             press(client, "atelier.mcp.start");
+            client.screen.onClose();
             require(session.localMcp(), "Confirmed switch did not open MCP");
             session.disconnect();
             resize(client);
@@ -874,7 +895,12 @@ public final class ConnectionScreenTest {
         context.runOnClient(client -> press(client, "atelier.api"));
         context.waitTicks(9);
         context.takeScreenshot("atelier-api");
-        context.runOnClient(ConnectionScreenTest::endpointPage);
+        context.runOnClient(c -> {
+            var actions = c.screen.children().stream().filter(child -> child instanceof Panel.Action a
+                    && a.getWidth() >= 160).count();
+            require(actions == 3, "Unexpected standalone control on API home");
+            endpointPage(c);
+        });
         context.waitTicks(7);
         var keyHover = context.computeOnClient(c -> {
             var toggle = reveal(c, "atelier.api.thinking_switch");
@@ -928,12 +954,22 @@ public final class ConnectionScreenTest {
         context.runOnClient(client -> press(client, "screen.atelier.connections"));
         context.waitTicks(9);
         context.takeScreenshot("atelier-windows");
+        var dialogOwner = context.computeOnClient(c -> (ConnectionScreen) c.screen);
         context.runOnClient(c -> {
             press(c, "atelier.modes");
             press(c, "atelier.mcp.other");
-            require(!session.connected(), "Choosing MCP opened an unexpected listener");
+            require(!session.connected() && visibleButton(c, "atelier.mcp.manage")
+                    && !visibleButton(c, "atelier.mcp.start") && !visibleButton(c, "atelier.copy"),
+                    "MCP home exposed service controls or started a listener");
+            press(c, "atelier.mcp.manage");
+            require(!(c.screen instanceof ConnectionScreen) && !visibleButton(c, "atelier.mcp.auth")
+                    && !visibleButton(c, "atelier.advanced"), "STDIO dialog leaked unrelated settings");
+            LayoutChecks.controls(c, "atelier.copy", "atelier.mcp.start", "atelier.mcp.restart");
             press(c, "atelier.mcp.start");
         });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-mcp-stdio");
+        context.runOnClient(c -> press(c, "screen.atelier.close"));
         context.waitTicks(7);
         context.takeScreenshot("atelier-waiting");
         context.runOnClient(c -> {
@@ -946,8 +982,8 @@ public final class ConnectionScreenTest {
             require(visibleButton(c, "atelier.agent.count") && visibleButton(c, "atelier.agent.depth"), "Agent limits");
             c.screen.onClose();
             c.screen.onClose();
-            require(visibleButton(c, "atelier.copy") && visibleButton(c, "atelier.mcp.stop") &&
-                    !reveal(c, "atelier.mcp.restart").getMessage().getString().isBlank(), "MCP service controls");
+            require(visibleButton(c, "atelier.mcp.manage") && !visibleButton(c, "atelier.mcp.stop"),
+                    "MCP service actions returned to the main page");
             LayoutChecks.switchTransport(c);
             var address = field(c, "atelier.mcp.address");
             var portField = field(c, "atelier.mcp.port");
@@ -969,12 +1005,29 @@ public final class ConnectionScreenTest {
         context.waitTicks(2);
         context.takeScreenshot("atelier-mcp-server");
         context.runOnClient(c -> {
+            var secret = secretField(c);
+            secret.setValue("temporary-dialog-token");
+            field(c, "atelier.mcp.port").setValue("99999");
+            c.screen.onClose();
+            require(secret.getValue().isEmpty() && c.screen instanceof ConnectionScreen
+                    && !visibleButton(c, "atelier.mcp.auth"), "Closing did not clear the token widget");
+            press(c, "atelier.apply");
+            require(!(c.screen instanceof ConnectionScreen) && session.http() == null
+                    && field(c, "atelier.mcp.port").getValue().equals("99999")
+                    && secretField(c).getValue().equals("temporary-dialog-token"),
+                    "Invalid port did not reopen the service draft");
+            c.screen.onClose();
+            press(c, "atelier.settings.restore");
+            LayoutChecks.switchTransport(c);
+            require(field(c, "atelier.mcp.port").getValue().equals("0") && secretField(c).getValue().isEmpty(),
+                    "Restore kept unsaved listener settings");
             press(c, "atelier.mcp.auth");
             field(c, "atelier.mcp.address").setValue("192.0.2.1");
             require(session.http() == null, "Editing an insecure draft started a listener");
         });
         context.waitTicks(5);
         context.takeScreenshot("atelier-mcp-warning");
+        resizeServiceDialog(context, dialogOwner);
         context.runOnClient(c -> {
             field(c, "atelier.mcp.address").setValue("127.0.0.1");
             press(c, "atelier.mcp.auth");
@@ -985,7 +1038,14 @@ public final class ConnectionScreenTest {
         });
         context.waitTicks(4);
         context.takeScreenshot("atelier-mcp-http");
+        context.runOnClient(c -> {
+            require(session.http() != null && !session.ready(), "Starting HTTP needs a peer handshake");
+            c.screen.onClose();
+        });
+        context.waitTicks(7);
+        context.takeScreenshot("atelier-mcp-home");
         httpContext(context);
+        context.runOnClient(c -> press(c, "atelier.mcp.manage"));
         context.runOnClient(c -> {
             var listener = session.http();
             press(c, "atelier.mcp.stop");
@@ -999,9 +1059,12 @@ public final class ConnectionScreenTest {
             if (visibleButton(c, "atelier.mcp.confirm_stop"))
                 press(c, "atelier.mcp.confirm_stop");
             require(!session.connected() && session.http() == null, "MCP shutdown left a listener");
+            c.screen.onClose();
             press(c, "atelier.mcp.transport");
             press(c, "STDIO");
+            press(c, "atelier.mcp.manage");
             press(c, "atelier.mcp.start");
+            c.screen.onClose();
             require(session.localMcp() && session.http() == null, "Unexpected HTTP restart");
             checkStop.run();
         });
@@ -1190,7 +1253,7 @@ public final class ConnectionScreenTest {
         for (boolean escape : List.of(false, true)) {
             fromEndpoint(client);
             resize(client);
-            press(client, "atelier.api.connect");
+            press(client, "atelier.apply");
             require(client.screen instanceof ConfirmScreen && !session.connected(),
                     "Unconfirmed HTTP reached the connection");
             require(reveal(client, "gui.cancel") instanceof Panel.Action, "HTTP confirmation lost panel controls");
@@ -1208,7 +1271,7 @@ public final class ConnectionScreenTest {
         }
         fromEndpoint(client);
         resize(client);
-        press(client, "atelier.api.connect");
+        press(client, "atelier.apply");
         resize(client);
         press(client, "atelier.api.http_accept");
         require(client.screen == parent && session.connected() && !session.busy(), "HTTP approval did not connect");
@@ -1226,7 +1289,7 @@ public final class ConnectionScreenTest {
         client.screen.onClose();
         require(reopened.httpWarning().equals(Component.translatable("atelier.api.http_warning")),
                 "Remembered HTTP lost its persistent warning");
-        press(client, "atelier.api.connect");
+        press(client, "atelier.apply");
         require(client.screen == parent && session.connected() && !session.busy(),
                 "The same destination prompted twice");
         session.disconnect();
@@ -1240,7 +1303,7 @@ public final class ConnectionScreenTest {
             endpointPage(client);
             field(client, "atelier.api.endpoint").setValue("http://" + destination + "/chat");
             fromEndpoint(client);
-            press(client, "atelier.api.connect");
+            press(client, "atelier.apply");
             require(client.screen instanceof ConfirmScreen, "A different HTTP destination skipped confirmation");
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
         }
@@ -1290,6 +1353,34 @@ public final class ConnectionScreenTest {
         client.screen.resize(client, 320, 180);
         if (client.screen instanceof ConnectionScreen)
             verifyFooter(client);
+    }
+
+    private static void resizeServiceDialog(ClientGameTestContext context, ConnectionScreen owner) {
+        var dialog = context.computeOnClient(c -> c.screen);
+        int scale = context.computeOnClient(c -> c.options.guiScale().get());
+        int width = context.computeOnClient(c -> dialog.width);
+        try {
+            context.runOnClient(c -> {
+                c.options.guiScale().set(c.getWindow().getGuiScale() == 1 ? 2 : 1);
+                c.resizeDisplay();
+            });
+            context.waitTicks(5);
+            context.runOnClient(c -> {
+                require(c.screen == dialog && dialog.width != width && owner.width == dialog.width
+                        && owner.height == dialog.height, "Settings did not resize behind the service dialog");
+                require(field(c, "atelier.mcp.address").getValue().equals("192.0.2.1")
+                        && field(c, "atelier.mcp.port").getValue().equals("0"),
+                        "Resizing lost the HTTP listener draft");
+            });
+        } finally {
+            context.runOnClient(c -> {
+                c.options.guiScale().set(scale);
+                c.resizeDisplay();
+            });
+            context.waitTicks(5);
+        }
+        context.runOnClient(c -> require(c.screen == dialog && dialog.width == width
+                && owner.width == width && owner.height == dialog.height, "Service dialog did not restore its layout"));
     }
 
     private static void settingsInEnglish(ClientGameTestContext context) {

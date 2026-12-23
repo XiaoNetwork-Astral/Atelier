@@ -416,7 +416,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             session.connectSubscription(signIn, selected.id(), host.preferences().vision(Mode.SUBSCRIPTION, selected),
                     effort);
             host.preferences().remember(Mode.SUBSCRIPTION, selected.id(), effort);
-            host.applySettings(false, false);
+            host.applySettings(false);
             if (!host.preferences().modified())
                 super.onClose();
         } catch (RuntimeException failure) {

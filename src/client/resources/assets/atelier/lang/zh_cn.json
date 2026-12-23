@@ -173,7 +173,6 @@
   "atelier.api.model": "模型名称",
   "atelier.api.model_hint": "服务提供的模型 ID",
   "atelier.api.key": "API 密钥",
-  "atelier.api.connect": "连接",
   "atelier.api.vision_auto": "自动识别，未知时仅文本",
   "atelier.api.thinking_switch": "DeepSeek 兼容模式",
   "atelier.api.vision_on": "文本、测量数据与独立相机图像",
