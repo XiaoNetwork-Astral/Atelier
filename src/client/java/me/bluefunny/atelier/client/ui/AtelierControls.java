@@ -15,6 +15,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.BlockHitResult;
@@ -33,6 +34,12 @@ public final class AtelierControls {
     public AtelierControls(AtelierSession session, Anchors anchors) {
         this.session = session;
         this.anchors = anchors;
+    }
+
+    public static Component configTip() {
+        var command = Component.literal("/atelierconfig")
+                .withStyle(style -> style.withClickEvent(new ClickEvent.RunCommand("/atelierconfig")));
+        return Component.translatable("atelier.config.tip", command).withColor(Panel.AQUA & 0xffffff);
     }
 
     private boolean replayIntro, openConfig;

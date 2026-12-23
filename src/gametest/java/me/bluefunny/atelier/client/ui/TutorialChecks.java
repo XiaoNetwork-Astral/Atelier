@@ -120,6 +120,10 @@ final class TutorialChecks {
                 axiom++;
             if (message.getString().contains("/atelierconfig")) {
                 atelier++;
+                require(message.toFlatList().stream().allMatch(part -> {
+                    var color = part.getStyle().getColor();
+                    return color != null && color.getValue() == (Panel.AQUA & 0xffffff);
+                }), "Atelier hint and command should use the same aqua as the UI");
                 require(message.toFlatList().stream()
                         .anyMatch(part -> part.getStyle().getClickEvent() instanceof ClickEvent.RunCommand run
                                 && run.command().equals("/atelierconfig")),

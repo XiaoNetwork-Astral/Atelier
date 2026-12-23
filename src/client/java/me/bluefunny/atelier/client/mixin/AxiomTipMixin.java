@@ -7,10 +7,9 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.client.ui.AtelierControls;
 
 @Mixin(value = AxiomClient.class, remap = false)
 abstract class AxiomTipMixin {
@@ -20,9 +19,6 @@ abstract class AxiomTipMixin {
         var client = Minecraft.getInstance();
         if (client.player == null)
             return;
-        var command = Component.literal("/atelierconfig")
-                .withStyle(style -> style.withClickEvent(new ClickEvent.RunCommand("/atelierconfig")));
-        client.gui.getChat().addMessage(Component.translatable("atelier.config.tip", command)
-                .withStyle(ChatFormatting.GREEN));
+        client.gui.getChat().addMessage(AtelierControls.configTip());
     }
 }

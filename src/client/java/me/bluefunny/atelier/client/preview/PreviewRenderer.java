@@ -37,6 +37,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.BlockNames;
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.client.ui.Workspace;
 import me.bluefunny.atelier.network.ProjectionRange;
@@ -585,7 +586,7 @@ public final class PreviewRenderer {
         hoverPart = null;
         if (hit.cell != null) {
             BlockState material = hit.removal ? client.level.getBlockState(hit.cell.pos) : hit.cell.state;
-            String name = material.getBlock().getName().getString();
+            String name = BlockNames.display(material.getBlock()).getString();
             if (preview.approximate()) {
                 hoverPart = I18n.get("atelier.preview.local", name);
             } else {

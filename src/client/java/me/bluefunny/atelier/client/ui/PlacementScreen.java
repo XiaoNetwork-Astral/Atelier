@@ -17,6 +17,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.properties.Property;
 
+import me.bluefunny.atelier.client.BlockNames;
 import me.bluefunny.atelier.client.PlacementPresets;
 import me.bluefunny.atelier.edit.PlacementRules;
 
@@ -129,7 +130,8 @@ final class PlacementScreen extends Window {
     private void list() {
         var candidates = registry.stream().filter(b -> presets.get(b).isEmpty() == adding).toList();
         int top = y + 35;
-        for (var block : slice(search.filter(candidates, b -> b.getName().getString() + " " + PlacementRules.id(b)),
+        for (var block : slice(
+                search.filter(candidates, b -> BlockNames.display(b).getString() + " " + PlacementRules.id(b)),
                 (h - (adding ? 68 : 94)) / Panel.ITEM_STEP)) {
             addRenderableWidget(new Entry(block, top, w - (adding ? 20 : 88)));
             if (!adding)
@@ -140,7 +142,8 @@ final class PlacementScreen extends Window {
     private final class Entry extends Button {
         final Block block;
         Entry(Block b, int top, int span) {
-            super(PlacementScreen.this.x + 10, top, span, Panel.ITEM, b.getName(), btn -> edit(b), DEFAULT_NARRATION);
+            super(PlacementScreen.this.x + 10, top, span, Panel.ITEM, BlockNames.display(b), btn -> edit(b),
+                    DEFAULT_NARRATION);
             block = b;
         }
         @Override
@@ -162,7 +165,8 @@ final class PlacementScreen extends Window {
             g.renderItem(item, 0, 0);
         g.pose().popMatrix();
         int tx = left + 16 * scale + 8, ty = top + 8 * scale - 10;
-        g.drawString(font, Panel.fit(font, b.getName().getString(), width - 16 * scale - 8), tx, ty, tint(Panel.INK),
+        g.drawString(font, Panel.fit(font, BlockNames.display(b).getString(), width - 16 * scale - 8), tx, ty,
+                tint(Panel.INK),
                 false);
         g.drawString(font, Panel.fit(font, PlacementRules.id(b), width - 16 * scale - 8), tx, ty + 12,
                 tint(Panel.MUTED), false);

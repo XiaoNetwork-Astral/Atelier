@@ -14,6 +14,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.client.BlockNames;
+
 /** A card is kept on its side while the projected silhouette moves underneath it. */
 final class RegionCallout {
     private static final int GAP = 6;
@@ -27,7 +29,9 @@ final class RegionCallout {
             lines = PreviewRenderer.projectionLines(cell);
         }
         var material = cell.removal() ? cell.before : cell.state;
-        String name = cell.biomeOnly() ? I18n.get("atelier.preview.biome") : material.getBlock().getName().getString();
+        String name = cell.biomeOnly()
+                ? I18n.get("atelier.preview.biome")
+                : BlockNames.display(material.getBlock()).getString();
         update(context, cell.box, cell.removal() ? I18n.get("atelier.preview.remove", name) : name,
                 "", "", "", cell.removal() ? 0xffff6569 : 0xffffd449, true, now);
     }
