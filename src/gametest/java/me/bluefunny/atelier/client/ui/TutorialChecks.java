@@ -97,7 +97,10 @@ final class TutorialChecks {
         ctx.waitTicks(9);
         ctx.takeScreenshot("atelier-help-selections");
         ctx.runOnClient(client -> {
-            click(client, "skip");
+            click(client, "next");
+            if (((Window) client.screen).guiding())
+                client.screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE, 0, 0);
+            require(!((Window) client.screen).guiding(), "Guide failed to finish");
             client.screen.onClose();
             client.player.connection.sendCommand("atelierintro");
         });
@@ -154,6 +157,7 @@ final class TutorialChecks {
         var tips = field(Window.class, client.screen, "tips");
         require(tips != null && (boolean) field(WindowTips.class, tips, "showing"), "No tip on " + client.screen);
         var widget = (AbstractWidget) field(WindowTips.class, tips, name);
+        require(widget.visible && widget.active, "Hidden guide control " + name);
         var x = widget.getX() + widget.getWidth() / 2;
         var y = widget.getY() + widget.getHeight() / 2;
         require(client.screen.mouseClicked(x, y, 0), "Guide click fell through");

@@ -7,14 +7,22 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 
-final class Panel {
-    private static final int HINT = 0xff9aa7af;
-    static final int GREEN = 0xff69f59e;
-    static final int RED = 0xffff686e;
-    static final int INK = 0xffedf7fc;
-    static final int MUTED = 0xffa3bfce;
-    static final int AQUA = 0xff81dce6;
-    static final int WARN = 0xffffa399;
+public final class Panel {
+    static final int CANVAS = 0xff0e1b28;
+    static final int SURFACE = 0xff182c3b;
+    static final int FLOATING = 0xff223948;
+    static final int TONAL = 0xff294657;
+    static final int SELECTED = 0xff175767;
+    static final int ON_SELECTED = 0xffb9f6fb;
+    static final int ON_ACCENT = 0xff002f37;
+    static final int FOCUS = 0xff9ee8f4;
+    private static final int HINT = 0xffa6bac4;
+    static final int GREEN = 0xff78e7b0;
+    static final int RED = 0xffff9097;
+    static final int INK = 0xffeaf3fa;
+    public static final int MUTED = 0xffaec4d2;
+    public static final int AQUA = 0xff7cdde8;
+    static final int WARN = 0xffffb3a4;
 
     static Component level(String level) {
         return level.isEmpty() ? Component.translatable("atelier.model.auto") : Component.literal(level);
@@ -23,42 +31,70 @@ final class Panel {
     private Panel() {
     }
 
-    static int alpha(int color, float opacity) {
+    public static void callout(GuiGraphics g, int x, int y, int w, int h, int accent, boolean right, float opacity) {
+        Shape.PANE.fill(g, x, y, w, h, alpha(CANVAS, opacity * .91f));
+        int strip = right ? x + w - 2 : x;
+        g.fill(strip, y + 6, strip + 2, y + h - 6, accent);
+    }
+
+    public static int alpha(int color, float opacity) {
         return color & 0xffffff | (int) ((color >>> 24) * opacity) << 24;
     }
 
-    // Each pixel is painted once, including the corners of translucent surfaces.
+    /** Row insets for pixel-snapped corners. Adjacent bands never double-blend. */
+    enum Shape {
+        DOT(1), SMALL(2), MEDIUM(3, 1, 1), PANE(4, 2, 1, 1), ROUND(6, 4, 2, 2, 1, 1), WINDOW(7, 5, 3, 2, 2, 1, 1);
+
+        private final int[] edge;
+
+        Shape(int... edge) {
+            this.edge = edge;
+        }
+
+        void fill(GuiGraphics g, int x, int y, int w, int h, int color) {
+            fill(g, x, y, w, h, color, true, true);
+        }
+
+        void fill(GuiGraphics g, int x, int y, int w, int h, int color, boolean first, boolean last) {
+            if (w <= 0 || h <= 0 || (color >>> 24) == 0)
+                return;
+            int depth = Math.min(edge.length, h / 2);
+            for (int i = 0; i < depth;) {
+                int inset = Math.min(edge[i], (w - 1) / 2);
+                int next = i + 1;
+                while (next < depth && edge[next] == edge[i])
+                    next++;
+                if (first)
+                    g.fill(x + inset, y + i, x + w - inset, y + next, color);
+                if (last)
+                    g.fill(x + inset, y + h - next, x + w - inset, y + h - i, color);
+                i = next;
+            }
+            int top = y + (first ? depth : 0), bottom = y + h - (last ? depth : 0);
+            if (bottom > top)
+                g.fill(x, top, x + w, bottom, color);
+        }
+    }
+
     static void surface(GuiGraphics g, int x, int y, int w, int h, int color) {
         surface(g, x, y, w, h, color, true, true);
     }
 
     static void surface(GuiGraphics g, int x, int y, int w, int h, int color, boolean first, boolean last) {
-        if (w <= 0 || h <= 0 || (color >>> 24) == 0)
-            return;
-        int cut = Math.min(w, h) >= 14 ? 3 : Math.min(w, h) >= 9 ? 2 : Math.min(w, h) >= 4 ? 1 : 0;
-        if (cut == 0) {
-            g.fill(x, y, x + w, y + h, color);
-            return;
-        }
-        int end = x + w, bottom = y + h;
-        if (first) {
-            g.fill(x + cut, y, end - cut, y + 1, color);
-            if (cut > 1)
-                g.fill(x + 1, y + 1, end - 1, y + cut, color);
-        }
-        if (last) {
-            g.fill(x + cut, bottom - 1, end - cut, bottom, color);
-            if (cut > 1)
-                g.fill(x + 1, bottom - cut, end - 1, bottom - 1, color);
-        }
-        g.fill(x, first ? y + cut : y, end, last ? bottom - cut : bottom, color);
+        if (Math.min(w, h) < 4) {
+            if (w > 0 && h > 0 && (color >>> 24) != 0)
+                g.fill(x, y, x + w, y + h, color);
+        } else
+            (Math.min(w, h) < 14 ? Shape.SMALL : Shape.MEDIUM).fill(g, x, y, w, h, color, first, last);
     }
 
     static void frame(GuiGraphics g, int x, int y, int w, int h, float opacity) {
-        surface(g, x + 2, y + 3, w, h, alpha(0x4603070e, opacity));
-        surface(g, x, y, w, h, alpha(0xf00f1e2a, opacity));
-        g.fill(x + 4, y, x + w - 4, y + 1, alpha(0x603f6371, opacity));
-        g.fill(x + 9, y, x + 29, y + 1, alpha(AQUA, opacity));
+        frame(g, x, y, w, h, opacity, CANVAS);
+    }
+
+    static void frame(GuiGraphics g, int x, int y, int w, int h, float opacity, int tone) {
+        Shape.WINDOW.fill(g, x, y + 3, w, h, alpha(0x50010810, opacity));
+        Shape.WINDOW.fill(g, x, y, w, h, alpha(tone, opacity));
     }
 
     static final int DIVIDER = 0xff2c4757;
@@ -103,14 +139,21 @@ final class Panel {
         }
     }
 
-    static void divisions(GuiGraphics g, int x, int y, int width, int height, float opacity) {
-        surface(g, x + 4, y + HEADER, width - 8, height - HEADER - FOOTER, alpha(0xd9142836, opacity));
+    static void page(GuiGraphics g, int x, int y, int w, int h, float opacity) {
+        Shape.PANE.fill(g, x + GAP, y, w - 2 * GAP, h - GAP, alpha(SURFACE, opacity));
     }
 
-    static void listItem(GuiGraphics g, int x, int y, int width, boolean hover, int accent, float opacity) {
-        surface(g, x, y, width, ITEM, alpha(hover ? 0xff294554 : accent != 0 ? 0xff203e4e : 0xff1a3040, opacity));
-        if (accent != 0)
-            g.fill(x, y + 5, x + 2, y + ITEM - 5, accent);
+    static void divisions(GuiGraphics g, int x, int y, int width, int height, float opacity) {
+        Shape.PANE.fill(g, x + GAP, y + HEADER, width - 2 * GAP, height - HEADER - FOOTER, alpha(SURFACE, opacity));
+    }
+
+    static final int LINE = 12;
+
+    static void paragraph(GuiGraphics graphics, Font font, Component text, int x, int y, int width, int color) {
+        for (var line : font.split(text, width)) {
+            graphics.drawString(font, line, x, y, color, false);
+            y += LINE;
+        }
     }
 
     static void tooltip(GuiGraphics g, Font font, Component text, int x, int y) {
@@ -141,10 +184,11 @@ final class Panel {
             g.drawString(font, lines.get(i), x + 8, y + 6 + i * 11, INK, false);
     }
 
-    static String fit(Font font, String text, int width) {
+    public static String fit(Font font, String text, int width) {
         if (font.width(text) <= width)
             return text;
-        return font.plainSubstrByWidth(text, Math.max(0, width - font.width("…"))) + "…";
+        int remaining = width - font.width("…");
+        return remaining < 0 ? "" : font.plainSubstrByWidth(text, remaining) + "…";
     }
 
     enum Icon {
@@ -165,6 +209,12 @@ final class Panel {
         BUILD(0x70, 0xf8, 0x1fc, 0x38e, 0x707, 0x6e2, 0x1c0, 0x380, 0x700, 0x600, 0),
 
         BIN(0x70, 0x7ff, 0, 0x202, 0x252, 0x252, 0x252, 0x252, 0x202, 0x1fc, 0),
+
+        EDIT(0x0c, 0x12, 0x29, 0x45, 0x82, 0x104, 0x208, 0x210, 0x220, 0x3c0, 0),
+
+        PAUSE(0, 0x198, 0x198, 0x198, 0x198, 0x198, 0x198, 0x198, 0x198, 0, 0),
+
+        PLAY(0x100, 0x1c0, 0x1f0, 0x1fc, 0x1fe, 0x1fc, 0x1f0, 0x1c0, 0x100, 0, 0),
 
         REWIND(0, 0x80, 0x100, 0x3fc, 0x102, 0x81, 1, 2, 0xfc, 0, 0),
 
@@ -192,7 +242,11 @@ final class Panel {
 
         GEAR(0x60, 0x2f4, 0x30c, 0x264, 0x696, 0x696, 0x264, 0x30c, 0x2f4, 0x60, 0),
 
+        SUBMIT(0, 0x20, 0x70, 0xa8, 0x124, 0x222, 0x20, 0x20, 0x20, 0x20, 0),
+
         SEND(0, 0x002, 0x002, 0x002, 0x082, 0x102, 0x3fe, 0x100, 0x80, 0, 0),
+
+        WARNING(0x020, 0x050, 0x050, 0x088, 0x0a8, 0x124, 0x124, 0x202, 0x222, 0x401, 0x7ff),
 
         STOP(0, 0, 0x1f8, 0x1f8, 0x1f8, 0x1f8, 0x1f8, 0x1f8, 0, 0, 0),
 
@@ -205,7 +259,7 @@ final class Panel {
         BACK(0, 0x8, 0x10, 0x20, 0x40, 0x40, 0x20, 0x10, 0x8, 0, 0);
 
         private final int[] rows;
-        private final int originX;
+        private final int originX, originY;
 
         Icon(int... rows) {
             this.rows = rows;
@@ -216,6 +270,12 @@ final class Panel {
             int first = Integer.numberOfTrailingZeros(columns);
             int end = Integer.SIZE - Integer.numberOfLeadingZeros(columns);
             originX = (first + end + 1) / 2;
+            int top = 0, bottom = rows.length;
+            while (top < bottom && rows[top] == 0)
+                top++;
+            while (bottom > top && rows[bottom - 1] == 0)
+                bottom--;
+            originY = (top + bottom) / 2;
         }
 
         void draw(GuiGraphics g, int cx, int cy, int color) {
@@ -225,11 +285,20 @@ final class Panel {
                     int start = Integer.numberOfTrailingZeros(bits);
                     int run = Integer.numberOfTrailingZeros(~(bits >>> start));
                     int x = cx + originX - start;
-                    g.fill(x - run, cy - 5 + row, x, cy - 4 + row, color);
+                    g.fill(x - run, cy - originY + row, x, cy - originY + row + 1, color);
                     bits &= ~(((1 << run) - 1) << start);
                 }
             }
         }
+    }
+
+    static Action removal(String key, boolean armed, boolean locked, Runnable action) {
+        var icon = locked ? Icon.LOCK : armed ? Icon.CHECK : Icon.BIN;
+        var remove = icon(0, 0, key, icon, action);
+        if (armed)
+            remove.tonal().danger(true).confirm(true);
+        remove.active = !locked;
+        return remove;
     }
 
     static Action icon(int x, int y, String key, Icon icon, Runnable run) {
@@ -312,14 +381,30 @@ final class Panel {
             return this;
         }
         private boolean selected;
-        private boolean primary;
-        private boolean navigation;
+        private enum Style {
+            AUTO, PRIMARY, TONAL, QUIET, NAVIGATION
+        }
+
+        private Style style = Style.AUTO;
+
         Action primary() {
-            primary = true;
+            style = Style.PRIMARY;
+            return this;
+        }
+        Action primary(boolean value) {
+            style = value ? Style.PRIMARY : Style.AUTO;
+            return this;
+        }
+        Action tonal() {
+            style = Style.TONAL;
+            return this;
+        }
+        Action quiet() {
+            style = Style.QUIET;
             return this;
         }
         Action navigation(Icon image) {
-            navigation = true;
+            style = Style.NAVIGATION;
             return leading(image).aligned();
         }
         private boolean arrow, aligned, danger, dropdown, popup, wrap;
@@ -332,8 +417,26 @@ final class Panel {
             this.danger = danger;
             return this;
         }
+        private boolean supporting;
+        Action supporting(String detail) {
+            supporting = true;
+            setHeight(ITEM);
+            return value(detail).aligned().arrow();
+        }
         Action value(String value) {
             this.value = value;
+            return this;
+        }
+        String visibleValue(Font font) {
+            int width = getWidth() - (leading == null ? 0 : 17);
+            if (supporting)
+                return fit(font, value, width - inset - 21);
+            int label = Math.min(font.width(getMessage()), width / 2);
+            return fit(font, value, width - label - inset - 2 * GAP - (arrow ? 21 : 9));
+        }
+        private int inset = 9;
+        Action inset(int padding) {
+            inset = padding;
             return this;
         }
         private Boolean toggle;
@@ -381,44 +484,96 @@ final class Panel {
             return this;
         }
 
+        private boolean hovering;
+        private long hoverStart;
+        private float hoverFrom;
+
+        private float hover(boolean over) {
+            long now = System.nanoTime();
+            float level = hoverStart == 0 ? 0 : Motion.fade(Motion.progress(now - hoverStart, Motion.STATE));
+            float amount = hovering ? hoverFrom + (1 - hoverFrom) * level : hoverFrom * (1 - level);
+            if (over != hovering) {
+                hovering = over;
+                hoverStart = now;
+                hoverFrom = amount;
+            }
+            return amount;
+        }
+
+        private int backdrop() {
+            boolean quiet = style == Style.QUIET || style == Style.NAVIGATION
+                    || style == Style.AUTO && (icon != null || aligned && !popup);
+            if (!active)
+                return quiet ? 0 : 0xff203442;
+            if (style == Style.PRIMARY)
+                return AQUA;
+            if (danger && !quiet)
+                return 0xff4a2733;
+            if (selected)
+                return SELECTED;
+            if (popup)
+                return FLOATING;
+            return quiet ? 0 : TONAL;
+        }
+
+        private int ink() {
+            if (!active)
+                return 0xff829cab;
+            if (style == Style.PRIMARY)
+                return ON_ACCENT;
+            if (warning)
+                return 0xffffda78;
+            if (danger || icon == Icon.STOP)
+                return RED;
+            if (selected)
+                return ON_SELECTED;
+            if (style == Style.NAVIGATION || icon != null)
+                return MUTED;
+            if (style == Style.QUIET)
+                return AQUA;
+            return INK;
+        }
+
+        private void paintState(GuiGraphics g, int x, int y, int w, int h, boolean keyboard) {
+            Shape shape = popup || aligned && style != Style.NAVIGATION ? Shape.MEDIUM : Shape.ROUND;
+            int base = backdrop();
+            if (keyboard) {
+                if (popup)
+                    base = TONAL;
+                else {
+                    shape.fill(g, x - 1, y - 1, w + 2, h + 2, Panel.alpha(FOCUS, alpha));
+                    if (base == 0)
+                        base = CANVAS;
+                }
+            }
+            boolean top = !popup || first, bottom = !popup || last;
+            shape.fill(g, x, y, w, h, Panel.alpha(base, alpha), top, bottom);
+            float level = hover(active && isHovered());
+            if (level > 0 || keyboard) {
+                int overlay = style == Style.PRIMARY ? 0x32ffffff : danger ? 0x24ff9eaa : 0x1bc3e9fe;
+                shape.fill(g, x, y, w, h, Panel.alpha(overlay, alpha * (keyboard ? 1 : level)), top, bottom);
+            }
+            if (keyboard && popup)
+                g.fill(x, y + 3, x + 2, y + h - 3, Panel.alpha(FOCUS, alpha));
+        }
+
         @Override
         protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
-            boolean over = active && isHoveredOrFocused();
-            int ink = !active
-                    ? 0xff73909e
-                    : warning ? 0xffffda56 : danger ? RED : icon == Icon.STOP ? WARN : over || selected ? AQUA : INK;
             if (alpha <= .01f || w <= 0)
                 return;
-            if (active && (isHovered() || isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard())
+            boolean keyboard = active && isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard();
+            boolean over = active && (isHovered() || keyboard);
+            int ink = Panel.alpha(ink(), alpha);
+            if ((over || isHovered() && icon == Icon.LOCK)
                     && (help != null || icon != null && icon != Icon.CLOSE && icon != Icon.GEAR)) {
                 boolean focus = !isHovered();
                 Panel.tooltip(g, Minecraft.getInstance().font, help == null ? getMessage() : help,
                         focus ? x + w / 2 : mouseX, focus ? y : mouseY);
             }
-            if (primary && active)
-                ink = 0xff082b34;
-            if (navigation && active && !over && !selected)
-                ink = MUTED;
-            ink = Panel.alpha(ink, alpha);
             if (popup)
                 g.nextStratum();
-            if (primary || icon == null && !navigation || over || selected) {
-                int tone = !active
-                        ? 0xff1b2e3b
-                        : primary
-                                ? over ? 0xffa0e6eb : AQUA
-                                : danger
-                                        ? over ? 0xff50323e : 0xff362532
-                                        : selected
-                                                ? over ? 0xff29566a : 0xff214758
-                                                : over
-                                                        ? 0xff294554
-                                                        : popup
-                                                                ? 0xff1e3646
-                                                                : aligned ? 0xf51a3040 : 0xff233e4f;
-                surface(g, x, y, w, h, Panel.alpha(tone, alpha), !popup || first, !popup || last);
-            }
+            paintState(g, x, y, w, h, keyboard);
             if (feedback != null && System.nanoTime() < until) {
                 var font = Minecraft.getInstance().font;
                 var message = fit(font, feedback.getString(), w - 12);
@@ -436,17 +591,21 @@ final class Panel {
                     w -= 17;
                 }
                 boolean question = waiting != null && waiting.getAsBoolean();
-                int right = arrow ? 23 : 9;
-                String suffix = fit(font, value,
-                        Math.max(0, w - Math.min(font.width(getMessage()), w / 2) - right - 16));
+                int right = arrow ? 21 : 9;
+                String suffix = value.isEmpty() ? "" : visibleValue(font);
                 if (!value.isEmpty())
-                    g.drawString(font, suffix, x + w - right - font.width(suffix), y + (h - 8) / 2,
+                    g.drawString(font, suffix, supporting ? x + inset : x + w - right - font.width(suffix),
+                            y + (h - 8) / 2 + (supporting ? 6 : 0),
                             Panel.alpha(MUTED, alpha), false);
                 String text = fit(font, getMessage().getString(),
-                        w - font.width(suffix) - (value.isEmpty() ? 0 : 8) - (popup && selected ? 18 : 0)
-                                - (toggle != null
-                                        ? 46
-                                        : state != null ? question ? 34 : 26 : arrow ? 28 : aligned ? 18 : 10));
+                        supporting
+                                ? w - inset - right
+                                : w - font.width(suffix) - (value.isEmpty() ? 0 : 8) - (popup && selected ? 18 : 0)
+                                        - (toggle != null
+                                                ? 46
+                                                : state != null
+                                                        ? question ? 34 : 26
+                                                        : arrow ? inset + 21 : aligned ? inset + 9 : 10));
                 if (wrap) {
                     var rows = font.split(getMessage(), w - 30);
                     int blockHeight = Math.max(8, rows.size() * 11 - 3);
@@ -457,21 +616,20 @@ final class Panel {
                         g.drawString(font, rows.get(i), 0, i * 11, ink, false);
                     g.pose().popMatrix();
                 } else
-                    g.drawString(font, text, x + (arrow || aligned ? 9 : (w - font.width(text)) / 2), y + (h - 8) / 2,
+                    g.drawString(font, text, x + (arrow || aligned ? inset : (w - font.width(text)) / 2),
+                            y + (h - 8) / 2 - (supporting ? 6 : 0),
                             ink,
                             false);
                 if (popup && selected)
                     Icon.CHECK.draw(g, x + w - 14, y + h / 2, ink);
                 if (toggle != null) {
-                    int tx = x + w - 31, ty = y + (h - 12) / 2;
-                    int track = !active ? 0xff3b5360 : toggle ? AQUA : 0xff65808e;
-                    surface(g, tx, ty, 22, 12, Panel.alpha(track, alpha));
+                    int tx = x + w - 20 - inset, ty = y + (h - 10) / 2;
+                    int track = !active ? 0xff3b5360 : toggle ? AQUA : 0xff849dab;
+                    Shape.PANE.fill(g, tx, ty, 20, 10, Panel.alpha(track, alpha));
                     if (!toggle)
-                        surface(g, tx + 1, ty + 1, 20, 10, Panel.alpha(0xff1b3240, alpha));
-                    if (toggle)
-                        surface(g, tx + 12, ty + 2, 8, 8, Panel.alpha(0xff0b3641, alpha));
-                    else
-                        surface(g, tx + 3, ty + 3, 6, 6, Panel.alpha(MUTED, alpha));
+                        Shape.MEDIUM.fill(g, tx + 1, ty + 1, 18, 8, Panel.alpha(SURFACE, alpha));
+                    Shape.SMALL.fill(g, tx + (toggle ? 12 : 2), ty + 2, 6, 6,
+                            Panel.alpha(toggle ? ON_ACCENT : MUTED, alpha));
                 }
                 if (state != null) {
                     int color = Panel.alpha(state.get().color, alpha);
@@ -483,7 +641,10 @@ final class Panel {
                     Icon.UNFOLD.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
                 else if (arrow)
                     Icon.NEXT.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
-                if (isHovered() && !suffix.equals(value))
+                if (supporting && over && (!suffix.equals(value) || !text.equals(getMessage().getString())))
+                    Panel.tooltip(g, font, getMessage().copy().append("\n").append(value),
+                            isHovered() ? mouseX : x + w / 2, isHovered() ? mouseY : y);
+                else if (isHovered() && !suffix.equals(value))
                     Panel.tooltip(g, font, Component.literal(value), mouseX, mouseY);
                 else if (!wrap && isHovered() && !text.equals(getMessage().getString()))
                     Panel.tooltip(g, font, getMessage(), mouseX, mouseY);
@@ -493,15 +654,24 @@ final class Panel {
 
     static class Field extends EditBox {
 
+        static final int PAD = 5;
         private final Icon leading;
+        private final boolean rounded;
+        private int fill;
 
         Field(Font font, int x, int y, int w, int h, Component label) {
             this(font, x, y, w, h, label, null);
         }
 
         Field(Font font, int x, int y, int w, int h, Component label, Icon leading) {
-            super(font, x + (leading == null ? 5 : 20), y, w - (leading == null ? 10 : 25), h, label);
+            this(font, x, y, w, h, label, leading, leading == Icon.SEARCH);
+        }
+
+        Field(Font font, int x, int y, int w, int h, Component label, Icon leading, boolean rounded) {
+            super(font, x + (leading == null ? PAD : 20), y, w - (leading == null ? PAD : 20) - PAD, h, label);
             this.leading = leading;
+            this.rounded = rounded;
+            fill = leading == Icon.SEARCH ? FLOATING : 0xff0b1c29;
             setBordered(false);
             setTextColor(INK);
         }
@@ -510,11 +680,15 @@ final class Panel {
             super.setHint(hint == null ? null : hint.copy().withColor(HINT & 0xffffff));
         }
 
+        void onCanvas() {
+            fill = SURFACE;
+        }
+
         int fieldLeft() {
-            return getX() - (leading == null ? 5 : 20);
+            return getX() - (leading == null ? PAD : 20);
         }
         int fieldRight() {
-            return getX() + getWidth() + 5;
+            return getX() + getWidth() + PAD;
         }
         @Override
         public boolean isMouseOver(double mx, double my) {
@@ -531,10 +705,15 @@ final class Panel {
             int x = fieldLeft(), y = getY(), r = fieldRight(), b = y + getHeight();
             if (alpha <= .01f)
                 return;
-            surface(g, x, y, r - x, b - y, Panel.alpha(0xee091923, alpha));
+            Shape shape = rounded ? Shape.ROUND : Shape.MEDIUM;
+            int edge = isFocused() ? AQUA : isMouseOver(mouseX, mouseY) ? MUTED : 0xff506a79;
+            if (rounded && isFocused())
+                shape.fill(g, x - 1, y - 1, r - x + 2, b - y + 2, Panel.alpha(0xff6199a7, alpha));
+            shape.fill(g, x, y, r - x, b - y, Panel.alpha(fill, alpha), true, rounded);
             if (leading != null)
                 leading.draw(g, x + 10, y + getHeight() / 2, Panel.alpha(isFocused() ? AQUA : MUTED, alpha));
-            g.fill(x + 3, b - 1, r - 3, b, Panel.alpha(isFocused() ? AQUA : 0xff3f6576, alpha));
+            if (!rounded)
+                g.fill(x, b - 1, r, b, Panel.alpha(edge, alpha));
             g.pose().pushMatrix();
             g.pose().translate(0, (getHeight() - 8) / 2);
             super.renderWidget(g, mouseX, mouseY, delta);

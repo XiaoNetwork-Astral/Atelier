@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.List;
 
@@ -18,6 +19,7 @@ public final class WorkNotices {
     private final ArrayDeque<Toast> queue = new ArrayDeque<>();
     private final Workspace workspace;
     private long lastFrame;
+    private WeakReference<Window> drawnIn = new WeakReference<>(null);
     private static final class Toast {
         final AtelierSession source;
         final String state;
@@ -25,6 +27,7 @@ public final class WorkNotices {
         final int completedRegion;
         long shown;
         ScreenRectangle hit;
+        boolean visible;
         Toast(AtelierSession source, String state, Component message, int completedRegion) {
             this.source = source;
             this.state = state;
@@ -32,12 +35,22 @@ public final class WorkNotices {
             this.completedRegion = completedRegion;
         }
         int width(int width) {
-            return Math.min(width - 12, Math.clamp(Minecraft.getInstance().font.width(message) + 20, 146, 222));
+            var font = Minecraft.getInstance().font;
+            return Math.min(width - 12, Math.clamp(font.width(message) + 17 + font.width("…"), 146, 222));
         }
         List<FormattedCharSequence> lines(int width) {
-            return Minecraft.getInstance().font.split(message, width(width) - 17);
+            var font = Minecraft.getInstance().font;
+            int available = width(width) - 17 - font.width("…");
+            var lines = font.split(message, available);
+            if (lines.size() <= 4)
+                return lines;
+            // Bound only the HUD preview. The full message remains in the conversation.
+            var preview = new java.util.ArrayList<>(lines.subList(0, 4));
+            preview.set(3, FormattedCharSequence.composite(preview.get(3),
+                    FormattedCharSequence.forward("…", net.minecraft.network.chat.Style.EMPTY)));
+            return preview;
         }
-        void draw(GuiGraphics g, int top, int width, List<FormattedCharSequence> rows) {
+        void draw(GuiGraphics g, int top, int width, List<FormattedCharSequence> rows, int mx, int my) {
             var font = Minecraft.getInstance().font;
             int color = Anchors.tint(state, false);
             String title = switch (state) {
@@ -48,20 +61,28 @@ public final class WorkNotices {
             float enter = Motion.progress(shown, Motion.OPEN);
             float leave = 1 - Motion.progress(LIFETIME - shown, Motion.CLOSE);
             float alpha = Motion.fade(enter * 2) * (1 - Motion.fade(leave));
-            int x = width - w - 6 + Math.round(16 * (1 - Motion.spring(enter) + leave * leave));
-            hit = new ScreenRectangle(x, top, w, height);
+            int x = width - w - 6;
+            visible = true;
             if (alpha < .02f)
                 return;
+            int offsetY = Math.round(Panel.GAP * (1 - Motion.spring(enter) + leave * leave));
+            top += Math.clamp(offsetY, 0, Panel.GAP);
+            hit = new ScreenRectangle(x, top, w, height);
+            boolean over = mx >= x && mx < x + w && my >= top && my < top + height;
+            boolean dismiss = over && mx >= x + w - 20;
             color = Panel.alpha(color, alpha);
-            Panel.surface(g, x + 2, top + 2, w, height, Panel.alpha(0x55050c12, alpha));
-            Panel.surface(g, x, top, w, height, Panel.alpha(0xf6162d3b, alpha));
+            Panel.Shape.PANE.fill(g, x, top + 2, w, height, Panel.alpha(0x66050c12, alpha));
+            Panel.Shape.PANE.fill(g, x, top, w, height,
+                    Panel.alpha(over && !dismiss ? Panel.TONAL : Panel.FLOATING, alpha));
             g.fill(x, top + 6, x + 2, top + height - 6, color);
             String label = Panel.fit(font, title, w - 32);
             g.drawString(font, label, x + 9, top + 6, color, false);
             int offset = font.width(label) + 16;
             g.drawString(font, Panel.fit(font, source.conversation().title(), w - offset - 20), x + offset, top + 6,
                     Panel.alpha(Panel.MUTED, alpha), false);
-            Panel.Icon.CLOSE.draw(g, x + w - 10, top + 10, Panel.alpha(Panel.MUTED, alpha));
+            if (dismiss)
+                Panel.Shape.ROUND.fill(g, x + w - 18, top + 2, 16, 16, Panel.alpha(Panel.SELECTED, alpha));
+            Panel.Icon.CLOSE.draw(g, x + w - 10, top + 10, Panel.alpha(dismiss ? Panel.AQUA : Panel.MUTED, alpha));
             for (int i = 0; i < rows.size(); i++)
                 g.drawString(font, rows.get(i), x + 9, top + 18 + i * 11, Panel.alpha(Panel.INK, alpha), false);
             int remaining = (int) ((w - 12) * (LIFETIME - shown) / LIFETIME);
@@ -74,6 +95,7 @@ public final class WorkNotices {
     void clear() {
         queue.clear();
         lastFrame = 0;
+        drawnIn.clear();
     }
     public void add(AtelierSession source, String state, Component message, int completedRegion) {
         // Pending requests live in the conversation even if the HUD queue fills.
@@ -91,12 +113,17 @@ public final class WorkNotices {
                 t -> t.source == source && (!reviewsOnly || t.state.equals("planning") || t.state.equals("blocked")));
     }
     public ScreenRectangle bounds(int width) {
-        return layout(null, width);
+        return layout(null, width, -1, -1);
     }
-    void draw(GuiGraphics g) {
-        layout(g, g.guiWidth());
+    void draw(GuiGraphics g, int mx, int my) {
+        var screen = Minecraft.getInstance().screen;
+        var shown = layout(g, g.guiWidth(), mx, my);
+        if (shown == null || !(screen instanceof Window window))
+            drawnIn.clear();
+        else if (drawnIn.get() != window)
+            drawnIn = new WeakReference<>(window);
     }
-    private ScreenRectangle layout(GuiGraphics graphics, int width) {
+    private ScreenRectangle layout(GuiGraphics graphics, int width, int mx, int my) {
         var mc = Minecraft.getInstance();
         if (queue.isEmpty() || mc.options.hideGui || mc.screen != null && !(mc.screen instanceof Window))
             return null;
@@ -105,8 +132,9 @@ public final class WorkNotices {
             long elapsed = Math.clamp(now - lastFrame, 0L, 100_000_000L);
             lastFrame = now;
             queue.removeIf(t -> {
-                if (t.hit != null)
+                if (t.visible)
                     t.shown += elapsed;
+                t.visible = false;
                 t.hit = null;
                 return t.shown >= LIFETIME;
             });
@@ -115,36 +143,42 @@ public final class WorkNotices {
         if (count == 0)
             return null;
         var visible = new java.util.ArrayList<List<FormattedCharSequence>>(count);
-        int widest = 0, total = 0;
+        int widest = 0, total = 0, start = 7;
+        // Only reserve the prefix that can fit without covering controls. Keep the rest uncharged.
         for (var toast : queue) {
             var rows = toast.lines(width);
+            int span = Math.max(widest, toast.width(width));
+            int size = total + 25 + 11 * rows.size();
+            int candidate = mc.screen instanceof Window window ? window.noticeTop(width - span - 6, size) : 7;
+            if (candidate < 0 || candidate + size > mc.getWindow().getGuiScaledHeight())
+                break;
             visible.add(rows);
-            widest = Math.max(widest, toast.width(width));
-            total += 25 + 11 * rows.size();
+            widest = span;
+            total = size;
+            start = candidate;
             if (visible.size() == count)
                 break;
         }
-        int start = mc.screen instanceof Window window ? window.noticeTop(width - widest - 6, total) : 7;
-        int top = start, index = 0;
-        widest = 0;
-        for (var toast : queue) {
-            var rows = visible.get(index++);
-            int next = top + 25 + 11 * rows.size();
-            if (next > mc.getWindow().getGuiScaledHeight() && top > start)
-                break;
-            if (graphics != null)
-                toast.draw(graphics, top, width, rows);
-            widest = Math.max(widest, toast.width(width));
-            top = next;
-            if (index == count)
-                break;
+        if (visible.isEmpty())
+            return null;
+        if (graphics != null) {
+            int top = start, index = 0;
+            for (var toast : queue) {
+                var rows = visible.get(index++);
+                toast.draw(graphics, top, width, rows, mx, my);
+                top += 25 + 11 * rows.size();
+                if (index == visible.size())
+                    break;
+            }
         }
-        return new ScreenRectangle(width - widest - 6, start, widest, top - start);
+        return new ScreenRectangle(width - widest - 6, start, widest, total);
     }
 
     public boolean click(int width, double x, double y) {
         var mc = Minecraft.getInstance();
-        if (mc.options.hideGui || !(mc.screen instanceof Window) || width != mc.getWindow().getGuiScaledWidth())
+        if (mc.options.hideGui || !(mc.screen instanceof Window window) || window != drawnIn.get()
+                || window.menuOpen() || window.guiding()
+                || width != mc.getWindow().getGuiScaledWidth())
             return false;
         for (var toast : queue) {
             var hit = toast.hit;

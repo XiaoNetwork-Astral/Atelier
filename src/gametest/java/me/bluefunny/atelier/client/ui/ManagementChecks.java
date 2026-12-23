@@ -24,6 +24,21 @@ public final class ManagementChecks {
         ctx.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.manage"));
         ctx.waitFor(c -> c.screen instanceof SelectionScreen panel && panel.admin, 80);
         ctx.waitTicks(6);
+        ctx.runOnClient(c -> {
+            var panel = (SelectionScreen) c.screen;
+            String key = "atelier.management.my_selections";
+            var home = net.minecraft.network.chat.Component.translatable(key);
+            java.util.function.BooleanSupplier visible = () -> panel.children().stream()
+                    .anyMatch(w -> w instanceof Panel.Action a && a.visible && a.getMessage().equals(home));
+            if (visible.getAsBoolean())
+                throw new AssertionError("Redundant return action on own list");
+            panel.changeOwner(new ManagementPage.Owner(owner, "BlueFunny"));
+            if (!visible.getAsBoolean())
+                throw new AssertionError("Missing way back from another owner's list");
+            ConnectionScreenTest.press(c, key);
+            if (c.screen != panel || panel.delegated() || visible.getAsBoolean())
+                throw new AssertionError("Switching back failed to restore the local list");
+        });
         ctx.runOnClient(c -> ConnectionScreenTest.press(c, "Bridge B"));
         ctx.waitFor(c -> c.screen instanceof SelectionDetails details && !details.delegated(), 80);
         ctx.waitTicks(8);

@@ -96,7 +96,7 @@ final class ScratchScreen extends ManagementPage {
     protected void init() {
         filtered = search.filter(entries, item -> name(item) + " " + Values.text(item, "agent", "") + " "
                 + Values.text(item, "title", "") + " " + Values.required(item, "size"));
-        var actions = actions(3, "atelier.scratch.confirm");
+        layoutActions(3);
         int stride = actions.stride();
         header(entries.size(), stride);
         rows = Math.max(1, (h - 68) / stride);
@@ -113,22 +113,19 @@ final class ScratchScreen extends ManagementPage {
                 var box = Values.box(entry);
                 coordinates.measure(font, box.min(), box.max());
             }
-            int right = x + w - 10;
-            int step = actions.step(), removeWidth = actions.remove();
-            int buttons = right - removeWidth - 2 * step;
-            int actionY = actions.top(top);
             addRenderableWidget(
-                    new Row(entry, x + 10, top, actions.stacked() ? w - 20 : buttons - x - 14)).active = allocated;
-            addRenderableWidget(Panel.button(buttons, actionY, step - Panel.GAP, Component.translatable("atelier.jump"),
-                    () -> request("visit", id))).active = allocated;
-            String op = state.equals("frozen") ? "resume" : "freeze";
-            addRenderableWidget(Panel.button(buttons + step, actionY, step - Panel.GAP,
-                    Component.translatable("atelier.scratch." + op), () -> request(op, id))).active = admin
-                            || !Values.flag(entry, "adminFrozen", false);
+                    new Row(entry, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET))).active = allocated;
+            var jump = Panel.action(Component.translatable("atelier.jump"), b -> request("visit", id));
+            jump.active = allocated;
+            boolean frozen = state.equals("frozen");
+            String op = frozen ? "resume" : "freeze";
+            var edit = Panel.icon(0, 0, "atelier.scratch." + op, frozen ? Panel.Icon.PLAY : Panel.Icon.PAUSE,
+                    () -> request(op, id));
+            edit.active = admin || !Values.flag(entry, "adminFrozen", false);
             boolean armed = id.equals(confirming);
-            addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
-                    Component.translatable(armed ? "atelier.scratch.confirm" : "atelier.scratch.destroy"),
-                    () -> request("destroy", id)).danger(armed).confirm(armed));
+            var remove = Panel.removal(armed ? "atelier.scratch.confirm" : "atelier.scratch.destroy", armed, false,
+                    () -> request("destroy", id));
+            actionBar(top, jump, edit, remove, null);
         }
         if (minecraft.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(minecraft.level.dimension()))
             addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(96, w / 3),
@@ -185,7 +182,7 @@ final class ScratchScreen extends ManagementPage {
 
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
-            int left = getX(), top = getY(), right = left + getWidth();
+            int left = getX(), top = getY();
             String state = Values.required(entry, "state");
             int accent = tint(switch (state) {
                 case "running" -> Panel.GREEN;
@@ -193,11 +190,13 @@ final class ScratchScreen extends ManagementPage {
                 case "frozen", "waiting_space" -> Panel.WARN;
                 default -> Panel.AQUA;
             });
-            Panel.listItem(g, left, top, right - left, isHoveredOrFocused(), state.equals("ready") ? 0 : accent,
-                    opacity);
-            int end = metadata(g, this, mx, my, accent, label, remaining, link, entry);
+            boolean armed = confirming.equals(Values.required(entry, "lease"));
+            listItem(g, this, armed, state.equals("ready") ? 0 : accent);
+            int end = armed
+                    ? prompt(g, this, "atelier.scratch.confirm")
+                    : metadata(g, this, mx, my, accent, label, remaining, link, entry);
             int space = Math.max(1, end - left - 14);
-            g.drawString(font, Panel.fit(font, name(entry), space), left + 7, top + 3, tint(Panel.INK), false);
+            rowName(g, this, name(entry), end, mx, my);
             if (active) {
                 var box = Values.box(entry);
                 coordinates.draw(g, font, box.min(), box.max(), left + 7, top + 15, space, opacity);

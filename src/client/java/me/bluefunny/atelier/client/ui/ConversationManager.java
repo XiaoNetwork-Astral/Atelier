@@ -47,8 +47,7 @@ final class ConversationManager extends Window {
     }
 
     private List<Row> filtered() {
-        var sessions = search.filter(book.all(), AtelierSession::title);
-        return sessions.stream().filter(s -> !pending || s.team().question() != null || s.design().ready())
+        var rows = book.all().stream().filter(s -> !pending || s.team().question() != null || s.design().ready())
                 .map(s -> {
                     var question = s.team().question();
                     String detail = question != null
@@ -58,6 +57,7 @@ final class ConversationManager extends Window {
                                     : s.runState().label();
                     return new Row(s, s.title(), detail, book.removable(s));
                 }).toList();
+        return search.filter(rows, row -> pending ? row.title() + " " + row.detail() : row.title());
     }
 
     @Override
@@ -75,28 +75,25 @@ final class ConversationManager extends Window {
         entries = filtered();
         if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable()))
             confirming = null;
-        rows = Math.max(1, (h - Panel.PAGE_FIRST - Panel.FOOTER + Panel.GAP) / Panel.STEP);
+        int stride = pending ? Panel.ITEM_STEP : Panel.STEP;
+        rows = Math.max(1, (h - Panel.PAGE_FIRST - Panel.FOOTER + Panel.GAP) / stride);
         pages = (entries.size() + rows - 1) / rows;
         page = Math.clamp(page, 0, Math.max(0, pages - 1));
         int first = page * rows;
         int end = x + w - Panel.INSET;
-        int size = Math.clamp(font.width(Component.translatable("atelier.conversation.confirm_delete")) + 12, 54,
-                w / 2);
         for (int i = first; i < Math.min(first + rows, entries.size()); i++) {
             var row = entries.get(i);
             var session = row.session();
-            int top = y + Panel.PAGE_FIRST + (i - first) * Panel.STEP;
+            int top = y + Panel.PAGE_FIRST + (i - first) * stride;
             int edge = end;
+            boolean confirm = confirming == session;
             if (!pending) {
-                boolean confirm = confirming == session;
-                var label = Component.translatable(!row.removable()
+                String label = !row.removable()
                         ? "atelier.locked"
-                        : confirm ? "atelier.conversation.confirm_delete" : "atelier.conversation.delete");
-                addRenderableWidget(
-                        Panel.button(end - size, top, size, label, () -> remove(session)).danger(confirm)
-                                .confirm(confirm)).active = row
-                                        .removable();
-                edge -= size + Panel.GAP;
+                        : confirm ? "atelier.conversation.confirm_delete" : "atelier.conversation.delete";
+                addRenderableWidget(Panel.removal(label, confirm, !row.removable(), () -> remove(session))
+                        .bounds(end - Panel.CONTROL, top, Panel.CONTROL, Panel.CONTROL));
+                edge -= Panel.STEP;
             }
             var button = Panel.button(x + Panel.INSET, top, edge - x - Panel.INSET, Component.literal(row.title()),
                     () -> {
@@ -104,7 +101,14 @@ final class ConversationManager extends Window {
                             chat.select(session);
                         onClose();
                     });
-            addRenderableWidget(button.aligned().value(row.detail()).arrow().selected(session == book.active()));
+            if (pending)
+                button.supporting(row.detail());
+            else if (confirm)
+                button.aligned().tonal().danger(true)
+                        .value(Component.translatable("atelier.conversation.confirm_delete").getString());
+            else
+                button.aligned().value(row.detail()).arrow();
+            addRenderableWidget(button.selected(session == book.active()));
         }
         if (!chat.hasSessionRail()) {
             if (!pending) {
@@ -178,7 +182,7 @@ final class ConversationManager extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.surface(g, x + 2, y, w - 5, h - 4, Panel.alpha(0xff142836, opacity));
+        Panel.page(g, x, y, w, h, opacity);
         g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
                 x + 30,
                 y + 9,

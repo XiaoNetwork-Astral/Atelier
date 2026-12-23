@@ -38,6 +38,7 @@ import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.BlockNames;
+import me.bluefunny.atelier.client.ui.Panel;
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.client.ui.Workspace;
 import me.bluefunny.atelier.network.ProjectionRange;
@@ -180,22 +181,18 @@ public final class PreviewRenderer {
                         x = (graphics.guiWidth() - width) / 2;
                         y = 8;
                     }
-                    int background = ((int) (205 * opacity) << 24) | 0x101d29;
-                    int accent = ((int) (220 * opacity) << 24)
-                            | (hoverRemoval ? 0xff6569 : hoverRetained ? 0x85e69d : 0x86c8e1);
-                    int detailColor = ((int) (220 * opacity) << 24) | 0xaac8d5;
-                    graphics.fill(x, y, x + width, y + height, background);
-                    int strip = left ? x + width - 2 : x;
-                    graphics.fill(strip, y, strip + 2, y + height, accent);
-                    graphics.enableScissor(x + 6, y, x + width - 3, y + height);
-                    graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverTitle, width - 14), x + 8,
-                            y + 5,
-                            ((int) (255 * opacity) << 24) | 0xf0f8fc, false);
-                    graphics.drawString(client.font, client.font.plainSubstrByWidth(hoverDetail, width - 14), x + 8,
-                            y + 17,
+                    int accent = Panel.alpha(hoverRemoval ? 0xffff9097 : hoverRetained ? 0xff78e7b0 : Panel.AQUA,
+                            opacity);
+                    int detailColor = Panel.alpha(Panel.MUTED, opacity);
+                    Panel.callout(graphics, x, y, width, height, accent, left, opacity);
+                    graphics.enableScissor(x + 6, y, x + width - 6, y + height);
+                    graphics.drawString(client.font, Panel.fit(client.font, hoverTitle, width - 16), x + 8,
+                            y + 6, Panel.alpha(Panel.AQUA, opacity), false);
+                    graphics.drawString(client.font, Panel.fit(client.font, hoverDetail, width - 16), x + 8, y + 18,
                             detailColor, false);
                     if (hoverPart != null) {
-                        graphics.drawString(client.font, hoverPart, x + 8, y + 29, detailColor, false);
+                        graphics.drawString(client.font, Panel.fit(client.font, hoverPart, width - 16), x + 8, y + 30,
+                                detailColor, false);
                     }
                     graphics.disableScissor();
                 });

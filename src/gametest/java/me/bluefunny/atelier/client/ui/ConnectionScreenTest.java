@@ -16,7 +16,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
@@ -712,11 +711,10 @@ public final class ConnectionScreenTest {
         context.runOnClient(client -> {
             LayoutChecks.search(client);
             LayoutChecks.controls(client, "atelier.jump", "atelier.rename", "atelier.remove");
-            press(client, "Garden");
+            LayoutChecks.switchPage(client, "Garden", "screen.atelier.close");
             require(client.screen instanceof SelectionDetails, "No details on row click");
-            LayoutChecks.replace(client, "atelier.rename", "gui.done");
-            LayoutChecks.replace(client, "gui.cancel", "atelier.remove");
-            LayoutChecks.replace(client, "atelier.rename", "gui.done");
+            LayoutChecks.rename(client, "atelier.remove", true);
+            LayoutChecks.rename(client, "atelier.remove", false);
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
             LayoutChecks.replace(client, "atelier.remove", "atelier.remove_confirm");
             reveal(client, "atelier.remove_confirm").onPress();
@@ -741,8 +739,15 @@ public final class ConnectionScreenTest {
         context.runOnClient(c -> {
             press(c, "atelier.rename");
             require(c.screen instanceof SelectionDetails, "List rename did not focus the form");
+            var original = session.anchors().managed().getFirst().title();
+            field(c, "atelier.rename").setValue("Do not save");
+            c.screen.setFocused(reveal(c, "gui.cancel"));
+            require(c.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0)
+                    && session.anchors().managed().getFirst().title().equals(original)
+                    && visibleButton(c, "atelier.rename"), "Enter ignored the focused Cancel action");
+            press(c, "atelier.rename");
             field(c, "atelier.rename").setValue("Meadow");
-            press(c, "gui.done");
+            require(c.screen.keyPressed(GLFW.GLFW_KEY_KP_ENTER, 0, 0), "Keypad Enter ignored the active rename field");
             c.screen.onClose();
             require(session.anchors().managed().getFirst().title().equals("Meadow"), "List rename failed");
             LayoutChecks.replace(c, "atelier.remove", "atelier.remove_confirm");
@@ -902,6 +907,15 @@ public final class ConnectionScreenTest {
             endpointPage(c);
         });
         context.waitTicks(7);
+        context.runOnClient(c -> {
+            LayoutChecks.protocol(c);
+            var settings = (ConnectionScreen) c.screen;
+            var initial = settings.frameBounds();
+            settings.resize(c, 320, 240);
+            LayoutChecks.protocol(c);
+            settings.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
+            require(initial.equals(settings.frameBounds()), "Shrinking the viewport permanently moved settings");
+        });
         var keyHover = context.computeOnClient(c -> {
             var toggle = reveal(c, "atelier.api.thinking_switch");
             var endpoint = field(c, "atelier.api.endpoint");
@@ -992,7 +1006,8 @@ public final class ConnectionScreenTest {
             var restart = c.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
                     .filter(b -> b.getMessage().equals(Component.translatable("atelier.mcp.restart")))
                     .findFirst().orElseThrow();
-            require(restart.visible && restart.getY() < secretField(c).getY() && secretField(c).visible,
+            require(restart.visible && restart.getY() >= secretField(c).getY() + secretField(c).getHeight()
+                    && restart.getY() + restart.getHeight() <= c.screen.height && secretField(c).visible,
                     "HTTP actions should be visible without scrolling");
             require(address.getValue().equals("127.0.0.1")
                     && field(c, "atelier.mcp.port") != null && secretField(c).getValue().isEmpty(),
@@ -1254,9 +1269,14 @@ public final class ConnectionScreenTest {
             fromEndpoint(client);
             resize(client);
             press(client, "atelier.apply");
-            require(client.screen instanceof ConfirmScreen && !session.connected(),
+            require(client.screen instanceof SettingsPrompt && !session.connected(),
                     "Unconfirmed HTTP reached the connection");
-            require(reveal(client, "gui.cancel") instanceof Panel.Action, "HTTP confirmation lost panel controls");
+            require(reveal(client, "gui.cancel") instanceof Panel.Action
+                    && reveal(client, "atelier.api.http_accept") instanceof Panel.Action,
+                    "HTTP confirmation lost panel controls");
+            String warning = ((SettingsPrompt) client.screen).getNarrationMessage().getString();
+            require(warning.contains("example.invalid") && !warning.contains("synthetic-private-path")
+                    && !warning.contains("synthetic-test-value"), "Insecure destination is hidden or leaked a secret");
             resize(client);
             if (escape) {
                 client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
@@ -1304,7 +1324,7 @@ public final class ConnectionScreenTest {
             field(client, "atelier.api.endpoint").setValue("http://" + destination + "/chat");
             fromEndpoint(client);
             press(client, "atelier.apply");
-            require(client.screen instanceof ConfirmScreen, "A different HTTP destination skipped confirmation");
+            require(client.screen instanceof SettingsPrompt, "A different HTTP destination skipped confirmation");
             client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
         }
         press(client, "atelier.settings.restore");
@@ -1371,6 +1391,7 @@ public final class ConnectionScreenTest {
                 require(field(c, "atelier.mcp.address").getValue().equals("192.0.2.1")
                         && field(c, "atelier.mcp.port").getValue().equals("0"),
                         "Resizing lost the HTTP listener draft");
+                LayoutChecks.centeredService(c, owner);
             });
         } finally {
             context.runOnClient(c -> {
@@ -1384,13 +1405,11 @@ public final class ConnectionScreenTest {
     }
 
     private static void settingsInEnglish(ClientGameTestContext context) {
-        // Translate widgets without resetting the native font atlas.
-        var before = context.computeOnClient(c -> net.minecraft.locale.Language.getInstance());
+        var before = context.computeOnClient(c -> c.getLanguageManager().getSelected());
         int scale = context.computeOnClient(c -> c.options.guiScale().get());
         try {
             context.runOnClient(c -> {
-                net.minecraft.locale.Language.inject(net.minecraft.client.resources.language.ClientLanguage
-                        .loadFrom(c.getResourceManager(), java.util.List.of("en_us"), false));
+                LayoutChecks.language(c, "en_us");
                 require(Component.translatable("atelier.apply").getString().equals("Apply"),
                         "English settings missing");
                 resize(c);
@@ -1408,7 +1427,7 @@ public final class ConnectionScreenTest {
             context.takeScreenshot("atelier-settings-wide-en");
         } finally {
             context.runOnClient(c -> {
-                net.minecraft.locale.Language.inject(before);
+                LayoutChecks.language(c, before);
                 c.options.guiScale().set(scale);
                 c.resizeDisplay();
                 verifyFooter(c);
@@ -1425,6 +1444,15 @@ public final class ConnectionScreenTest {
         Button save = control.apply(visibleButton(client, "atelier.settings.save")
                 ? "atelier.settings.save"
                 : "atelier.settings.save_short");
+        int rail = Math.clamp(((ConnectionScreen) client.screen).frameBounds().width() / 4, 86, 92);
+        for (String key : java.util.List.of("atelier.settings.failed", "atelier.settings.conflict",
+                "atelier.settings.saving", "atelier.settings.dirty", "atelier.applied")) {
+            var lines = Component.translatable(key).getString().split("\n");
+            boolean marked = !key.equals("atelier.settings.saving") && !key.equals("atelier.settings.dirty");
+            require(lines.length <= 2 && client.font.width(lines[0]) + (marked ? 14 : 0) <= rail - 16
+                    && (lines.length == 1 || client.font.width(lines[1]) <= rail - 16),
+                    "Settings feedback would be clipped: " + key);
+        }
         int w = restore.getWidth();
         require(restore.getY() == apply.getY() && apply.getY() == save.getY()
                 && w == save.getWidth() && w == apply.getWidth()
@@ -1530,7 +1558,24 @@ public final class ConnectionScreenTest {
                     "screen.atelier.close");
             require(c.screen.children().stream().filter(Panel.Field.class::isInstance).count() == 1,
                     "Rule editor should only expose block states");
-            LayoutChecks.controls(c, "atelier.rules.save", "atelier.rules.default", "atelier.remove");
+            LayoutChecks.controls(c, "gui.cancel", "atelier.rules.default", "atelier.rules.save");
+            require(!reveal(c, "atelier.rules.save").active, "Blank rule allowed an empty save");
+            press(c, "rotation");
+            press(c, "3");
+            press(c, "gui.back");
+            require(c.screen instanceof SettingsPrompt, "Rule edits lost on back");
+            press(c, "atelier.settings.continue");
+            require(c.screen instanceof PlacementScreen && reveal(c, "atelier.rules.save").active,
+                    "Continue discarded the draft");
+            press(c, "screen.atelier.close");
+            require(c.screen instanceof SettingsPrompt, "Closing bypassed dirty rule");
+            press(c, "atelier.settings.continue");
+            press(c, "gui.cancel");
+            press(c, "atelier.settings.discard");
+            require(c.screen.children().contains(search) && search.getValue().equals("minecraft:oak_sign")
+                    && session.presets().get(net.minecraft.world.level.block.Blocks.OAK_SIGN).isEmpty(),
+                    "Discard changed rules or lost search");
+            press(c, "block.minecraft.oak_sign");
             press(c, "rotation");
             press(c, "2");
             press(c, "waterlogged");
@@ -1539,7 +1584,10 @@ public final class ConnectionScreenTest {
         context.waitTicks(7);
         context.takeScreenshot("atelier-placement-properties");
         context.runOnClient(c -> {
-            press(c, "atelier.rules.save");
+            LayoutChecks.notification(c);
+            press(c, "gui.back");
+            press(c, "atelier.settings.save");
+            require(c.screen instanceof PlacementScreen, "Saving while going back skipped the manager");
             var rule = session.presets().get(net.minecraft.world.level.block.Blocks.OAK_SIGN);
             require(rule.size() == 2 && rule.get("rotation").getAsString().equals("2")
                     && rule.get("waterlogged").getAsString().equals("false"), "Raw states not saved");

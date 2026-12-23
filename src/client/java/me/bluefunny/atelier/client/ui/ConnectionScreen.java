@@ -251,7 +251,7 @@ public final class ConnectionScreen extends Window {
         int right = x + w - Panel.INSET;
         int start = right - 3 * buttonWidth - 2 * gap;
         resetButton = addRenderableWidget(Panel.button(start, top, buttonWidth,
-                Component.translatable("atelier.settings.restore"), this::restoreSettings));
+                Component.translatable("atelier.settings.restore"), this::restoreSettings).quiet());
         resetButton.active = changed() && !saving;
         addRenderableWidget(Panel.button(start + buttonWidth + gap, top, buttonWidth,
                 Component.translatable("atelier.apply"), () -> applySettings(false))).active = !saving;
@@ -277,17 +277,27 @@ public final class ConnectionScreen extends Window {
         int ink = success ? 0xff93eac0 : failed ? 0xffffa4a8 : Panel.MUTED;
         var icon = success ? Panel.Icon.CHECK : failed ? Panel.Icon.CLOSE : null;
         int iconSpan = icon == null ? 0 : 14;
-        String caption = Panel.fit(font, message.getString(), rail - 22 - iconSpan);
+        var text = message.getString();
+        int split = text.indexOf('\n');
+        String title = split < 0 ? text : text.substring(0, split);
+        String detail = split < 0 ? "" : text.substring(split + 1);
+        int available = rail - 16;
+        String caption = Panel.fit(font, title, available - iconSpan);
+        String action = Panel.fit(font, detail, available);
         int content = font.width(caption) + iconSpan;
         int center = x + (rail + 2) / 2;
         int middle = y + bottom + Panel.FOOTER / 2;
         int start = center - content / 2;
-        int half = (content + 13) / 2;
-        Panel.surface(g, center - half, middle - 9, half * 2, 18, tint(bg));
+        int half = (Math.max(content, font.width(action)) + 13) / 2;
+        int rise = action.isEmpty() ? 0 : 5;
+        Panel.Shape.ROUND.fill(g, center - half, middle - 8 - rise, half * 2, 16 + 2 * rise, tint(bg));
         if (icon != null)
-            icon.draw(g, start + 5, middle, tint(ink));
-        g.drawString(font, caption, start + iconSpan, middle - 4, tint(ink), false);
-        if (Math.abs(mx - center) <= half && Math.abs(my - middle) <= 9 && !caption.equals(message.getString()))
+            icon.draw(g, start + 5, middle - rise, tint(ink));
+        g.drawString(font, caption, start + iconSpan, middle - 4 - rise, tint(ink), false);
+        if (!action.isEmpty())
+            g.drawString(font, action, center - font.width(action) / 2, middle - 4 + rise, tint(ink), false);
+        if (Math.abs(mx - center) <= half && Math.abs(my - middle) <= 8 + rise
+                && (!caption.equals(title) || !action.equals(detail)))
             Panel.tooltip(g, font, message, mx, my);
     }
 
@@ -311,6 +321,8 @@ public final class ConnectionScreen extends Window {
         refreshContent();
     }
     <T extends net.minecraft.client.gui.components.AbstractWidget> T control(T widget) {
+        if (widget instanceof Panel.Field field)
+            field.onCanvas();
         return addRenderableWidget(widget);
     }
     void focusField(net.minecraft.client.gui.components.AbstractWidget widget) {
@@ -529,11 +541,11 @@ public final class ConnectionScreen extends Window {
     }
 
     private void layoutControls() {
-        w = Panel.windowWidth(width);
-        h = Panel.windowHeight(height);
+        w = Math.min(width - 16, Math.clamp(width * 2 / 5, 320, 348));
+        h = Math.min(height - 14, Math.clamp(height * 2 / 5, 196, 210));
         bottom = h - Panel.FOOTER;
         place(w, h);
-        rail = Math.clamp(w / 4, 82, 100);
+        rail = Math.clamp(w / 4, 86, 92);
         active = session.activeMode();
         if (active != null)
             session.workspace().mode = active;
@@ -639,7 +651,7 @@ public final class ConnectionScreen extends Window {
                 rebuildWidgets();
             });
         }
-        limit = Math.max(0, row + scroll + font.split(notice, w - rail - 28).size() * 11 + 8 - bottom);
+        limit = Math.max(0, row + scroll + font.split(notice, w - rail - 28).size() * Panel.LINE + 8 - bottom);
         if (scroll > limit) {
             scroll = limit;
             rebuildWidgets();
@@ -997,8 +1009,8 @@ public final class ConnectionScreen extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         frame(g, x, y, w, h, opacity);
-        Panel.surface(g, x + rail + 1, y + Panel.HEADER, w - rail - 5, bottom - Panel.HEADER, tint(0xd9142836));
-        Panel.Icon.GEAR.draw(g, x + 19, y + 15, tint(Panel.AQUA));
+        g.fill(x + rail, y + Panel.INSET, x + rail + 1, y + bottom - Panel.GAP, tint(Panel.DIVIDER));
+        Panel.Icon.GEAR.draw(g, x + 19, y + 15, tint(Panel.MUTED));
         g.drawString(font, Component.translatable("atelier.settings"), x + 32, y + 11, tint(Panel.INK), false);
         String heading = switch (view) {
             case HOME -> sections[page];
@@ -1009,16 +1021,24 @@ public final class ConnectionScreen extends Window {
             case ADVANCED -> "atelier.advanced";
             case AGENTS -> "atelier.agent.settings";
         };
-        int start = x + rail
-                + (view == View.HOME && formHome() ? 10 : 30);
+        int start = x + rail + (view == View.HOME && formHome() ? 19 : 30);
         String badge = page == 0 ? Component.translatable(session.connectionKey()).getString() : "";
-        int end = x + w - 34 - font.width(badge);
-        g.drawString(font,
-                Panel.fit(font, (form == null ? Component.translatable(heading) : form.title).getString(),
-                        end - start - 6),
-                start, y + 11,
-                tint(Panel.INK), false);
-        g.drawString(font, badge, end, y + 11, tint(Panel.connectionColor(session)), false);
+        var label = form == null ? Component.translatable(heading) : form.title;
+        int edge = x + w - 34;
+        boolean compact = !badge.isEmpty() && font.width(label) + 15 + font.width(badge) > edge - start;
+        int end = edge - (compact ? 0 : font.width(badge));
+        if (!badge.isEmpty())
+            Panel.Shape.DOT.fill(g, end - 9, y + 13, 4, 4, tint(Panel.connectionColor(session)));
+        String text = Panel.fit(font, label.getString(), end - start - (badge.isEmpty() ? 0 : 15));
+        g.drawString(font, text, start, y + 11, tint(Panel.ON_SELECTED), false);
+        if (!compact)
+            g.drawString(font, badge, end, y + 11, tint(Panel.MUTED), false);
+        if (!menuOpen() && my >= y && my < y + Panel.HEADER) {
+            if (compact && mx >= end - 14 && mx < end + 3)
+                hover(Component.literal(badge), mx, my);
+            else if (mx >= start && mx < start + font.width(text) && !text.equals(label.getString()))
+                hover(label, mx, my);
+        }
         if (form != null)
             form.paint(g, mx, my, delta);
         else {
@@ -1026,7 +1046,7 @@ public final class ConnectionScreen extends Window {
             if (view == View.MODELS) {
                 CodexScreen.warnings(g, font, effortHint, speedHint, x + rail + 19, y + usageY, w - rail - 38, opacity);
             }
-            g.drawWordWrap(font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
+            Panel.paragraph(g, font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
             g.disableScissor();
             if (limit > 0) {
                 int bar = y + 34 + scroll * (bottom - 57) / limit;

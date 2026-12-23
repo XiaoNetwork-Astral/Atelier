@@ -15,6 +15,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.BlockNames;
+import me.bluefunny.atelier.client.ui.Panel;
 
 /** A card is kept on its side while the projected silhouette moves underneath it. */
 final class RegionCallout {
@@ -156,25 +157,25 @@ final class RegionCallout {
             return;
         var font = Minecraft.getInstance().font;
         String label = I18n.get("atelier.state");
-        int HEIGHT = conversation.isBlank() ? 52 : 63;
+        int height = conversation.isBlank() ? 54 : 65;
         int w = g.guiWidth(), h = g.guiHeight();
         // Reserve the crosshair for aiming, but let the leader reach small targets inside it.
         var crosshair = new Rect(w / 2 - 20, h / 2 - 18, 40, 36);
         int width = Math.min(Math.min(226, w - 12),
                 Math.max(Math.max(font.width(title), font.width(conversation)),
                         Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
-                        + 14);
+                        + 16);
         if (lines != null) {
-            HEIGHT = 20 + lines.size() * 11;
+            height = 22 + lines.size() * 11;
             width = font.width(title);
             for (var line : lines)
                 width = Math.max(width, font.width(line));
-            width = Math.min(w - 12, width + 14);
+            width = Math.min(w - 12, width + 16);
         }
-        if (width < 35 || h < HEIGHT + 12)
+        if (width < 35 || h < height + 12)
             return;
         var best = now == lastSeen && !edges.isEmpty()
-                ? place(w, h, width, HEIGHT, crosshair, placed, passive, bounds, now)
+                ? place(w, h, width, height, crosshair, placed, passive, bounds, now)
                 : destination;
         if (best == null)
             return;
@@ -195,14 +196,14 @@ final class RegionCallout {
         side = direction(slot % 8);
         alpha = Math.min(1, alpha + dt * 10);
         float age = Math.clamp((now - lastSeen - 100_000_000L) / 220_000_000f, 0f, 1f);
-        int left = Math.clamp(Math.round(x), 6, w - width - 6), top = Math.clamp(Math.round(y), 6, h - HEIGHT - 6);
-        var rect = new Rect(left, top, width, HEIGHT);
+        int left = Math.clamp(Math.round(x), 6, w - width - 6), top = Math.clamp(Math.round(y), 6, h - height - 6);
+        var rect = new Rect(left, top, width, height);
         float targetVisibility = rect.overlaps(crosshair) || collides(rect, placed) ? .45f : 1f;
         visibility += (targetVisibility - visibility) * (1 - (float) Math.exp(-14 * dt));
         float opacity = alpha * (1 - age) * visibility;
         if (opacity < .02f)
             return;
-        int ink = fade(color, opacity);
+        int ink = Panel.alpha(color, opacity);
         if (now == lastSeen) {
             var target = leader(rect, w, h);
             if (target != null) {
@@ -211,29 +212,24 @@ final class RegionCallout {
         }
         // Reserve the destination while sliding so adjacent cards do not chase each other.
         placed.add(best);
-        g.fill(left, top, left + width, top + HEIGHT, fade(0xe2101e2a, opacity));
-        int strip = side == 1 ? left + width - 2 : left;
-        g.fill(strip, top, strip + 2, top + HEIGHT, ink);
-        int start = left + 6;
-        g.drawString(font, font.plainSubstrByWidth(title, width - 12), start, top + 5, fade(0xfff1f8ff, opacity),
-                false);
+        Panel.callout(g, left, top, width, height, ink, side == 1, opacity);
+        int start = left + 8;
+        int muted = Panel.alpha(Panel.MUTED, opacity);
+        g.drawString(font, Panel.fit(font, title, width - 16), start, top + 6, Panel.alpha(Panel.AQUA, opacity), false);
         if (lines != null) {
-            g.enableScissor(start, top, left + width - 4, top + HEIGHT);
+            g.enableScissor(start, top, left + width - 6, top + height);
             for (int i = 0; i < lines.size(); i++)
-                g.drawString(font, lines.get(i), start, top + 18 + i * 11, fade(0xffacc9d6, opacity), false);
+                g.drawString(font, lines.get(i), start, top + 19 + i * 11, muted, false);
             g.disableScissor();
             return;
         }
-        g.drawString(font, font.plainSubstrByWidth(owner, width - 12), start, top + 18, fade(0xffacc9d6, opacity),
-                false);
-        g.drawString(font, font.plainSubstrByWidth(permission, width - 12), start, top + 29, fade(0xffacc9d6, opacity),
-                false);
-        g.drawString(font, label, start, top + 40, fade(0xffacc9d6, opacity), false);
-        g.drawString(font, font.plainSubstrByWidth(status, Math.max(1, width - 12 - font.width(label))),
-                start + font.width(label), top + 40, ink, false);
+        g.drawString(font, Panel.fit(font, owner, width - 16), start, top + 19, muted, false);
+        g.drawString(font, Panel.fit(font, permission, width - 16), start, top + 30, muted, false);
+        g.drawString(font, label, start, top + 41, muted, false);
+        g.drawString(font, Panel.fit(font, status, width - 16 - font.width(label)),
+                start + font.width(label), top + 41, ink, false);
         if (!conversation.isBlank())
-            g.drawString(font, font.plainSubstrByWidth(conversation, width - 12), start, top + 51,
-                    fade(0xffacc9d6, opacity), false);
+            g.drawString(font, Panel.fit(font, conversation, width - 16), start, top + 52, muted, false);
     }
 
     Rect place(int w, int h, int width, int height, Rect crosshair, List<Rect> placed, Rect passive, float[] bounds,
@@ -311,10 +307,6 @@ final class RegionCallout {
                 return true;
         return false;
     }
-    private static int fade(int argb, float opacity) {
-        return (int) ((argb >>> 24) * opacity) << 24 | argb & 0xffffff;
-    }
-
     private record Target(float u, float v, int edge) {
     }
     private Target leader(Rect rect, int w, int h) {

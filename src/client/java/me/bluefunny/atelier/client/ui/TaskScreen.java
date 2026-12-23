@@ -48,7 +48,7 @@ final class TaskScreen {
                     : tasks.steps().stream().filter(step -> step.id().equals(tasks.active()))
                             .findFirst().map(TaskPlan.Step::title).orElse(getMessage().getString());
             if (isHoveredOrFocused())
-                Panel.surface(g, x, y, getWidth(), HEIGHT, Panel.alpha(0xff1c3342, alpha));
+                Panel.surface(g, x, y, getWidth(), HEIGHT, Panel.alpha(Panel.FLOATING, alpha));
             g.fill(x, y + 15, right, y + 16, Panel.alpha(Panel.DIVIDER, alpha));
             g.fill(x, y + 15, x + getWidth() * tasks.completed() / tasks.steps().size(), y + 16, accent);
             g.drawString(font, count, x + 3, y + 3, accent, false);
@@ -85,7 +85,7 @@ final class TaskScreen {
     }
 
     void draw(GuiGraphics g, Font font, int x, int y, int h, float opacity) {
-        int muted = Panel.alpha(Panel.MUTED, opacity), aqua = Panel.alpha(Panel.AQUA, opacity);
+        int muted = Panel.alpha(Panel.MUTED, opacity), aqua = Panel.alpha(Panel.ON_SELECTED, opacity);
         g.enableScissor(x, y, x + width + 3, y + h);
         if (rows.isEmpty())
             g.drawWordWrap(font, Component.translatable("atelier.task.empty"), x + 5, y + 5, width - 10, muted);
@@ -97,7 +97,7 @@ final class TaskScreen {
             if (bottom <= y)
                 continue;
             if (row.selected())
-                Panel.surface(g, x, top, width, bottom - top, Panel.alpha(0xff214758, opacity));
+                Panel.surface(g, x, top, width, bottom - top, Panel.alpha(Panel.SELECTED, opacity));
             if (row.done())
                 Panel.Icon.CHECK.draw(g, x + 10, top + 9, Panel.alpha(Panel.GREEN, opacity));
             else if (row.selected())

@@ -190,12 +190,12 @@ final class SelectionTree extends Button {
             boolean focus = b == hover || isFocused() && cursor == b;
             int accent = color(Anchors.tint(b.node.activity(), b.node.ai()));
             Panel.surface(g, left, top, cardWidth, CARD_HEIGHT,
-                    color(focus ? 0xff294b5c : current ? 0xff204050 : 0xff1a3140));
+                    color(current ? Panel.SELECTED : focus ? Panel.TONAL : Panel.SURFACE));
             if (current || focus)
                 Panel.outline(g, left, top, cardWidth, CARD_HEIGHT, color(current ? Panel.AQUA : Panel.MUTED));
             String title = Panel.fit(font, b.node.title(), cardWidth - 10);
             g.drawString(font, title, left + (cardWidth - font.width(title)) / 2, top + 4,
-                    color(current ? Panel.AQUA : Panel.INK), false);
+                    color(current ? Panel.ON_SELECTED : Panel.INK), false);
             String status = Panel.fit(font, Anchors.state(b.node.activity()), cardWidth - 15);
             int start = left + (cardWidth - font.width(status) - 7) / 2;
             g.fill(start, top + 18, start + 4, top + 22, accent);

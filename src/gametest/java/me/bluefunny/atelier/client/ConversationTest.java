@@ -420,6 +420,14 @@ public final class ConversationTest {
                         "Queued toast did not replace dismissed one"));
         context.waitFor(c -> root.workspace().notices().bounds(c.screen.width) == null, 280);
         context.runOnClient(c -> {
+            var notices = root.workspace().notices();
+            notices.add(root, "failed", Component.literal("Long diagnostic\n".repeat(64)), 91);
+            notices.add(root, "complete", Component.literal("Done"), 92);
+            var stack = notices.bounds(c.screen.width);
+            require(stack != null && stack.height() == 25 + 4 * 11 + 36,
+                    "A long notification blocked its successor");
+            notices.clearCompletion(91);
+            notices.clearCompletion(92);
             anchors.add(new BlockPos(10, 100, 2));
             c.screen.tick();
             anchors.clear();
@@ -470,6 +478,13 @@ public final class ConversationTest {
             require(!book.remove(second), "Deleted pending conversation");
             ConnectionScreenTest.press(c, "atelier.conversation.pending");
             require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Pending filter");
+            var field = c.screen.children().stream()
+                    .filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                    .map(net.minecraft.client.gui.components.EditBox.class::cast).findFirst().orElseThrow();
+            field.setValue("日轮神殿");
+            require(button(c, "东港栈桥") != null && button(c, "东港栈桥").getHeight() == 26,
+                    "Pending search lost the second line");
+            field.setValue("");
         });
         snap(context, "pending");
         context.runOnClient(c -> ConnectionScreenTest.press(c, "东港栈桥"));
@@ -490,9 +505,8 @@ public final class ConversationTest {
                     && button(c, "atelier.remove") == null
                     && button(c, "atelier.locked") == null && button(c, "atelier.conversation.open") == null,
                     "Wrong detail actions");
-            LayoutChecks.replace(c, "atelier.rename", "gui.done");
-            LayoutChecks.replace(c, "gui.cancel", "atelier.visit");
-            LayoutChecks.replace(c, "atelier.rename", "gui.done");
+            LayoutChecks.rename(c, "atelier.visit", true);
+            LayoutChecks.rename(c, "atelier.visit", false);
         });
         snap(context, "rename");
         context.runOnClient(c -> {
@@ -814,6 +828,7 @@ public final class ConversationTest {
         require(root.design().ready() && otherPlan.design().ready(),
                 "Review routing " + reviewA.join() + reviewB.join());
         snap(context, "review");
+        context.runOnClient(LayoutChecks::chatNotification);
         context.runOnClient(c -> {
             root.design().approve();
             otherPlan.design().discard();

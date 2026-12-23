@@ -356,7 +356,7 @@ public final class Workspace {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenEvents.afterRender(screen).register((view, graphics, x, y, delta) -> {
                 if (!client.options.hideGui && client.screen == view && client.level != null)
-                    notices.draw(graphics);
+                    notices.draw(graphics, x, y);
             });
             ScreenMouseEvents.allowMouseClick(screen)
                     .register((view, x, y, button) -> client.options.hideGui || button != 0 || client.screen != view
@@ -381,7 +381,7 @@ public final class Workspace {
                     if (background != null)
                         background.hud(graphics);
                     if (mc.screen == null && mc.level != null)
-                        notices.draw(graphics);
+                        notices.draw(graphics, -1, -1);
                 });
     }
 

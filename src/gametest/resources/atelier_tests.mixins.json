@@ -9,6 +9,7 @@
   "client": [
     "TestWindowMixin",
     "TestLocalizationMixin",
+    "TestI18nInvoker",
     "TestScrollInvoker",
     "TestSoundMixin",
     "TestPreviewMixin",

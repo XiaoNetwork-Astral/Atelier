@@ -21,7 +21,7 @@ final class ManagedPlayers extends Window {
     private List<ManagementPage.Owner> visible = List.of();
     private int x, y, w, h, page, pages;
     private long refresh;
-    private boolean pending, failed;
+    private boolean pending, failed, paged;
 
     ManagedPlayers(ManagementPage parent, String kind, Consumer<ManagementPage.Owner> choose) {
         super(Component.translatable("atelier.management.players"), parent);
@@ -67,8 +67,14 @@ final class ManagedPlayers extends Window {
     }
     @Override
     protected void init() {
-        w = Math.min(316, Panel.windowWidth(width));
-        h = Panel.listHeight(Panel.windowHeight(height), Math.max(1, online.size() - 1), Panel.ITEM_STEP);
+        w = Math.min(284, Panel.windowWidth(width));
+        var others = online.stream()
+                .filter(owner -> minecraft.player != null && !owner.id().equals(minecraft.player.getUUID())).toList();
+        h = Panel.listHeight(Panel.windowHeight(height), others.size(), Panel.ITEM_STEP);
+        int rows = Math.max(1, (h - 68) / Panel.ITEM_STEP);
+        paged = others.size() > rows;
+        if (!paged)
+            h -= Panel.FOOTER - Panel.GAP;
         place(w, h);
         addRenderableWidget(
                 search.field(this, font, x + w / 2, y + Panel.HEADER_Y, w - w / 2 - Panel.ICON_END - Panel.GAP, () -> {
@@ -77,22 +83,16 @@ final class ManagedPlayers extends Window {
                 }));
         addRenderableWidget(Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "screen.atelier.close",
                 Panel.Icon.CLOSE, this::onClose));
-        var filtered = search.filter(online, ManagementPage.Owner::name).stream()
-                .filter(owner -> minecraft.player != null && !owner.id().equals(minecraft.player.getUUID())).toList();
-        int rows = Math.max(1, (h - 68) / Panel.ITEM_STEP);
+        var filtered = search.filter(others, ManagementPage.Owner::name);
         pages = Math.max(1, (filtered.size() + rows - 1) / rows);
         page = Math.min(page, pages - 1);
         visible = filtered.subList(page * rows, Math.min((page + 1) * rows, filtered.size()));
         for (int i = 0; i < visible.size(); i++) {
             var row = visible.get(i);
-            addRenderableWidget(
-                    Panel.button(x + w - 82, y + 35 + (Panel.ITEM - Panel.CONTROL) / 2 + i * Panel.ITEM_STEP, 72,
-                            Component.translatable("atelier.management.view"),
-                            () -> select(row)));
+            addRenderableWidget(Panel.action(Component.literal(row.name()), b -> select(row))
+                    .aligned().inset(28).value(Component.translatable("atelier.management.view").getString()).arrow()
+                    .bounds(x + Panel.INSET, y + 35 + i * Panel.ITEM_STEP, w - 2 * Panel.INSET, Panel.ITEM));
         }
-        addRenderableWidget(
-                Panel.button(x + 10, y + h - Panel.FOOTER_Y, 112, Component.translatable("atelier.management.self"),
-                        () -> select(null)));
         if (pages > 1) {
             addRenderableWidget(Panel.icon(x + w - Panel.ICON_END - Panel.STEP, y + h - Panel.FOOTER_Y,
                     "atelier.previous", Panel.Icon.BACK,
@@ -103,7 +103,10 @@ final class ManagedPlayers extends Window {
         }
     }
     private void move(int delta) {
-        page = Math.clamp(page + delta, 0, pages - 1);
+        if (page + delta < 0 || page + delta >= pages)
+            return;
+        page += delta;
+        refreshContent();
         rebuildWidgets();
     }
     @Override
@@ -114,23 +117,35 @@ final class ManagedPlayers extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         frame(g, x, y, w, h, opacity);
-        Panel.divisions(g, x, y, w, h, opacity);
-        g.drawString(font, title, x + 11, y + 11, tint(Panel.INK), false);
-        if (visible.isEmpty() && !pending)
-            g.drawCenteredString(font, Component.translatable(failed
+        if (paged)
+            Panel.divisions(g, x, y, w, h, opacity);
+        else
+            Panel.page(g, x, y + Panel.HEADER, w, h - Panel.HEADER, opacity);
+        Panel.Icon.PEOPLE.draw(g, x + 16, y + 15, tint(Panel.AQUA));
+        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - 34), x + 30, y + 11, tint(Panel.INK), false);
+        if (pages > 1) {
+            String count = (page + 1) + " / " + pages;
+            g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
+        }
+        widgets(g, mx, my, delta);
+        int body = h - Panel.HEADER - (paged ? Panel.FOOTER : Panel.GAP);
+        if (visible.isEmpty() && !pending) {
+            var message = Component.translatable(failed
                     ? "atelier.management.failed"
-                    : search.empty() ? "atelier.management.empty" : "atelier.search.empty"), x + w / 2, y + h / 2 - 4,
-                    tint(Panel.MUTED));
+                    : search.empty() ? "atelier.management.empty" : "atelier.search.empty");
+            g.drawString(font, message, x + (w - font.width(message)) / 2, y + Panel.HEADER + body / 2 - 4,
+                    tint(failed ? Panel.RED : Panel.MUTED), false);
+        }
         for (int i = 0; i < visible.size(); i++) {
             var row = visible.get(i);
             int top = y + 35 + i * Panel.ITEM_STEP;
             var connection = minecraft.getConnection();
             var info = connection == null ? null : connection.getPlayerInfo(row.id());
-            Panel.surface(g, x + 10, top, w - 96, Panel.ITEM, tint(0xff1a3040));
             if (info != null)
                 PlayerFaceRenderer.draw(g, info.getSkin(), x + 15, top + 5, 16, tint(0xffffffff));
-            g.drawString(font, Panel.fit(font, row.name(), w - 130), x + 37, top + 9, tint(Panel.INK), false);
+            else
+                Panel.Icon.PEOPLE.draw(g, x + 23, top + Panel.ITEM / 2, tint(Panel.MUTED));
         }
-        widgets(g, mx, my, delta);
+        paintRefresh(g, x + 5, y + Panel.HEADER, w - 10, body);
     }
 }

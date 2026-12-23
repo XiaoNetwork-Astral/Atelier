@@ -176,7 +176,10 @@ final class ConversationSettings extends Window {
                 new Panel.Field(font, x + 104, y + row, w - 114, Panel.CONTROL, Component.translatable(key)));
         field.setMaxLength(max);
         field.setValue(value);
-        field.setResponder(changed);
+        field.setResponder(text -> {
+            changed.accept(text);
+            notice = "";
+        });
     }
     private void save() {
         var chat = session.chatApi();
@@ -223,12 +226,12 @@ final class ConversationSettings extends Window {
     }
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
-        Panel.surface(g, x + 2, y, w - 5, h - 3, Panel.alpha(0xff142836, opacity));
-        String heading = !notice.isEmpty() ? Component.translatable(notice).getString() : getTitle().getString();
+        Panel.page(g, x, y, w, h, opacity);
+        String heading = getTitle().getString();
         String clipped = Panel.fit(font, heading, w - 96);
-        g.drawString(font, clipped, x + 30, y + 9, tint(notice.isEmpty() ? Panel.AQUA : Panel.RED), false);
+        g.drawString(font, clipped, x + 30, y + 9, tint(Panel.AQUA), false);
         if (!heading.equals(clipped) && mx >= x + 30 && mx < x + w - 66 && my >= y && my < y + 25)
-            Panel.tooltip(g, font, Component.literal(heading), mx, my);
+            Panel.tooltip(g, font, getTitle(), mx, my);
         g.drawString(font, Component.translatable("atelier.conversation.name"), x + 19, y + Panel.PAGE_FIRST + 5,
                 tint(Panel.INK), false);
         if (session.chatApi() != null)
@@ -236,7 +239,16 @@ final class ConversationSettings extends Window {
                     tint(Panel.INK),
                     false);
         int hints = session.codexModels() != null ? SPEED_ROW : SPEED_ROW - Panel.STEP;
-        CodexScreen.warnings(g, font, effortHint, speedHint, x + 19, y + hints + Panel.CONTROL + 2, w - 38, opacity);
+        int top = y + hints + Panel.STEP;
+        if (notice.isEmpty())
+            CodexScreen.warnings(g, font, effortHint, speedHint, x + 19, top, w - 38, opacity);
+        else {
+            var error = Component.translatable(notice);
+            String text = Panel.fit(font, error.getString(), w - 38);
+            g.drawString(font, text, x + 19, top, tint(Panel.RED), false);
+            if (!text.equals(error.getString()) && my >= top && my < top + 12 && mx >= x + 19 && mx < x + w - 19)
+                Panel.tooltip(g, font, error, mx, my);
+        }
         widgets(g, mx, my, delta);
     }
 }

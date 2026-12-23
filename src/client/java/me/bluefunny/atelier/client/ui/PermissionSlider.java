@@ -69,8 +69,8 @@ final class PermissionSlider extends Button {
             boolean on = target == i;
             boolean hover = active && isHovered() && index(mx) == i;
             int color = i == 2 ? Panel.RED : Panel.AQUA;
-            int tone = on ? (i == 2 ? 0xff552732 : 0xff225062) : hover ? 0xff294757 : 0xff1c3342;
-            Panel.surface(g, l, y, r - l, getHeight(), Panel.alpha(tone, alpha));
+            int tone = on ? (i == 2 ? 0xff552732 : Panel.SELECTED) : hover ? Panel.TONAL : Panel.FLOATING;
+            (on ? Panel.Shape.ROUND : Panel.Shape.MEDIUM).fill(g, l, y, r - l, getHeight(), Panel.alpha(tone, alpha));
             var label = Component.translatable(STOPS[i].key);
             int textWidth = font.width(label);
             boolean check = on && r - l >= textWidth + 23;
@@ -83,7 +83,7 @@ final class PermissionSlider extends Button {
             g.drawString(font, label, start + (check ? 15 : 0), y + (getHeight() - 8) / 2,
                     Panel.alpha(!active ? Panel.MUTED : on ? color : Panel.INK, alpha), false);
         }
-        if (isFocused())
-            Panel.outline(g, x, y, width, getHeight(), Panel.alpha(Panel.MUTED, alpha));
+        if (isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard())
+            Panel.outline(g, x - 1, y - 1, width + 2, getHeight() + 2, Panel.alpha(Panel.FOCUS, alpha));
     }
 }

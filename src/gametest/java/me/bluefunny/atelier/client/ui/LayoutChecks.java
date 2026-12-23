@@ -4,11 +4,49 @@ import java.util.List;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.resources.language.ClientLanguage;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
+
+import me.bluefunny.atelier.test.mixin.TestI18nInvoker;
 
 /** Compare painted edges, including the padding outside a borderless edit box. */
 public final class LayoutChecks {
     private LayoutChecks() {
+    }
+
+    static void language(Minecraft c, String locale) {
+        // Axiom hooks LanguageManager reloads and rebuilds its native font atlas. Only swap translations here.
+        var manager = c.getLanguageManager();
+        var info = manager.getLanguage(locale);
+        var codes = "en_us".equals(locale) ? List.of("en_us") : List.of("en_us", locale);
+        var translations = ClientLanguage.loadFrom(c.getResourceManager(), codes, info != null && info.bidirectional());
+        manager.setSelected(locale);
+        TestI18nInvoker.atelier$setLanguage(translations);
+        Language.inject(translations);
+        String key = "atelier.run.question";
+        String translated = Component.translatable(key).getString();
+        if (!translated.equals(I18n.get(key)) || translated.equals(key))
+            throw new AssertionError("Translation sources disagree for " + locale);
+        if (("en_us".equals(locale) && !"Apply".equals(I18n.get("atelier.apply")))
+                || ("zh_cn".equals(locale) && !"应用".equals(I18n.get("atelier.apply"))))
+            throw new AssertionError("Missing " + locale + " translations");
+        for (var state : me.bluefunny.atelier.client.AtelierSession.RunState.values()) {
+            var label = AtelierScreen.railStatus(state);
+            if (c.font.width(label) > 59)
+                throw new AssertionError("Session status too wide for compact sidebar: " + label);
+        }
+    }
+
+    static void protocol(Minecraft c) {
+        var label = Component.translatable("atelier.api.format");
+        var control = c.screen.children().stream()
+                .filter(child -> child instanceof Panel.Action a && a.visible && a.getMessage().equals(label))
+                .map(Panel.Action.class::cast).findFirst().orElseThrow();
+        var expected = me.bluefunny.atelier.protocol.ApiOptions.Format.CHAT.title;
+        if (!control.visibleValue(c.font).equals(expected))
+            throw new AssertionError("Clipped protocol name at width " + c.screen.width);
     }
 
     static void quota() {
@@ -104,6 +142,19 @@ public final class LayoutChecks {
             throw new AssertionError("Moved control " + key + " " + before + " " + after);
     }
 
+    public static void rename(Minecraft c, String secondary, boolean cancel) {
+        var left = box(c, "atelier.rename");
+        var right = box(c, secondary);
+        ConnectionScreenTest.press(c, "atelier.rename");
+        stable(left, box(c, "gui.cancel"), "gui.cancel");
+        stable(right, box(c, "gui.done"), "gui.done");
+        if (cancel) {
+            ConnectionScreenTest.press(c, "gui.cancel");
+            stable(left, box(c, "atelier.rename"), "atelier.rename");
+            stable(right, box(c, secondary), secondary);
+        }
+    }
+
     public static void question(Minecraft c) {
         var label = box(c, "屋顶用哪种做法？");
         var first = box(c, "氧化铜尖顶");
@@ -119,10 +170,16 @@ public final class LayoutChecks {
         for (var row : List.of(label, first, second))
             if (row.x != field.x || row.right != reply.right || skip.right - skip.x != reply.right - reply.x)
                 throw new AssertionError("Question edges " + row + " " + field + " " + skip + " " + reply);
-        var tools = List.of("atelier.conversation.settings", "atelier.conversations", "atelier.agents",
-                "screen.atelier.connections", "screen.atelier.close");
-        for (int i = 1; i < tools.size(); i++)
-            box(c, tools.get(i - 1)).beside(box(c, tools.get(i)));
+        var sessions = box(c, "atelier.conversations");
+        var settings = box(c, "atelier.conversation.settings");
+        var agents = box(c, "atelier.agents");
+        var global = box(c, "screen.atelier.connections");
+        var close = box(c, "screen.atelier.close");
+        agents.beside(global);
+        global.beside(close);
+        if (sessions.y != settings.y || sessions.right >= settings.x || settings.y != agents.y
+                || agents.x - settings.right != 8 || sessions.x >= field.x)
+            throw new AssertionError("Chat toolbar groups " + List.of(sessions, settings, agents, global, close));
     }
 
     public static void session(Minecraft c) {
@@ -170,17 +227,50 @@ public final class LayoutChecks {
             stable(before.get(i), box(c, fixed.get(i)), fixed.get(i));
         ConnectionScreenTest.press(c, "atelier.mcp.manage");
         controls(c, "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart");
-        box(c, "atelier.mcp.restart").above(box(c, "atelier.mcp.address"));
-        box(c, "atelier.mcp.address").above(box(c, "atelier.mcp.auth"));
-        box(c, "atelier.mcp.auth").above(box(c, "atelier.mcp.token"));
+        var address = box(c, "atelier.mcp.address");
+        var port = box(c, "atelier.mcp.port");
+        var auth = box(c, "atelier.mcp.auth");
+        var token = box(c, "atelier.mcp.token");
+        var copy = box(c, "atelier.http.copy");
+        var restart = box(c, "atelier.mcp.restart");
+        address.above(auth);
+        auth.above(token);
+        if (address.y != port.y || port.x - address.right != 8 || address.x != auth.x || port.right != auth.right
+                || auth.x != token.x || auth.right != token.right || copy.x != token.x || restart.right != token.right
+                || copy.y - token.bottom != 10)
+            throw new AssertionError("Misaligned listener form " + List.of(address, port, auth, token, copy, restart));
         for (int i = 0; i < 2; i++)
             switchPage(c, "atelier.mcp.auth", "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart",
                     "atelier.mcp.address", "atelier.mcp.port", "atelier.mcp.auth");
     }
 
+    static void centeredService(Minecraft c, ConnectionScreen owner) {
+        var frame = owner.frameBounds();
+        var copy = box(c, "atelier.http.copy");
+        var restart = box(c, "atelier.mcp.restart");
+        int top = box(c, "screen.atelier.close").y - Panel.HEADER_Y;
+        if (Math.abs(copy.x + restart.right - (2 * frame.left() + frame.width())) > 1
+                || Math.abs(top + copy.bottom + Panel.INSET - (2 * frame.top() + frame.height())) > 1)
+            throw new AssertionError("Service dialog detached from settings on resize");
+    }
+
+    public static void chatNotification(Minecraft c) {
+        var chat = (AtelierScreen) c.screen;
+        int top = chat.noticeTop(c.screen.width - 152, 36);
+        if (top >= 0)
+            for (int y = top; y < top + 36; y++)
+                if (chat.eventAt(y) != null)
+                    throw new AssertionError("Notification covers an interactive message");
+    }
+
     static void notification(Minecraft c) {
         int left = c.screen.width - 152;
-        int top = ((Window) c.screen).noticeTop(left, 36);
+        var window = (Window) c.screen;
+        if (window.noticeTop(0, c.screen.height) >= 0)
+            throw new AssertionError("Full-height notification obscured the editor");
+        int top = window.noticeTop(left, 36);
+        if (top < 0)
+            return;
         for (var child : c.screen.children())
             if (child instanceof AbstractWidget w && w.visible && w.getX() + w.getWidth() > left
                     && w.getY() < top + 32 && w.getY() + w.getHeight() > top)
@@ -188,6 +278,19 @@ public final class LayoutChecks {
     }
 
     static void search(Minecraft c) {
-        box(c, "atelier.search").beside(box(c, "screen.atelier.close"));
+        var bounds = box(c, "atelier.search");
+        bounds.beside(box(c, "screen.atelier.close"));
+        var search = c.screen.children().stream().filter(ManagementSearch.Input.class::isInstance)
+                .map(ManagementSearch.Input.class::cast).findFirst().orElseThrow();
+        search.setValue("missing:atelier-test");
+        c.screen.setFocused(null);
+        if (!c.screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_F, 0, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL)
+                || !search.getHighlighted().equals(search.getValue()))
+            throw new AssertionError("Search shortcut did not select the current query");
+        if (!search.isFocused()
+                || !c.screen.mouseClicked(bounds.right - Panel.CONTROL / 2, bounds.y + Panel.CONTROL / 2, 0)
+                || !search.getValue().isEmpty() || !search.isFocused())
+            throw new AssertionError("Clear search or focus restoration failed");
+        stable(bounds, box(c, "atelier.search"), "atelier.search");
     }
 }

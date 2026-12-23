@@ -8,6 +8,7 @@ final class Motion {
     static final long OPEN = 245_000_000L;
     static final long CLOSE = 145_000_000L;
     static final long CHANGE = 155_000_000L;
+    static final long STATE = 95_000_000L;
     static final long MENU = 180_000_000L;
 
     private Motion() {
@@ -48,10 +49,15 @@ final class Motion {
         }
 
         void panel(GuiGraphics g, int x, int y, int w, int h, float extent, float alpha, Runnable content) {
+            panel(g, x, y, w, h, extent, alpha, Panel.CANVAS, content);
+        }
+
+        private void panel(GuiGraphics g, int x, int y, int w, int h, float extent, float alpha, int tone,
+                Runnable content) {
             var box = bounds(x, y, w, h, extent);
             // Establish a solid surface before the foreground becomes readable.
             float background = content == null ? alpha : Math.min(1, alpha * 3);
-            Panel.frame(g, box.left(), box.top(), box.width(), box.height(), background);
+            Panel.frame(g, box.left(), box.top(), box.width(), box.height(), background, tone);
             if (content == null || alpha < .02f)
                 return;
             boolean clip = extent < 1;
@@ -69,8 +75,8 @@ final class Motion {
             float t = progress(System.nanoTime() - opened, OPEN);
             float alpha = fade(t * 2);
             g.nextStratum();
-            g.fill(0, 0, width, height, Panel.alpha(0x9206101a, alpha));
-            panel(g, x, y, w, h, spring(t), alpha, () -> {
+            g.fill(0, 0, width, height, Panel.alpha(0xa0040c15, alpha));
+            panel(g, x, y, w, h, spring(t), alpha, Panel.SURFACE, () -> {
                 content.run();
                 veil(g, x + 3, y + 3, w - 6, h - 6, 1 - alpha);
             });
@@ -81,6 +87,6 @@ final class Motion {
         if (strength <= 0)
             return;
         g.nextStratum();
-        Panel.surface(g, x, y, w, h, Panel.alpha(0xff101f2b, strength));
+        Panel.surface(g, x, y, w, h, Panel.alpha(Panel.CANVAS, strength));
     }
 }

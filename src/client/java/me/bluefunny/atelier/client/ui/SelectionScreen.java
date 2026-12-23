@@ -26,7 +26,6 @@ public final class SelectionScreen extends ManagementPage {
     private boolean loading, submitting;
     private java.util.List<Integer> locked = List.of();
     private int confirming;
-    private Actions actions;
     private boolean visiting;
     private String error = "";
     private List<SelectionPanelData.Group> groups = List.of();
@@ -58,7 +57,7 @@ public final class SelectionScreen extends ManagementPage {
     protected void init() {
         boolean references = !delegated() && insert != null && find(AtelierScreen.class) != null;
         int count = references ? 4 : 3;
-        actions = actions(count, "atelier.remove_confirm");
+        layoutActions(count);
         groups = delegated() ? List.of() : SelectionPanelData.groups(anchors, search.query());
         entries = delegated()
                 ? remote.values().stream().map(SelectionPanelData::unpack).toList()
@@ -80,37 +79,25 @@ public final class SelectionScreen extends ManagementPage {
             var a = entries.get(i);
             int top = y + 35 + (badges ? 16 : 0) + (i - offset) * stride;
             boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
-            int right = x + w - 10;
-            int step = actions.step(), removeWidth = actions.remove();
-            int buttons = right - removeWidth - step * (count - 1);
-            int actionY = actions.top(top);
             int children = delegated()
                     ? Values.integer(remote.get(a.id()), "descendants", 0, 0, Integer.MAX_VALUE)
                     : groups.get(i).descendants();
-            addRenderableWidget(new Row(a, children, x + 10, top, actions.stacked() ? w - 20 : buttons - x - 14));
-            int start = references ? buttons + step : buttons;
-            addRenderableWidget(Panel.button(start, actionY, step - Panel.GAP, Component.translatable("atelier.jump"),
-                    () -> visit(a))).active = !visiting;
-            addRenderableWidget(
-                    Panel.button(start + step, actionY, step - Panel.GAP, Component.translatable("atelier.rename"),
-                            () -> details(a, true)));
+            addRenderableWidget(new Row(a, children, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET)));
+            var jump = Panel.action(Component.translatable("atelier.jump"), b -> visit(a));
+            jump.active = !visiting;
+            var edit = Panel.icon(0, 0, "atelier.rename", Panel.Icon.EDIT, () -> details(a, true));
             boolean pending = confirming == a.id();
-            addRenderableWidget(Panel.button(right - removeWidth, actionY, removeWidth,
-                    Component.translatable(locked(a)
-                            ? "atelier.locked"
-                            : pending ? "atelier.remove_confirm" : "atelier.remove"),
-                    () -> remove(a)))
-                    .danger(pending).confirm(pending).active = !locked(a);
-            if (canInsert)
-                addRenderableWidget(
-                        Panel.button(buttons, actionY, step - Panel.GAP, Component.translatable("atelier.insert"),
-                                () -> {
-                                    if (!anchors.hidden(a.bounds()) && find(AtelierScreen.class) != null
-                                            && AtelierClient.session().ready()) {
-                                        onClose();
-                                        insert.accept(a.title());
-                                    }
-                                }).selected(true));
+            boolean busy = locked(a);
+            String label = busy ? "atelier.locked" : pending ? "atelier.remove_confirm" : "atelier.remove";
+            var remove = Panel.removal(label, pending, busy, () -> remove(a));
+            var add = canInsert ? Panel.icon(0, 0, "atelier.insert", Panel.Icon.ADD, () -> {
+                if (!anchors.hidden(a.bounds()) && find(AtelierScreen.class) != null
+                        && AtelierClient.session().ready()) {
+                    onClose();
+                    insert.accept(a.title());
+                }
+            }).selected(true) : null;
+            actionBar(top, jump, edit, remove, add);
         }
         footer();
     }
@@ -338,7 +325,7 @@ public final class SelectionScreen extends ManagementPage {
 
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
-            int left = getX(), top = getY(), right = left + getWidth();
+            int left = getX(), top = getY();
             if (a.ai()) {
                 Panel.outline(g, left - 6, top - 5, w - 8 - (left - x - 10), actions.stride() + 6,
                         tint(Anchors.AI_COLOR));
@@ -348,12 +335,15 @@ public final class SelectionScreen extends ManagementPage {
             String activity = activity();
             boolean working = !activity.equals("idle");
             int accent = tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity));
-            Panel.listItem(g, left, top, right - left, isHoveredOrFocused(), working ? accent : 0, opacity);
-            int end = metadata(g, this, mx, my, accent, Anchors.state(activity), children, linkedTitle(), null);
+            boolean pending = confirming == a.id();
+            listItem(g, this, pending, working ? accent : 0);
+            int end = pending
+                    ? prompt(g, this, "atelier.remove_confirm")
+                    : metadata(g, this, mx, my, accent, Anchors.state(activity), children, linkedTitle(), null);
             String name = a.title();
             if (!anchors.here(a))
                 name += "  [" + a.worldName() + "]";
-            g.drawString(font, Panel.fit(font, name, end - left - 15), left + 7, top + 3, tint(Panel.INK), false);
+            rowName(g, this, name, end, mx, my);
             coordinates.draw(g, font, a, left + 7, top + 15, end - left - 14, opacity);
 
         }

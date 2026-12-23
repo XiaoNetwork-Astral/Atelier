@@ -187,16 +187,21 @@ final class SelectionDetails extends Window {
         sessionTitle = linkedTitle();
         family = nodes();
         var body = embedded() ? find(AtelierScreen.class).detailBounds(width, height) : null;
-        w = embedded() ? body.width() : Math.min(Panel.windowWidth(width), 364);
-        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 192);
+        w = embedded() ? body.width() : ManagementPage.listWidth(width);
+        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 184);
         int available = width - w - (embedded() ? body.left() + 4 : 16);
         boolean wide = available >= 170;
         boolean expanded = !family.isEmpty() && !collapsed && (wide || treeOnly);
         treeOnly = expanded && !wide;
         fullWidth = w + (expanded && wide ? Math.min(w, available) : 0);
+        var list = find(SelectionScreen.class);
         if (embedded())
             place(fullWidth, h, body.left(), body.top());
-        else
+        else if (list != null && fullWidth == w
+                && list.x + list.w + 8 + w > width - 4 && list.x - w - 8 < 4) {
+            h = Math.min(h, Math.max(170, height - list.y - 4));
+            place(fullWidth, h, list.x, list.y);
+        } else
             place(fullWidth, h);
 
         var a = anchor();
@@ -256,8 +261,8 @@ final class SelectionDetails extends Window {
             field.setValue(value);
             field.setHighlightPos(0);
             setInitialFocus(field);
-            button("gui.done", 10, actions, half, this::save);
-            button("gui.cancel", second, actions, other, this::cancel);
+            button("gui.cancel", 10, actions, half, this::cancel).quiet();
+            button("gui.done", second, actions, other, this::save).primary();
         } else {
             if (locked)
                 confirming = false;
@@ -271,14 +276,15 @@ final class SelectionDetails extends Window {
                     rebuildWidgets();
                 }).bounds(x + w - 55, y + h - 20, 45, 16);
             if (source != null) {
-                button("atelier.rename", 10, actions, half, this::rename);
+                button("atelier.rename", 10, actions, half, this::rename).quiet();
                 button("atelier.visit", second, actions, other, () -> visit(a)).active = !visiting;
                 return;
             }
             button("atelier.visit", 10, actions - Panel.STEP, w - 20,
                     () -> visit(a)).active = !visiting;
-            button("atelier.rename", 10, actions, half, this::rename);
-            button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove", second,
+            button("atelier.rename", 10, actions, half, this::rename).quiet();
+            var remove = button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove",
+                    second,
                     actions, other, () -> {
                         if (!confirming && !Screen.hasShiftDown()) {
                             confirming = true;
@@ -293,7 +299,10 @@ final class SelectionDetails extends Window {
                         if (i >= 0)
                             anchors.remove(i);
                         onClose();
-                    }).danger(confirming).confirm(confirming).active = !locked;
+                    }).danger(true).confirm(confirming);
+            if (!confirming)
+                remove.quiet();
+            remove.active = !locked;
         }
     }
     private final class SessionLink extends Button {
@@ -311,7 +320,7 @@ final class SelectionDetails extends Window {
             int ink = tint(hover ? Panel.AQUA : Panel.MUTED);
             int sx = getX() + getWidth() - 5 - font.width(name);
             if (hover)
-                Panel.surface(g, getX(), getY(), getWidth(), getHeight(), tint(0xff294757));
+                Panel.surface(g, getX(), getY(), getWidth(), getHeight(), tint(Panel.TONAL));
             Panel.Icon.LINK.draw(g, sx - 9, getY() + getHeight() / 2, ink);
             g.drawString(font, name, sx, getY() + (getHeight() - 8) / 2, ink, false);
             if (isHovered() && (active || !sessionTitle.equals(name)))
@@ -400,7 +409,8 @@ final class SelectionDetails extends Window {
             toggleTree();
             return true;
         }
-        if (editing && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (editing && field != null && getFocused() == field
+                && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
             save();
             return true;
         }
@@ -416,7 +426,7 @@ final class SelectionDetails extends Window {
         if (a == null)
             return;
         if (embedded())
-            Panel.surface(g, x + 2, y, fullWidth - 5, h - 3, Panel.alpha(0xff142836, opacity));
+            Panel.Shape.PANE.fill(g, x + 3, y, fullWidth - 6, h - 4, tint(Panel.SURFACE));
         else
             frame(g, x, y, fullWidth, h, opacity);
         if (delegated())
@@ -432,7 +442,9 @@ final class SelectionDetails extends Window {
                 return;
             }
         }
-        int start = embedded() ? 30 : 11;
+        int start = embedded() ? 30 : 28;
+        if (!embedded())
+            Panel.Icon.BOX.draw(g, x + 16, titleY + 4, tint(Panel.AQUA));
         String title = Panel.fit(font, a.title(), titleEnd - start - (a.ai() ? 24 : 5));
         g.drawString(font, title, x + start, titleY, tint(Panel.INK), false);
         if (a.ai())
@@ -448,8 +460,8 @@ final class SelectionDetails extends Window {
             first = y + Math.clamp(area - 43, 26, embedded() ? 30 : 34);
             step = Math.clamp((area - (first - y) - 16) / (rows - 2), 9, 12);
         }
-        Panel.surface(g, x + Panel.INSET, first - 4, w - 2 * Panel.INSET, step * (compact ? 3 : 4) + 16,
-                tint(embedded() ? 0xff1a3344 : 0xff152b39));
+        Panel.Shape.PANE.fill(g, x + Panel.INSET, first - 4, w - 2 * Panel.INSET, step * (compact ? 3 : 4) + 16,
+                tint(embedded() ? Panel.FLOATING : Panel.SURFACE));
         g.drawString(font,
                 Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
                         delegated() ? managed.owner.name() : minecraft.player.getName().getString()),

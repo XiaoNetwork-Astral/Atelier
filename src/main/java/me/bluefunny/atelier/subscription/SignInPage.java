@@ -15,7 +15,7 @@ final class SignInPage {
         VERIFYING("正在验证登录", "正在核对账户和订阅权限", "Verifying sign-in",
                 "Checking your account and plan access"),
 
-        APPROVED("登录成功", "已获得订阅权限，可以关闭此页并回到游戏中选择模型", "Signed in",
+        APPROVED("登录成功", "已获得订阅权限，关闭此页后回到游戏选择模型", "Signed in",
                 "Close this tab and return to the game to choose a model for your plan"),
 
         LIMITED("已登录，尚未获得订阅权限", "请回到游戏中重新授权，或选择其他连接方式", "Signed in without plan access",
@@ -102,29 +102,42 @@ final class SignInPage {
                 <script nonce="@nonce">history.replaceState(null, "", location.pathname)</script>
                 <style nonce="@nonce">
                 *{box-sizing:border-box}
-                body{margin:0;min-height:100vh;display:grid;place-items:center;background:#08131d;color:#eef7fb;
-                  font:16px/1.65 system-ui,sans-serif;padding:20px}
-                main{--accent:#80dce7;background:#10222f;position:relative;
-                  width:min(100%,460px);padding:clamp(24px,6vw,44px);
-                  clip-path:polygon(9px 0,calc(100% - 9px) 0,calc(100% - 9px) 3px,calc(100% - 3px) 3px,
-                  calc(100% - 3px) 9px,100% 9px,100% calc(100% - 9px),calc(100% - 3px) calc(100% - 9px),
-                  calc(100% - 3px) calc(100% - 3px),calc(100% - 9px) calc(100% - 3px),calc(100% - 9px) 100%,
-                  9px 100%,9px calc(100% - 3px),3px calc(100% - 3px),3px calc(100% - 9px),0 calc(100% - 9px),
-                  0 9px,3px 9px,3px 3px,9px 3px)}
-                main:before{content:"";position:absolute;inset:0 12px auto;height:3px;
-                  background:linear-gradient(90deg,#294150 12px,var(--accent) 12px 72px,#294150 72px)}
-                header{display:flex;align-items:center;gap:12px;font-size:14px;color:#a7c1ce}
-                b{color:#ecf6fa;font-size:18px;letter-spacing:.04em}
-                i{width:22px;height:22px;border:3px solid var(--accent);position:relative}
-                i:after{content:"";position:absolute;bottom:0;right:0;width:9px;height:9px;background:var(--accent)}
-                h1{margin:32px 0 10px;font-size:24px;line-height:1.35;color:var(--accent)}
-                p{margin:0;color:#c0d5df}
-                [data-result=APPROVED]{--accent:#6fe6b1}
-                [data-result=FAILED],[data-result=INVALID]{--accent:#ffaaa8}
-                [data-result=LIMITED],[data-result=LOST],[data-result=CANCELLED]{--accent:#ffcf82}
+                body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;
+                  background:#08131d;color:#eaf3fa;font:16px/1.625 system-ui,sans-serif}
+                main{--accent:#7cdde8;--tone:#175767;background:#0e1b28;width:min(100%,448px);
+                  padding:6px;overflow-wrap:anywhere}
+                main,section,i{clip-path:polygon(12px 0,calc(100% - 12px) 0,calc(100% - 12px) 3px,
+                  calc(100% - 6px) 3px,calc(100% - 6px) 6px,calc(100% - 3px) 6px,calc(100% - 3px) 12px,
+                  100% 12px,100% calc(100% - 12px),calc(100% - 3px) calc(100% - 12px),
+                  calc(100% - 3px) calc(100% - 6px),calc(100% - 6px) calc(100% - 6px),
+                  calc(100% - 6px) calc(100% - 3px),calc(100% - 12px) calc(100% - 3px),
+                  calc(100% - 12px) 100%,12px 100%,12px calc(100% - 3px),6px calc(100% - 3px),
+                  6px calc(100% - 6px),3px calc(100% - 6px),3px calc(100% - 12px),0 calc(100% - 12px),
+                  0 12px,3px 12px,3px 6px,6px 6px,6px 3px,12px 3px)}
+                header{display:flex;align-items:center;gap:10px;padding:10px 18px 16px;font-size:14px;color:#aec4d2}
+                b{color:#eaf3fa;font-size:17px;letter-spacing:.04em;margin-right:auto}
+                header:before{content:"";width:16px;height:16px;border:3px solid #7cdde8;
+                  background:linear-gradient(#7cdde8,#7cdde8) bottom right/8px 8px no-repeat}
+                section{background:#182c3b;padding:clamp(20px,6vw,32px)}
+                i{display:grid;place-items:center;background:var(--tone);width:48px;height:48px}
+                i:before{content:"";width:24px;height:24px;background:var(--accent);
+                  clip-path:path("M10 2h4v12h-4z M10 18h4v4h-4z")}
+                h1{margin:20px 0 8px;font-size:clamp(21px,5vw,24px);line-height:1.35;color:var(--accent);text-wrap:balance}
+                p{margin:0;color:#c5d8e4;text-wrap:balance}
+                [data-result=VERIFYING] i:before{clip-path:path("M4 2h16v4h-2v4h-4v4h4v4h2v4H4v-4h2v-4h4v-4H6V6H4z")}
+                [data-result=APPROVED]{--accent:#78e7b0;--tone:#17483e}
+                [data-result=APPROVED] i:before{clip-path:path("M0 12h4v2h2v2h2v-2h2v-2h2v-2h2V8h2V6h2V4h4v4h-2v2h-2v2h-2v2h-2v2h-2v2h-2v2H6v-2H4v-2H2v-2H0z")}
+                [data-result=FAILED],[data-result=INVALID]{--accent:#ff9097;--tone:#502731}
+                :is([data-result=FAILED],[data-result=INVALID]) i:before{
+                  clip-path:path("M2 4h2V2h2v2h2v2h2v2h4V6h2V4h2V2h2v2h2v2h-2v2h-2v2h-2v4h2v2h2v2h2v2h-2v2h-2v-2h-2v-2h-2v-2h-4v2H8v2H6v2H4v-2H2v-2h2v-2h2v-2h2v-4H6V8H4V6H2z")}
+                [data-result=LIMITED],[data-result=LOST],[data-result=CANCELLED]{--accent:#ffcf82;--tone:#463925}
+                @media(prefers-reduced-motion:no-preference){
+                  [data-result=VERIFYING] i:before{animation:wait 1.2s ease-in-out infinite}
+                  @keyframes wait{50%{transform:rotate(180deg)}100%{transform:rotate(360deg)}}}
                 </style></head><body><main data-result="@result">
-                <header><i aria-hidden="true"></i><b>Atelier</b> ChatGPT</header>
-                <section aria-live="polite"><h1>@title</h1><p>@message</p></section></main>
+                <header><b>Atelier</b> ChatGPT</header>
+                <section aria-live="polite" aria-atomic="true">
+                <i aria-hidden="true"></i><h1>@title</h1><p>@message</p></section></main>
                 <script nonce="@nonce">
                 const panel = document.querySelector('main');
                 function show({result,title,message}){

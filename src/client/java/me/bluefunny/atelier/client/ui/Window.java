@@ -3,8 +3,11 @@ package me.bluefunny.atelier.client.ui;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.lwjgl.glfw.GLFW;
+
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -94,8 +97,11 @@ abstract class Window extends Screen {
             int left = Math.max(frameX, lower.frameX), top = Math.max(frameY, lower.frameY);
             int right = Math.min(frameX + frameWidth, lower.frameX + lower.frameWidth);
             int bottom = Math.min(frameY + frameHeight, lower.frameY + lower.frameHeight);
-            if (left < right && top < bottom)
-                g.fill(left, top, right, bottom, 0xff101f2b);
+            if (left < right && top < bottom) {
+                g.enableScissor(left, top, right, bottom);
+                Panel.Shape.WINDOW.fill(g, frameX, frameY, frameWidth, frameHeight, Panel.CANVAS);
+                g.disableScissor();
+            }
         }
     }
 
@@ -134,7 +140,9 @@ abstract class Window extends Screen {
         }
     }
     private boolean switching, dragging;
-    private int frameX = -1, frameY, frameWidth, frameHeight;
+    private int frameX, frameY, frameWidth, frameHeight;
+    // Fitting a window to a smaller viewport must not overwrite its resting position.
+    private int preferredX = -1, preferredY;
     private double grabX, grabY;
     private Component tooltip;
     private int tooltipX, tooltipY;
@@ -146,35 +154,41 @@ abstract class Window extends Screen {
     }
 
     final int noticeTop(int left, int stackHeight) {
+        if (guiding() || menuOpen() || !closingMenu.isEmpty())
+            return -1;
+        var page = activePage();
         int top = 7;
-        if (frameX + frameWidth <= left || top + stackHeight <= frameY)
-            return top;
-        int below = frameY + frameHeight + 5;
-        if (below + stackHeight <= height)
-            return below;
-        int afterTitle = frameY + Panel.HEADER + 3;
-        // Reserve the header and look for a free stretch beside the visible controls.
-        int painted = stackHeight - Panel.GAP;
-        for (int gap = Panel.GAP; gap >= 0; gap -= Panel.GAP) {
-            int candidate = afterTitle;
-            while (candidate + painted <= height - Panel.GAP) {
-                int next = candidate;
-                for (var child : children()) {
-                    if (!(child instanceof AbstractWidget widget) || !widget.visible)
-                        continue;
-                    int right = widget instanceof Panel.Field field
-                            ? field.fieldRight()
-                            : widget.getX() + widget.getWidth();
-                    int bottom = widget.getY() + widget.getHeight();
-                    if (right + gap > left && candidate < bottom + gap && candidate + painted + gap > widget.getY())
-                        next = Math.max(next, bottom + gap);
-                }
-                if (next == candidate)
-                    return candidate;
-                candidate = next;
-            }
+        while (top + stackHeight <= height) {
+            int next = top;
+            for (var window : windows)
+                if (!window.embedded() || window == page)
+                    next = Math.max(next, window.afterObstacles(left, top, stackHeight));
+            if (next == top)
+                return top;
+            top = next;
         }
-        return afterTitle + 36 <= height ? afterTitle : top;
+        return -1;
+    }
+
+    private int afterObstacles(int left, int top, int stackHeight) {
+        if (frameX + frameWidth + Panel.GAP <= left || top + stackHeight <= frameY
+                || top >= frameY + frameHeight + Panel.GAP)
+            return top;
+        int next = Math.max(top, frameY + Panel.HEADER + Panel.GAP);
+        for (var child : children()) {
+            if (!(child instanceof AbstractWidget widget) || !widget.visible)
+                continue;
+            int right = widget instanceof Panel.Field field ? field.fieldRight() : widget.getX() + widget.getWidth();
+            int bottom = widget.getY() + widget.getHeight();
+            if (right + Panel.GAP > left && top < bottom + Panel.GAP && top + stackHeight > widget.getY())
+                next = Math.max(next, bottom + Panel.GAP);
+        }
+        return Math.max(next, afterContent(left, top, stackHeight));
+    }
+
+    // Custom painted actions are not part of Screen.children().
+    protected int afterContent(int left, int top, int height) {
+        return top;
     }
     private Screen fallback;
 
@@ -343,11 +357,11 @@ abstract class Window extends Screen {
         menu = null;
         frameWidth = w;
         frameHeight = h;
-        if (frameX < 0 || embedded()) {
-            frameX = x;
-            frameY = y;
+        if (preferredX < 0 || embedded()) {
+            preferredX = x;
+            preferredY = y;
         }
-        move(frameX, frameY);
+        move(preferredX, preferredY);
     }
 
     private void move(int x, int y) {
@@ -360,7 +374,7 @@ abstract class Window extends Screen {
     protected abstract void positioned(int left, int top);
 
     protected final void resetPosition() {
-        frameX = -1;
+        preferredX = -1;
         rebuildWidgets();
     }
 
@@ -486,11 +500,23 @@ abstract class Window extends Screen {
     public boolean keyPressed(int key, int scan, int mods) {
         if (guiding() && tips.key(key))
             return true;
+        if (menu == null && key == GLFW.GLFW_KEY_F
+                && (mods & (GLFW.GLFW_MOD_ALT | GLFW.GLFW_MOD_SHIFT)) == 0
+                && ((mods & GLFW.GLFW_MOD_CONTROL) != 0 || Screen.hasControlDown())) {
+            for (var child : children()) {
+                if (child instanceof ManagementSearch.Input search && search.visible && search.active) {
+                    setFocused(search);
+                    search.setCursorPosition(search.getValue().length());
+                    search.setHighlightPos(0);
+                    return true;
+                }
+            }
+        }
         if (menu != null) {
-            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE)
+            if (key == GLFW.GLFW_KEY_ESCAPE)
                 return closeMenu();
-            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP || key == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
-                int next = Math.clamp(menu.indexOf(getFocused()) + (key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP ? -1 : 1),
+            if (key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) {
+                int next = Math.clamp(menu.indexOf(getFocused()) + (key == GLFW.GLFW_KEY_UP ? -1 : 1),
                         0, menu.size() - 1);
                 moveMenu(Math.clamp(menuStart, next - menuRows + 1, next));
                 setFocused(menu.get(next));
@@ -583,6 +609,8 @@ abstract class Window extends Screen {
     private void dragTo(int x, int y) {
         int oldX = frameX, oldY = frameY;
         move(x, y);
+        preferredX = frameX;
+        preferredY = frameY;
         for (var child : children())
             if (child instanceof AbstractWidget widget)
                 widget.setPosition(widget.getX() + frameX - oldX, widget.getY() + frameY - oldY);
@@ -631,6 +659,19 @@ abstract class Window extends Screen {
     }
 
     protected void update() {
+    }
+
+    final ScreenRectangle frameBounds() {
+        return new ScreenRectangle(frameX, frameY, frameWidth, frameHeight);
+    }
+
+    final ScreenRectangle dialogBounds(Screen dialog, int span, int rows) {
+        // A modal receives resize events before its owner. Keep both in the same coordinates.
+        syncSize(dialog.width, dialog.height);
+        var frame = frameBounds();
+        int left = Math.clamp(frame.left() + (frame.width() - span) / 2, 4, Math.max(4, width - span - 4));
+        int top = Math.clamp(frame.top() + (frame.height() - rows) / 2, 4, Math.max(4, height - rows - 4));
+        return new ScreenRectangle(left, top, span, rows);
     }
 
     private void syncSize(int width, int height) {
@@ -744,7 +785,7 @@ abstract class Window extends Screen {
         Panel.surface(g, x + 1, y + 2 - (menuUp ? lift : 0), item.getWidth(), visible + lift,
                 Panel.alpha(0x6203070e, alpha));
         if (alpha < 1)
-            Panel.surface(g, x, y, item.getWidth(), visible, Panel.alpha(0xff1e3646, Math.min(1, alpha * 4)));
+            Panel.surface(g, x, y, item.getWidth(), visible, Panel.alpha(Panel.FLOATING, Math.min(1, alpha * 4)));
         g.enableScissor(x, y, x + item.getWidth(), y + visible);
         try {
             for (var entry : items) {

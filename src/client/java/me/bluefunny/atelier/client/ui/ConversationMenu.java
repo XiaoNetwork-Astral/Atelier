@@ -46,11 +46,13 @@ final class ConversationMenu {
         });
     }
     private static final class Rename extends Window {
+        private final Window owner;
         private final AtelierSession target;
         private int x, y, w;
         private String text;
         Rename(Window page, AtelierSession target) {
             super(Component.translatable("atelier.conversation.rename"), page);
+            this.owner = page;
             this.target = target;
             text = target.title();
         }
@@ -61,19 +63,23 @@ final class ConversationMenu {
         }
         @Override
         protected void init() {
-            w = Math.min(210, width - 16);
-            place(w, 78, (width - w) / 2, (height - 78) / 2);
+            w = Math.min(230, width - 16);
+            var anchor = owner.dialogBounds(this, w, 86);
+            place(w, 86, anchor.left(), anchor.top());
             addRenderableWidget(Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "gui.close", Panel.Icon.CLOSE,
                     this::onClose));
-            var field = addRenderableWidget(new Panel.Field(font, x + 10, y + 28, w - 20, Panel.CONTROL,
+            var field = addRenderableWidget(new Panel.Field(font, x + 10, y + 30, w - 20, Panel.CONTROL,
                     Component.translatable("atelier.conversation.name")));
             field.setMaxLength(36);
             field.setValue(text);
             field.setHighlightPos(0);
             field.setResponder(v -> text = v);
             setInitialFocus(field);
+            int end = x + w - Panel.INSET;
             addRenderableWidget(
-                    Panel.button(x + 10, y + 28 + Panel.STEP, w - 20, Component.translatable("gui.done"), this::apply));
+                    Panel.button(end - 116, y + 58, 56, Component.translatable("gui.cancel"), this::onClose).quiet());
+            addRenderableWidget(
+                    Panel.button(end - 56, y + 58, 56, Component.translatable("gui.done"), this::apply).primary());
         }
         private void apply() {
             if (target.conversations().all().contains(target))
@@ -82,7 +88,7 @@ final class ConversationMenu {
         }
         @Override
         public boolean keyPressed(int key, int scan, int mods) {
-            if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+            if (getFocused() instanceof Panel.Field && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
                 apply();
                 return true;
             }
@@ -90,7 +96,7 @@ final class ConversationMenu {
         }
         @Override
         protected void paint(GuiGraphics g, int mx, int my, float delta) {
-            frame(g, x, y, w, 78, opacity);
+            frame(g, x, y, w, 86, opacity);
             g.drawString(font, title, x + 10, y + 11, tint(Panel.AQUA), false);
             widgets(g, mx, my, delta);
         }

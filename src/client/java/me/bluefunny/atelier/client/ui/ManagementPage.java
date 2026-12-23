@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -16,34 +17,71 @@ abstract class ManagementPage extends Window {
     protected RegionCoordinates coordinates;
     protected int x, y, w, h, page, pages, rows;
     private int statusColumn;
+    protected Actions actions;
 
-    protected record Actions(boolean stacked, int step, int remove) {
+    protected record Actions(boolean stacked, int jump, int count) {
         int stride() {
-            return Panel.ITEM_STEP + (stacked ? Panel.STEP : 0);
+            return Panel.ITEM_STEP + (stacked ? Panel.STEP + Panel.GAP : 0);
         }
         int top(int row) {
             return row + (stacked ? Panel.ITEM_STEP : (Panel.ITEM - Panel.CONTROL) / 2);
         }
+        int rowWidth(int space) {
+            return stacked ? space : space - jump - Panel.GAP - (count - 1) * Panel.STEP;
+        }
     }
 
-    protected final Actions actions(int count, String confirmKey) {
+    protected final void layoutActions(int count) {
+        int jump = Math.max(36, font.width(Component.translatable("atelier.jump")) + 14);
+        var single = new Actions(false, jump, count);
         int space = listWidth() - 2 * Panel.INSET;
-        int confirm = font.width(Component.translatable(confirmKey)) + 12;
-        int step = 44 + Panel.GAP;
-        int remove = Math.max(step - Panel.GAP, confirm);
-        boolean stacked = space - (count - 1) * step - remove - Panel.GAP < 184;
-        if (stacked) {
-            step = Math.min((space + Panel.GAP) / count, (space - confirm) / (count - 1));
-            remove = space - (count - 1) * step;
-        }
-        return new Actions(stacked, step, remove);
+        actions = single.rowWidth(space) < 208 ? new Actions(true, jump, count) : single;
+    }
+
+    protected final void actionBar(int top, Panel.Action jump, Panel.Action edit,
+            Panel.Action remove, Panel.Action insert) {
+        int y = actions.top(top);
+        int end = x + w - Panel.INSET;
+        int start = end - 2 * Panel.STEP - actions.jump();
+        if (insert != null)
+            addRenderableWidget(insert.bounds(start - Panel.STEP, y, Panel.CONTROL, Panel.CONTROL));
+        addRenderableWidget(jump.bounds(start, y, actions.jump(), Panel.CONTROL));
+        addRenderableWidget(edit.bounds(end - Panel.CONTROL - Panel.STEP, y, Panel.CONTROL, Panel.CONTROL));
+        addRenderableWidget(remove.bounds(end - Panel.CONTROL, y, Panel.CONTROL, Panel.CONTROL));
+    }
+
+    protected final void listItem(GuiGraphics g, Button row, boolean armed, int accent) {
+        int left = row.getX(), top = row.getY(), width = row.getWidth();
+        if (actions.stacked())
+            Panel.Shape.PANE.fill(g, left - 4, top - 2, width + 8, actions.stride() - Panel.GAP, tint(Panel.SURFACE));
+        if (row.active && row.isFocused() && minecraft.getLastInputType().isKeyboard())
+            Panel.outline(g, left - 1, top - 1, width + 2, Panel.ITEM + 2, tint(Panel.FOCUS));
+        if (armed || row.active && row.isHoveredOrFocused())
+            Panel.surface(g, left, top, width, Panel.ITEM, tint(armed ? 0xff442934 : Panel.TONAL));
+        if (accent != 0 || armed)
+            g.fill(left, top + 5, left + 2, top + Panel.ITEM - 5, armed ? tint(Panel.RED) : accent);
+    }
+
+    protected final void rowName(GuiGraphics g, Button row, String name, int end, int mx, int my) {
+        int left = row.getX() + 7;
+        String text = Panel.fit(font, name, end - left - 7);
+        g.drawString(font, text, left, row.getY() + 3, tint(Panel.INK), false);
+        if (!text.equals(name) && mx >= left && mx < end && my >= row.getY() && my < row.getY() + 12)
+            Panel.tooltip(g, font, Component.literal(name), mx, my);
+    }
+
+    protected final int prompt(GuiGraphics g, Button row, String key) {
+        var label = Component.translatable(key);
+        int pos = row.getX() + row.getWidth() - 8 - font.width(label);
+        g.drawString(font, label, pos, row.getY() + (Panel.ITEM - 8) / 2, tint(Panel.RED), false);
+        return pos;
     }
 
     protected final void measureStatus(String primary, String secondary) {
         statusColumn = Math.max(statusColumn, Math.max(font.width(primary), font.width(secondary)));
     }
 
-    protected final int metadata(GuiGraphics g, net.minecraft.client.gui.components.Button row, int mx, int my,
+    protected final int metadata(GuiGraphics g, Button row, int mx, int my,
             int accent, String primary, String secondary, String link, JsonObject draft) {
         int left = row.getX(), right = left + row.getWidth(), top = row.getY();
         int center = top + row.getHeight() / 2;
@@ -51,12 +89,14 @@ abstract class ManagementPage extends Window {
         if (row.active)
             Panel.Icon.NEXT.draw(g, right - 10, center, row.isHoveredOrFocused() ? tint(Panel.AQUA) : muted);
         int width = Math.max(statusColumn, font.width(primary));
-        int middle = right - 18 - width / 2;
+        int middle = right - 23 - width / 2;
+        Panel.Shape.PANE.fill(g, middle - width / 2 - 5, center - (secondary.isEmpty() ? 7 : 12),
+                width + 10, secondary.isEmpty() ? 14 : 24, tint(Panel.CANVAS));
         g.drawString(font, primary, middle - font.width(primary) / 2,
                 center - (secondary.isEmpty() ? 4 : 10), accent, false);
         if (!secondary.isEmpty())
             g.drawString(font, secondary, middle - font.width(secondary) / 2, center + 2, muted, false);
-        int end = right - 18 - width;
+        int end = right - 28 - width;
         if (link.isEmpty())
             return end;
         int space = Math.min(row.getWidth() / 4, end - left - 102);
@@ -115,7 +155,11 @@ abstract class ManagementPage extends Window {
     }
 
     protected final int listWidth() {
-        return Panel.windowWidth(width);
+        return listWidth(width);
+    }
+
+    static int listWidth(int screenWidth) {
+        return Math.min(screenWidth - 16, Math.clamp(screenWidth * 2 / 5, 324, 352));
     }
 
     protected final void header(int count, int stride) {
@@ -124,6 +168,14 @@ abstract class ManagementPage extends Window {
         int available = Math.min(height - (delegated() ? OWNER_TOP + 6 : 14), Panel.windowHeight(height));
         h = Panel.listHeight(available, count, stride);
         place(w, h);
+        if (delegated()) {
+            var home = Component.translatable(kind.equals("scratch")
+                    ? "atelier.management.my_drafts"
+                    : "atelier.management.my_selections");
+            int span = Math.min(w / 2 - Panel.STEP - Panel.INSET, font.width(home) + 32);
+            addRenderableWidget(Panel.button(x + 5, y + Panel.HEADER_Y, span, home, () -> changeOwner(null))
+                    .leading(Panel.Icon.BACK).quiet());
+        }
         if (admin)
             addRenderableWidget(Panel.icon(x + w / 2 - Panel.STEP, y + Panel.HEADER_Y, "atelier.management.players",
                     Panel.Icon.PEOPLE,
@@ -166,11 +218,16 @@ abstract class ManagementPage extends Window {
 
     protected final void frame(GuiGraphics g) {
         frame(g, x, y, w, h, opacity);
-        Panel.divisions(g, x, y, w, h, opacity);
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (admin ? 42 : 20)),
-                x + 11, y + 11, tint(Panel.INK), false);
-        if (delegated())
+        if (!actions.stacked())
+            Panel.divisions(g, x, y, w, h, opacity);
+        if (delegated()) {
             ownerFrame(g, font, x, y, w, h, owner.name(), opacity);
+            return;
+        }
+        var icon = kind.equals("scratch") ? Panel.Icon.LAYERS : Panel.Icon.BOX;
+        icon.draw(g, x + 16, y + Panel.HEADER / 2, tint(Panel.AQUA));
+        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (admin ? 56 : 36)),
+                x + 28, y + 11, tint(Panel.INK), false);
     }
 
     protected final Owner owner() {

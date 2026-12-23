@@ -13,7 +13,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.AtelierPaths;
@@ -70,10 +69,10 @@ public final class SubscriptionScreen extends ConnectionForm {
         contentWidth = width - 2 * Panel.INSET + 1;
         panelHeight = height;
         int y = panelTop + 5 - offset;
-        y += textHeight(Component.translatable("atelier.subscription.explanation")) + 8;
+        y += textHeight(Component.translatable("atelier.subscription.explanation")) + 4;
         var account = signIn == null ? null : signIn.activeAccount();
         if (account == null) {
-            y = action(Component.translatable("atelier.subscription.sign_in"), y, !busy, () -> signIn(false, false));
+            y = primary("atelier.subscription.sign_in", y, !busy, () -> signIn(false, false));
             if (signIn != null && !busy)
                 y = action(Component.translatable("atelier.subscription.other_account"), y, true,
                         () -> signIn(false, true));
@@ -83,7 +82,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             y = action(Component.translatable("atelier.subscription.sign_out"), y, !busy, this::signOut);
         }
         if (consentAvailable) {
-            y = action(Component.translatable("atelier.subscription.grant_access"), y, !busy,
+            y = primary("atelier.subscription.grant_access", y, !busy,
                     () -> signIn(true, false));
         }
         if (authorizedSelection && signIn != null && signIn.hasPlanAccess()) {
@@ -110,7 +109,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             }
             y = action(Component.translatable("atelier.subscription.reload_models"), y, !busy, this::loadModels);
             if (session.planProvider() == null)
-                y = action(Component.translatable("atelier.subscription.connect"), y,
+                y = primary("atelier.subscription.connect", y,
                         !busy && !models.isEmpty(), this::connect);
         }
         noticeY = y - panelTop;
@@ -135,8 +134,16 @@ public final class SubscriptionScreen extends ConnectionForm {
         return y + Panel.STEP;
     }
 
+    private int primary(String key, int y, boolean enabled, Runnable run) {
+        return action(Panel.action(Component.translatable(key), ignored -> run.run()).primary(), y, enabled);
+    }
+
     private int action(Component label, int y, boolean enabled, Runnable run) {
-        Button button = addRenderableWidget(Panel.action(label, ignored -> run.run())
+        return action(Panel.action(label, ignored -> run.run()), y, enabled);
+    }
+
+    private int action(Panel.Action action, int y, boolean enabled) {
+        var button = addRenderableWidget(action
                 .bounds(contentX, y, contentWidth, Panel.CONTROL));
         button.visible = y >= panelTop && y + Panel.CONTROL <= panelTop + panelHeight - 4;
         button.active = button.visible && enabled;
@@ -144,7 +151,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     }
 
     private int textHeight(Component text) {
-        return font.split(text, contentWidth).size() * 10;
+        return font.split(text, contentWidth).size() * Panel.LINE;
     }
 
     private void signOut() {
@@ -429,16 +436,23 @@ public final class SubscriptionScreen extends ConnectionForm {
     protected void paint(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         graphics.enableScissor(contentX, panelTop, contentX + contentWidth, panelTop + panelHeight - 4);
         int y = panelTop + 5 - offset;
-        graphics.drawWordWrap(font, Component.translatable("atelier.subscription.explanation"), contentX, y,
-                contentWidth, host.tint(0xffbde7f9));
-        graphics.drawWordWrap(font, notice, contentX, panelTop + noticeY, contentWidth, host.tint(0xffb7deed));
+        Panel.paragraph(graphics, font, Component.translatable("atelier.subscription.explanation"), contentX, y,
+                contentWidth, host.tint(Panel.MUTED));
+        Panel.paragraph(graphics, font, notice, contentX, panelTop + noticeY, contentWidth,
+                host.tint(Panel.ON_SELECTED));
         graphics.disableScissor();
+        int limit = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
+        if (limit > 0) {
+            int bar = panelTop + 3 + offset * (panelHeight - 23) / limit;
+            graphics.fill(contentX + contentWidth + 4, bar, contentX + contentWidth + 6, bar + 16,
+                    host.tint(Panel.AQUA));
+        }
     }
 
     @Override
     protected boolean scroll(double x, double y, double horizontal, double vertical) {
         int max = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
-        offset = Math.max(0, Math.min(max, offset - (int) Math.signum(vertical) * 10));
+        offset = Math.max(0, Math.min(max, offset - (int) Math.signum(vertical) * Panel.LINE));
         rebuildWidgets();
         return true;
     }

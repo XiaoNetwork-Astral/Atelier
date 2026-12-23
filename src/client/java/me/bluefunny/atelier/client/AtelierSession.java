@@ -969,7 +969,9 @@ public final class AtelierSession {
                 var client = Minecraft.getInstance();
                 if (client.player != null)
                     client.gui.setOverlayMessage(
-                            net.minecraft.network.chat.Component.translatable("atelier.access_failed"), false);
+                            net.minecraft.network.chat.Component.translatable("atelier.access_failed")
+                                    .withColor(me.bluefunny.atelier.client.ui.Panel.AQUA & 0xffffff),
+                            false);
             }
         });
     }

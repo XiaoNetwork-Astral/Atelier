@@ -1,6 +1,8 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 
 import com.moulberry.axiom.ClientEvents;
 import com.moulberry.axiom.ContextMenuManager;
@@ -11,13 +13,16 @@ import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import org.lwjgl.glfw.GLFW;
 
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.HitResult;
 
 import me.bluefunny.atelier.client.AtelierClient;
@@ -103,16 +108,21 @@ public final class SelectionTool implements BuilderTool {
         }
         return dragGrip.offset((int) Math.round(delta.x), (int) Math.round(delta.y), (int) Math.round(delta.z));
     }
+    private static final int AXIOM_HINT = 0x80ffffff;
     private static ScreenRectangle hints;
+    private static String feedback;
+    private static long feedbackUntil;
+
+    static void feedback(String key) {
+        feedback = key;
+        feedbackUntil = System.nanoTime() + 1_800_000_000L;
+    }
 
     static void scratchHints(GuiGraphics g, net.minecraft.client.KeyMapping back,
             net.minecraft.client.KeyMapping manage) {
-        int width = g.guiWidth(), height = g.guiHeight();
-        hint(g, width, height, 0, I18n.get("atelier.scratch.return_hint", back.getTranslatedKeyMessage().getString()));
-        hint(g, width, height, 1,
-                I18n.get("atelier.scratch.manage_hint", manage.getTranslatedKeyMessage().getString()));
-        int stride = Minecraft.getInstance().font.lineHeight + 4;
-        hints = new ScreenRectangle(width / 2 - 100, height / 2 + stride - 4, 200, 2 * stride + 4);
+        drawHints(g, g.guiWidth(), g.guiHeight(), 0, List.of(
+                Hint.text(I18n.get("atelier.scratch.return_hint", back.getTranslatedKeyMessage().getString())),
+                Hint.text(I18n.get("atelier.scratch.manage_hint", manage.getTranslatedKeyMessage().getString()))));
     }
 
     public static ScreenRectangle hintBounds() {
@@ -229,6 +239,8 @@ public final class SelectionTool implements BuilderTool {
     }
     @Override
     public void reset(boolean apply) {
+        feedback = null;
+        hints = null;
         AtelierClient.session().anchors().finishDrag();
     }
     @Override
@@ -261,64 +273,88 @@ public final class SelectionTool implements BuilderTool {
         int clearance = distance > 0
                 ? Math.min(Math.max(0, height / 2 - 110), Math.round(height * .85f / distance))
                 : 0;
-        int hintHeight = height + clearance * 2;
-        int row = 0;
-        if (invalid)
-            hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.out_of_bounds"));
+        var help = new ArrayList<Hint>(5);
+        if (invalid || feedback != null && System.nanoTime() < feedbackUntil)
+            help.add(new Hint(I18n.get(invalid ? "atelier.hint.out_of_bounds" : feedback), null, "",
+                    Panel.alpha(Panel.RED, .8f)));
         if (anchors.dragHints()) {
-            inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.cancel_drag"), mc.options.keyUse);
+            help.add(Hint.key("atelier.hint.cancel_drag", mc.options.keyUse));
             if (!air && anchors.sizing())
-                hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.stretch"));
-            hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.alt", airKey()));
+                help.add(Hint.text(I18n.get("atelier.hint.stretch")));
+            help.add(Hint.text(I18n.get("atelier.hint.alt", airKey())));
         } else {
             var h = handle(mc);
-            inline(graphics, width, hintHeight, row++,
-                    I18n.get(h != null
-                            ? (h.move() ? "atelier.hint.move" : "atelier.hint.endpoint")
-                            : "atelier.hint.select"),
-                    mc.options.keyAttack);
+            help.add(Hint.key(h != null
+                    ? (h.move() ? "atelier.hint.move" : "atelier.hint.endpoint")
+                    : "atelier.hint.select", mc.options.keyAttack));
             if (point != null)
-                inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.extend"), mc.options.keyUse);
-            inline(graphics, width, hintHeight, row++, I18n.get("atelier.hint.drag"), mc.options.keyAttack);
+                help.add(Hint.key("atelier.hint.extend", mc.options.keyUse));
+            help.add(Hint.key("atelier.hint.drag", mc.options.keyAttack));
             if (!air)
-                hint(graphics, width, hintHeight, row++, I18n.get("atelier.hint.alt", airKey()));
+                help.add(Hint.text(I18n.get("atelier.hint.alt", airKey())));
         }
         if (air)
-            BuilderTool.renderScrollHelp(graphics, width, hintHeight, I18n.get("atelier.hint.air", airDistance), row);
-        int heightPerRow = mc.font.lineHeight + 4;
-        hints = new ScreenRectangle(width / 2 - 128, hintHeight / 2 + heightPerRow - 4, 256,
-                (row + (air ? 1 : 0)) * heightPerRow + 4);
+            help.add(new Hint("", BuilderTool.MOUSE_SCROLL, " " + I18n.get("atelier.hint.air", airDistance),
+                    AXIOM_HINT));
+        drawHints(graphics, width, height, clearance, help);
     }
 
-    private static void inline(GuiGraphics g, int width, int height, int row, String text,
-            net.minecraft.client.KeyMapping mapping) {
-        var key = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.getBoundKeyOf(mapping);
-        var icon = key.getType() == com.mojang.blaze3d.platform.InputConstants.Type.MOUSE ? switch (key.getValue()) {
-            case 0 -> BuilderTool.MOUSE_LEFT;
-            case 1 -> BuilderTool.MOUSE_RIGHT;
-            case 2 -> BuilderTool.MOUSE_SCROLL;
-            default -> null;
-        } : null;
-        if (icon == null || text.indexOf('|') < 0) {
-            hint(g, width, height, row, text.replace("|", "[" + key.getDisplayName().getString() + "]"));
-            return;
+    private record Hint(String before, ResourceLocation icon, String after, int color) {
+        static Hint text(String value) {
+            return new Hint(value, null, "", AXIOM_HINT);
         }
-        var font = Minecraft.getInstance().font;
-        String prefix = text.substring(0, text.indexOf('|')), suffix = text.substring(text.indexOf('|') + 1);
-        int x = (width - font.width(prefix) - 16 - font.width(suffix)) / 2,
-                y = height / 2 + (font.lineHeight + 4) * (row + 1);
-        g.drawString(font, prefix, x, y, 0x80ffffff);
-        x += font.width(prefix);
-        g.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, icon, x, y - 4, 0f, 0f, 16, 16, 16, 16,
-                0x80ffffff);
-        g.drawString(font, suffix, x + 16, y, 0x80ffffff);
+
+        static Hint key(String name, KeyMapping mapping) {
+            var binding = net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.getBoundKeyOf(mapping);
+            var image = binding.getType() == com.mojang.blaze3d.platform.InputConstants.Type.MOUSE
+                    ? switch (binding.getValue()) {
+                        case 0 -> BuilderTool.MOUSE_LEFT;
+                        case 1 -> BuilderTool.MOUSE_RIGHT;
+                        case 2 -> BuilderTool.MOUSE_SCROLL;
+                        default -> null;
+                    }
+                    : null;
+            String label = I18n.get(name);
+            int split = label.indexOf('|');
+            if (image == null || split < 0)
+                return text(label.replace("|", "[" + binding.getDisplayName().getString() + "]"));
+            return new Hint(label.substring(0, split), image, label.substring(split + 1), AXIOM_HINT);
+        }
     }
 
-    private static void hint(GuiGraphics g, int width, int height, int row, String text) {
-        var font = Minecraft.getInstance().font;
-        g.drawString(font, text, (width - font.width(text)) / 2, height / 2 + (font.lineHeight + 4) * (row + 1),
-                0x80ffffff);
+    private static void drawHints(GuiGraphics g, int width, int height, int clearance, List<Hint> rows) {
+        Font font = Minecraft.getInstance().font;
+        int leading = 0, trailing = 0, widest = 0;
+        for (var hint : rows) {
+            if (hint.icon == null)
+                widest = Math.max(widest, font.width(hint.before));
+            else {
+                leading = Math.max(leading, font.width(hint.before));
+                trailing = Math.max(trailing, font.width(hint.after));
+            }
+        }
+        int group = leading + 16 + trailing;
+        int w = Math.min(width - 12, Math.max(widest, group) + 16);
+        int h = (rows.size() - 1) * 13 + 20;
+        int x = (width - w) / 2;
+        int y = Math.max(height / 2 + 7, Math.min(height / 2 + clearance + 9, height - 48 - h));
+        hints = new ScreenRectangle(x, y, w, h);
+        int iconX = Math.max(x + 8, (width - group) / 2) + leading;
+        int line = y + 6;
+        for (var hint : rows) {
+            if (hint.icon == null) {
+                String text = Panel.fit(font, hint.before, w - 16);
+                g.drawString(font, text, (width - font.width(text)) / 2, line, hint.color);
+            } else {
+                g.drawString(font, hint.before, iconX - font.width(hint.before), line, hint.color);
+                g.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, hint.icon, iconX, line - 4,
+                        0f, 0f, 16, 16, 16, 16, AXIOM_HINT);
+                g.drawString(font, Panel.fit(font, hint.after, x + w - iconX - 24), iconX + 16, line, hint.color);
+            }
+            line += 13;
+        }
     }
+
     @Override
     public void renderWorld(AxiomWorldRenderContext context) {
     }

@@ -215,6 +215,7 @@ public final class AtelierControls {
         if (client.options.hideGui || client.level == null || client.player == null || client.screen != null)
             return;
         var anchors = AtelierClient.session().anchors();
+        SelectionTool.feedback(null);
         if (anchors.dragging()) {
             if (!second)
                 return;
@@ -282,7 +283,11 @@ public final class AtelierControls {
             anchors.add(point);
     }
 
-    private static void feedback(Minecraft client, String key, Object... args) {
-        client.gui.setOverlayMessage(Component.translatable(key, args), false);
+    private static void feedback(Minecraft client, String key) {
+        if (SelectionTool.active(client)
+                && !me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension()))
+            SelectionTool.feedback(key);
+        else
+            client.gui.setOverlayMessage(Component.translatable(key).withColor(Panel.AQUA & 0xffffff), false);
     }
 }

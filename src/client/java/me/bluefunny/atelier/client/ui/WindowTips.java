@@ -35,8 +35,6 @@ final class WindowTips {
                     new Step("atelier.region.tree", "graph"));
             case ScratchScreen scratch -> new WindowTips(workspace, "drafts",
                     new Step("atelier.search", "drafts"), new Step("atelier.jump", "visit"));
-            case ManagedPlayers players -> new WindowTips(workspace, "owners",
-                    new Step("atelier.management.self", "mine"));
             case ConversationManager manager -> manager.pending()
                     ? new WindowTips(workspace, "pending", new Step("atelier.search", "pending"))
                     : new WindowTips(workspace, "sessions", new Step("atelier.search", "sessions"),
@@ -64,7 +62,7 @@ final class WindowTips {
         this.topic = topic;
         this.steps = List.of(steps);
         index = workspace.tipStep(topic);
-        skip = Panel.action(Component.translatable("atelier.tips.skip"), button -> go(steps.length));
+        skip = Panel.action(Component.translatable("atelier.tips.skip"), button -> go(steps.length)).quiet();
         back = Panel.icon(0, 0, "atelier.previous", Panel.Icon.BACK, () -> go(previous));
         next = Panel.icon(0, 0, "atelier.next", Panel.Icon.NEXT, () -> go(following));
     }
@@ -113,7 +111,7 @@ final class WindowTips {
         if (button == 0) {
             if (next.isMouseOver(mx, my))
                 next.onPress();
-            else if (skip.isMouseOver(mx, my))
+            else if (skip.visible && skip.isMouseOver(mx, my))
                 skip.onPress();
             else if (back.active && back.isMouseOver(mx, my))
                 back.onPress();
@@ -187,8 +185,12 @@ final class WindowTips {
         if (l >= r || t >= b)
             return;
         var body = Component.translatable("atelier.tips." + step.body());
-        w = Math.min(window.width - 12, Math.clamp(font.width(body) + 16, 134, 162));
-        var lines = font.split(body, w - 16);
+        int limit = Math.min(window.width - 12, 162);
+        var lines = font.split(body, limit - 16);
+        int widest = 0;
+        for (var line : lines)
+            widest = Math.max(widest, font.width(line));
+        w = Math.min(limit, Math.max(136, widest + 16));
         h = lines.size() * 11 + 30;
         if (!place(window, l, t, r, b))
             return;
@@ -220,19 +222,22 @@ final class WindowTips {
             g.drawString(font, line, x + 8, lineY, Panel.INK, false);
             lineY += 11;
         }
-        int row = y + h - 20;
-        skip.bounds(x + 6, row, Math.max(31, font.width(skip.getMessage()) + 10), 16).render(g, mx, my, delta);
+        int row = y + h - 22;
         int right = x + w - 6;
         boolean last = following >= steps.size();
+        skip.visible = !last;
+        if (!last)
+            skip.bounds(x + 6, row, Math.max(35, font.width(skip.getMessage()) + 12), Panel.CONTROL).render(g, mx, my,
+                    delta);
         next.icon(last ? "gui.done" : "atelier.next", last ? Panel.Icon.CHECK : Panel.Icon.NEXT);
         if (total > 1) {
             String pages = number + " / " + total;
             int start = right - 22 - font.width(pages);
-            g.drawString(font, pages, start, row + 4, Panel.MUTED, false);
+            g.drawString(font, pages, start, row + 5, Panel.MUTED, false);
             back.active = previous >= 0;
-            back.bounds(start - 22, row, 18, 16).render(g, mx, my, delta);
+            back.bounds(start - Panel.STEP, row, Panel.CONTROL, Panel.CONTROL).render(g, mx, my, delta);
         } else
             back.active = false;
-        next.bounds(right - 18, row, 18, 16).selected(true).render(g, mx, my, delta);
+        next.bounds(right - Panel.CONTROL, row, Panel.CONTROL, Panel.CONTROL).primary().render(g, mx, my, delta);
     }
 }
