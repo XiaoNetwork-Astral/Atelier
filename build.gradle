@@ -4,7 +4,11 @@ plugins {
 }
 
 group = 'me.bluefunny.atelier'
-version = '0.1.0-dev'
+def ciNumber = providers.gradleProperty('atelierCiNumber').orNull
+if (ciNumber != null && !(ciNumber ==~ /[1-9][0-9]*/)) {
+    throw new GradleException('atelierCiNumber must be a positive integer')
+}
+version = ciNumber == null ? '0.1.0-dev' : "0.1.0-ci.${ciNumber}"
 
 loom {
     splitEnvironmentSourceSets()
@@ -197,6 +201,7 @@ check {
 
 test {
     inputs.dir('src/client/resources/assets/atelier/lang')
+    systemProperty 'atelier.test.version', project.version
     useJUnitPlatform()
 }
 
@@ -212,8 +217,23 @@ tasks.withType(JavaCompile).configureEach {
 processResources {
     inputs.property 'version', project.version
     filteringCharset = 'UTF-8'
-    filesMatching('fabric.mod.json') {
+    filesMatching(['fabric.mod.json', 'atelier.version']) {
         expand version: inputs.properties.version
+    }
+}
+
+if (providers.gradleProperty('atelierAudit').isPresent()) {
+    apply plugin: 'pmd'
+    pmd {
+        toolVersion = '7.30.0'
+        sourceSets = [project.sourceSets.main, project.sourceSets.client]
+        consoleOutput = true
+        ruleSets = ['category/java/security.xml'] + [
+            'BrokenNullCheck', 'ClassCastExceptionWithToArray', 'CollectionTypeMismatch',
+            'ComparisonWithNaN', 'DoNotThrowExceptionInFinally', 'EqualsNull',
+            'IdempotentOperations', 'MisplacedNullCheck', 'ReturnFromFinallyBlock',
+            'UnconditionalIfStatement', 'UnusedNullCheckInEquals', 'UselessOperationOnImmutable'
+        ].collect { "category/java/errorprone.xml/$it".toString() }
     }
 }
 

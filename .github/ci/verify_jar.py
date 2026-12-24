@@ -1,0 +1,82 @@
+"""Check the remapped Fabric/stdio archive against production sources only."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from zipfile import ZipFile
+
+
+def require(ok, description):
+    if not ok:
+        raise SystemExit(description)
+
+
+def production_files():
+    classes = {}
+    resources = {}
+    for side in ("main", "client"):
+        root = Path("src") / side
+        java = root / "java"
+        for file in java.rglob("*.java"):
+            classes[file.relative_to(java).with_suffix(".class").as_posix()] = side
+        assets = root / "resources"
+        for file in assets.rglob("*"):
+            if file.is_file():
+                resources[file.relative_to(assets).as_posix()] = side
+    return classes, resources
+
+
+def verify(path, number):
+    classes, resources = production_files()
+    manifest = "META-INF/MANIFEST.MF"
+    with ZipFile(path) as jar:
+        files = [entry.filename for entry in jar.infolist() if not entry.is_dir()]
+        require(len(files) == len(set(files)), "Duplicate JAR entries")
+        require((classes.keys() | resources.keys()) <= set(files), "Missing production classes or resources")
+        client = set()
+        for name in files:
+            data = jar.read(name)
+            if name.endswith(".class"):
+                owner = re.sub(r"\$[^/]+\.class$", ".class", name)
+                require(owner in classes, f"Unexpected class: {name}")
+                require(data[:4] == b"\xca\xfe\xba\xbe" and data[6:8] == b"\x00A", f"Not Java 21: {name}")
+                side = classes[owner]
+            else:
+                require(name == manifest or name in resources, f"Unexpected resource: {name}")
+                require(name.endswith((".json", ".vsh", ".fsh", ".version")) or name == manifest,
+                        f"Unreviewed resource type: {name}")
+                side = resources.get(name)
+            if side == "client":
+                client.add(name)
+
+        mod = json.loads(jar.read("fabric.mod.json"))
+        version = mod["version"]
+        suffix = f"ci.{number}" if number else "dev"
+        require(mod["id"] == "atelier" and "jars" not in mod, "Unexpected mod identity or bundled JAR")
+        require(re.fullmatch(r"\d+\.\d+\.\d+-" + re.escape(suffix), version), "Unexpected build version")
+        require(jar.read("atelier.version").decode().strip() == version, "MCP version mismatch")
+        require(path.name == f"atelier-{version}.jar", "Inconsistent archive name")
+        deps = mod["depends"]
+        require(deps["minecraft"] == "1.21.8" and deps["axiom"] == ["6.2.0", "6.2.1"]
+                and deps["java"] == ">=21" and "fabric-api" in deps and "fabricloader" in deps,
+                "Unverified Minecraft, Axiom, Java or Fabric dependency")
+        for side in ("main", "client"):
+            for entry in mod["entrypoints"][side]:
+                require(classes[entry.replace(".", "/") + ".class"] == side, "Wrong entrypoint side")
+
+        lines = jar.read(manifest).decode().replace("\r\n", "\n").replace("\n ", "").splitlines()
+        attrs = dict(line.split(": ", 1) for line in lines if ": " in line)
+        require(attrs["Main-Class"] == "me.bluefunny.atelier.bridge.StdioBridge"
+                and attrs["Fabric-Mapping-Namespace"] == "intermediary"
+                and attrs["Fabric-Jar-Type"] == "classes"
+                and attrs["Fabric-Loom-Split-Environment"] == "true", "Unexpected manifest")
+        require(set(attrs["Fabric-Loom-Client-Only-Entries"].split(";")) == client,
+                "Client-only entries do not match the source sets")
+
+    print(f"{path.name} ({len(files)} files) SHA-256 {hashlib.sha256(path.read_bytes()).hexdigest()}")
+
+
+if __name__ == "__main__":
+    verify(Path(sys.argv[1]), sys.argv[2])

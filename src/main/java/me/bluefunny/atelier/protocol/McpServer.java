@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -19,6 +21,7 @@ public final class McpServer {
         boolean isOpen();
     }
 
+    private static final String SERVER_VERSION = serverVersion();
     private static final String JSON_RPC_VERSION = "2.0";
     static final String MODERN_VERSION = "2026-07-28";
     private static final String LATEST_LEGACY_VERSION = "2025-11-25";
@@ -225,10 +228,19 @@ public final class McpServer {
         return capabilities;
     }
 
+    private static String serverVersion() {
+        try (var input = McpServer.class.getResourceAsStream("/atelier.version")) {
+            return new String(Objects.requireNonNull(input, "Missing Atelier version").readAllBytes(),
+                    StandardCharsets.UTF_8).strip();
+        } catch (IOException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
     private JsonObject serverInfo() {
         JsonObject info = new JsonObject();
         info.addProperty("name", "atelier");
-        info.addProperty("version", "0.1.0-dev");
+        info.addProperty("version", SERVER_VERSION);
         return info;
     }
 

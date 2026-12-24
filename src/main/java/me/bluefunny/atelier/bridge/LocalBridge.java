@@ -182,7 +182,7 @@ public final class LocalBridge implements AutoCloseable {
                 try {
                     Files.deleteIfExists(temporary);
                     if (contents != null && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-                            && Files.readString(target, StandardCharsets.UTF_8).equals(contents)) {
+                            && contents.equals(Files.readString(target, StandardCharsets.UTF_8))) {
                         Files.deleteIfExists(target);
                     }
                 } catch (IOException cleanupFailure) {

@@ -92,7 +92,7 @@ final class McpServerTest {
         assertEquals("2026-07-28", discover.getAsJsonArray("supportedVersions").get(0).getAsString());
         assertEquals("atelier", discover.getAsJsonObject("_meta")
                 .getAsJsonObject("io.modelcontextprotocol/serverInfo").get("name").getAsString());
-        assertEquals("0.1.0-dev", discover.getAsJsonObject("_meta")
+        assertEquals(System.getProperty("atelier.test.version", "0.1.0-dev"), discover.getAsJsonObject("_meta")
                 .getAsJsonObject("io.modelcontextprotocol/serverInfo").get("version").getAsString());
 
         JsonObject supported = result(server.handle(request("4", "tools/list", modernParams())).get());

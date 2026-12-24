@@ -2,22 +2,51 @@ name: Build
 
 on:
   push:
-    branches: [main, master]
+    branches: ['**']
   pull_request:
+  workflow_call:
+    inputs:
+      ci_number:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Audit and verify both Axiom builds
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check Gradle launchers, workflows, scripts and secrets
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/ci/audit.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: |
             21
             25
-      - uses: gradle/actions/setup-gradle@v5
-      - run: bash ./gradlew build
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          validate-wrappers: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Run PMD, formatting, tests and JAR verification
+        env:
+          CI_NUMBER: ${{ inputs.ci_number }}
+        run: bash .github/ci/build.sh
+      - name: Stage the verified CI build
+        if: inputs.ci_number != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atelier-ci-${{ inputs.ci_number }}
+          path: ${{ runner.temp }}/verified/*.jar
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
