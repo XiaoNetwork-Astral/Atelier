@@ -50,7 +50,7 @@ final class OpenAiOAuth implements AutoCloseable {
     private boolean closed;
 
     OpenAiOAuth() {
-        http = HttpClient.newBuilder().connectTimeout(TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
+        http = SubscriptionTls.client();
         transport = this::sendHttp;
     }
 

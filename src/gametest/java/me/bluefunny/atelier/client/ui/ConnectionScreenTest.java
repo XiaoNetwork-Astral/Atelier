@@ -23,6 +23,7 @@ import me.bluefunny.atelier.client.Anchors.Permission;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.ConversationTest;
+import me.bluefunny.atelier.subscription.SignIn;
 
 public final class ConnectionScreenTest {
     private ConnectionScreenTest() {
@@ -682,8 +683,38 @@ public final class ConnectionScreenTest {
             reveal(client, "atelier.subscription.sign_in");
             require(client.screen.children().stream().filter(child -> child instanceof Panel.Action action
                     && action.getWidth() > 120).count() == 1, "Unexpected account selector");
-            client.setScreen(null);
+            failedSignIn(client);
         });
+        context.waitTicks(8);
+        context.takeScreenshot("atelier-subscription-error");
+        context.runOnClient(client -> client.setScreen(null));
+    }
+
+    private static void failedSignIn(Minecraft client) {
+        var form = (SubscriptionScreen) ((ConnectionScreen) client.screen).form;
+        String message = "SSLHandshakeException: PKIX path building failed";
+        try {
+            // Reproduce a failed callback without opening a browser or accessing a real account.
+            var login = SubscriptionScreen.class.getDeclaredField("signIn");
+            login.setAccessible(true);
+            login.set(form, new SignIn(client.gameDirectory.toPath().resolve("ui-test-login")));
+            var failure = SignIn.Failure.class.getDeclaredConstructor(SignIn.Reason.class, String.class);
+            failure.setAccessible(true);
+            var failed = SubscriptionScreen.class.getDeclaredMethod("loginFailed", Throwable.class);
+            failed.setAccessible(true);
+            failed.invoke(form, failure.newInstance(SignIn.Reason.UNAVAILABLE, message));
+            var color = SubscriptionScreen.class.getDeclaredField("noticeColor");
+            color.setAccessible(true);
+            var notice = SubscriptionScreen.class.getDeclaredField("notice");
+            notice.setAccessible(true);
+            require(color.getInt(form) == Panel.RED && message.equals(((Component) notice.get(form)).getString()),
+                    "Login failure must retain the red service error");
+            require(visibleButton(client, "atelier.subscription.sign_in")
+                    && !visibleButton(client, "atelier.subscription.other_account"),
+                    "A failed login offered to switch an unsigned account");
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
     }
 
     private static void interfaceChecks(ClientGameTestContext context) {

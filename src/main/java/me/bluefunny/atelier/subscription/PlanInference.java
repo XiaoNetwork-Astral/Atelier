@@ -111,7 +111,7 @@ public final class PlanInference implements ModelConnection {
             throw new IllegalArgumentException("Select a ChatGPT model");
         }
         json = definitions();
-        http = client();
+        http = SubscriptionTls.client();
     }
 
     @Override
@@ -168,7 +168,7 @@ public final class PlanInference implements ModelConnection {
 
     public static CompletableFuture<List<ModelChoice>> models(Supplier<CompletableFuture<String>> token) {
         var result = new CompletableFuture<List<ModelChoice>>();
-        var http = client();
+        var http = SubscriptionTls.client();
         result.whenComplete((models, failure) -> http.shutdownNow());
         start(result, token, credential -> {
             var request = request(MODELS, credential, "application/json").GET().build();
@@ -188,13 +188,6 @@ public final class PlanInference implements ModelConnection {
             }
         });
         return result;
-    }
-
-    private static HttpClient client() {
-        return HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(15))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
     }
 
     private static HttpRequest.Builder request(URI target, String credential, String accept) {

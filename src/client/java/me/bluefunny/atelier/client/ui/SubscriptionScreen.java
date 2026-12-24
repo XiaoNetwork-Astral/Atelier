@@ -32,6 +32,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     private boolean loadingStarted;
     private boolean authorizedSelection;
     private boolean consentAvailable;
+    private boolean otherAccount;
     private List<ModelChoice> models = List.of();
     private String effort = "";
     private int modelIndex;
@@ -42,6 +43,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     private int contentWidth;
     private int contentX;
     private Component notice = Component.empty();
+    private int noticeColor = Panel.ON_SELECTED;
     private CompletableFuture<?> pending;
 
     public SubscriptionScreen(ConnectionScreen parent, AtelierSession session) {
@@ -72,18 +74,14 @@ public final class SubscriptionScreen extends ConnectionForm {
         y += textHeight(Component.translatable("atelier.subscription.explanation")) + 4;
         var account = signIn == null ? null : signIn.activeAccount();
         if (account == null) {
-            y = primary("atelier.subscription.sign_in", y, !busy, () -> signIn(false, false));
-            if (signIn != null && !busy)
-                y = action(Component.translatable("atelier.subscription.other_account"), y, true,
-                        () -> signIn(false, true));
+            y = primary("atelier.subscription.sign_in", y, !busy, () -> signIn(false));
         } else if (!authorizedSelection) {
             y = action(Component.translatable("atelier.subscription.signed_in_as", account.label()), y, false, () -> {
             });
-            y = action(Component.translatable("atelier.subscription.sign_out"), y, !busy, this::signOut);
+            y = action(Component.translatable("atelier.subscription.sign_out"), y, !busy, () -> signOut(false));
         }
         if (consentAvailable) {
-            y = primary("atelier.subscription.grant_access", y, !busy,
-                    () -> signIn(true, false));
+            y = primary("atelier.subscription.grant_access", y, !busy, () -> signIn(true));
         }
         if (authorizedSelection && signIn != null && signIn.hasPlanAccess()) {
             if (!loadingStarted) {
@@ -112,6 +110,9 @@ public final class SubscriptionScreen extends ConnectionForm {
                 y = primary("atelier.subscription.connect", y,
                         !busy && !models.isEmpty(), this::connect);
         }
+        if (account != null)
+            y = action(Component.translatable("atelier.subscription.other_account"), y, !busy,
+                    () -> host.guard(() -> signOut(true)));
         noticeY = y - panelTop;
         contentHeight = y + offset - panelTop + (notice.getString().isEmpty() ? 0 : textHeight(notice));
         int maxOffset = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
@@ -154,31 +155,60 @@ public final class SubscriptionScreen extends ConnectionForm {
         return font.split(text, contentWidth).size() * Panel.LINE;
     }
 
-    private void signOut() {
+    private void status(String key) {
+        notice = Component.translatable(key);
+        noticeColor = Panel.ON_SELECTED;
+    }
+
+    private void problem(Component message) {
+        notice = message;
+        noticeColor = Panel.RED;
+    }
+
+    private void signOut(boolean switchAccount) {
+        if (closed || busy || signIn == null || signIn.activeAccount() == null)
+            return;
+        if (transferred && session.stoppable()) {
+            problem(Component.translatable("atelier.model.busy"));
+            rebuildWidgets();
+            return;
+        }
         busy = true;
         authorizedSelection = false;
         consentAvailable = false;
         models = List.of();
-        notice = Component.translatable("atelier.subscription.signing_out");
-        signIn.signOut().whenComplete((confirmed, failure) -> minecraft.execute(() -> {
+        offset = 0;
+        status("atelier.subscription.signing_out");
+        var logout = transferred ? session.signOutSubscription() : signIn.signOut();
+        logout.whenComplete((confirmed, failure) -> minecraft.execute(() -> {
             if (closed)
                 return;
             busy = false;
-            notice = Component.translatable(failure != null
-                    ? "atelier.subscription.sign_out_error"
-                    : Boolean.TRUE.equals(confirmed)
-                            ? "atelier.subscription.sign_out_done"
-                            : "atelier.subscription.sign_out_unconfirmed");
+            if (transferred) {
+                transferred = false;
+                signIn = null;
+                title = Component.translatable("atelier.subscription.title");
+            }
+            otherAccount = switchAccount;
+            if (failure != null)
+                problem(Component.translatable("atelier.subscription.sign_out_error"));
+            else if (!Boolean.TRUE.equals(confirmed))
+                problem(Component.translatable("atelier.subscription.sign_out_unconfirmed"));
+            else if (switchAccount && present()) {
+                signIn(false);
+                return;
+            } else
+                status("atelier.subscription.sign_out_done");
             rebuildWidgets();
         }));
         rebuildWidgets();
     }
 
-    private void signIn(boolean requestConsent, boolean other) {
+    private void signIn(boolean requestConsent) {
         if (busy || requestConsent && (!consentAvailable || signIn == null || !signIn.needsPlanConsent()))
             return;
         if (!browserAvailable()) {
-            notice = Component.translatable("atelier.subscription.browser_unavailable");
+            problem(Component.translatable("atelier.subscription.browser_unavailable"));
             rebuildWidgets();
             return;
         }
@@ -187,16 +217,17 @@ public final class SubscriptionScreen extends ConnectionForm {
         consentAvailable = false;
         models = List.of();
         modelIndex = 0;
-        notice = Component.translatable("atelier.subscription.opening");
+        status("atelier.subscription.opening");
         if (signIn == null)
             signIn = new SignIn(registrationDirectory);
         String id = requestConsent ? signIn.activeAccount().id() : null;
         SignIn current = signIn;
+        boolean fresh = requestConsent || otherAccount;
         boolean chinese = minecraft.getLanguageManager().getSelected().startsWith("zh_");
         rebuildWidgets();
         CompletableFuture.supplyAsync(() -> {
             try {
-                return requestConsent || other
+                return fresh
                         ? current.begin(id, requestConsent, chinese)
                         : current.beginPreferred(chinese);
             } catch (Exception failure) {
@@ -210,12 +241,10 @@ public final class SubscriptionScreen extends ConnectionForm {
                 return;
             }
             if (failure != null) {
-                busy = false;
-                consentAvailable = current.needsPlanConsent();
-                notice = error(failure);
-                rebuildWidgets();
+                loginFailed(failure);
                 return;
             }
+            pending = attempt.completion();
             CompletableFuture.runAsync(() -> {
                 if (closed) {
                     return;
@@ -226,40 +255,36 @@ public final class SubscriptionScreen extends ConnectionForm {
                     throw new CompletionException(failureToOpen);
                 }
             }).whenComplete((ignored, browserFailure) -> minecraft.execute(() -> {
-                if (closed || !present()) {
-                    return;
-                }
-                if (!busy || authorizedSelection) {
+                if (closed || !present() || pending != attempt.completion() || pending.isDone()) {
                     return;
                 }
                 if (browserFailure != null) {
+                    pending = null;
                     attempt.completion().cancel(true);
-                    CompletableFuture.runAsync(current::cancel);
+                    current.cancel();
                     busy = false;
-                    notice = Component.translatable("atelier.subscription.browser_failed");
-                } else if (busy) {
-                    notice = Component.translatable("atelier.subscription.waiting");
+                    consentAvailable = current.needsPlanConsent();
+                    problem(Component.translatable("atelier.subscription.browser_failed"));
+                } else {
+                    status("atelier.subscription.waiting");
                 }
                 rebuildWidgets();
             }));
-            pending = attempt.completion();
             attempt.completion().whenComplete((account, authFailure) -> minecraft.execute(() -> {
-                if (closed || !present()) {
+                if (closed || !present() || pending != attempt.completion()) {
                     return;
                 }
+                pending = null;
                 if (authFailure != null) {
-                    busy = false;
-                    consentAvailable = current.needsPlanConsent();
-                    notice = error(authFailure);
-                    rebuildWidgets();
+                    loginFailed(authFailure);
                 } else {
                     if (!current.hasPlanAccess()) {
                         busy = false;
                         consentAvailable = current.activeAccount() != null
                                 && current.activeAccount().id().equals(account.id()) && current.needsPlanConsent();
-                        notice = Component.translatable(consentAvailable
+                        problem(Component.translatable(consentAvailable
                                 ? "atelier.subscription.scope_missing"
-                                : "atelier.subscription.no_access");
+                                : "atelier.subscription.no_access"));
                         rebuildWidgets();
                     } else {
                         session.rememberSubscription(current);
@@ -269,6 +294,13 @@ public final class SubscriptionScreen extends ConnectionForm {
                 }
             }));
         }));
+    }
+
+    private void loginFailed(Throwable failure) {
+        busy = false;
+        consentAvailable = signIn.needsPlanConsent();
+        problem(error(failure));
+        rebuildWidgets();
     }
 
     private static boolean desktopAvailable() {
@@ -325,14 +357,14 @@ public final class SubscriptionScreen extends ConnectionForm {
             return;
         }
         busy = true;
-        notice = Component.translatable("atelier.subscription.loading_models");
+        status("atelier.subscription.loading_models");
         rebuildWidgets();
         CompletableFuture<List<ModelChoice>> request;
         try {
             request = PlanInference.models(signIn.tokenSupplier());
         } catch (RuntimeException failure) {
             busy = false;
-            notice = modelError(failure);
+            problem(modelError(failure));
             rebuildWidgets();
             return;
         }
@@ -344,7 +376,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             busy = false;
             if (failure != null) {
                 models = List.of();
-                notice = modelError(failure);
+                problem(modelError(failure));
             } else {
                 String previous = !models.isEmpty()
                         ? models.get(modelIndex).id()
@@ -366,9 +398,10 @@ public final class SubscriptionScreen extends ConnectionForm {
                 if (!models.isEmpty() && (!models.get(modelIndex).id().equals(previous)
                         || !models.get(modelIndex).efforts().contains(effort)))
                     effort = models.get(modelIndex).defaultEffort();
-                notice = models.isEmpty()
-                        ? Component.translatable("atelier.subscription.no_models")
-                        : Component.empty();
+                if (models.isEmpty())
+                    problem(Component.translatable("atelier.subscription.no_models"));
+                else
+                    notice = Component.empty();
             }
             rebuildWidgets();
         }));
@@ -415,7 +448,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         }
         try {
             if (session.stoppable()) {
-                notice = Component.translatable("atelier.model.busy");
+                problem(Component.translatable("atelier.model.busy"));
                 rebuildWidgets();
                 return;
             }
@@ -427,7 +460,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             if (!host.preferences().modified())
                 super.onClose();
         } catch (RuntimeException failure) {
-            notice = Component.translatable("atelier.subscription.connect_failed");
+            problem(Component.translatable("atelier.subscription.connect_failed"));
             rebuildWidgets();
         }
     }
@@ -439,7 +472,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         Panel.paragraph(graphics, font, Component.translatable("atelier.subscription.explanation"), contentX, y,
                 contentWidth, host.tint(Panel.MUTED));
         Panel.paragraph(graphics, font, notice, contentX, panelTop + noticeY, contentWidth,
-                host.tint(Panel.ON_SELECTED));
+                host.tint(noticeColor));
         graphics.disableScissor();
         int limit = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
         if (limit > 0) {
