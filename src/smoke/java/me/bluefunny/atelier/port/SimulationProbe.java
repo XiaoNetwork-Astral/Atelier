@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.TagParser;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
@@ -401,17 +402,19 @@ final class SimulationProbe {
             allocated(r);
         });
 
-        expect("{'op':'write','parts':[{'from':[8191,99,8191],'block':'emerald_block'}]}", this::ok);
+        expect("{'op':'write','parts':[{'from':[8191,99,8191],'block':'sea_lantern'}]}", this::ok);
         expect("{'op':'run','ticks':2}", this::completed);
         expect("{'op':'read','offset':4294967296}", r -> require(r.getAsJsonArray("blocks").isEmpty(), r));
-        expect("{'op':'read'}", r -> contains(r, "blocks", "8191, 99, 8191 minecraft:emerald_block"));
+        expect("{'op':'read'}", r -> contains(r, "blocks", "8191, 99, 8191 minecraft:sea_lantern"));
         steps.add(() -> {
             home = Minecraft.getInstance().player.position();
             manage("visit", this::ok);
         });
-        waitFor("far sparse work", () -> viewingLarge(Blocks.EMERALD_BLOCK));
+        waitFor("far sparse work", () -> viewingLarge(Blocks.SEA_LANTERN, 14));
         steps.add(() -> manage(second, "visit", this::ok));
-        waitFor("other independent plot", () -> viewingLarge(Blocks.STONE));
+        waitFor("other independent plot", () -> viewingLarge(Blocks.STONE, 0));
+        steps.add(() -> manage("visit", this::ok));
+        waitFor("sky and block light after returning", () -> viewingLarge(Blocks.SEA_LANTERN, 14));
         steps.add(() -> manage("back", this::ok));
         waitFor("return after changing plots", () -> {
             var player = Minecraft.getInstance().player;
@@ -443,10 +446,14 @@ final class SimulationProbe {
         });
     }
 
-    private boolean viewingLarge(Block block) {
+    private boolean viewingLarge(Block block, int light) {
         var client = Minecraft.getInstance();
         var player = client.player;
-        return player.isSpectator() && client.level.getBlockState(player.blockPosition().offset(0, -6, 19)).is(block);
+        var target = player.blockPosition().offset(0, -6, 19);
+        var level = client.level;
+        return player.isSpectator() && level.getBlockState(target).is(block)
+                && level.getBrightness(LightLayer.SKY, target.above()) == 15
+                && level.getBrightness(LightLayer.BLOCK, target.above()) == light;
     }
 
     private void blockData() {

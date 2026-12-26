@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -149,6 +150,12 @@ public final class AtelierClient implements ClientModInitializer {
             session.link().progress(change);
             session.historyProgress(change);
             previews.receive(change);
+        });
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            if (ScratchSpace.isScratch(level.dimension())) {
+                // Virtual blocks can arrive before vanilla drains its light queue for the empty visitor chunk.
+                level.getLightEngine().setLightEnabled(chunk.getPos(), true);
+            }
         });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, world) -> {
             SESSION.workspace().notices().progress().clear();
