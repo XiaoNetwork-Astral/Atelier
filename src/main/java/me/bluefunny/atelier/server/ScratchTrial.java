@@ -721,15 +721,7 @@ final class ScratchTrial {
                 pendingCell = null;
                 var state = plan.getOrDefault(pos, AIR);
                 if (!activating) {
-                    world.setBlock(p, state, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS, 0);
-                    dirty.add(p);
-                    var tag = data.get(pos);
-                    if (tag != null) {
-                        var entity = world.getBlockEntity(p);
-                        NbtCodec.verify(entity, p, state);
-                        NbtCodec.load(entity, tag.copy(), world.registryAccess());
-                        entity.setChanged();
-                    }
+                    mountBlock(pos, p, state);
                 } else {
                     world.updateNeighborsAt(p, state.getBlock());
                     world.neighborChanged(p, state.getBlock(), p);
@@ -756,6 +748,29 @@ final class ScratchTrial {
             edits.clear();
         } finally {
             quiet = false;
+        }
+    }
+
+    private void mountBlock(BlockPos local, BlockPos pos, BlockState state) {
+        // A same-block write can retain the previous entity even when the new design has no data.
+        // Only edited positions are remounted, so neighboring machines keep their live inventories.
+        if (initialized && state.hasBlockEntity() && world.getBlockState(pos).is(state.getBlock())) {
+            world.removeBlockEntity(pos);
+        }
+
+        world.setBlock(pos, state, Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS, 0);
+        dirty.add(pos);
+        if (!state.hasBlockEntity()) {
+            return;
+        }
+
+        // Materialize the default entity before neighbors run, even if setBlock was a no-op.
+        var entity = world.getBlockEntity(pos);
+        var tag = data.get(local);
+        if (tag != null) {
+            NbtCodec.verify(entity, pos, state);
+            NbtCodec.load(entity, tag, world.registryAccess());
+            entity.setChanged();
         }
     }
 
