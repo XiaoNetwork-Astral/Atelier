@@ -32,36 +32,46 @@ final class ActionFootprint {
                 page.setLength(0);
             }
         }
-        if (!page.isEmpty() || index == 0)
+
+        if (!page.isEmpty() || index == 0) {
             records.put(prefix + index++, page.toString());
+        }
         while (records.remove(prefix + index++) != null) {
         }
     }
 
     static boolean matches(Map<String, String> records, UUID id, ProjectRegions.Group group, BlockBox bounds) {
-        if (!group.touches(bounds))
+        if (!group.touches(bounds)) {
             return false;
+        }
         var prefix = "footprint/" + id + "/";
         // Older receipts have just a bounding box.
-        if (!records.containsKey(prefix + "0"))
+        if (!records.containsKey(prefix + "0")) {
             return true;
+        }
         for (int page = 0; records.containsKey(prefix + page); page++) {
             for (var record : records.get(prefix + page).split("\n")) {
-                if (record.isEmpty())
+                if (record.isEmpty()) {
                     continue;
+                }
+
                 int split = record.indexOf(':');
                 var origin = SectionPos.of(Long.parseLong(record.substring(0, split))).origin();
-                if (!group.touches(BlockBox.of(origin, origin.offset(15, 15, 15))))
+                if (!group.touches(BlockBox.of(origin, origin.offset(15, 15, 15)))) {
                     continue;
+                }
+
                 BitSet cells = BitSet.valueOf(Base64.getDecoder().decode(record.substring(split + 1)));
                 for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
                     BlockPos pos = origin.offset(SectionPos.sectionRelativeX((short) cell),
                             SectionPos.sectionRelativeY((short) cell), SectionPos.sectionRelativeZ((short) cell));
-                    if (group.contains(pos))
+                    if (group.contains(pos)) {
                         return true;
+                    }
                 }
             }
         }
+
         return false;
     }
 }

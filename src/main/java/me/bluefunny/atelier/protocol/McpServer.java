@@ -33,21 +33,25 @@ public final class McpServer {
     private final boolean claudeChannel;
     private final Supplier<JsonArray> tools;
     private final Set<String> retainedToolNames;
+
     public record Caller(String thread, String session, String item) {
         static Caller from(JsonObject params) {
             var value = params.get("_meta");
             var meta = value != null && value.isJsonObject() ? value.getAsJsonObject() : new JsonObject();
             return new Caller(id(meta, "threadId"), id(meta, "sessionId"), id(meta, "itemId"));
         }
+
         private static String id(JsonObject meta, String key) {
             String id = stringValue(meta.get(key));
             return id != null && id.matches("[A-Za-z0-9_.:-]{1,160}") ? id : "";
         }
     }
+
     @FunctionalInterface
     public interface ToolHandler {
         CompletableFuture<JsonObject> call(String name, JsonObject arguments, Caller caller);
     }
+
     private final ToolHandler invoke;
 
     public McpServer(JsonArray tools, BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke) {
@@ -89,6 +93,7 @@ public final class McpServer {
             if (!parsed.isJsonObject()) {
                 return completed(error(JsonNull.INSTANCE, -32600, "Invalid Request"));
             }
+
             request = parsed.getAsJsonObject();
         } catch (RuntimeException failure) {
             return completed(error(JsonNull.INSTANCE, -32700, "Parse error"));
@@ -122,6 +127,7 @@ public final class McpServer {
         if (versionError != null) {
             return completed(versionError);
         }
+
         boolean modern = params.has("_meta") && params.get("_meta").isJsonObject()
                 && params.getAsJsonObject("_meta").has(PROTOCOL_VERSION_KEY);
 
@@ -146,6 +152,7 @@ public final class McpServer {
         if (!params.has("_meta") || !params.get("_meta").isJsonObject()) {
             return null;
         }
+
         JsonObject metadata = params.getAsJsonObject("_meta");
         boolean modernMetadata = metadata.has(PROTOCOL_VERSION_KEY)
                 || metadata.has(CLIENT_CAPABILITIES_KEY)
@@ -153,6 +160,7 @@ public final class McpServer {
         if (!modernMetadata) {
             return null;
         }
+
         if (!metadata.has(PROTOCOL_VERSION_KEY) || !metadata.has(CLIENT_CAPABILITIES_KEY)
                 || !metadata.get(CLIENT_CAPABILITIES_KEY).isJsonObject()) {
             return error(id, -32602, "Invalid params");
@@ -161,6 +169,7 @@ public final class McpServer {
         if (requestedVersion == null) {
             return error(id, -32602, "Invalid params");
         }
+
         if (!MODERN_VERSION.equals(requestedVersion)) {
             JsonObject data = new JsonObject();
             JsonArray supported = new JsonArray();
@@ -169,6 +178,7 @@ public final class McpServer {
             data.addProperty("requested", requestedVersion);
             return error(id, -32022, "Unsupported protocol version", data);
         }
+
         return null;
     }
 
@@ -225,6 +235,7 @@ public final class McpServer {
             experimental.add("claude/channel", new JsonObject());
             capabilities.add("experimental", experimental);
         }
+
         return capabilities;
     }
 
@@ -280,6 +291,7 @@ public final class McpServer {
                 break;
             }
         }
+
         if (!known && !retainedToolNames.contains(name)) {
             return completed(error(id, -32602, "Unknown tool: " + name));
         }
@@ -294,6 +306,7 @@ public final class McpServer {
         } catch (RuntimeException failure) {
             return completed(error(id, -32603, "Tool invocation failed"));
         }
+
         return invocation.handle((result, failure) -> {
             if (failure != null || result == null) {
                 return error(id, -32603, "Tool invocation failed");
@@ -302,6 +315,7 @@ public final class McpServer {
             if (modern) {
                 output.addProperty("resultType", "complete");
             }
+
             return success(id, output);
         }).thenApplyAsync(JsonElement::toString);
     }
@@ -313,6 +327,7 @@ public final class McpServer {
         if (!id.isJsonPrimitive()) {
             return false;
         }
+
         return id.getAsJsonPrimitive().isString() || id.getAsJsonPrimitive().isNumber();
     }
 
@@ -344,6 +359,7 @@ public final class McpServer {
         if (data != null) {
             error.add("data", data);
         }
+
         response.add("error", error);
         return response;
     }

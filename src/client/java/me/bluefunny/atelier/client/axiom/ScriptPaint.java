@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -41,8 +42,10 @@ final class ScriptPaint {
 
     static void run(Canvas c, JsonObject cfg, Set<BlockPos> cells) {
         String source = Values.required(cfg, "script");
-        if (source.length() > 2048)
+        if (source.length() > 2048) {
             throw new IllegalArgumentException("Shorten the Lua brush to 2048 characters");
+        }
+
         try {
             var program = LuaC.instance.compile(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
                     "brush");
@@ -53,25 +56,33 @@ final class ScriptPaint {
             // Only import native pure material operations and the explicitly supplied output sink.
             for (String key : List.of("isSolid", "isBlockTagged", "getFluidBlockStateOrAir", "getSimplexNoise",
                     "getVoronoiEdgeNoise", "getBlockProperty", "getBlockRGB", "findClosestBlockToRGB",
-                    "withBlockProperty", "setBlock", "blocks"))
+                    "withBlockProperty", "setBlock", "blocks")) {
                 environment.set(key, helpers.get(key));
+            }
+
             environment.set("getBlock",
                     fn(a -> LuaValue.valueOf(LuaHelper.blockToInternalId(c.at(point(a)).getBlock()))));
             environment.set("getBlockState", fn(a -> LuaValue.valueOf(LuaHelper.stateToInternalId(c.at(point(a))))));
             environment.set("isSelected", fn(a -> LuaValue.valueOf(c.selected(point(a)))));
             environment.set("getHighestBlockYAt", fn(a -> {
-                int x = a.checkint(1), z = a.checkint(2);
+                int x = a.checkint(1);
+                int z = a.checkint(2);
+
                 for (int y = c.area.max().getY(); y >= c.area.min().getY(); y--) {
                     c.cost(1);
-                    if (!c.at(new BlockPos(x, y, z)).isAir())
+                    if (!c.at(new BlockPos(x, y, z)).isAir()) {
                         return LuaValue.valueOf(y);
+                    }
                 }
+
                 return LuaValue.NIL;
             }));
             var vars = new LuaTable();
-            if (cfg.has("variables"))
+            if (cfg.has("variables")) {
                 cfg.getAsJsonObject("variables").entrySet().forEach(e -> vars.set(e.getKey(),
                         LuaValue.valueOf(Canvas.number(e.getValue(), e.getKey(), -1e9, 1e9))));
+            }
+
             var player = Minecraft.getInstance().player;
             var active = cfg.has("block") ? Canvas.block(cfg) : null;
             if (player != null && !AtelierClient.session().anchors().hidden(BlockBox.of(player.blockPosition()))) {
@@ -80,6 +91,7 @@ final class ScriptPaint {
                     return null;
                 });
             }
+
             environment.set("activeBlockState", active == null
                     ? LuaValue.NIL
                     : LuaValue.valueOf(LuaHelper.stateToInternalId(active)));
@@ -93,11 +105,14 @@ final class ScriptPaint {
                 LuaHelper.setPosition(environment, p.getX(), p.getY(), p.getZ());
                 var result = brush.call();
                 if (!result.isnil()) {
-                    if (!result.isint())
+                    if (!result.isint()) {
                         throw new IllegalArgumentException("Return a block id such as blocks.stone or nil");
+                    }
+
                     BlockState state = LuaHelper.internalIdToState(result.toint());
-                    if (state == null)
+                    if (state == null) {
                         throw new IllegalArgumentException("Invalid brush result");
+                    }
                     c.put(p, state);
                 }
             }
@@ -111,6 +126,7 @@ final class ScriptPaint {
     private static BlockPos point(Varargs a) {
         return new BlockPos(a.checkint(1), a.checkint(2), a.checkint(3));
     }
+
     private static VarArgFunction fn(Function<Varargs, LuaValue> call) {
         return new VarArgFunction() {
             @Override
@@ -120,18 +136,23 @@ final class ScriptPaint {
         };
     }
 
-    private static LuaTable math(java.util.Random random) {
+    private static LuaTable math(Random random) {
         var math = new LuaTable();
         math.set("pi", LuaValue.valueOf(Math.PI));
         for (String id : List.of("sin", "cos", "tan", "atan", "atan2", "abs", "min", "max", "floor", "ceil", "sqrt",
                 "exp", "log", "pow", "random")) {
             math.set(id, fn(a -> {
                 if (id.equals("random")) {
-                    if (a.narg() == 0)
+                    if (a.narg() == 0) {
                         return LuaValue.valueOf(random.nextDouble());
-                    int lo = a.narg() == 1 ? 1 : a.checkint(1), hi = a.checkint(a.narg());
-                    if (lo > hi)
+                    }
+
+                    int lo = a.narg() == 1 ? 1 : a.checkint(1);
+                    int hi = a.checkint(a.narg());
+                    if (lo > hi) {
                         throw new LuaError("Invalid random interval");
+                    }
+
                     return LuaValue.valueOf((int) random.nextLong(lo, (long) hi + 1));
                 }
                 double x = a.checkdouble(1);
@@ -153,12 +174,14 @@ final class ScriptPaint {
                 });
             }));
         }
+
         return math;
     }
 
     private static void validate(Prototype p) {
-        if (p.p.length > 0)
+        if (p.p.length > 0) {
             throw new IllegalArgumentException("Lua brush expressions cannot define nested functions");
+        }
         for (int i = 0; i < p.code.length; i++) {
             int word = p.code[i];
             switch (Lua.GET_OPCODE(word)) {
@@ -168,9 +191,11 @@ final class ScriptPaint {
                     int name = Lua.GETARG_C(prev);
                     if (Lua.GET_OPCODE(prev) != Lua.OP_GETTABUP || Lua.GETARG_A(prev) != Lua.GETARG_B(word)
                             || !Lua.ISK(name)
-                            || !Set.of("math", "blocks", "variables").contains(p.k[Lua.INDEXK(name)].tojstring()))
+                            || !Set.of("math", "blocks", "variables").contains(p.k[Lua.INDEXK(name)].tojstring())) {
                         throw new IllegalArgumentException("Only read fields of math, blocks or variables directly");
+                    }
                 }
+
                 case Lua.OP_GETUPVAL, Lua.OP_SETTABUP, Lua.OP_SETUPVAL, Lua.OP_SETTABLE, Lua.OP_NEWTABLE,
                         Lua.OP_SELF, Lua.OP_CONCAT, Lua.OP_SETLIST, Lua.OP_CLOSURE ->
                     throw new IllegalArgumentException(
@@ -182,23 +207,29 @@ final class ScriptPaint {
     private static final class Budget extends DebugLib {
         int remaining = 1_500_000;
         final long end = System.nanoTime() + 100_000_000L;
+
         @Override
         public void onCall(LuaFunction f) {
         }
+
         @Override
         public void onCall(LuaClosure f, Varargs a, LuaValue[] stack) {
         }
+
         @Override
         public void onReturn() {
         }
+
         @Override
         public String traceback(int level) {
             return "brush";
         }
+
         @Override
         public void onInstruction(int pc, Varargs v, int top) {
-            if (--remaining <= 0 || (remaining & 255) == 0 && System.nanoTime() > end)
+            if (--remaining <= 0 || (remaining & 255) == 0 && System.nanoTime() > end) {
                 throw new LuaError("Brush instruction limit exceeded");
+            }
         }
     }
 }

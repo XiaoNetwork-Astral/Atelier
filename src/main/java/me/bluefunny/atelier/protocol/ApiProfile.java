@@ -12,13 +12,15 @@ import me.bluefunny.atelier.bridge.PrivateFile;
 
 /** Only the settings editor reads credentials. The archive and tools use a non-secret provider key. */
 public record ApiProfile(URI endpoint, String key, ApiOptions options) {
+
     private static final Gson JSON = new Gson();
 
     public ApiProfile {
         ChatApi.validate(endpoint, options.model());
         key = key.strip();
-        if (key.length() > 4096 || key.codePoints().anyMatch(Character::isISOControl))
+        if (key.length() > 4096 || key.codePoints().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("Invalid API key");
+        }
     }
 
     public ChatApi connect() {
@@ -35,8 +37,9 @@ public record ApiProfile(URI endpoint, String key, ApiOptions options) {
     }
 
     public static boolean missingPath(URI uri) {
-        if (uri == null || uri.getHost() == null)
+        if (uri == null || uri.getHost() == null) {
             return false;
+        }
         String path = uri.getRawPath().replaceAll("/+$", "");
         return (path.isEmpty() || path.equals("/v1")) &&
                 !("http".equalsIgnoreCase(uri.getScheme()) && ChatApi.remoteHttpDestination(uri) == null);
@@ -44,6 +47,7 @@ public record ApiProfile(URI endpoint, String key, ApiOptions options) {
 
     public static final class Store {
         private final Path file;
+
         private record Saved(String selected, Map<String, ApiProfile> profiles) {
         }
 
@@ -53,15 +57,20 @@ public record ApiProfile(URI endpoint, String key, ApiOptions options) {
 
         private Saved read() throws IOException {
             String source = PrivateFile.read(file);
-            if (source == null)
+            if (source == null) {
                 return new Saved("", Map.of());
+            }
+
             try {
                 var saved = JSON.fromJson(source, Saved.class);
-                if (!saved.profiles.containsKey(saved.selected))
+                if (!saved.profiles.containsKey(saved.selected)) {
                     throw new IllegalArgumentException();
+                }
+
                 saved.profiles.forEach((id, value) -> {
-                    if (!value.endpoint.toString().equals(id))
+                    if (!value.endpoint.toString().equals(id)) {
                         throw new IllegalArgumentException();
+                    }
                 });
                 return saved;
             } catch (RuntimeException invalid) {

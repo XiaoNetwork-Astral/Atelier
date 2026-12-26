@@ -9,6 +9,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
@@ -42,7 +43,7 @@ abstract class PlayerEditMixin {
         return PlayerEdit.by(source.getUUID(), Set.of(), () -> original.call(source, level, stack, hand, hit));
     }
 
-    @org.spongepowered.asm.mixin.Unique
+    @Unique
     private static void addExisting(Set<BlockPos> positions, Level level, BlockPos pos) {
         positions.add(pos.immutable());
         var state = level.getBlockState(pos);

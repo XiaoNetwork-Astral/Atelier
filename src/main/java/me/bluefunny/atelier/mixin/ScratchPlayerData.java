@@ -14,6 +14,7 @@ import net.minecraft.stats.ServerStatsCounter;
 public interface ScratchPlayerData {
     @Accessor("stats")
     Map<UUID, ServerStatsCounter> atelier$stats();
+
     @Accessor("advancements")
     Map<UUID, PlayerAdvancements> atelier$advancements();
 }

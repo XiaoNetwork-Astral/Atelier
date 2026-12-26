@@ -21,8 +21,10 @@ abstract class BuilderIconMixin {
     private static void atelier$icon(GuiGraphics g, ResourceLocation texture, int x, int y, int u, int v, int width,
             int height, CallbackInfo ci) {
         if (width != 16 || height != 16 || v != 0 || u < 46 || (u - 46) % 16 != 0
-                || !texture.equals(SwitchBuilderToolScreen.TOOL_SWAPPER_LOCATION))
+                || !texture.equals(SwitchBuilderToolScreen.TOOL_SWAPPER_LOCATION)) {
             return;
+        }
+
         int slot = (u - 46) / 16;
         if (slot < BuilderToolManager.getToolCount()
                 && BuilderToolManager.getToolForIndex(slot) instanceof SelectionTool) {

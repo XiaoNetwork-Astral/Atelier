@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -20,9 +22,11 @@ final class NbtPatchTest {
     private static JsonObject object(String s) {
         return JsonParser.parseString(s).getAsJsonObject();
     }
+
     private static NbtPatch patch(String s) {
         return new NbtPatch(object(s));
     }
+
     private static NbtPatch set(String field, String value) {
         var request = object("{\"set\":[{\"path\":[\"" + field + "\"]}]}");
         request.getAsJsonArray("set").get(0).getAsJsonObject().addProperty("value", value);
@@ -31,7 +35,7 @@ final class NbtPatchTest {
 
     @Test
     void literalPathsPreserveTypesAndDoNotMutateTheSource() throws Exception {
-        var initial = TagParser.parseCompoundFully("{a:{b:8s},list:[{key:0b},{key:1b}],other:7L}");
+        var initial = TagParser.parseTag("{a:{b:8s},list:[{key:0b},{key:1b}],other:7L}");
         var original = initial.copy();
         var edit = patch("""
                 {"set":[{"path":["list","0","key"],"value":"2b"},{"path":["a.b"],"value":"1s"},
@@ -39,7 +43,7 @@ final class NbtPatchTest {
                 """);
         var result = edit.apply(initial);
         assertEquals(original, initial);
-        assertEquals(TagParser.parseCompoundFully(
+        assertEquals(TagParser.parseTag(
                 "{a:{},'a.b':1s,list:[{key:2b},{key:1b}],other:7L,new:{'foo:bar':[I;1,2,3]}}"), result);
         assertTrue(NbtPatch.retained(result, result.copy()));
         assertFalse(NbtPatch.retained(result, initial));
@@ -50,17 +54,19 @@ final class NbtPatchTest {
         var edit = patch("""
                 {"remove":[{"path":["items","0"]}]}
                 """);
-        var source = TagParser.parseCompoundFully("{items:[5,7]}");
+        var source = TagParser.parseTag("{items:[5,7]}");
         var result = edit.apply(source);
-        assertEquals(TagParser.parseCompoundFully("{items:[7]}"), result);
+        assertEquals(TagParser.parseTag("{items:[7]}"), result);
         assertTrue(NbtPatch.retained(result, result));
         assertFalse(NbtPatch.retained(result, source));
     }
 
     @Test
     void deniesReservedPathsAndAbusiveDepthOrSize() {
-        for (String field : java.util.List.of("id", "x", "y", "z", "keepPacked"))
+        for (String field : List.of("id", "x", "y", "z", "keepPacked")) {
             assertThrows(IllegalArgumentException.class, () -> set(field, "0"));
+        }
+
         assertThrows(IllegalArgumentException.class, () -> set("v", "[".repeat(10000) + "1" + "]".repeat(10000)));
         assertThrows(IllegalArgumentException.class, () -> set("v", "'a'" + " ".repeat(6) + "suffix"));
         assertThrows(IllegalArgumentException.class, () -> set("v", "x".repeat(32769)));
@@ -79,34 +85,38 @@ final class NbtPatchTest {
         var edit = patch("""
                 {"set":[{"path":["values","0"],"value":"256"}]}
                 """);
-        var data = TagParser.parseCompoundFully("{values:[B;1b]}");
+        var data = TagParser.parseTag("{values:[B;1b]}");
         assertThrows(IllegalArgumentException.class, () -> edit.apply(data));
-        assertFalse(NbtPatch.retained(data, TagParser.parseCompoundFully("{values:[B;]}")));
+        assertFalse(NbtPatch.retained(data, TagParser.parseTag("{values:[B;]}")));
     }
+
     @Test
     void firstDecodeMustKeepUntouchedSiblingsAndNestedFields() throws Exception {
-        var contents = TagParser.parseCompoundFully(
+        var contents = TagParser.parseTag(
                 "{CustomName:'Old',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s}}");
         var edited = set("CustomName", "'Cargo'").apply(contents);
         assertTrue(NbtPatch.retained(edited, edited.copy()));
-        for (String invalid : java.util.List.of("{CustomName:'Cargo',other:{number:1s}}",
+        for (String invalid : List.of("{CustomName:'Cargo',other:{number:1s}}",
                 "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond'}],other:{number:1s}}",
                 "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1}}",
-                "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s},newKey:1}"))
-            assertFalse(NbtPatch.retained(edited, TagParser.parseCompoundFully(invalid)), invalid);
+                "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s},newKey:1}")) {
+            assertFalse(NbtPatch.retained(edited, TagParser.parseTag(invalid)), invalid);
+        }
     }
 
     @Test
     void runningDataMayRegainOnlyTheExactStartupFields() throws Exception {
-        var input = TagParser.parseCompoundFully("{init:1b,speed:42}");
-        var saved = TagParser.parseCompoundFully("{speed:42,progress:{elapsed:60L}}");
-        var reloaded = TagParser.parseCompoundFully("{init:1b,speed:42,progress:{elapsed:60L}}");
+        var input = TagParser.parseTag("{init:1b,speed:42}");
+        var saved = TagParser.parseTag("{speed:42,progress:{elapsed:60L}}");
+        var reloaded = TagParser.parseTag("{init:1b,speed:42,progress:{elapsed:60L}}");
         assertTrue(NbtPatch.preservesRunningData(input, saved, reloaded));
         assertTrue(NbtPatch.preservesRunningData(input, saved, saved.copy()));
-        for (String invalid : java.util.List.of("{speed:42}", "{speed:41,progress:{elapsed:60L}}",
+
+        for (String invalid : List.of("{speed:42}", "{speed:41,progress:{elapsed:60L}}",
                 "{speed:42,progress:{elapsed:60}}", "{speed:42,progress:{elapsed:60L},init:1}",
-                "{speed:42,progress:{elapsed:60L},newKey:1b}"))
-            assertFalse(NbtPatch.preservesRunningData(input, saved, TagParser.parseCompoundFully(invalid)), invalid);
+                "{speed:42,progress:{elapsed:60L},newKey:1b}")) {
+            assertFalse(NbtPatch.preservesRunningData(input, saved, TagParser.parseTag(invalid)), invalid);
+        }
     }
 
     @Test

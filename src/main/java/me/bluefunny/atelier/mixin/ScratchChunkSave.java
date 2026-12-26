@@ -23,7 +23,7 @@ abstract class ScratchChunkSave {
     @Inject(method = "save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z", at = @At("HEAD"), cancellable = true)
     private void atelier$discard(ChunkAccess chunk, CallbackInfoReturnable<Boolean> result) {
         if (ScratchSpace.temporary(level)) {
-            chunk.tryMarkSaved();
+            chunk.setUnsaved(false);
             result.setReturnValue(false);
         }
     }

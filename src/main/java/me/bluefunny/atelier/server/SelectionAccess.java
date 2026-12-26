@@ -6,16 +6,20 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.edit.BuildAction;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.SectionCells;
+import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Session restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
@@ -26,60 +30,78 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     private static final Map<ServerLevel, SelectionAccess> COMBINED = new WeakHashMap<>();
 
     public static SelectionAccess current(ServerPlayer player) {
-        return current(player.level());
+        return current(player.serverLevel());
     }
+
     static SelectionAccess current(ServerLevel level) {
         return COMBINED.getOrDefault(level, EMPTY);
     }
+
     static void install(ServerLevel level, UUID owner, JsonObject args) {
         var rules = new SelectionAccess(boxes(args, "private"), boxes(args, "read_only"));
         var owners = ACTIVE.computeIfAbsent(level, l -> new HashMap<>());
         var previous = owners.getOrDefault(owner, EMPTY);
-        if (previous.equals(rules))
+        if (previous.equals(rules)) {
             return;
-        if (rules.equals(EMPTY))
+        }
+        if (rules.equals(EMPTY)) {
             owners.remove(owner);
-        else
+        } else {
             owners.put(owner, rules);
+        }
+
         changed(level, owners);
     }
+
     static void leave(UUID owner) {
         ACTIVE.forEach((level, owners) -> {
-            if (owners.remove(owner) != null)
+            if (owners.remove(owner) != null) {
                 changed(level, owners);
+            }
         });
     }
+
     private static void changed(ServerLevel level, Map<UUID, SelectionAccess> owners) {
         var merged = new SelectionAccess(owners.values().stream().flatMap(r -> r.hidden.stream()).toList(),
                 owners.values().stream().flatMap(r -> r.readOnly.stream()).toList());
         var previous = COMBINED.put(level, merged);
         if (previous == null || !previous.hidden.equals(merged.hidden)) {
-            for (var viewer : level.players())
-                if (!viewer.hasDisconnected())
+            for (var viewer : level.players()) {
+                if (!viewer.hasDisconnected()) {
                     sendMasks(viewer);
+                }
+            }
         }
     }
+
     // Only Atelier clients need this mask to redact locally collected context and cached pictures.
     static void sendMasks(ServerPlayer viewer) {
-        if (!net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(viewer,
-                me.bluefunny.atelier.network.AtelierPackets.DISPLAY_TYPE))
+        if (!ServerPlayNetworking.canSend(viewer,
+                AtelierPackets.DISPLAY_TYPE)) {
             return;
+        }
+
         var event = new JsonObject();
-        var masks = new com.google.gson.JsonArray();
+        var masks = new JsonArray();
         ACTIVE.getOrDefault(viewer.level(), Map.of()).forEach((owner, rules) -> {
-            if (!owner.equals(viewer.getUUID()))
-                for (var box : rules.hidden)
+            if (!owner.equals(viewer.getUUID())) {
+                for (var box : rules.hidden) {
                     masks.add(Values.box(box));
+                }
+            }
         });
+
         event.addProperty("dimension", viewer.level().dimension().location().toString());
         event.add("hidden", masks);
         if (event.toString().length() > 190000) {
-            event.add("hidden", new com.google.gson.JsonArray());
+            event.add("hidden", new JsonArray());
             event.addProperty("redactAll", true);
         }
-        net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.send(viewer,
-                new me.bluefunny.atelier.network.AtelierPackets.Display(event.toString()));
+
+        ServerPlayNetworking.send(viewer,
+                new AtelierPackets.Display(event.toString()));
     }
+
     private static List<BlockBox> boxes(JsonObject args, String key) {
         return args.getAsJsonArray(key).asList().stream().map(e -> Values.box(e.getAsJsonObject())).toList();
     }
@@ -93,50 +115,66 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     }
 
     public boolean hiddenCell(BlockPos pos) {
-        for (var box : hidden)
-            if (box.contains(pos))
+        for (var box : hidden) {
+            if (box.contains(pos)) {
                 return true;
+            }
+        }
+
         return false;
     }
 
     void checkRead(BuildAction action) {
-        if (privateAction(action))
+        if (privateAction(action)) {
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+        }
     }
 
     public void checkRead(BlockBox area) {
-        if (privateArea(area))
+        if (privateArea(area)) {
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+        }
     }
 
     public void checkRead(BlockPos pos) {
-        if (hiddenCell(pos))
+        if (hiddenCell(pos)) {
             throw new IllegalArgumentException("Private selection. Do not inspect this area.");
+        }
     }
 
     boolean restricted(BuildAction action) {
-        if (readOnly.isEmpty())
+        if (readOnly.isEmpty()) {
             return false;
+        }
         return readOnly.stream().anyMatch(action.targetsFrom(action.processed())::overlaps);
     }
 
     boolean restricted(List<NativeBatch.Edit> edits) {
-        if (hidden.isEmpty() && readOnly.isEmpty())
+        if (hidden.isEmpty() && readOnly.isEmpty()) {
             return false;
-        if (edits instanceof me.bluefunny.atelier.edit.EditPages pages) {
+        }
+        if (edits instanceof EditPages pages) {
             var cells = new SectionCells();
-            for (var page : pages.pages())
+            for (var page : pages.pages()) {
                 cells.add(page.section(), page.cells());
+            }
+
             return hidden.stream().anyMatch(cells::overlaps) || readOnly.stream().anyMatch(cells::overlaps);
         }
         for (var edit : edits) {
-            for (var box : hidden)
-                if (box.contains(edit.pos()))
+            for (var box : hidden) {
+                if (box.contains(edit.pos())) {
                     return true;
-            for (var box : readOnly)
-                if (box.contains(edit.pos()))
+                }
+            }
+
+            for (var box : readOnly) {
+                if (box.contains(edit.pos())) {
                     return true;
+                }
+            }
         }
+
         return false;
     }
 
@@ -147,8 +185,9 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     }
 
     void checkWrite(List<NativeBatch.Edit> edits) {
-        if (restricted(edits))
+        if (restricted(edits)) {
             throw new MissingPermission(
                     "Selection is read-only. Wait for the player to grant access to every overlapping selection, then retry.");
+        }
     }
 }

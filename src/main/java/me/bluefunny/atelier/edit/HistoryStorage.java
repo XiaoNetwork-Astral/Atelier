@@ -10,13 +10,16 @@ import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.UUID;
 
+import org.slf4j.LoggerFactory;
+
 /** Packed history shared by all players in a level. Only the server thread accesses the file. */
 public final class HistoryStorage implements AutoCloseable {
     private final LinkedHashMap<Block, ByteBuffer> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final int budget;
     private long resident;
     private FileChannel file;
-    private boolean closed, failed;
+    private boolean closed;
+    private boolean failed;
 
     public HistoryStorage() {
         this(8 * 1024 * 1024);
@@ -37,16 +40,21 @@ public final class HistoryStorage implements AutoCloseable {
         ByteBuffer read() {
             checkOpen();
             var bytes = cache.get(this);
-            if (bytes != null)
+            if (bytes != null) {
                 return bytes;
+            }
+
             bytes = ByteBuffer.allocate(size);
             try {
-                while (bytes.hasRemaining())
-                    if (file.read(bytes, offset + bytes.position()) < 0)
+                while (bytes.hasRemaining()) {
+                    if (file.read(bytes, offset + bytes.position()) < 0) {
                         throw new EOFException("Incomplete history page");
+                    }
+                }
             } catch (IOException failure) {
                 throw new UncheckedIOException("Cannot read construction history", failure);
             }
+
             var data = bytes.flip().asReadOnlyBuffer();
             remember(this, data);
             return data;
@@ -54,8 +62,9 @@ public final class HistoryStorage implements AutoCloseable {
     }
 
     private void checkOpen() {
-        if (closed)
+        if (closed) {
             throw new IllegalStateException("History closed");
+        }
     }
 
     private FileChannel channel() throws IOException {
@@ -64,6 +73,7 @@ public final class HistoryStorage implements AutoCloseable {
             file = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
                     StandardOpenOption.WRITE, StandardOpenOption.DELETE_ON_CLOSE);
         }
+
         return file;
     }
 
@@ -86,19 +96,23 @@ public final class HistoryStorage implements AutoCloseable {
                     var out = channel();
                     long start = out.size();
                     var bytes = oldest.getValue().duplicate();
-                    while (bytes.hasRemaining())
+
+                    while (bytes.hasRemaining()) {
                         out.write(bytes, start + bytes.position());
+                    }
                     page.offset = start;
                     failed = false;
                 } catch (IOException | SecurityException failure) {
                     // A full disk must not discard undo data or interrupt a batch that has already written blocks.
-                    if (!failed)
-                        org.slf4j.LoggerFactory.getLogger("Atelier")
+                    if (!failed) {
+                        LoggerFactory.getLogger("Atelier")
                                 .warn("History storage unavailable. Retaining construction history in memory.");
+                    }
                     failed = true;
                     return;
                 }
             }
+
             cache.pollFirstEntry();
             resident -= page.size;
         }
@@ -114,10 +128,11 @@ public final class HistoryStorage implements AutoCloseable {
         cache.clear();
         resident = 0;
         try {
-            if (file != null)
+            if (file != null) {
                 file.close();
+            }
         } catch (IOException failure) {
-            org.slf4j.LoggerFactory.getLogger("Atelier").warn("Could not close temporary construction history");
+            LoggerFactory.getLogger("Atelier").warn("Could not close temporary construction history");
         }
     }
 }

@@ -7,6 +7,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 import org.slf4j.LoggerFactory;
 
@@ -28,9 +29,11 @@ final class ConversationArchive {
     private boolean warn;
     private ConversationStore store;
     private String key;
+
     boolean available() {
         return store != null;
     }
+
     String key() {
         return key;
     }
@@ -42,9 +45,11 @@ final class ConversationArchive {
             var created = Files.readAttributes(folder, BasicFileAttributes.class).creationTime();
             return "save:" + folder + ":" + created;
         }
+
         var server = client.getCurrentServer();
-        if (server == null || server.ip.isBlank() || !ServerAddress.isValidAddress(server.ip))
+        if (server == null || server.ip.isBlank() || !ServerAddress.isValidAddress(server.ip)) {
             return null;
+        }
         var address = ServerAddress.parseString(server.ip);
         return "server:" + address.getHost().toLowerCase(Locale.ROOT) + ":" + address.getPort();
     }
@@ -56,10 +61,13 @@ final class ConversationArchive {
                 key = ConversationStore.key(client.player.getUUID() + ":" + world);
                 store = new ConversationStore(directory, client.player.getUUID(), world);
                 var saved = store.read();
-                for (var page : unsaved.getOrDefault(key, saved))
+
+                for (var page : unsaved.getOrDefault(key, saved)) {
                     pages.put(page.provider(), page);
-                if (unsaved.containsKey(key))
+                }
+                if (unsaved.containsKey(key)) {
                     persist(List.copyOf(pages.values()));
+                }
             }
         } catch (IOException | RuntimeException failure) {
             store = null;
@@ -67,6 +75,7 @@ final class ConversationArchive {
             LoggerFactory.getLogger("Atelier")
                     .warn("Could not load local conversations. The archive will be left intact.");
         }
+
         return pages.isEmpty() ? null : pages.firstEntry().getValue();
     }
 
@@ -76,23 +85,28 @@ final class ConversationArchive {
 
     Chat thread(String id) {
         var page = page("CODEX");
-        if (page == null || id.isBlank())
+        if (page == null || id.isBlank()) {
             return null;
+        }
+
         return page.chats().stream().filter(chat -> id.equals(chat.thread())).findFirst().orElse(null);
     }
 
     boolean save(String provider, List<AtelierSession> sessions, AtelierSession active, boolean deleting) {
-        if (provider == null)
+        if (provider == null) {
             return true;
+        }
         var next = new LinkedHashMap<>(pages);
         sessions = sessions.stream().filter(AtelierSession::hasHistory).toList();
         if (sessions.isEmpty()) {
-            if (next.remove(provider) == null)
+            if (next.remove(provider) == null) {
                 return true;
+            }
         } else {
             var chats = sessions.stream().map(AtelierSession::snapshot).toList();
             next.putFirst(provider, new Page(provider, Math.max(0, sessions.indexOf(active)), chats));
         }
+
         return apply(next, deleting);
     }
 
@@ -101,23 +115,30 @@ final class ConversationArchive {
     boolean merge(String provider, List<AtelierSession> sessions, AtelierSession active, AtelierSession removed) {
         var next = new LinkedHashMap<>(pages);
         var page = pages.get(provider);
-        var chats = new LinkedHashMap<java.util.UUID, Chat>();
-        if (page != null)
+        var chats = new LinkedHashMap<UUID, Chat>();
+        if (page != null) {
             page.chats().forEach(chat -> chats.put(chat.scope(), chat));
-        if (removed != null)
-            chats.remove(java.util.UUID.fromString(removed.scope));
-        for (var session : sessions)
+        }
+
+        if (removed != null) {
+            chats.remove(UUID.fromString(removed.scope));
+        }
+        for (var session : sessions) {
             if (session.hasHistory()) {
                 var chat = session.snapshot();
                 chats.put(chat.scope(), chat);
             }
-        if (chats.isEmpty())
+        }
+
+        if (chats.isEmpty()) {
             next.remove(provider);
-        else {
+        } else {
             var ids = List.copyOf(chats.keySet());
-            int selected = ids.indexOf(java.util.UUID.fromString(active.scope));
-            if (selected < 0 && page != null)
+            int selected = ids.indexOf(UUID.fromString(active.scope));
+            if (selected < 0 && page != null) {
                 selected = ids.indexOf(page.chats().get(page.selected()).scope());
+            }
+
             next.putFirst(provider, new Page(provider, Math.max(0, selected), List.copyOf(chats.values())));
         }
         return apply(next, removed != null);
@@ -127,11 +148,13 @@ final class ConversationArchive {
         var snapshot = List.copyOf(next.values());
         boolean saved = persist(snapshot);
         if (!saved) {
-            if (deleting)
+            if (deleting) {
                 return false;
+            }
             // Retry only a previously readable archive, and only for the same player and world.
-            if (store != null)
+            if (store != null) {
                 unsaved.put(key, snapshot);
+            }
         }
         pages.clear();
         pages.putAll(next);
@@ -139,35 +162,40 @@ final class ConversationArchive {
     }
 
     private boolean persist(List<Page> snapshot) {
-        if (key == null)
+        if (key == null) {
             return true;
+        }
         if (store != null) {
             try {
                 store.write(snapshot);
                 unsaved.remove(key);
                 if (unsaved.isEmpty()) {
                     warn = false;
-                    SystemToast.forceHide(Minecraft.getInstance().getToastManager(), SAVE_FAILED);
+                    SystemToast.forceHide(Minecraft.getInstance().getToasts(), SAVE_FAILED);
                 }
+
                 return true;
             } catch (IOException | RuntimeException failure) {
                 LoggerFactory.getLogger("Atelier").warn("Could not save local conversations");
             }
         }
+
         warn = true;
         return false;
     }
 
     // The session HUD is cleared on connection changes. Show the warning after that transition.
     void tick() {
-        if (!warn)
+        if (!warn) {
             return;
+        }
         warn = false;
         var client = Minecraft.getInstance();
-        var manager = client.getToastManager();
-        if (manager.getToast(SystemToast.class, SAVE_FAILED) == null)
+        var manager = client.getToasts();
+        if (manager.getToast(SystemToast.class, SAVE_FAILED) == null) {
             manager.addToast(SystemToast.multiline(client, SAVE_FAILED, Component.translatable("screen.atelier.title"),
                     Component.translatable("atelier.conversation.save_failed")));
+        }
     }
 
     void close() {

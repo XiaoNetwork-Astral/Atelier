@@ -53,30 +53,37 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid structure page", e);
         }
+
         var registry = Minecraft.getInstance().level.registryAccess().lookupOrThrow(Registries.BLOCK);
         var palette = new ArrayList<BlockState>();
-        for (var state : page.getListOrEmpty("palette"))
+        for (var state : page.getList("palette", CompoundTag.TAG_COMPOUND)) {
             palette.add(NbtUtils.readBlockState(registry, (CompoundTag) state));
+        }
+
         var buffer = new ByteArrayOutputStream();
         var cells = new SectionCells();
-        for (var tag : page.getListOrEmpty("blocks")) {
+        for (var tag : page.getList("blocks", CompoundTag.TAG_COMPOUND)) {
             var block = (CompoundTag) tag;
-            var world = area.min().offset(Structures.readVector(block.getListOrEmpty("pos")));
-            if (!area.contains(world) || !cells.add(world))
+            var world = area.min().offset(Structures.readVector(block.getList("pos", CompoundTag.TAG_INT)));
+            if (!area.contains(world) || !cells.add(world)) {
                 throw new IllegalArgumentException("Invalid export position");
+            }
+
             var pos = world.subtract(origin);
-            var state = palette.get(block.getIntOr("state", -1));
+            var state = palette.get(block.contains("state", CompoundTag.TAG_ANY_NUMERIC) ? block.getInt("state") : -1);
             region.addBlock(pos, state);
-            block.getCompound("nbt").ifPresent(nbt -> {
+            if (block.get("nbt") instanceof CompoundTag nbt) {
                 nbt.putInt("x", pos.getX());
                 nbt.putInt("y", pos.getY());
                 nbt.putInt("z", pos.getZ());
                 buffer.reset();
                 entities.put(pos.asLong(), CompressedBlockEntity.compress(nbt, buffer));
-            });
+            }
         }
-        if (cells.size() != area.sizeX() * area.sizeY() * area.sizeZ())
+
+        if (cells.size() != area.sizeX() * area.sizeY() * area.sizeZ()) {
             throw new IllegalArgumentException("Incomplete export");
+        }
     }
 
     record Part(long section, BitSet cells) {
@@ -85,13 +92,16 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
     ArrayDeque<Part> parts(boolean air) {
         var sections = new SectionCells();
         region.forEachEntry((x, y, z, state) -> {
-            if (air || !state.isAir())
+            if (air || !state.isAir()) {
                 sections.add(new BlockPos(x, y, z));
+            }
         });
         var parts = new ArrayDeque<Part>();
         sections.sections((id, bits) -> parts.add(new Part(id, bits)));
-        if (parts.isEmpty())
+        if (parts.isEmpty()) {
             throw new IllegalArgumentException("Structure has no blocks to import. Enable air to include empty cells.");
+        }
+
         return parts;
     }
 
@@ -111,9 +121,11 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
                 args.addProperty("data", Base64.getEncoder().encodeToString(encoded));
                 return;
             }
+
             var bits = part.cells();
-            if (bits.cardinality() < 2)
+            if (bits.cardinality() < 2) {
                 throw new IllegalArgumentException("The data on one block exceeds the network limit");
+            }
             int mid = (bits.nextSetBit(0) + bits.length()) / 2;
             var second = (BitSet) bits.clone();
             second.clear(0, mid);
@@ -121,6 +133,7 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
             queue.addFirst(new Part(part.section(), second));
             queue.addFirst(part);
         }
+
         throw new IllegalArgumentException("Empty structure upload");
     }
 
@@ -136,10 +149,13 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
                 palette.add(NbtUtils.writeBlockState(state));
                 return palette.size() - 1;
             }));
+
             if (contents && entities.containsKey(pos.asLong())) {
                 var data = entities.get(pos.asLong()).decompress(limiter);
-                if (data == null)
+                if (data == null) {
                     throw new IllegalArgumentException("Unsupported block entity in structure");
+                }
+
                 block.put("nbt", data);
             }
             blocks.add(block);
@@ -150,11 +166,13 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
         root.put("palette", palette);
         root.put("blocks", blocks);
         var bytes = new ByteArrayOutputStream();
+
         try {
             NbtIo.writeCompressed(root, bytes);
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid structure data", e);
         }
+
         return bytes.toByteArray();
     }
 }

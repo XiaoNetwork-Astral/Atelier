@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import com.google.gson.JsonObject;
@@ -11,7 +12,9 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.DraftLabel;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.ScratchSpace;
 
 final class ScratchScreen extends ManagementPage {
     private List<JsonObject> entries = List.of();
@@ -19,11 +22,13 @@ final class ScratchScreen extends ManagementPage {
     private int generation;
     private long refresh;
     private String confirming = "";
-    private boolean pending, failed;
+    private boolean pending;
+    private boolean failed;
 
     ScratchScreen(Screen parent) {
         super("atelier.scratch.manage", parent, "scratch");
     }
+
     @Override
     protected void resetPage(boolean switched) {
         confirming = "";
@@ -36,62 +41,79 @@ final class ScratchScreen extends ManagementPage {
     }
 
     private void request(String op, String id) {
-        if (pending)
+        if (pending) {
             return;
+        }
         if (op.equals("destroy") && !id.equals(confirming) && !Screen.hasShiftDown()) {
             confirming = id;
             rebuildWidgets();
             return;
         }
+
         confirming = "";
         var args = new JsonObject();
         args.addProperty("op", op);
-        if (!id.isEmpty())
+        if (!id.isEmpty()) {
             args.addProperty("lease", id);
+        }
+
         target(args);
         int version = generation;
         pending = true;
         AtelierClient.scratch(args)
                 .whenComplete((response, error) -> minecraft.execute(() -> {
-                    if (generation != version)
+                    if (generation != version) {
                         return;
+                    }
+
                     pending = false;
-                    if (!present())
+                    if (!present()) {
                         return;
+                    }
                     refresh = System.nanoTime() + 2_000_000_000L;
                     if ("visit".equals(op) && error == null && response != null
                             && Values.flag(response, "allowed", false)) {
                         minecraft.setScreen(null);
                         return;
                     }
+
                     failed = error != null || response == null || !response.has("entries");
                     if (!failed) {
                         admin = Values.flag(response, "admin", false);
                         var next = new ArrayList<JsonObject>();
-                        for (var item : response.getAsJsonArray("entries"))
+                        for (var item : response.getAsJsonArray("entries")) {
                             next.add(item.getAsJsonObject());
+                        }
+
+                        next.sort(Comparator.comparingInt(row -> row.get("group").getAsInt()));
                         entries = next;
                     } else if (response != null && response.has("allowed")
                             && !Values.flag(response, "allowed", false)) {
                         entries = List.of();
                         admin = false;
-                        if (delegated())
+                        if (delegated()) {
                             changeOwner(null);
-                        else
+                        } else {
                             onClose();
+                        }
+
                         return;
                     }
                     boolean searching = getFocused() instanceof Panel.Field;
                     rebuildWidgets();
-                    if (searching)
+                    if (searching) {
                         setFocused(children().stream().filter(Panel.Field.class::isInstance).findFirst().orElse(null));
+                    }
                 }));
     }
+
     @Override
     protected void update() {
-        if (minecraft.screen == this && !pending && System.nanoTime() >= refresh)
+        if (minecraft.screen == this && !pending && System.nanoTime() >= refresh) {
             request("list", "");
+        }
     }
+
     @Override
     protected void init() {
         filtered = search.filter(entries, item -> name(item) + " " + Values.text(item, "agent", "") + " "
@@ -103,6 +125,7 @@ final class ScratchScreen extends ManagementPage {
         pages = Math.max(1, (filtered.size() + rows - 1) / rows);
         page = Math.min(page, pages - 1);
         coordinates = new RegionCoordinates();
+
         for (int i = page * rows; i < Math.min(filtered.size(), (page + 1) * rows); i++) {
             var entry = filtered.get(i);
             int top = y + 35 + (i % rows) * stride;
@@ -113,6 +136,7 @@ final class ScratchScreen extends ManagementPage {
                 var box = Values.box(entry);
                 coordinates.measure(font, box.min(), box.max());
             }
+
             addRenderableWidget(
                     new Row(entry, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET))).active = allocated;
             var jump = Panel.action(Component.translatable("atelier.jump"), b -> request("visit", id));
@@ -127,7 +151,9 @@ final class ScratchScreen extends ManagementPage {
                     () -> request("destroy", id));
             actionBar(top, jump, edit, remove, null);
         }
-        if (minecraft.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(minecraft.level.dimension()))
+
+        if (minecraft.level != null
+                && ScratchSpace.isScratch(minecraft.level.dimension())) {
             addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(96, w / 3),
                     Component.translatable("atelier.scratch.back"), () -> {
                         var back = new JsonObject();
@@ -135,54 +161,65 @@ final class ScratchScreen extends ManagementPage {
                         AtelierClient.scratch(back);
                         minecraft.setScreen(null);
                     }));
+        }
+
         footer();
     }
+
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         frame(g);
-        if (filtered.isEmpty() && !pending && !failed)
+        if (filtered.isEmpty() && !pending && !failed) {
             g.drawCenteredString(font,
                     Component.translatable(search.empty() ? "atelier.scratch.empty" : "atelier.search.empty"),
                     x + w / 2, y + h / 2, tint(Panel.MUTED));
+        }
+
         if (!filtered.isEmpty() && !failed) {
             String count = (page + 1) + " / " + pages;
             g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
         boolean visiting = minecraft.level != null
-                && me.bluefunny.atelier.server.ScratchSpace.isScratch(minecraft.level.dimension());
+                && ScratchSpace.isScratch(minecraft.level.dimension());
         if (failed || !visiting && !filtered.isEmpty()) {
             String tip = Component.translatable(failed ? "atelier.scratch.failed" : "atelier.fast").getString();
             int left = visiting ? x + 115 : x + 11;
             int available = failed ? x + w - left - 65 : w / 2 - 35;
             float scale = Math.min(1f, available / (float) font.width(tip));
-            g.pose().pushMatrix();
-            g.pose().translate(left, y + h - 20).scale(scale);
+            g.pose().pushPose();
+            g.pose().translate(left, y + h - 20, 0);
+            g.pose().scale(scale, scale, 1);
             g.drawString(font, tip, 0, 0, tint(failed ? Panel.RED : Panel.MUTED), false);
-            g.pose().popMatrix();
+            g.pose().popPose();
         }
+
         widgets(g, mx, my, delta);
         paintRefresh(g, x + 5, y + Panel.HEADER, w - 10, h - Panel.HEADER - Panel.FOOTER);
     }
+
     private static String name(JsonObject item) {
         return Component.translatable("atelier.scratch.name", item.get("number").getAsInt()).getString()
                 + "  " + Values.required(item, "player");
     }
+
     private final class Row extends Button {
         private final JsonObject entry;
-        private final String label, remaining, link;
+        private final String label;
+        private final String link;
+
         Row(JsonObject entry, int left, int top, int width) {
             super(left, top, width, Panel.ITEM, Component.literal(name(entry)),
                     btn -> request("visit", Values.required(entry, "lease")), DEFAULT_NARRATION);
             this.entry = entry;
             label = Component.translatable("atelier.scratch." + Values.required(entry, "state")).getString();
-            remaining = "~" + entry.get("remaining").getAsInt() + "s";
-            link = me.bluefunny.atelier.client.DraftLabel.fit(entry, font, Integer.MAX_VALUE);
-            measureStatus(label, remaining);
+            link = DraftLabel.fit(entry, font, Integer.MAX_VALUE);
+            measureStatus(label, "");
         }
 
         @Override
         protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
-            int left = getX(), top = getY();
+            int left = getX();
+            int top = getY();
             String state = Values.required(entry, "state");
             int accent = tint(switch (state) {
                 case "running" -> Panel.GREEN;
@@ -190,19 +227,21 @@ final class ScratchScreen extends ManagementPage {
                 case "frozen", "waiting_space" -> Panel.WARN;
                 default -> Panel.AQUA;
             });
+
             boolean armed = confirming.equals(Values.required(entry, "lease"));
             listItem(g, this, armed, state.equals("ready") ? 0 : accent);
             int end = armed
                     ? prompt(g, this, "atelier.scratch.confirm")
-                    : metadata(g, this, mx, my, accent, label, remaining, link, entry);
+                    : metadata(g, this, mx, my, accent, label, "", link, entry);
             int space = Math.max(1, end - left - 14);
             rowName(g, this, name(entry), end, mx, my);
             if (active) {
                 var box = Values.box(entry);
                 coordinates.draw(g, font, box.min(), box.max(), left + 7, top + 15, space, opacity);
-            } else
+            } else {
                 g.drawString(font, Panel.fit(font, Values.required(entry, "size"), space), left + 7, top + 15,
                         tint(Panel.MUTED), false);
+            }
         }
     }
 }

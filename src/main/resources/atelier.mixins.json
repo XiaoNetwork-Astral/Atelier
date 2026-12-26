@@ -15,6 +15,7 @@
     "ScratchVisitorSave",
     "ScratchServerAccess",
     "ScratchChunkSave",
+    "ScratchRegionStorage",
     "ScratchEntitiesMixin",
     "ScratchBlocksMixin",
     "ScratchEventsMixin",

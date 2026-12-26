@@ -11,10 +11,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -78,6 +80,7 @@ final class McpServerTest {
             assertEquals(version, result.get("protocolVersion").getAsString());
             assertTrue(result.getAsJsonObject("capabilities").has("tools"));
         }
+
         assertEquals("2025-11-25", result(server.handle(request("\"fallback\"", "initialize",
                 "{\"protocolVersion\":\"2026-07-28\"}")).get()).get("protocolVersion").getAsString());
         assertEquals("{}", result(server.handle(request("2", "ping", "{}")).get()).toString());
@@ -101,6 +104,7 @@ final class McpServerTest {
             assertEquals("private", response.get("cacheScope").getAsString());
             assertEquals(0, response.get("ttlMs").getAsInt());
         }
+
         assertEquals(1, supported.getAsJsonArray("tools").size());
         String modernProgressParams = "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\","
                 + "\"io.modelcontextprotocol/clientCapabilities\":{},\"progressToken\":7,"
@@ -168,6 +172,7 @@ final class McpServerTest {
             invoked.countDown();
             return arguments.get("value").getAsString().equals("first") ? first : second;
         });
+
         CompletableFuture<String> firstReply = server.handle(request("8", "tools/call",
                 "{\"name\":\"survey\",\"arguments\":{\"value\":\"first\"}}"));
         CompletableFuture<String> secondReply = server.handle(request("\"nine\"", "tools/call",
@@ -255,12 +260,14 @@ final class McpServerTest {
         for (String field : List.of("lastStop", "unconfirmedActions")) {
             assertTrue(context.contains(field), field);
         }
+
         String action = ToolCatalog.help("action").get("usage").getAsString();
         assertTrue(action.contains("unconfirmedActions"));
         String project = ToolCatalog.help("project").get("usage").getAsString();
         for (String field : List.of("openTasks", "review", "changedStates", "unknown", "conflictsAvailable=false")) {
             assertTrue(project.contains(field), field);
         }
+
         String build = ToolCatalog.help("build").get("usage").getAsString();
         for (String field : List.of("options.tile", "options.select", "palette", "seed")) {
             assertTrue(build.contains(field), field);
@@ -269,6 +276,7 @@ final class McpServerTest {
         for (String field : List.of("orient=path", "rotations", "footprint")) {
             assertTrue(stamp.contains(field), field);
         }
+
         String structure = ToolCatalog.help("structure").get("usage").getAsString();
         assertTrue(structure.contains("options.preview=true"));
         assertTrue(structure.contains("format=bp"));
@@ -281,9 +289,11 @@ final class McpServerTest {
             var help = ToolCatalog.help(name);
             var examples = help.getAsJsonArray("examples");
             assertFalse(examples.isEmpty());
-            for (var example : examples)
+            for (var example : examples) {
                 ToolCatalog.expandOptions(help.get("tool").getAsString(), example.getAsJsonObject().deepCopy());
+            }
         }
+
         var query = ToolCatalog.help("axiom_query");
         assertFalse(query.toString().contains("pace"));
         var example = query.getAsJsonArray("examples").get(0).getAsJsonObject();
@@ -291,6 +301,7 @@ final class McpServerTest {
         Assertions.assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.expandOptions("atelier_axiom_query", example));
         var structure = ToolCatalog.help("structure").getAsJsonArray("examples");
+
         for (var entry : structure) {
             var args = entry.getAsJsonObject();
             args.getAsJsonObject("options").addProperty(args.has("at") ? "preview" : "air", true);
@@ -304,26 +315,30 @@ final class McpServerTest {
         JsonObject survey = null;
         for (var item : ToolCatalog.tools()) {
             JsonObject tool = item.getAsJsonObject();
-            if ("atelier_survey".equals(tool.get("name").getAsString()))
+            if ("atelier_survey".equals(tool.get("name").getAsString())) {
                 survey = tool;
+            }
         }
+
         assertTrue(survey != null);
         String description = survey.get("description").getAsString();
         for (String detail : List.of("summary", "walk", "脚下地面整块", "含两端", "32768", "64 区块", "section", "512",
                 "heightmap", "自动采样")) {
             assertTrue(description.contains(detail), detail);
         }
+
         String help = ToolCatalog.help("survey").get("usage").getAsString();
         for (String detail : List.of("加 1", "1024", "自动增大步距", "unsampledColumns", "volume.unsampled",
                 "volume.unknown", "walk", "脚下地面块", "options.area", "connected", "disconnected", "unknown")) {
             assertTrue(help.contains(detail), detail);
         }
+
         assertTrue(survey.getAsJsonObject("inputSchema").getAsJsonObject("properties")
-                .getAsJsonObject("mode").getAsJsonArray("enum").contains(new com.google.gson.JsonPrimitive("walk")));
+                .getAsJsonObject("mode").getAsJsonArray("enum").contains(new JsonPrimitive("walk")));
     }
 
     private static McpServer server(
-            java.util.function.BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke) {
+            BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke) {
         JsonArray tools = new JsonArray();
         tools.add(JsonParser.parseString(TOOL));
         return new McpServer(tools, invoke);

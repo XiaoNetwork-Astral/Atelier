@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -27,10 +28,12 @@ import me.bluefunny.atelier.protocol.Values;
 /** Authorize the actual operator. The online owner keeps their selection data and applies guarded edits. */
 final class ManagementServer {
     private static final Set<String> OPERATIONS = Set.of("list", "inspect", "visit", "rename", "permission", "remove");
+
     private record Pending(ServerPlayer actor, ServerLevel level, ServerPlayer owner, boolean listing,
             JsonObject destination, long deadline,
             CompletableFuture<JsonObject> result) {
     }
+
     private final Map<UUID, Pending> pending = new HashMap<>();
     private final Path file = FabricLoader.getInstance().getConfigDir().resolve("atelier-selections.txt");
     private int limit = load();
@@ -39,11 +42,14 @@ final class ManagementServer {
 
     private int load() {
         try {
-            if (!Files.exists(file))
+            if (!Files.exists(file)) {
                 return 32;
+            }
+
             int value = Integer.parseInt(Files.readString(file).strip());
-            if (value >= 0 && value <= 256)
+            if (value >= 0 && value <= 256) {
                 return value;
+            }
             throw new IllegalArgumentException("Expected 0 through 256");
         } catch (RuntimeException | IOException e) {
             LoggerFactory.getLogger("Atelier").warn("Invalid AI selection limit. New AI selections disabled.", e);
@@ -58,8 +64,10 @@ final class ManagementServer {
     private void save(MinecraftServer server, JsonObject args) {
         int value = Values.integer(args, "selectionLimit", -1, 0, 256);
         if (value < 0 || Values.integer(args, "revision", -1, 0, Integer.MAX_VALUE) != revision
-                || server.getTickCount() < nextSave)
+                || server.getTickCount() < nextSave) {
             throw new IllegalStateException("Refresh selection settings");
+        }
+
         try {
             var tmp = Files.createTempFile(file.getParent(), "atelier-selections-", ".tmp");
             try {
@@ -71,21 +79,26 @@ final class ManagementServer {
         } catch (IOException e) {
             throw new IllegalStateException("Cannot save selection settings", e);
         }
+
         revision++;
         nextSave = server.getTickCount() + 3;
         limit = value;
         var event = new JsonObject();
         settings(event);
-        for (var p : server.getPlayerList().getPlayers())
-            if (ServerPlayNetworking.canSend(p, AtelierPackets.DISPLAY_TYPE))
+        for (var p : server.getPlayerList().getPlayers()) {
+            if (ServerPlayNetworking.canSend(p, AtelierPackets.DISPLAY_TYPE)) {
                 ServerPlayNetworking.send(p, new AtelierPackets.Display(event.toString()));
+            }
+        }
     }
 
     void tick(MinecraftServer server) {
-        var expired = new java.util.ArrayList<Pending>();
+        var expired = new ArrayList<Pending>();
         pending.values().removeIf(p -> {
-            if (p.deadline > server.getTickCount() && !p.actor.hasDisconnected() && !p.owner.hasDisconnected())
+            if (p.deadline > server.getTickCount() && !p.actor.hasDisconnected() && !p.owner.hasDisconnected()) {
                 return false;
+            }
+
             expired.add(p);
             return true;
         });
@@ -101,29 +114,34 @@ final class ManagementServer {
     CompletableFuture<JsonObject> handle(ServerPlayer actor, JsonObject args) {
         String op = Values.required(args, "op");
         var reply = new JsonObject();
-        var server = actor.level().getServer();
+        var server = actor.serverLevel().getServer();
         if (op.equals("response")) {
             var ticket = Values.id(args, "ticket");
             var request = pending.get(ticket);
-            if (request == null || request.owner != actor)
+            if (request == null || request.owner != actor) {
                 throw new IllegalStateException("No matching management request");
+            }
+
             pending.remove(ticket);
             var data = args.get("data");
-            if (request.actor.hasDisconnected() || request.actor.level() != request.level
+            if (request.actor.hasDisconnected() || request.actor.serverLevel() != request.level
                     || !allowed(request.actor, "selection")
-                    || data == null || !data.isJsonObject() || request.deadline <= server.getTickCount())
+                    || data == null || !data.isJsonObject() || request.deadline <= server.getTickCount()) {
                 request.result.complete(Values.error("Management session expired"));
-            else if (request.destination != null && !data.getAsJsonObject().has("error")) {
+            } else if (request.destination != null && !data.getAsJsonObject().has("error")) {
                 // Never accept coordinates supplied by the other player's reply.
                 try {
-                    if (!Values.flag(data.getAsJsonObject(), "valid", false))
+                    if (!Values.flag(data.getAsJsonObject(), "valid", false)) {
                         throw new IllegalStateException("Selection changed");
+                    }
                     request.result.complete(SelectionVisit.teleport(request.actor, request.destination));
                 } catch (RuntimeException invalid) {
                     request.result.completeExceptionally(invalid);
                 }
-            } else
+            } else {
                 request.result.complete(data.getAsJsonObject());
+            }
+
             return CompletableFuture.completedFuture(reply);
         }
         String kind = Values.text(args, "kind", "selection");
@@ -132,40 +150,53 @@ final class ManagementServer {
         boolean allowed = settings ? AtelierPermission.SELECTION_CONFIGURE.allowed(actor) : admin;
         reply.addProperty("admin", admin);
         reply.addProperty("allowed", allowed);
-        if (!allowed)
+        if (!allowed) {
             return CompletableFuture.completedFuture(reply);
+        }
+
         if (op.equals("players")) {
             var rows = new JsonArray();
             for (var p : server.getPlayerList().getPlayers()) {
-                if (!ServerPlayNetworking.canSend(p, AtelierPackets.DISPLAY_TYPE))
+                if (!ServerPlayNetworking.canSend(p, AtelierPackets.DISPLAY_TYPE)) {
                     continue;
+                }
+
                 var row = new JsonObject();
                 row.addProperty("id", p.getUUID().toString());
                 row.addProperty("name", p.getGameProfile().getName());
                 rows.add(row);
             }
+
             reply.add("players", rows);
             return CompletableFuture.completedFuture(reply);
         }
-        if (!kind.equals("selection"))
+        if (!kind.equals("selection")) {
             throw new IllegalArgumentException("Unsupported management request");
+        }
         if (settings) {
-            if (op.equals("save"))
+            if (op.equals("save")) {
                 save(server, args);
+            }
+
             settings(reply);
             reply.addProperty("revision", revision);
             return CompletableFuture.completedFuture(reply);
         }
-        if (!OPERATIONS.contains(op))
+        if (!OPERATIONS.contains(op)) {
             throw new IllegalArgumentException("Unsupported management operation");
+        }
+
         var owner = server.getPlayerList().getPlayer(Values.id(args, "owner"));
-        if (owner == null || !ServerPlayNetworking.canSend(owner, AtelierPackets.DISPLAY_TYPE))
+        if (owner == null || !ServerPlayNetworking.canSend(owner, AtelierPackets.DISPLAY_TYPE)) {
             throw new IllegalStateException("Owner unavailable");
+        }
         if (pending.values().stream().anyMatch(
                 request -> request.actor == actor && request.owner == owner
                         && request.listing == (op.equals("list") || op.equals("inspect")))
-                || pending.values().stream().filter(request -> request.owner == owner).count() >= 8)
+                || pending.values().stream().filter(request -> request.owner == owner).count() >= 8) {
             throw new IllegalStateException("Management request in progress");
+        }
+
         var ticket = UUID.randomUUID();
         var packet = new JsonObject();
         packet.addProperty("selectionRequest", ticket.toString());
@@ -178,7 +209,8 @@ final class ManagementServer {
             destination = Values.box(Values.box(expected));
             destination.addProperty("dimension", Values.required(expected, "dimension"));
         }
-        pending.put(ticket, new Pending(actor, actor.level(), owner, op.equals("list") || op.equals("inspect"),
+
+        pending.put(ticket, new Pending(actor, actor.serverLevel(), owner, op.equals("list") || op.equals("inspect"),
                 destination, server.getTickCount() + 100, result));
         ServerPlayNetworking.send(owner, new AtelierPackets.Display(packet.toString()));
         return result;

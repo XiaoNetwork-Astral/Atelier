@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import com.google.gson.JsonObject;
@@ -28,6 +29,7 @@ final class AxiomToolTest {
             assertThrows(IllegalArgumentException.class, () -> AxiomTool.check(args, !tool.edit()));
             assertTrue(!tool.nativePermissions().isEmpty());
         }
+
         assertEquals(58, ids.size());
     }
 
@@ -47,7 +49,7 @@ final class AxiomToolTest {
 
     @Test
     void noUnrecognizedOptionsOrNestedExpressions() {
-        for (var raw : java.util.List.of("{'op':'box_select','config':{'radius':2}}",
+        for (var raw : List.of("{'op':'box_select','config':{'radius':2}}",
                 "{'op':'painter','selector':{'op':'box_select','config':{},'steps':[{'combine':'add','op':'mask','config':{},'steps':[]}]}}",
                 "{'op':'floodfill','selector':{'op':'box_select','config':{},'steps':[{'combine':'unknown','op':'mask','config':{}}]}}")) {
             var args = parse(raw);

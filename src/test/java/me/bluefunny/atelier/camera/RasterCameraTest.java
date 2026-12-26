@@ -40,6 +40,7 @@ class RasterCameraTest {
                 square(camera, -4, 2, 0xff0000ff);
                 square(camera, -2, 1, 0xffff0000);
             }
+
             assertEquals(0xffff0000, camera.image().getRGB(32, 32));
         }
     }
@@ -83,6 +84,7 @@ class RasterCameraTest {
                 square(camera, -4, 2, 0x8000ff00);
                 square(camera, -2, 1, 0x80ff0000);
             }
+
             square(camera, -1, 1, 0x00ffffff);
             int color = camera.image().getRGB(32, 32);
             assertEquals(128, (color >>> 16) & 255);
@@ -148,6 +150,7 @@ class RasterCameraTest {
                 solid.setRGB(x, y, 0xff35a7e2);
             }
         }
+
         assertEquals(0xff35a7e2, RasterCamera.downsample2x(solid).getRGB(0, 0));
 
         BufferedImage blocks = new BufferedImage(4, 2, BufferedImage.TYPE_INT_ARGB);
@@ -157,6 +160,7 @@ class RasterCameraTest {
                 blocks.setRGB(x + 2, y, 0xffff0000);
             }
         }
+
         BufferedImage crisp = RasterCamera.downsample2x(blocks);
         assertEquals(0xff00ff00, crisp.getRGB(0, 0));
         assertEquals(0xffff0000, crisp.getRGB(1, 0));

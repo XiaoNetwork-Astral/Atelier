@@ -33,6 +33,7 @@ public final class ShapeMask {
         for (var pos : cells) {
             bounds = bounds.include(pos);
         }
+
         WorldSurvey.validateVolume(bounds, MAX_VOLUME);
         var min = bounds.min();
         int width = bounds.max().getX() - min.getX() + 1;
@@ -42,12 +43,14 @@ public final class ShapeMask {
             int row = (pos.getY() - min.getY()) * depth + pos.getZ() - min.getZ();
             bits.set(row * width + pos.getX() - min.getX());
         }
+
         var bytes = new ByteArrayOutputStream();
         try (var output = new DeflaterOutputStream(bytes)) {
             output.write(bits.toByteArray());
         } catch (IOException e) {
             throw new IllegalStateException("Cannot encode shape", e);
         }
+
         var mask = Values.box(bounds);
         mask.addProperty("data", Base64.getEncoder().encodeToString(bytes.toByteArray()));
         return mask;
@@ -66,6 +69,7 @@ public final class ShapeMask {
             if (input.read() != -1 || bits.length() > volume) {
                 throw new IllegalArgumentException("Shape exceeds its bounds");
             }
+
             for (int bit = bits.nextSetBit(0); bit >= 0; bit = bits.nextSetBit(bit + 1)) {
                 int row = bit / width;
                 sink.accept(min.offset(bit % width, row / depth, row % depth));

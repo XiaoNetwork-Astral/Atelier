@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.server;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,15 +14,24 @@ import java.util.concurrent.CompletionException;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import org.slf4j.LoggerFactory;
+
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
 
 import me.bluefunny.atelier.Atelier;
+import me.bluefunny.atelier.axiom.AxiomCanvas;
+import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.HistoryStorage;
 import me.bluefunny.atelier.edit.NativeBatch;
@@ -37,10 +49,17 @@ public final class AtelierServer {
     private final Map<ServerLevel, HistoryStorage> histories = new HashMap<>();
     private final ScratchSpace scratch = new ScratchSpace();
     private final ManagementServer management = new ManagementServer();
-    private final Map<UUID, java.util.LinkedHashMap<Long, Reply>> replies = new HashMap<>();
+    private final Map<UUID, LinkedHashMap<Long, Reply>> replies = new HashMap<>();
+
     // A delayed response or a receipt retry still needs the original operation's permission.
     private enum Scope {
-        CONTROL, READ, BUILD, SCRATCH, SCRATCH_EXPORT, IMPORT, IMPORT_CONTENTS;
+        CONTROL,
+        READ,
+        BUILD,
+        SCRATCH,
+        SCRATCH_EXPORT,
+        IMPORT,
+        IMPORT_CONTENTS;
 
         static Scope forRequest(String tool, JsonObject args) {
             return switch (tool) {
@@ -71,22 +90,28 @@ public final class AtelierServer {
         }
     }
 
-    private record Reply(ServerLevel level, SelectionAccess access, Scope scope, String json) {
+    // A cached receipt must not retain a closed temporary level or grant access to its successor.
+    private record Reply(ResourceKey<Level> dimension,
+            SelectionAccess access, Scope scope, String json) {
     }
 
     private void remember(ServerPlayer player, long id, SelectionAccess mask, Scope scope, String json) {
-        var cache = replies.computeIfAbsent(player.getUUID(), ignored -> new java.util.LinkedHashMap<>());
-        cache.put(id, new Reply(player.level(), mask, scope, json));
-        while (cache.size() > 64 || cache.values().stream().mapToInt(r -> r.json().length()).sum() > 1000000)
+        var cache = replies.computeIfAbsent(player.getUUID(), ignored -> new LinkedHashMap<>());
+        cache.put(id, new Reply(player.level().dimension(), mask, scope, json));
+        while (cache.size() > 64 || cache.values().stream().mapToInt(r -> r.json().length()).sum() > 1000000) {
             cache.pollFirstEntry();
+        }
     }
 
     private JsonObject lookup(ServerPlayer player, JsonObject args) {
         var cache = replies.get(player.getUUID());
         var reply = cache == null ? null : cache.get(args.get("sequence").getAsLong());
-        if (reply != null && reply.level() == player.level() && reply.access() == SelectionAccess.current(player)
-                && reply.scope().allows(player))
+        if (reply != null && reply.dimension() == player.level().dimension()
+                && reply.access() == SelectionAccess.current(player)
+                && reply.scope().allows(player)) {
             return JsonParser.parseString(reply.json()).getAsJsonObject();
+        }
+
         var result = new JsonObject();
         result.addProperty("receiptUnavailable", true);
         return result;
@@ -102,8 +127,10 @@ public final class AtelierServer {
         var id = player.getUUID();
         boolean allowed = Atelier.canUse(player);
         var old = access.get(id);
-        if (old != null && old.allowed() == allowed)
+        if (old != null && old.allowed() == allowed) {
             return old;
+        }
+
         var next = new Access(allowed, old == null ? 0 : old.generation() + (allowed ? 0 : 1));
         access.put(id, next);
         if (!allowed && old != null) {
@@ -111,6 +138,7 @@ public final class AtelierServer {
             stopPlayer(id, "Owner left the world or lost permission");
             scratch.revoke(id);
         }
+
         if (ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
             var event = new JsonObject();
             management.settings(event);
@@ -118,6 +146,7 @@ public final class AtelierServer {
             event.addProperty("accessGeneration", next.generation());
             ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
         }
+
         return next;
     }
 
@@ -143,6 +172,7 @@ public final class AtelierServer {
 
     public void register() {
         AtelierPackets.register();
+        ServerChunkEvents.CHUNK_LOAD.register(ScratchLevel::loaded);
         ServerChunkEvents.CHUNK_LOAD.register(SiteMarks::loaded);
         ServerChunkEvents.CHUNK_UNLOAD.register(SiteMarks::unloaded);
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
@@ -150,18 +180,24 @@ public final class AtelierServer {
         ServerTickEvents.START_SERVER_TICK.register(server -> {
             management.tick(server);
             if (server.getTickCount() % 200 == 0) {
-                outstanding.removeIf(wait -> wait.player().hasDisconnected() || wait.player().level() != wait.level());
-                for (var wait : outstanding)
+                outstanding.removeIf(wait -> wait.player().hasDisconnected()
+                        || !wait.localTrial() && wait.player().level().dimension() != wait.dimension());
+
+                for (var wait : outstanding) {
                     ServerPlayNetworking.send(wait.player(),
                             new AtelierPackets.Reply(wait.id(), AtelierPackets.WORKING));
+                }
             }
-            for (var player : server.getPlayerList().getPlayers())
+
+            for (var player : server.getPlayerList().getPlayers()) {
                 if (access.containsKey(player.getUUID())
-                        || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE))
+                        || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
                     refresh(player);
+                }
+            }
         });
         ServerTickEvents.END_SERVER_TICK.register(scratch::maintain);
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING
+        ServerLifecycleEvents.SERVER_STOPPING
                 .register(server -> scratch.leave(null));
         ServerTickEvents.END_WORLD_TICK.register(level -> {
             var sites = worlds.get(level);
@@ -171,11 +207,13 @@ public final class AtelierServer {
                 int cells = load >= 47 ? 256 : load >= 40 ? 1024 : load >= 32 ? 2048 : 4096;
                 long nanos = load >= 40 ? 1_500_000 : 4_000_000;
                 sites.forEach((owner, site) -> {
-                    if (!scratch.visiting(owner))
+                    if (!scratch.visiting(owner)) {
                         site.tick((int) Math.max(1, cells / active), Math.max(100_000, nanos / active));
+                    }
                 });
             }
         });
+
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> scratch.join(handler.player));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             scratch.leave(handler.player.getUUID());
@@ -185,39 +223,48 @@ public final class AtelierServer {
             replies.remove(handler.player.getUUID());
             stopPlayer(handler.player.getUUID(), "Disconnected");
         });
+
         ServerWorldEvents.UNLOAD.register((server, level) -> {
-            replies.values().forEach(cache -> cache.values().removeIf(reply -> reply.level() == level));
+            replies.values().forEach(cache -> cache.values().removeIf(reply -> reply.dimension() == level.dimension()));
             var sites = worlds.remove(level);
             if (sites != null) {
                 try {
                     sites.values().forEach(site -> site.close());
                 } finally {
                     var storage = histories.remove(level);
-                    if (storage != null)
+                    if (storage != null) {
                         storage.close();
+                    }
                 }
             }
         });
     }
 
-    private record Outstanding(ServerPlayer player, ServerLevel level, long id) {
+    private record Outstanding(ServerPlayer player,
+            ResourceKey<Level> dimension, long id,
+            boolean localTrial) {
     }
-    private final Set<Outstanding> outstanding = new java.util.HashSet<>();
+
+    private final Set<Outstanding> outstanding = new HashSet<>();
 
     private void receive(ServerPlayer player, AtelierPackets.Request request) {
-        var level = player.level();
+        var level = player.serverLevel();
         if (!level.getServer().isSameThread()) {
             level.getServer().execute(() -> receive(player, request));
             return;
         }
-        if (player.hasDisconnected())
+        if (player.hasDisconnected()) {
             return;
+        }
+
         var grant = requiresAccess(request.tool()) ? refresh(player) : null;
         var mask = SelectionAccess.current(player);
         boolean write = false;
         boolean trial = false;
+        String conversation = "";
         Scope scope = Scope.CONTROL;
         CompletableFuture<JsonObject> result;
+
         try {
             if (!level.dimension().location().equals(request.dimension())) {
                 throw new IllegalStateException("Player changed dimension");
@@ -225,80 +272,107 @@ public final class AtelierServer {
             var args = JsonParser.parseString(request.arguments()).getAsJsonObject();
             var generation = args.remove("accessGeneration");
             if (grant != null && (!grant.allowed()
-                    || grant.generation() != (generation == null ? 0 : generation.getAsLong())))
+                    || grant.generation() != (generation == null ? 0 : generation.getAsLong()))) {
                 throw new IllegalStateException("Atelier access revoked");
+            }
             if (request.tool().equals("atelier_build")
                     && request.arguments().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                 var options = args.deepCopy();
                 var rules = options.remove("placementRules");
                 if (rules == null || rules.toString().length() > AtelierPackets.MAX_PLACEMENT_RULES_LENGTH
-                        || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+                        || options.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                     throw new IllegalArgumentException("Build or placement rule data too large");
+                }
             }
+
             if (grant != null) {
                 scope = Scope.forRequest(request.tool(), args);
-                if (!scope.allows(player))
+                if (!scope.allows(player)) {
                     throw new IllegalStateException("Missing Atelier or Axiom permission for " + request.tool());
+                }
             }
-            trial = request.tool().equals("atelier_scratch") && ScratchSpace.local(args);
+
+            trial = request.tool().equals("atelier_scratch") && ScratchSpace.local(args)
+                    || request.tool().equals("scratch_settings") && AtelierPackets.visit(args);
+            conversation = Values.text(args, "conversation", "");
             write = !AtelierPackets.readOnly(request.tool(), args);
             result = dispatch(player, request.tool(), args);
         } catch (RuntimeException failure) {
             result = CompletableFuture.failedFuture(failure);
         }
+
+        String session = conversation;
         boolean submitted = write;
         boolean localTrial = trial;
         Scope required = scope;
-        var waiting = new Outstanding(player, level, request.id());
-        if (!result.isDone())
+        var waiting = new Outstanding(player, level.dimension(), request.id(), localTrial);
+        if (!result.isDone()) {
             outstanding.add(waiting);
+        }
+
         result.whenComplete((reply, failure) -> {
             outstanding.remove(waiting);
-            if (player.hasDisconnected() || !localTrial && player.level() != level) {
+            if (player.hasDisconnected() || !localTrial && player.serverLevel() != level) {
                 return;
             }
+
             boolean revoked = grant != null && (access.get(player.getUUID()) != grant || !required.allows(player));
             String json = revoked && failure == null
                     ? Values.error("Atelier access revoked").toString()
-                    : (failure == null ? reply : failed(failure)).toString();
+                    : (failure == null ? reply : failed(failure, player, session)).toString();
             if (json.length() > 200_000) {
                 if (submitted) {
                     var shortReply = new JsonObject();
                     if (reply != null) {
                         for (var field : List.of("action", "phase", "started", "ok", "request", "version",
-                                "ticket", "presented", "changed", "processed", "skipped", "planned"))
+                                "ticket", "presented", "changed", "processed", "skipped", "planned")) {
                             if (reply.has(field) && reply.get(field).isJsonPrimitive()
-                                    && reply.get(field).toString().length() < 128)
+                                    && reply.get(field).toString().length() < 128) {
                                 shortReply.add(field, reply.get(field));
+                            }
+                        }
                     }
+
                     shortReply.addProperty("truncated", true);
-                    if (!shortReply.has("phase") && !shortReply.has("started"))
+                    if (!shortReply.has("phase") && !shortReply.has("started")) {
                         shortReply.addProperty("error",
                                 "Write receipt too large. Inspect the world and action status. Do not resubmit.");
+                    }
+
                     json = shortReply.toString();
-                } else
+                } else {
                     json = Values.error("Narrow the read or use pagination.").toString();
+                }
             }
-            if (submitted && grant != null && !revoked && player.level() == level)
+
+            if (submitted && grant != null && !revoked && player.serverLevel() == level) {
                 remember(player, request.id(), mask, required, json);
+            }
             ServerPlayNetworking.send(player, new AtelierPackets.Reply(request.id(), json));
         });
     }
 
     private CompletableFuture<JsonObject> dispatch(ServerPlayer player, String tool, JsonObject args) {
-        if (tool.equals("receipt_lookup"))
+        if (tool.equals("receipt_lookup")) {
             return CompletableFuture.completedFuture(lookup(player, args));
-        if (tool.equals("management"))
+        }
+        if (tool.equals("management")) {
             return management.handle(player, args);
-        if (tool.equals("scratch_settings"))
+        }
+
+        if (tool.equals("scratch_settings")) {
             return CompletableFuture.completedFuture(scratch.manage(player, args));
-        if (tool.equals("atelier_scratch") && ScratchSpace.local(args))
+        }
+        if (tool.equals("atelier_scratch") && ScratchSpace.local(args)) {
             return scratch.call(player, null, args);
-        if (ScratchSpace.isScratch(player.level().dimension()))
+        }
+
+        if (ScratchSpace.isScratch(player.serverLevel().dimension())) {
             throw new IllegalStateException("Return from the scratch area before using tools");
+        }
         return switch (tool) {
             case "repair_check" -> site(player).verify(player, args);
-            case "repair_page", "repair_extend", "repair_close" ->
+            case "repair_page", "repair_accept", "repair_replan", "repair_extend", "repair_close" ->
                 CompletableFuture.completedFuture(site(player).repairReport(player, tool, args));
             case "repair_apply" -> site(player).repair(player, args);
             case "rewind_apply" -> site(player).prepareRewind(player, args);
@@ -312,24 +386,28 @@ public final class AtelierServer {
                 CompletableFuture.completedFuture(site(player).selection(player, tool, args));
             case "selection_masks" -> {
                 SelectionAccess.sendMasks(player);
+
                 var saved = Values.flag(args, "restore", false)
-                        ? ProjectBook.get(player.level(), player.getUUID()).stashedSelections()
+                        ? ProjectBook.get(player.serverLevel(), player.getUUID()).stashedSelections()
                         : new JsonObject();
                 yield CompletableFuture.completedFuture(saved);
             }
+
             case "selection_stash" -> CompletableFuture.completedFuture(
-                    ProjectBook.get(player.level(), player.getUUID()).stash(player.level(), args));
+                    ProjectBook.get(player.serverLevel(), player.getUUID()).stash(player.serverLevel(), args));
             case "selection_restored" -> CompletableFuture.completedFuture(
-                    ProjectBook.get(player.level(), player.getUUID()).acknowledgeSelections(args));
+                    ProjectBook.get(player.serverLevel(), player.getUUID()).acknowledgeSelections(args));
             case "selection_access" -> {
-                var level = player.level();
+                var level = player.serverLevel();
                 if (args.has("dimension")) {
-                    var id = net.minecraft.resources.ResourceLocation.parse(Values.required(args, "dimension"));
-                    level = level.getServer().getLevel(net.minecraft.resources.ResourceKey
-                            .create(net.minecraft.core.registries.Registries.DIMENSION, id));
-                    if (level == null)
+                    var id = ResourceLocation.parse(Values.required(args, "dimension"));
+                    level = level.getServer().getLevel(ResourceKey
+                            .create(Registries.DIMENSION, id));
+                    if (level == null) {
                         throw new IllegalArgumentException("Unknown selection dimension");
+                    }
                 }
+
                 SelectionAccess.install(level, player.getUUID(), args);
                 var rules = SelectionAccess.current(level);
                 worlds.getOrDefault(level, Map.of()).values().forEach(site -> site.restrict(rules));
@@ -337,25 +415,29 @@ public final class AtelierServer {
                 reply.addProperty("applied", true);
                 yield CompletableFuture.completedFuture(reply);
             }
+
             case "selection_visit" -> CompletableFuture.completedFuture(SelectionVisit.teleport(player, args));
             case "atelier_axiom" ->
-                CompletableFuture.completedFuture(me.bluefunny.atelier.axiom.AxiomTool.catalog(player, args));
+                CompletableFuture.completedFuture(AxiomTool.catalog(player, args));
             case "axiom_scene" ->
-                me.bluefunny.atelier.axiom.AxiomCanvas.read(player, args, site(player).projection(args));
+                AxiomCanvas.read(player, args, site(player).projection(args));
             case "axiom_apply" -> {
-                var instrument = me.bluefunny.atelier.axiom.AxiomTool.check(args, true);
+                var instrument = AxiomTool.check(args, true);
                 var data = Values.required(args, "data");
                 var revision = Values.required(args, "revision");
                 args.remove("data");
                 args.remove("revision");
-                if (args.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+                if (args.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                     throw new IllegalArgumentException("Too many Axiom parameters");
-                me.bluefunny.atelier.axiom.AxiomCanvas.tools(args).forEach(t -> t.require(player));
+                }
+
+                AxiomCanvas.tools(args).forEach(t -> t.require(player));
                 SelectionAccess.current(player).checkRead(Values.box(args));
                 args.addProperty("instrument", instrument.id());
                 yield site(player).submit(player, args,
                         () -> CompletableFuture.completedFuture(BuildPlan.workspace(args, data, revision)));
             }
+
             case "scene" -> SceneData.read(player, args, site(player).projection(args));
             case "atelier_nbt" -> NbtTools.call(player, site(player), scratch, args);
             case "atelier_scratch" -> scratch.call(player, site(player), args);
@@ -363,12 +445,13 @@ public final class AtelierServer {
             case "atelier_build" -> {
                 if (args.has("parts") && args.getAsJsonArray("parts").asList().stream()
                         .anyMatch(part -> "native".equals(Values.text(part.getAsJsonObject(), "shape", "")))) {
-                    me.bluefunny.atelier.axiom.AxiomTool.SHAPE.require(player);
+                    AxiomTool.SHAPE.require(player);
                     args.addProperty("op", "shape");
                     args.addProperty("instrument", "shape");
                 }
+
                 yield site(player).submit(player, args,
-                        () -> CompletableFuture.completedFuture(BuildPlan.request(player.level(), args)));
+                        () -> CompletableFuture.completedFuture(BuildPlan.request(player.serverLevel(), args)));
             }
             case "atelier_stamp" ->
                 site(player).submit(player, args, () -> Stamp.plan(player, args, site(player).projection(args)));
@@ -376,21 +459,25 @@ public final class AtelierServer {
                 site(player).submit(player, args, () -> Terrain.plan(player, args, site(player).projection(args)));
             case "structure_export" -> Structures.export(player, args);
             case "structure_import" -> {
-                if (args.has("partIndex"))
+                if (args.has("partIndex")) {
                     yield site(player).importStructure(player, args);
+                }
                 // Project history keeps the file reference but never embeds the transported structure.
                 var parameters = args.deepCopy();
                 parameters.remove("data");
                 if (parameters.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                     throw new IllegalArgumentException("Too many structure options");
                 }
+
                 yield site(player).submit(player, parameters,
                         () -> CompletableFuture.completedFuture(Structures.importPlan(player, args)));
             }
             case "atelier_action" -> CompletableFuture.completedFuture(site(player).action(player, args));
             case "atelier_project" -> {
-                if (!args.has("projectRoots") || args.has("project") || "select".equals(Values.text(args, "op", "")))
+                if (!args.has("projectRoots") || args.has("project") || "select".equals(Values.text(args, "op", ""))) {
                     throw new IllegalArgumentException("Projects follow visible selections. Use projects and region.");
+                }
+
                 yield CompletableFuture.completedFuture(site(player).project(player, args));
             }
             default -> throw new IllegalArgumentException("The server does not support this tool");
@@ -398,27 +485,31 @@ public final class AtelierServer {
     }
 
     private Worksite site(ServerPlayer player) {
-        var sites = worlds.computeIfAbsent(player.level(), level -> new HashMap<>());
-        var storage = histories.computeIfAbsent(player.level(),
+        var sites = worlds.computeIfAbsent(player.serverLevel(), level -> new HashMap<>());
+        var storage = histories.computeIfAbsent(player.serverLevel(),
                 ignored -> new HistoryStorage());
         return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites, storage, scratch));
     }
 
-    private static JsonObject failed(Throwable failure) {
+    private static JsonObject failed(Throwable failure, ServerPlayer player, String session) {
         while (failure instanceof CompletionException && failure.getCause() != null) {
             failure = failure.getCause();
         }
         if (failure instanceof IllegalArgumentException || failure instanceof IllegalStateException) {
             var result = Values.error(failure.getMessage());
-            if (failure instanceof ScratchLevel.Reset)
+            if (failure instanceof ScratchLevel.Reset reset) {
+                reset.notifyLead(player, session);
                 result.addProperty("code", "scratch_reset");
-            if (failure instanceof SelectionAccess.MissingPermission)
+            }
+
+            if (failure instanceof SelectionAccess.MissingPermission) {
                 result.addProperty("code", "selection_required");
+            }
             return result;
         }
         // Preserve the source of unexpected faults locally without logging payloads or provider messages.
-        org.slf4j.LoggerFactory.getLogger(AtelierServer.class).warn("Unexpected request failure {} at {}",
-                failure.getClass().getSimpleName(), java.util.Arrays.stream(failure.getStackTrace()).limit(8).toList());
+        LoggerFactory.getLogger(AtelierServer.class).warn("Unexpected request failure {} at {}",
+                failure.getClass().getSimpleName(), Arrays.stream(failure.getStackTrace()).limit(8).toList());
         return Values.error("Unexpected server error. Check the action receipt before retrying a write.");
     }
 }

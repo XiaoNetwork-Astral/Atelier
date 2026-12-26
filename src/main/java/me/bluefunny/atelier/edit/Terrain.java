@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -24,7 +25,7 @@ public final class Terrain {
 
     // The ocean-floor heightmap uses the vanilla material-motion predicate, not a full-support test.
     static boolean motionBlockingMaterial(BlockState state) {
-        return net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR.isOpaque().test(state);
+        return Heightmap.Types.OCEAN_FLOOR.isOpaque().test(state);
     }
 
     public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args) {
@@ -36,24 +37,28 @@ public final class Terrain {
         if (args == null || !args.has("from") || !args.has("to")) {
             throw new IllegalArgumentException("Terrain bounds require from and to");
         }
+
         BlockBox bounds = Values.box(args);
         WorldSurvey.validateVolume(bounds, BuildPlan.MAX_BLOCKS);
         String op = Values.text(args, "op", "level");
         if (!op.equals("level") && !op.equals("smooth") && !op.equals("noise") && !op.equals("slope")) {
             throw new IllegalArgumentException("Unknown terrain operation: " + op);
         }
+
         int baseY = op.equals("smooth") && !args.has("y")
                 ? bounds.min().getY()
                 : Values.integer(args, "y", bounds.min().getY(), bounds.min().getY(), bounds.max().getY());
         if ((op.equals("level") || op.equals("noise")) && !args.has("y")) {
             throw new IllegalArgumentException("Missing y");
         }
+
         BlockPos start = op.equals("slope") ? Values.point(args, "start") : null;
         BlockPos end = op.equals("slope") ? Values.point(args, "end") : null;
         if (start != null && (!bounds.contains(start) || !bounds.contains(end)
                 || (start.getX() == end.getX() && start.getZ() == end.getZ()))) {
             throw new IllegalArgumentException("Slope endpoints must be inside the bounds and differ horizontally");
         }
+
         var fill = material(player, Values.required(args, "block"));
         var surface = args.has("surface") ? material(player, Values.required(args, "surface")) : fill;
         var air = new BuildMaterials.Material(BlockImage.of(Blocks.AIR.defaultBlockState()), null);
@@ -61,12 +66,13 @@ public final class Terrain {
         double frequency = decimal(args, "frequency", 0.08, 0.0001, 4.0);
         long seed = longInteger(args, "seed", 0L);
         SimplexNoise noise = op.equals("noise") ? new SimplexNoise(seed) : null;
-        var level = player.level();
+        var level = player.serverLevel();
         return WorldSurvey.read(player, bounds, false).thenApply(view -> {
             view.withProjection(projection);
-            if (player.level() != level || !WorldSurvey.canRead(player)) {
+            if (player.serverLevel() != level || !WorldSurvey.canRead(player)) {
                 throw new IllegalStateException("Player, world or chunk permission changed");
             }
+
             int width = bounds.max().getX() - bounds.min().getX() + 1;
             int depth = bounds.max().getZ() - bounds.min().getZ() + 1;
             int[] heights = new int[width * depth];
@@ -83,6 +89,7 @@ public final class Terrain {
                     }
                 }
             }
+
             Map<BlockPos, BuildMaterials.Material> edits = new LinkedHashMap<>();
             Map<BlockPos, NativeBatch.Support> supports = new LinkedHashMap<>();
             for (int z = 0; z < depth; z++) {
@@ -90,8 +97,10 @@ public final class Terrain {
                     int worldX = bounds.min().getX() + x;
                     int worldZ = bounds.min().getZ() + z;
                     int oldHeight = heights[z * width + x];
-                    if (oldHeight == Integer.MIN_VALUE)
+                    if (oldHeight == Integer.MIN_VALUE) {
                         continue;
+                    }
+
                     int target = switch (op) {
                         case "level" -> baseY;
                         case "smooth" ->
@@ -102,12 +111,15 @@ public final class Terrain {
                                 bounds.min().getY(), bounds.max().getY());
                         default -> throw new IllegalStateException(op);
                     };
+
                     NativeBatch.Support support = null;
                     if (target > oldHeight && oldHeight >= bounds.min().getY()) {
                         var pos = new BlockPos(worldX, oldHeight, worldZ);
                         var chunk = view.chunk(pos);
-                        if (chunk == null)
+                        if (chunk == null) {
                             throw new IllegalStateException("No current data at " + pos.toShortString());
+                        }
+
                         support = new NativeBatch.Support(pos, ObservedBlock.read(chunk, pos));
                     }
                     if (target > oldHeight) {
@@ -121,6 +133,7 @@ public final class Terrain {
                         for (int y = target + 1; y <= oldHeight; y++) {
                             addTarget(view, edits, new BlockPos(worldX, y, worldZ), air);
                         }
+
                         addTarget(view, edits, new BlockPos(worldX, target, worldZ), surface);
                     }
                 }
@@ -133,12 +146,15 @@ public final class Terrain {
         for (int y = bounds.max().getY(); y >= bounds.min().getY(); y--) {
             var pos = new BlockPos(bounds.min().getX() + x, y, bounds.min().getZ() + z);
             var state = view.state(pos);
-            if (state == null)
+            if (state == null) {
                 throw new IllegalStateException("No current data at " + pos.toShortString());
+            }
             if (state.hasBlockEntity() || !state.getFluidState().isEmpty() || BlockLinks.partner(pos, state) != null
-                    || (!state.isAir() && !motionBlockingMaterial(state)))
+                    || (!state.isAir() && !motionBlockingMaterial(state))) {
                 return pos;
+            }
         }
+
         return null;
     }
 
@@ -154,36 +170,43 @@ public final class Terrain {
         for (int y = bounds.max().getY(); y >= bounds.min().getY(); y--) {
             var pos = new BlockPos(bounds.min().getX() + x, y, bounds.min().getZ() + z);
             var state = view.state(pos);
-            if (state == null)
+            if (state == null) {
                 throw new IllegalStateException("No current data at " + pos.toShortString());
+            }
             if (!state.isAir() && !state.hasBlockEntity() && state.getFluidState().isEmpty()
-                    && BlockLinks.partner(pos, state) == null)
+                    && BlockLinks.partner(pos, state) == null) {
                 return y;
+            }
         }
+
         return bounds.min().getY() - 1;
     }
 
     private static BuildMaterials.Material material(ServerPlayer player, String specification) {
-        var material = BuildMaterials.direct(player.level(), specification);
+        var material = BuildMaterials.direct(player.serverLevel(), specification);
         var state = material.image().state();
         if (state.isAir() || state.hasBlockEntity() || !state.getFluidState().isEmpty()
                 || BlockLinks.partner(BlockPos.ZERO, state) != null) {
             throw new IllegalArgumentException(
                     "Terrain materials must be unlinked solid blocks without block entities");
         }
+
         return material;
     }
 
     private static boolean addTarget(WorldSurvey view, Map<BlockPos, BuildMaterials.Material> targets, BlockPos pos,
             BuildMaterials.Material target) {
         BlockState before = view.state(pos);
-        if (before == null)
+        if (before == null) {
             throw new IllegalStateException("No current data at " + pos.toShortString());
+        }
         if (before.hasBlockEntity() || !before.getFluidState().isEmpty() || BlockLinks.partner(pos, before) != null) {
             throw new IllegalArgumentException("Terrain cannot change a sensitive block at " + pos.toShortString());
         }
-        if (before == target.on(before).state())
+        if (before == target.on(before).state()) {
             return false;
+        }
+
         targets.put(pos, target);
         return true;
     }
@@ -200,6 +223,7 @@ public final class Terrain {
                 }
             }
         }
+
         return Math.clamp((int) Math.floor((double) sum / count + 0.5), minY, maxY);
     }
 
@@ -211,6 +235,7 @@ public final class Terrain {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
             throw new IllegalArgumentException("Expected a number for " + key);
         }
+
         double number = value.getAsDouble();
         if (!Double.isFinite(number) || number < low || number > high) {
             throw new IllegalArgumentException(key + " must be between " + low + " and " + high);
@@ -226,6 +251,7 @@ public final class Terrain {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
             throw new IllegalArgumentException("Expected an integer for " + key);
         }
+
         try {
             return value.getAsBigDecimal().longValueExact();
         } catch (ArithmeticException ex) {

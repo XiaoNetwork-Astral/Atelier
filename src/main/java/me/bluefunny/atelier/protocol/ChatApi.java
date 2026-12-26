@@ -9,7 +9,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -31,10 +36,11 @@ public final class ChatApi implements ModelConnection {
     public ApiProfile profile() {
         return new ApiProfile(endpoint, key, options);
     }
+
     private ApiOptions options;
     private ResponsesJson responses;
     private volatile LiveReply live;
-    private final java.util.Set<CompletableFuture<JsonObject>> pending = java.util.concurrent.ConcurrentHashMap
+    private final Set<CompletableFuture<JsonObject>> pending = ConcurrentHashMap
             .newKeySet();
     private volatile boolean closed;
 
@@ -42,26 +48,34 @@ public final class ChatApi implements ModelConnection {
     public LiveReply live() {
         return live;
     }
+
     public ApiOptions options() {
         return options;
     }
+
     @Override
     public ChatApi fork() {
-        if (closed)
+        if (closed) {
             throw new IllegalStateException("Connection closed");
+        }
+
         return new ChatApi(endpoint, key, options);
     }
+
     public URI endpoint() {
         return endpoint;
     }
+
     private final String key;
     private final JsonArray tools = new JsonArray();
     private final HttpClient http;
     private volatile boolean vision;
+
     @Override
     public boolean vision() {
         return vision;
     }
+
     private long calls;
     private long inputTokens;
     private long outputTokens;
@@ -82,8 +96,9 @@ public final class ChatApi implements ModelConnection {
     }
 
     public void configure(ApiOptions settings) {
-        if (closed || !pending.isEmpty() || options != null && options.format() != settings.format())
+        if (closed || !pending.isEmpty() || options != null && options.format() != settings.format()) {
             throw new IllegalStateException("Cannot change provider during a request");
+        }
         options = settings;
         vision = options.vision();
         detected = !options.autoVision();
@@ -92,6 +107,7 @@ public final class ChatApi implements ModelConnection {
     private volatile boolean detected;
 
     private ToolRole role = ToolRole.LEAD;
+
     @Override
     public void role(ToolRole role) {
         this.role = role;
@@ -103,8 +119,10 @@ public final class ChatApi implements ModelConnection {
                 ? new ResponsesJson(vision, false, definitions)
                 : null;
         tools.asList().clear();
-        if (responses != null)
+        if (responses != null) {
             return;
+        }
+
         for (var tool : definitions) {
             var schema = tool.getAsJsonObject();
             String name = schema.get("name").getAsString();
@@ -138,6 +156,7 @@ public final class ChatApi implements ModelConnection {
                 || host.matches("\\[[0:]+:0*1\\]")) {
             return null;
         }
+
         return host + ":" + (endpoint.getPort() == -1 ? 80 : endpoint.getPort());
     }
 
@@ -163,30 +182,36 @@ public final class ChatApi implements ModelConnection {
             vision = ModelImages.detect(http, endpoint, key, options);
             detected = true;
         }
+
         catalog(messages);
         var history = vision ? messages.deepCopy() : withoutImages(messages);
         boolean anthropic = options.format() == ApiOptions.Format.MESSAGES;
         var request = new JsonObject();
-        if (responses != null)
+        if (responses != null) {
             request = responses.request(options.model(), history);
-        else if (anthropic)
+        } else if (anthropic) {
             request = MessagesApi.request(history, tools);
-        else {
+        } else {
             request.add("messages", history);
             request.add("tools", tools);
         }
+
         options.apply(request);
         var builder = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(options.timeoutSeconds()))
                 .header("Content-Type", "application/json")
                 .header("Accept", options.stream() ? "text/event-stream" : "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(request.toString(), StandardCharsets.UTF_8));
-        if (anthropic)
+        if (anthropic) {
             builder.header("anthropic-version", "2023-06-01");
-        if (!key.isEmpty())
+        }
+
+        if (!key.isEmpty()) {
             builder.header(anthropic ? "x-api-key" : "Authorization", anthropic ? key : "Bearer " + key);
+        }
         return builder.build();
     }
+
     @Override
     public CompletableFuture<JsonObject> complete(JsonArray messages) {
         var result = new CompletableFuture<JsonObject>();
@@ -195,8 +220,10 @@ public final class ChatApi implements ModelConnection {
         pending.add(result);
         calls++;
         var worker = Thread.ofVirtual().unstarted(() -> {
-            if (result.isDone())
+            if (result.isDone()) {
                 return;
+            }
+
             try {
                 var response = http.send(request(messages), HttpResponse.BodyHandlers.ofInputStream());
                 try (var body = response.body()) {
@@ -225,20 +252,27 @@ public final class ChatApi implements ModelConnection {
                 }
             }
         });
+
         result.whenComplete((value, failure) -> {
             pending.remove(result);
-            if (live == progress)
+            if (live == progress) {
                 live = null;
-            if (failure instanceof java.util.concurrent.TimeoutException)
+            }
+
+            if (failure instanceof TimeoutException) {
                 status = -1;
-            if (result.isCancelled() || failure instanceof java.util.concurrent.TimeoutException)
+            }
+            if (result.isCancelled() || failure instanceof TimeoutException) {
                 worker.interrupt();
+            }
         });
-        result.orTimeout(options.timeoutSeconds(), java.util.concurrent.TimeUnit.SECONDS);
-        if (closed)
+        result.orTimeout(options.timeoutSeconds(), TimeUnit.SECONDS);
+        if (closed) {
             result.cancel(false);
-        else
+        } else {
             worker.start();
+        }
+
         return result;
     }
 
@@ -246,17 +280,22 @@ public final class ChatApi implements ModelConnection {
         var messages = source.deepCopy();
         for (int i = messages.size() - 1; i >= 0; i--) {
             var message = messages.get(i).getAsJsonObject();
-            if (!message.has("content") || !message.get("content").isJsonArray())
+            if (!message.has("content") || !message.get("content").isJsonArray()) {
                 continue;
+            }
+
             var content = message.getAsJsonArray("content");
             for (int j = content.size() - 1; j >= 0; j--) {
                 var block = content.get(j);
                 if (block.isJsonObject() && block.getAsJsonObject().has("type")
-                        && "image_url".equals(block.getAsJsonObject().get("type").getAsString()))
+                        && "image_url".equals(block.getAsJsonObject().get("type").getAsString())) {
                     content.remove(j);
+                }
             }
-            if (content.isEmpty())
+
+            if (content.isEmpty()) {
                 messages.remove(i);
+            }
         }
         return messages;
     }
@@ -267,33 +306,42 @@ public final class ChatApi implements ModelConnection {
             String detail = "HTTP " + status;
             try {
                 byte[] data = response.body().readNBytes(65_537);
-                if (data.length <= 65_536)
+                if (data.length <= 65_536) {
                     detail = ServiceError.http(status, new String(data, StandardCharsets.UTF_8), key);
+                }
             } catch (IOException ignored) {
                 // A partial response still has a useful HTTP status.
             }
             throw new ServiceError("HTTP " + status, detail);
         }
         if (options.stream()) {
-            if (responses != null)
+            if (responses != null) {
                 return ResponsesEvents.read(response.body(), responses, null, progress, key);
+            }
+
             return new EventStream(progress).read(response.body(), options.format() == ApiOptions.Format.MESSAGES, key);
         }
         int maxBytes = 16 * 1024 * 1024;
         byte[] body = response.body().readNBytes(maxBytes + 1);
-        if (body.length > maxBytes)
+        if (body.length > maxBytes) {
             throw new IOException("Response too large");
+        }
+
         return readBody(new String(body, StandardCharsets.UTF_8));
     }
 
     private JsonObject readBody(String raw) {
         var body = JsonParser.parseString(raw).getAsJsonObject();
-        if (body.has("error") && !body.get("error").isJsonNull())
+        if (body.has("error") && !body.get("error").isJsonNull()) {
             throw new ServiceError("Provider error", ServiceError.http(200, body, key));
-        if (responses != null)
-            return responses.reply(body, java.util.Map.of());
-        if (options.format() == ApiOptions.Format.MESSAGES)
+        }
+        if (responses != null) {
+            return responses.reply(body, Map.of());
+        }
+
+        if (options.format() == ApiOptions.Format.MESSAGES) {
             return MessagesApi.reply(body);
+        }
         if (body.has("usage") && body.get("usage").isJsonObject()) {
             var usage = body.getAsJsonObject("usage");
             if (usage.has("prompt_tokens") && usage.has("completion_tokens")) {
@@ -301,6 +349,7 @@ public final class ChatApi implements ModelConnection {
                 outputTokens += usage.get("completion_tokens").getAsLong();
             }
         }
+
         var choice = body.getAsJsonArray("choices").get(0).getAsJsonObject();
         if (choice.has("finish_reason") && "length".equals(choice.get("finish_reason").getAsString())) {
             throw new IllegalStateException("Response length limit");

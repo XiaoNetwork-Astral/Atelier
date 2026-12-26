@@ -12,20 +12,27 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
             Double topP, Integer maxTokens, int timeoutSeconds) {
         this(format, model, vision, stream, effort, temperature, topP, maxTokens, timeoutSeconds, false, false);
     }
+
     public static List<String> levels(Format format, boolean thinkingSwitch) {
         return thinkingSwitch && format == Format.CHAT ? List.of("", "off", "low", "high", "max") : format.efforts;
     }
+
     public List<String> levels() {
         return levels(format, thinkingSwitch);
     }
+
     public enum Format {
         CHAT("Open AI Chat Completions", "chat/completions",
-                List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")), RESPONSES("Open AI Responses",
-                        "responses", CHAT.efforts), MESSAGES("Anthropic Messages", "messages",
-                                List.of("", "off", "adaptive", "low", "medium", "high", "max"));
+                List.of("", "none", "minimal", "low", "medium", "high", "xhigh", "max")),
+        RESPONSES("Open AI Responses",
+                "responses", CHAT.efforts),
+        MESSAGES("Anthropic Messages", "messages",
+                List.of("", "off", "adaptive", "low", "medium", "high", "max"));
 
-        public final String title, path;
+        public final String title;
+        public final String path;
         public final List<String> efforts;
+
         Format(String title, String path, List<String> efforts) {
             this.title = title;
             this.path = path;
@@ -40,8 +47,9 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
                 || temperature != null && (!Double.isFinite(temperature) || temperature < 0
                         || temperature > (format == Format.MESSAGES ? 1 : 2))
                 || topP != null && (!Double.isFinite(topP) || topP <= 0 || topP > 1)
-                || maxTokens != null && maxTokens < 1 || timeoutSeconds < 1 || timeoutSeconds > 3600)
+                || maxTokens != null && maxTokens < 1 || timeoutSeconds < 1 || timeoutSeconds > 3600) {
             throw new IllegalArgumentException("Invalid model settings");
+        }
     }
 
     public static ApiOptions defaults(String model, boolean vision) {
@@ -68,20 +76,26 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
     void apply(JsonObject body) {
         body.addProperty("model", model);
         body.addProperty("stream", stream);
-        if (temperature != null)
+        if (temperature != null) {
             body.addProperty("temperature", temperature);
-        if (topP != null)
+        }
+
+        if (topP != null) {
             body.addProperty("top_p", topP);
-        if (maxTokens != null)
+        }
+        if (maxTokens != null) {
             body.addProperty(switch (format) {
                 case CHAT -> thinkingSwitch ? "max_tokens" : "max_completion_tokens";
                 case RESPONSES -> "max_output_tokens";
                 default -> "max_tokens";
             }, maxTokens);
-        else if (format == Format.MESSAGES)
+        } else if (format == Format.MESSAGES) {
             body.addProperty("max_tokens", 4096);
-        if (effort.isEmpty())
+        }
+
+        if (effort.isEmpty()) {
             return;
+        }
         switch (format) {
             case RESPONSES -> reasoning(body, effort);
             case MESSAGES, CHAT -> {
@@ -89,6 +103,7 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
                     body.addProperty("reasoning_effort", effort);
                     return;
                 }
+
                 boolean messages = format == Format.MESSAGES;
                 var thinking = new JsonObject();
                 thinking.addProperty("type", effort.equals("off") ? "disabled" : messages ? "adaptive" : "enabled");
@@ -98,8 +113,9 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
                         var config = new JsonObject();
                         config.addProperty("effort", effort);
                         body.add("output_config", config);
-                    } else
+                    } else {
                         body.addProperty("reasoning_effort", effort);
+                    }
                 }
             }
         }

@@ -31,11 +31,13 @@ final class BuildSelection {
                     || !points.isJsonArray() || points.getAsJsonArray().isEmpty()) {
                 throw new IllegalArgumentException("A positions selector needs a non-empty array of points");
             }
+
             for (var point : points.getAsJsonArray()) {
                 add(Values.point(point, "positions"));
             }
             return;
         }
+
         var shape = Values.text(selector, "shape", "box");
         if (shape.equals("box")) {
             boxes.add(Values.box(selector));
@@ -44,12 +46,14 @@ final class BuildSelection {
         if (++rasters > MAX_RASTERS) {
             throw new IllegalArgumentException("Use at most " + MAX_RASTERS + " rasterized shapes in one selection");
         }
+
         switch (shape) {
             case "brush" -> NativeBrush.emit(selector, this::add);
             case "native" -> {
                 if (!selector.has("mask") || !selector.get("mask").isJsonObject()) {
                     throw new IllegalArgumentException("A native selection requires a mask");
                 }
+
                 ShapeMask.emit(selector.getAsJsonObject("mask"), this::add);
             }
             default -> throw new IllegalArgumentException("Unknown selection shape: " + shape);
@@ -65,6 +69,7 @@ final class BuildSelection {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -74,6 +79,7 @@ final class BuildSelection {
                 return true;
             }
         }
+
         if (cellBounds == null || !intersectsColumn(cellBounds, x, minY, maxY, z)) {
             return false;
         }
@@ -83,6 +89,7 @@ final class BuildSelection {
                 return true;
             }
         }
+
         return false;
     }
 

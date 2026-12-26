@@ -218,6 +218,7 @@ final class MailboxTest {
         Mailbox.Message message = mailbox.submit("continue", new JsonObject());
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
+
         try {
             Future<?> first = executor.submit(() -> finishAfter(start, mailbox, firstTool));
             Future<?> second = executor.submit(() -> finishAfter(start, mailbox, secondTool));
@@ -239,6 +240,7 @@ final class MailboxTest {
             if (!start.await(2, TimeUnit.SECONDS)) {
                 throw new AssertionError("Tool completion did not start.");
             }
+
             mailbox.finishTool(tool);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

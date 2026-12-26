@@ -5,8 +5,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.storage.ValueOutput;
 
 import me.bluefunny.atelier.server.ScratchSpace;
 
@@ -14,7 +14,7 @@ import me.bluefunny.atelier.server.ScratchSpace;
 @Mixin(ServerPlayer.class)
 abstract class ScratchVisitorSave {
     @Inject(method = "addAdditionalSaveData", at = @At("TAIL"))
-    private void atelier$saveOrigin(ValueOutput output, CallbackInfo ci) {
+    private void atelier$saveOrigin(CompoundTag output, CallbackInfo ci) {
         ScratchSpace.saveOrigin((ServerPlayer) (Object) this, output);
     }
 }

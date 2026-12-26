@@ -58,6 +58,7 @@ public final class Framing {
         this.faces = faces.subList(0, Math.min(MAX_FACE_SAMPLES, faces.size()));
         var box = subject.aabb();
         center = box.getCenter();
+
         for (double x : new double[]{box.minX, box.maxX}) {
             for (double y : new double[]{box.minY, box.maxY}) {
                 for (double z : new double[]{box.minZ, box.maxZ}) {
@@ -74,6 +75,7 @@ public final class Framing {
         if (axes == null) {
             axes = options.eye != null ? Orientation.look(target.subtract(options.eye)) : search.select(options.view);
         }
+
         double halfX = 0;
         double halfY = 0;
         double near = 0;
@@ -85,6 +87,7 @@ public final class Framing {
             near = Math.max(near, -delta.dot(axes.forward()));
             far = Math.max(far, delta.dot(axes.forward()));
         }
+
         double aspect = options.width > 0 && options.height > 0
                 ? (double) options.width / options.height
                 : Math.clamp(halfX / halfY, 0.68, 1.95);
@@ -94,6 +97,7 @@ public final class Framing {
         if (ortho == 0 && options.view.equals("plan")) {
             ortho = 2 * Math.max(halfX, halfY * aspect) * margin;
         }
+
         double distance = Math.max(near + 1, 2.5 / tangent);
         if (options.eye == null && ortho == 0) {
             for (var corner : corners) {
@@ -102,6 +106,7 @@ public final class Framing {
                 distance = Math.max(distance, extent * margin / tangent - delta.dot(axes.forward()));
             }
         }
+
         var eye = options.eye != null ? options.eye : target.subtract(axes.forward().scale(distance));
         if (options.rotation == null) {
             axes = Orientation.look(target.subtract(eye));
@@ -119,6 +124,7 @@ public final class Framing {
                 case "detail" -> 64;
                 default -> throw new IllegalArgumentException("Use auto, draft or detail quality");
             };
+
             double desired = Math.max(density == 16 ? 480 : 800, span * density);
             if (density != 16) {
                 detail = SurfaceQuality.measure(reference, faces, (a, b) -> search.trace(a, b, true) == 0,
@@ -127,6 +133,7 @@ public final class Framing {
                     desired = Math.max(desired, reference.width() * density * 0.68 / detail.density());
                 }
             }
+
             double cap = density == 16 ? 768 : 2048;
             double limit = Math.min(Math.min(cap, cap * aspect), Math.sqrt(2097152 * aspect));
             width = (int) (Math.min(limit, desired) / 8) * 8;
@@ -136,6 +143,7 @@ public final class Framing {
         } else if (height == 0) {
             height = (int) Math.round(width / aspect);
         }
+
         if (width < 1 || height < 1 || width > 2048 || height > 2048 || (long) width * height > 2097152) {
             throw new IllegalArgumentException("Keep resolution within 2048 per axis and 2097152 pixels");
         }
@@ -157,6 +165,7 @@ public final class Framing {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -182,6 +191,7 @@ public final class Framing {
                         consider(longZ ? sign : 0, 0.36, longZ ? 0 : sign);
                     }
                 }
+
                 case "auto", "overview", "detail" -> {
                     double rise = view.equals("overview") ? 1.2 : 0.75;
                     for (int x : new int[]{1, -1}) {
@@ -189,11 +199,13 @@ public final class Framing {
                             consider(longZ ? x : x * 0.58, rise, longZ ? z * 0.58 : z);
                         }
                     }
+
                     consider(1, rise * 0.55, 0);
                     consider(-1, rise * 0.55, 0);
                     consider(0, rise * 0.55, 1);
                     consider(0, rise * 0.55, -1);
                 }
+
                 default -> throw new IllegalArgumentException("Unknown camera view: " + view);
             }
             return Orientation.look(direction.scale(-1));
@@ -221,6 +233,7 @@ public final class Framing {
                         facing = alignment;
                     }
                 }
+
                 if (face == null) {
                     continue;
                 }
@@ -236,11 +249,13 @@ public final class Framing {
                     clarity += facing;
                 }
             }
+
             for (int i = 0; i < 9 - faceRays; i++) {
                 var start = i == corners.size() ? center : center.lerp(corners.get(i), 0.75);
                 if (faceRays != 0) {
                     start = i == 0 ? center : center.lerp(corners.get(((i - 1) * 3) % corners.size()), 0.75);
                 }
+
                 int hit = trace(start, end, false);
                 if (hit > 0) {
                     blocked++;
@@ -248,6 +263,7 @@ public final class Framing {
                     missing++;
                 }
             }
+
             double score = -blocked - missing * 1.1 + clarity * 0.18 + Math.abs(outward.x * outward.z);
             if (score > best) {
                 best = score;
@@ -261,16 +277,22 @@ public final class Framing {
             rays++;
             var delta = end.subtract(start);
             var pos = new BlockPos.MutableBlockPos().set(start.x, start.y, start.z);
-            int dx = (int) Math.signum(delta.x), dy = (int) Math.signum(delta.y), dz = (int) Math.signum(delta.z);
+            int dx = (int) Math.signum(delta.x);
+            int dy = (int) Math.signum(delta.y);
+            int dz = (int) Math.signum(delta.z);
             double tx = crossing(start.x, pos.getX(), delta.x, dx);
             double ty = crossing(start.y, pos.getY(), delta.y, dy);
             double tz = crossing(start.z, pos.getZ(), delta.z, dz);
-            double stepX = Math.abs(1 / delta.x), stepY = Math.abs(1 / delta.y), stepZ = Math.abs(1 / delta.z);
+            double stepX = Math.abs(1 / delta.x);
+            double stepY = Math.abs(1 / delta.y);
+            double stepZ = Math.abs(1 / delta.z);
+
             for (int i = 0; i < MAX_RAY_CELLS; i++) {
                 double next = Math.min(tx, Math.min(ty, tz));
                 if (next >= 1) {
                     return 0;
                 }
+
                 if (tx == next) {
                     pos.setX(pos.getX() + dx);
                     tx += stepX;
@@ -279,6 +301,7 @@ public final class Framing {
                     pos.setY(pos.getY() + dy);
                     ty += stepY;
                 }
+
                 if (tz == next) {
                     pos.setZ(pos.getZ() + dz);
                     tz += stepZ;
@@ -286,6 +309,7 @@ public final class Framing {
                 if (!scene.contains(pos)) {
                     return 0;
                 }
+
                 if (includeSubject || !subject.contains(pos)) {
                     int state = terrain.sample(pos);
                     if (state != 0) {

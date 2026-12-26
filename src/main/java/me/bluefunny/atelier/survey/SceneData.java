@@ -43,6 +43,7 @@ public final class SceneData {
         if (args == null || !args.has("from") || !args.has("to")) {
             throw new IllegalArgumentException("Both from and to are required");
         }
+
         BlockBox bounds = Values.box(args);
         WorldSurvey.validateVolume(bounds, ScenePlan.MAX_VOLUME);
         return WorldSurvey.read(player, bounds, true)
@@ -58,6 +59,7 @@ public final class SceneData {
                 var pos = new BlockPos.MutableBlockPos();
                 int previous = Integer.MIN_VALUE;
                 int count = 0;
+
                 for (int y = bounds.min().getY(); y <= bounds.max().getY(); y++) {
                     for (int z = bounds.min().getZ(); z <= bounds.max().getZ(); z++) {
                         for (int x = bounds.min().getX(); x <= bounds.max().getX(); x++) {
@@ -67,16 +69,19 @@ public final class SceneData {
                                 unknown++;
                                 missingChunks.add(((long) (x >> 4) << 32) | ((z >> 4) & 0xffffffffL));
                             }
+
                             if (id != previous && count != 0) {
                                 output.writeInt(previous);
                                 output.writeInt(count);
                                 count = 0;
                             }
+
                             previous = id;
                             count++;
                         }
                     }
                 }
+
                 output.writeInt(previous);
                 output.writeInt(count);
             }
@@ -85,17 +90,20 @@ public final class SceneData {
             result.addProperty("encoding", "block-state-rle-deflate-v1");
             result.addProperty("unknown", unknown);
             JsonArray missing = new JsonArray();
+
             for (long chunk : missingChunks) {
                 JsonArray coordinate = new JsonArray();
                 coordinate.add((int) (chunk >> 32));
                 coordinate.add((int) chunk);
                 missing.add(coordinate);
             }
+
             result.add("missingChunks", missing);
             result.addProperty("data", Base64.getEncoder().encodeToString(bytes.toByteArray()));
             if (result.toString().length() > MAX_REPLY) {
                 return Values.error(REPLY_TOO_LARGE);
             }
+
             return result;
         } catch (IOException e) {
             throw new IllegalStateException("Could not encode scene", e);
@@ -112,6 +120,7 @@ public final class SceneData {
                 || !scene.has("from") || !scene.has("to") || !scene.has("data")) {
             throw new IllegalArgumentException("Invalid scene reply");
         }
+
         BlockBox bounds = Values.box(scene);
         WorldSurvey.validateVolume(bounds, ScenePlan.MAX_VOLUME);
         int sx = bounds.max().getX() - bounds.min().getX() + 1;
@@ -122,6 +131,7 @@ public final class SceneData {
         Set<Long> missingChunks = new LinkedHashSet<>();
         BitSet missingCells = new BitSet();
         int unknown = 0;
+
         try {
             byte[] compressed = Base64.getDecoder().decode(scene.get("data").getAsString());
             try (DataInputStream input = new DataInputStream(
@@ -133,6 +143,7 @@ public final class SceneData {
                     if (id < -1 || count <= 0 || count > volume - offset) {
                         throw new IllegalArgumentException("Invalid scene run");
                     }
+
                     BlockState state = id == -1 ? null : Block.BLOCK_STATE_REGISTRY.byId(id);
                     if (id != -1 && state == null) {
                         throw new IllegalArgumentException("Unknown block state ID");
@@ -140,6 +151,7 @@ public final class SceneData {
                     if (state == null) {
                         unknown += count;
                         missingCells.set(offset, offset + count);
+
                         for (int i = offset; i < offset + count; i++) {
                             int x = bounds.min().getX() + i % sx;
                             int z = bounds.min().getZ() + i / sx % sz;
@@ -153,12 +165,14 @@ public final class SceneData {
                             blocks.put(new BlockPos(x, y, z), state);
                         }
                     }
+
                     offset += count;
                 }
                 if (input.read() != -1 || !scene.has("unknown")
                         || scene.get("unknown").getAsInt() != unknown) {
                     throw new IllegalArgumentException("Invalid scene length or unknown count");
                 }
+
                 JsonArray missing = scene.getAsJsonArray("missingChunks");
                 if (missing == null || missing.size() != missingChunks.size()) {
                     throw new IllegalArgumentException("Invalid missing chunk list");
@@ -174,6 +188,7 @@ public final class SceneData {
         } catch (IOException | RuntimeException e) {
             throw new IllegalArgumentException("Invalid scene data", e);
         }
+
         return new Snapshot(bounds, blocks, missingCells, sx, sz);
     }
 

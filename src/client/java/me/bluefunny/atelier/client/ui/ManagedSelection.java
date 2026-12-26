@@ -19,8 +19,10 @@ final class ManagedSelection {
     private JsonObject row;
     private long refresh;
     private int sequence;
-    private boolean writing, checking;
-    private int queued, inspecting;
+    private boolean writing;
+    private boolean checking;
+    private int queued;
+    private int inspecting;
     private List<SelectionPanelData.Node> family = List.of();
     private String seen = "";
     Anchors.Anchor anchor;
@@ -31,64 +33,85 @@ final class ManagedSelection {
         set(row);
         refresh = row.has("descendants") ? 0 : System.nanoTime() + 2_000_000_000L;
     }
+
     private void set(JsonObject entry) {
         var next = SelectionPanelData.unpack(entry);
-        if (anchor != null && anchor.id() != next.id())
+        if (anchor != null && anchor.id() != next.id()) {
             throw new IllegalArgumentException("Selection changed");
+        }
+
         anchor = next;
         row = entry;
     }
+
     boolean locked() {
         return Values.flag(row, "locked", true);
     }
+
     int parent() {
         return row.get("parent").getAsInt();
     }
+
     Anchors.Permission permission() {
         return Anchors.Permission.valueOf(Values.required(row, "permission"));
     }
+
     String activity() {
         return Values.text(row, "activity", "idle");
     }
+
     String link() {
         return link(row);
     }
+
     static String link(JsonObject row) {
         return row.has("linkNumber")
                 ? Component.translatable("atelier.conversation", row.get("linkNumber").getAsInt()).getString()
                 : "";
     }
+
     Component problem() {
         String value = Values.text(row, "problem", "");
         return Component.literal(seen.equals(value) ? "" : value);
     }
+
     void acknowledge() {
         seen = Values.text(row, "problem", "");
     }
+
     List<SelectionPanelData.Node> family() {
         return family;
     }
+
     boolean navigating() {
         return checking && (queued != 0 || inspecting != anchor.id());
     }
+
     void select(SelectionDetails screen, int id) {
-        if (writing || family.stream().noneMatch(n -> n.id() == id))
+        if (writing || family.stream().noneMatch(n -> n.id() == id)) {
             return;
-        if (checking)
+        }
+        if (checking) {
             queued = id;
-        else
+        } else {
             request(screen, "inspect", "", id);
+        }
     }
+
     void check(SelectionDetails screen) {
-        if (!writing && !checking && System.nanoTime() >= refresh)
+        if (!writing && !checking && System.nanoTime() >= refresh) {
             request(screen, "inspect", "");
+        }
     }
+
     void request(SelectionDetails screen, String op, String value) {
         request(screen, op, value, anchor.id());
     }
+
     private void request(SelectionDetails screen, String op, String value, int id) {
-        if (writing || navigating())
+        if (writing || navigating()) {
             return;
+        }
         inspecting = id;
         checking = op.equals("inspect");
         writing = !checking;
@@ -104,13 +127,18 @@ final class ManagedSelection {
             var expected = new JsonObject();
             expected.addProperty("id", id);
             args.add("expected", expected);
-        } else
+        } else {
             args.add("expected", row);
+        }
+
         AtelierClient.management(args).whenComplete((result, failure) -> Minecraft.getInstance().execute(() -> {
-            if (!op.equals("inspect"))
+            if (!op.equals("inspect")) {
                 refreshList.run();
-            if (version != sequence || !screen.showing(this))
+            }
+            if (version != sequence || !screen.showing(this)) {
                 return;
+            }
+
             writing = checking = false;
             if (queued != 0) {
                 int next = queued;
@@ -118,11 +146,13 @@ final class ManagedSelection {
                 select(screen, next);
                 return;
             }
+
             refresh = System.nanoTime() + 2_000_000_000L;
             if (failure != null || result == null || result.has("allowed")) {
                 screen.onClose();
                 return;
             }
+
             try {
                 switch (Values.text(result, "error", "")) {
                     case "removed" -> screen.onClose();
@@ -143,6 +173,7 @@ final class ManagedSelection {
                                         screen.onClose();
                                         return;
                                     }
+
                                     anchor = selected;
                                     row = next;
                                     family = diagram;
@@ -150,23 +181,27 @@ final class ManagedSelection {
                                     screen.switched(id);
                                     return;
                                 }
+
                                 boolean changed = !row.equals(next);
                                 boolean redraw = !family.equals(diagram);
                                 family = diagram;
                                 if (changed || !op.equals("inspect")) {
                                     set(next);
                                     screen.refreshed(op.equals("inspect"));
-                                    if (!op.equals("inspect"))
+                                    if (!op.equals("inspect")) {
                                         refresh = 0;
-                                } else if (redraw)
+                                    }
+                                } else if (redraw) {
                                     screen.diagramChanged();
+                                }
                             }
                         }
                     }
+
                     default -> {
-                        if (op.equals("inspect"))
+                        if (op.equals("inspect")) {
                             screen.onClose();
-                        else {
+                        } else {
                             screen.failed("atelier.management.failed");
                             refresh = 0;
                         }

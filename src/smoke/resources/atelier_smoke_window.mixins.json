@@ -1,9 +1,0 @@
-{
-  "required": true,
-  "package": "me.bluefunny.atelier.test.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["TestWindowMixin", "TestSoundMixin"],
-  "injectors": {
-    "defaultRequire": 1
-  }
-}

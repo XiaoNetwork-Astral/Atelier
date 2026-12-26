@@ -44,10 +44,20 @@ public final class RasterCamera {
 
     private final View view;
     private final double scale;
-    private final double fx, fy, fz, rx, ry, rz, ux, uy, uz;
-    private final int[] opaque, heads;
+    private final double fx;
+    private final double fy;
+    private final double fz;
+    private final double rx;
+    private final double ry;
+    private final double rz;
+    private final double ux;
+    private final double uy;
+    private final double uz;
+    private final int[] opaque;
+    private final int[] heads;
     private final double[] depth;
-    private int[] next = new int[1024], colors = new int[1024];
+    private int[] next = new int[1024];
+    private int[] colors = new int[1024];
     private double[] depths = new double[1024];
     private int fragments;
 
@@ -71,9 +81,12 @@ public final class RasterCamera {
         depth = new double[size];
         Arrays.fill(heads, -1);
         Arrays.fill(depth, Double.POSITIVE_INFINITY);
+
         for (int y = 0; y < view.height; y++) {
             double t = (double) y / Math.max(1, view.height - 1);
-            int red = (int) (153 + 45 * t), green = (int) (190 + 33 * t), blue = (int) (225 + 19 * t);
+            int red = (int) (153 + 45 * t);
+            int green = (int) (190 + 33 * t);
+            int blue = (int) (225 + 19 * t);
             Arrays.fill(opaque, y * view.width, (y + 1) * view.width,
                     0xff000000 | red << 16 | green << 8 | blue);
         }
@@ -116,6 +129,7 @@ public final class RasterCamera {
             } else {
                 original.getRGB(0, y, width, 2, rows, 0, width);
             }
+
             for (int x = 0; x < width; x += 2) {
                 int topLeft = rows[x];
                 int topRight = rows[x + 1];
@@ -126,6 +140,7 @@ public final class RasterCamera {
                         : averageLinearPremultiplied(topLeft, topRight, bottomLeft, bottomRight);
             }
         }
+
         return result;
     }
 
@@ -144,7 +159,10 @@ public final class RasterCamera {
                 || !Float.isFinite(v.u) || !Float.isFinite(v.v)) {
             throw new IllegalArgumentException("Invalid vertex");
         }
-        double x = v.x - view.eye.x, y = v.y - view.eye.y, z = v.z - view.eye.z;
+
+        double x = v.x - view.eye.x;
+        double y = v.y - view.eye.y;
+        double z = v.z - view.eye.z;
         return new double[]{x * rx + y * ry + z * rz, x * ux + y * uy + z * uz,
                 x * fx + y * fy + z * fz, v.u, v.v, (v.color >>> 24) & 255, (v.color >>> 16) & 255,
                 (v.color >>> 8) & 255, v.color & 255};
@@ -161,21 +179,26 @@ public final class RasterCamera {
         if (!aVisible && !bVisible && !cVisible) {
             return;
         }
+
         double[][] input = {a, b, c};
         double[][] clipped = new double[4][];
         int count = 0;
         for (int i = 0; i < 3; i++) {
-            double[] p = input[i], q = input[(i + 1) % 3];
-            boolean pin = p[2] >= NEAR, qin = q[2] >= NEAR;
+            double[] p = input[i];
+            double[] q = input[(i + 1) % 3];
+            boolean pin = p[2] >= NEAR;
+            boolean qin = q[2] >= NEAR;
             if (pin) {
                 clipped[count++] = p;
             }
+
             if (pin != qin) {
                 double t = (NEAR - p[2]) / (q[2] - p[2]);
                 double[] intersection = new double[9];
                 for (int j = 0; j < intersection.length; j++) {
                     intersection[j] = p[j] + t * (q[j] - p[j]);
                 }
+
                 intersection[2] = NEAR;
                 clipped[count++] = intersection;
             }
@@ -186,7 +209,9 @@ public final class RasterCamera {
     }
 
     private void raster(double[] a, double[] b, double[] c, Texture texture) {
-        double[] p = project(a), q = project(b), r = project(c);
+        double[] p = project(a);
+        double[] q = project(b);
+        double[] r = project(c);
         double area = edge(p, q, r[0], r[1]);
         if (!Double.isFinite(area) || Math.abs(area) < 1e-12) {
             return;
@@ -197,6 +222,7 @@ public final class RasterCamera {
             r = swap;
             area = -area;
         }
+
         int minX = (int) Math.max(0, Math.ceil(Math.min(p[0], Math.min(q[0], r[0])) - 0.5));
         int maxX = (int) Math.min(view.width - 1, Math.floor(Math.max(p[0], Math.max(q[0], r[0])) - 0.5));
         int minY = (int) Math.max(0, Math.ceil(Math.min(p[1], Math.min(q[1], r[1])) - 0.5));
@@ -209,6 +235,7 @@ public final class RasterCamera {
                 if (!inside(w0, q, r) || !inside(w1, r, p) || !inside(w2, p, q)) {
                     continue;
                 }
+
                 w0 /= area;
                 w1 /= area;
                 w2 /= area;
@@ -218,6 +245,7 @@ public final class RasterCamera {
                 if (!(z < depth[index])) {
                     continue;
                 }
+
                 double factor = view.orthoWidth > 0 ? 1 : z;
                 double u = (w0 * p[3] + w1 * q[3] + w2 * r[3]) * factor;
                 double v = (w0 * p[4] + w1 * q[4] + w2 * r[4]) * factor;
@@ -225,12 +253,14 @@ public final class RasterCamera {
                 int ty = (int) Math.min(texture.height - 1, Math.max(0, Math.floor(v * texture.height)));
                 int texel = texture.argb[ty * texture.width + tx];
                 int color = 0;
+
                 for (int channel = 0; channel < 4; channel++) {
                     int shift = channel * 8;
                     int multiplier = (int) Math.round((w0 * p[8 - channel] + w1 * q[8 - channel]
                             + w2 * r[8 - channel]) * factor);
                     color |= Math.max(0, Math.min(255, ((texel >>> shift) & 255) * multiplier / 255)) << shift;
                 }
+
                 int alpha = color >>> 24;
                 if (alpha == 255) {
                     opaque[index] = color;
@@ -251,6 +281,7 @@ public final class RasterCamera {
         for (int i = 3; i < p.length; i++) {
             p[i] = v[i] / divisor;
         }
+
         return p;
     }
 
@@ -272,6 +303,7 @@ public final class RasterCamera {
             colors = Arrays.copyOf(colors, size);
             depths = Arrays.copyOf(depths, size);
         }
+
         next[fragments] = heads[pixel];
         colors[fragments] = color;
         depths[fragments] = z;
@@ -296,6 +328,7 @@ public final class RasterCamera {
         if (alphaSum == 0) {
             return 0;
         }
+
         return alpha << 24 | toSrgb(red / alphaSum) << 16 | toSrgb(green / alphaSum) << 8
                 | toSrgb(blue / alphaSum);
     }
@@ -315,6 +348,7 @@ public final class RasterCamera {
             double srgb = channel / 255.0;
             lookup[channel] = srgb <= 0.04045 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
         }
+
         return lookup;
     }
 
@@ -325,6 +359,7 @@ public final class RasterCamera {
             double srgb = linear <= 0.0031308 ? 12.92 * linear : 1.055 * Math.pow(linear, 1 / 2.4) - 0.055;
             lookup[index] = (byte) Math.max(0, Math.min(255, (int) Math.round(srgb * 255)));
         }
+
         return lookup;
     }
 
@@ -335,11 +370,13 @@ public final class RasterCamera {
         if (fragments == 0) {
             return result;
         }
+
         int[] order = new int[16];
         for (int pixel = 0; pixel < pixels.length; pixel++) {
             if (heads[pixel] < 0) {
                 continue;
             }
+
             int count = 0;
             for (int i = heads[pixel]; i >= 0; i = next[i]) {
                 if (depths[i] >= depth[pixel]) {
@@ -348,18 +385,22 @@ public final class RasterCamera {
                 if (count == order.length) {
                     order = Arrays.copyOf(order, Math.min(MAX_TRANSPARENT_FRAGMENTS, order.length * 2));
                 }
+
                 order[count++] = i;
             }
             sortFragments(order, count);
             int color = pixels[pixel];
             for (int n = 0; n < count; n++) {
-                int source = colors[order[n]], alpha = source >>> 24;
+                int source = colors[order[n]];
+                int alpha = source >>> 24;
                 int blended = 0xff000000;
+
                 for (int shift = 0; shift <= 16; shift += 8) {
                     int value = (((source >>> shift) & 255) * alpha + ((color >>> shift) & 255) * (255 - alpha)
                             + 127) / 255;
                     blended |= value << shift;
                 }
+
                 color = blended;
             }
             pixels[pixel] = color;
@@ -385,6 +426,7 @@ public final class RasterCamera {
             if (child + 1 < size && fragmentBefore(order[child + 1], order[child])) {
                 child++;
             }
+
             if (!fragmentBefore(order[child], order[root])) {
                 return;
             }

@@ -30,6 +30,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -76,13 +78,14 @@ final class SignInTest {
 
     @Test
     void browserMessagesUseTheSamePunctuationAsGameLabels() {
-        for (var result : SignInPage.Result.values())
+        for (var result : SignInPage.Result.values()) {
             for (var chinese : new boolean[]{true, false}) {
-                for (var value : java.util.List.of(result.title(chinese), result.message(chinese))) {
+                for (var value : List.of(result.title(chinese), result.message(chinese))) {
                     assertFalse(value.isBlank());
                     assertFalse(value.contains("。") || value.endsWith(".") || value.contains(". "), value);
                 }
             }
+        }
     }
 
     @Test
@@ -154,6 +157,7 @@ final class SignInTest {
             assertEquals(200, success(authorize, null).statusCode());
             assertEquals(account, await(attempt.completion()));
         }
+
         assertFalse(Files.exists(home.resolve(".atelier")));
     }
 
@@ -215,6 +219,7 @@ final class SignInTest {
             assertFailure(SignIn.Reason.CANCELLED, cancelled.completion());
             assertEquals(1, provider.codeCalls.get());
         }
+
         try (var signIn = new SignIn(directory, new OpenAiOAuth(provider::send), provider.clock,
                 Duration.ofMillis(50))) {
             var expired = signIn.begin(null, false);
@@ -232,6 +237,7 @@ final class SignInTest {
         assertEquals(SUBJECT, profile.subject());
         assertEquals("Example", profile.displayName());
         assertFalse(profile.toString().contains("Example"));
+
         for (var invalid : Map.of("iss", "https://example.invalid", "aud", SECOND_CLIENT, "nonce", "wrong-nonce")
                 .entrySet()) {
             var claims = valid.deepCopy();
@@ -240,6 +246,7 @@ final class SignInTest {
             assertThrows(SignIn.Failure.class,
                     () -> OpenAiIdentity.verify(token, jwks(), FIRST_CLIENT, "expected-nonce", now));
         }
+
         var expired = valid.deepCopy();
         expired.addProperty("exp", now.getEpochSecond() - 1);
         expired.addProperty("iat", now.getEpochSecond() - 10);
@@ -349,12 +356,14 @@ final class SignInTest {
             started.complete(null);
             await(closing);
             SignIn.Attempt attempt;
+
             try {
                 attempt = await(opening);
             } catch (ExecutionException error) {
                 assertEquals(SignIn.Reason.CLOSED, ((SignIn.Failure) error.getCause()).reason());
                 return;
             }
+
             assertFailure(SignIn.Reason.CANCELLED, attempt.completion());
             var authorize = form(attempt.uri().getRawQuery());
             assertThrows(IOException.class, () -> success(authorize, FIRST_CLIENT));
@@ -364,7 +373,7 @@ final class SignInTest {
     @Test
     void boundsClockSkewAndVerifiesRefreshNonceWhenReturned() throws Exception {
         Instant now = Instant.now();
-        for (String field : java.util.List.of("nbf", "iat")) {
+        for (String field : List.of("nbf", "iat")) {
             var claims = clientClaims(FIRST_CLIENT, "expected-nonce", SUBJECT);
             claims.addProperty("exp", now.getEpochSecond() + 600);
             claims.addProperty(field, now.getEpochSecond() + 60);
@@ -375,6 +384,7 @@ final class SignInTest {
                     () -> OpenAiIdentity.verify(asToken(claims), jwks(), FIRST_CLIENT, "expected-nonce", now));
             assertTrue(failure.detail().contains(field));
         }
+
         var refresh = clientClaims(FIRST_CLIENT, "other", SUBJECT);
         assertThrows(SignIn.Failure.class,
                 () -> OpenAiIdentity.verify(asToken(refresh), jwks(), FIRST_CLIENT, "original", now, true));
@@ -427,6 +437,7 @@ final class SignInTest {
             assertTrue(await(signIn.signOut()));
             provider.codeResponse = null;
             provider.scopes = "openid profile email offline_access resource.invoke";
+
             var retry = signIn.beginPreferred(false);
             var parameters = form(retry.uri().getRawQuery());
             assertEquals(FIRST_CLIENT, parameters.get("client_id"));
@@ -453,6 +464,7 @@ final class SignInTest {
             assertTrue(failure.detail().contains("permission denied"));
             assertFalse(failure.detail().contains(CODE));
             assertFalse(failure.toString().contains("permission denied"));
+
             String result = status(page);
             assertTrue(result.contains("FAILED"));
             assertTrue(result.contains("Authorization request failed"));
@@ -474,13 +486,15 @@ final class SignInTest {
             assertFailure(SignIn.Reason.INVALID_IDENTITY, attempt.completion());
             var result = status(page);
             assertTrue(result.contains("FAILED") && result.contains("账户身份验证失败") && result.contains("回到游戏中"));
-            for (var raw : java.util.List.of("nonce", CODE, SUBJECT, provider.token, authorize.get("state")))
+
+            for (var raw : List.of("nonce", CODE, SUBJECT, provider.token, authorize.get("state"))) {
                 assertFalse(result.contains(raw));
+            }
         }
     }
 
     private static String status(HttpResponse<String> page) throws Exception {
-        var match = java.util.regex.Pattern.compile("/auth/result/[A-Za-z0-9_-]+").matcher(page.body());
+        var match = Pattern.compile("/auth/result/[A-Za-z0-9_-]+").matcher(page.body());
         assertTrue(match.find());
         var request = HttpRequest.newBuilder(page.uri().resolve(match.group())).timeout(Duration.ofSeconds(5)).GET()
                 .build();
@@ -569,6 +583,7 @@ final class SignInTest {
             values.put(pair.substring(0, equals),
                     URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8));
         }
+
         return values;
     }
 
@@ -612,6 +627,7 @@ final class SignInTest {
         if (idToken != null) {
             reply.addProperty("id_token", idToken);
         }
+
         return new OpenAiOAuth.Reply(200, reply.toString());
     }
 
@@ -643,12 +659,14 @@ final class SignInTest {
                     keyCalls.incrementAndGet();
                     yield CompletableFuture.completedFuture(new OpenAiOAuth.Reply(200, jwks().toString()));
                 }
+
                 case "/.well-known/openid-configuration" -> {
                     var document = new JsonObject();
                     document.addProperty("issuer", OpenAiIdentity.ISSUER);
                     document.addProperty("revocation_endpoint", revocationEndpoint);
                     yield CompletableFuture.completedFuture(new OpenAiOAuth.Reply(200, document.toString()));
                 }
+
                 case "/api/accounts/oauth/token" -> {
                     var form = form(body(request));
                     assertEquals("POST", request.method());
@@ -657,12 +675,14 @@ final class SignInTest {
                         refreshCalls.incrementAndGet();
                         yield refresh;
                     }
+
                     codeForm = form;
                     codeCalls.incrementAndGet();
                     codeReceived.countDown();
                     if (codeResponse != null) {
                         yield codeResponse;
                     }
+
                     yield CompletableFuture.completedFuture(tokenReply("synthetic-access", "synthetic-refresh",
                             scopes, expiresIn, token));
                 }
@@ -671,6 +691,7 @@ final class SignInTest {
                     revokeForm = form(body(request));
                     yield CompletableFuture.completedFuture(new OpenAiOAuth.Reply(200, ""));
                 }
+
                 default -> throw new AssertionError("Unexpected synthetic request endpoint");
             };
         }

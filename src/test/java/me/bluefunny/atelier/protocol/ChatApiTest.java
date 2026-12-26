@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -20,8 +23,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 final class ChatApiTest {
@@ -36,6 +41,7 @@ final class ChatApiTest {
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
         });
+
         server.createContext("/target", exchange -> {
             targetCalls.incrementAndGet();
             exchange.sendResponseHeaders(200, -1);
@@ -51,6 +57,7 @@ final class ChatApiTest {
                     () -> redirected.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
             assertEquals("HTTP 302", redirect.getCause().getMessage());
             assertEquals(0, targetCalls.get());
+
             var error = assertThrows(ExecutionException.class,
                     () -> rejected.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
             assertEquals("HTTP 401", error.getCause().getMessage());
@@ -78,8 +85,10 @@ final class ChatApiTest {
             assertTrue(detail.contains("HTTP 404"));
             assertTrue(detail.contains("model_not_found"));
             assertTrue(detail.contains("Unknown model"));
-            for (String secret : java.util.List.of(KEY, "example.org", "123", "SECRET", "do not show"))
+
+            for (String secret : List.of(KEY, "example.org", "123", "SECRET", "do not show")) {
                 assertFalse(detail.contains(secret));
+            }
         } finally {
             server.stop(0);
         }
@@ -92,6 +101,7 @@ final class ChatApiTest {
         var event = "data: {\"type\":\"error\",\"error\":{\"code\":\"bad_field\",\"message\":\"" + message + "\"}}\n\n";
         server.createContext("/stream", exchange -> respond(exchange, 200, event));
         server.start();
+
         try {
             var history = JsonParser.parseString("[{\"role\":\"user\",\"content\":\"hello\"}]").getAsJsonArray();
             for (var format : ApiOptions.Format.values()) {
@@ -155,6 +165,7 @@ final class ChatApiTest {
                 respond(exchange, 200, response("Recovered"));
             }
         });
+
         server.start();
         try (ChatApi api = new ChatApi(uri(server, "/chat"), "test", KEY, false)) {
             AgentLoop loop = new AgentLoop(Runnable::run, api::complete, (name, args) -> {
@@ -192,6 +203,7 @@ final class ChatApiTest {
             respond(exchange, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\","
                     + "\"content\":\"Done\",\"reasoning_content\":\"reasoning\"}}]}");
         });
+
         server.start();
         try (ChatApi api = new ChatApi(uri(server, "/chat"), "test", KEY, false)) {
             JsonArray messages = JsonParser.parseString("[{\"role\":\"assistant\",\"content\":null,"
@@ -249,6 +261,7 @@ final class ChatApiTest {
                     case RESPONSES -> "max_output_tokens";
                     default -> "max_tokens";
                 }).getAsInt());
+
                 switch (format) {
                     case CHAT -> assertEquals("high", body.get("reasoning_effort").getAsString());
                     case RESPONSES -> {
@@ -257,6 +270,7 @@ final class ChatApiTest {
                         assertEquals("function",
                                 body.getAsJsonArray("tools").get(0).getAsJsonObject().get("type").getAsString());
                     }
+
                     case MESSAGES -> {
                         assertTrue(body.getAsJsonArray("tools").get(0).getAsJsonObject().has("input_schema"));
                         assertEquals("adaptive", body.getAsJsonObject("thinking").get("type").getAsString());
@@ -284,13 +298,14 @@ final class ChatApiTest {
 
                         """.getBytes(StandardCharsets.UTF_8));
                 output.flush();
-                if (finish.await(10, TimeUnit.SECONDS))
+                if (finish.await(10, TimeUnit.SECONDS)) {
                     output.write(
                             """
                                     data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello world"}]}]}}
 
                                     """
                                     .getBytes(StandardCharsets.UTF_8));
+                }
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
             }
@@ -301,8 +316,10 @@ final class ChatApiTest {
             var future = api.complete(new JsonArray());
             var display = api.live();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (display.text().isEmpty() && !future.isDone() && System.nanoTime() < deadline)
+
+            while (display.text().isEmpty() && !future.isDone() && System.nanoTime() < deadline) {
                 Thread.sleep(10);
+            }
             assertEquals(5, display.thinking());
             assertEquals("hello", display.text());
             assertFalse(future.isDone());
@@ -389,13 +406,14 @@ final class ChatApiTest {
     @Test
     void detectsImageInputByModelAndHonorsForcedText() throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        var seen = new java.util.concurrent.atomic.AtomicReference<String>();
-        var queries = new java.util.concurrent.atomic.AtomicInteger();
+        var seen = new AtomicReference<String>();
+        var queries = new AtomicInteger();
         server.createContext("/v1/models", x -> {
             queries.incrementAndGet();
             respond(x, 200,
                     "{\"data\":[{\"id\":\"unknown-name\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"]}}]}");
         });
+
         server.createContext("/v1/chat/completions", x -> {
             seen.set(new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             respond(x, 200, response("ok"));
@@ -429,34 +447,37 @@ final class ChatApiTest {
                 var options = new JsonObject();
                 options.addProperty(key, true);
                 args.add("options", options);
-                org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                Assertions.assertThrows(IllegalArgumentException.class,
                         () -> ToolCatalog.expandOptions(name, args), name + "." + key);
             }
         }
-        for (String retired : java.util.List.of("{\"preview\":true}", "{\"preview\":false}",
+
+        for (String retired : List.of("{\"preview\":true}", "{\"preview\":false}",
                 "{\"options\":{\"preview\":false}}", "{\"pace\":8}", "{\"protect\":[],\"options\":{\"protect\":[]}}")) {
-            var args = com.google.gson.JsonParser.parseString(retired).getAsJsonObject();
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            var args = JsonParser.parseString(retired).getAsJsonObject();
+            Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.expandOptions("atelier_build", args));
         }
-        for (String retired : java.util.List.of("area", "block")) {
+
+        for (String retired : List.of("area", "block")) {
             var args = new JsonObject();
             var options = new JsonObject();
             options.addProperty(retired, "stone");
             args.add("options", options);
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.expandOptions("atelier_action", args));
         }
-        var valid = com.google.gson.JsonParser.parseString(
+
+        var valid = JsonParser.parseString(
                 "{\"label\":\"one\",\"inside\":{},\"protect\":[],\"options\":{\"pace\":8}}").getAsJsonObject();
         ToolCatalog.expandOptions("atelier_build", valid);
         assertEquals(8, valid.get("pace").getAsInt());
         assertTrue(valid.has("protect") && valid.has("inside") && valid.has("label") && !valid.has("options"));
-        var export = com.google.gson.JsonParser.parseString(
+        var export = JsonParser.parseString(
                 "{\"op\":\"export\",\"options\":{\"preview\":true}}").getAsJsonObject();
         ToolCatalog.expandOptions("atelier_structure", export);
         assertTrue(export.get("preview").getAsBoolean());
-        var shape = com.google.gson.JsonParser.parseString(
+        var shape = JsonParser.parseString(
                 "{\"options\":{\"label\":\"two\",\"inside\":{},\"protect\":[]}}").getAsJsonObject();
         ToolCatalog.expandOptions("atelier_shape", shape);
         assertTrue(shape.has("protect") && shape.has("inside") && shape.has("label"));
@@ -464,7 +485,7 @@ final class ChatApiTest {
 
     @Test
     void rejectAmbiguousAndUnknownFieldsBeforeDispatch() {
-        for (String call : java.util.List.of(
+        for (String call : List.of(
                 "survey {'mode':'section'}", "survey {'mode':'terrain','options':{'image':true}}",
                 "survey {'mode':'summary','options':{'offset':1}}",
                 "capture {'region':1}", "capture {'camera':'A','region':0}",
@@ -475,16 +496,17 @@ final class ChatApiTest {
                 "structure {'op':'import','options':{'version':'1.12'}}",
                 "scratch {'op':'read','lease':'a','parts':[]}", "terrain {'op':'level','options':{'amplitude':2}}")) {
             var split = call.split(" ", 2);
-            var input = com.google.gson.JsonParser.parseString(split[1]).getAsJsonObject();
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            var input = JsonParser.parseString(split[1]).getAsJsonObject();
+            Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.expandOptions("atelier_" + split[0], input), call);
         }
-        var approval = com.google.gson.JsonParser.parseString("{'op':'allow','request':'one'}")
+
+        var approval = JsonParser.parseString("{'op':'allow','request':'one'}")
                 .getAsJsonObject();
         ToolCatalog.expandOptions("atelier_agent_reply", approval);
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        Assertions.assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.expandOptions("atelier_team", approval));
-        var photo = com.google.gson.JsonParser
+        var photo = JsonParser
                 .parseString("{'camera':'A','region':2,'cameraSource':'group','options':{'source':'world'}}")
                 .getAsJsonObject();
         ToolCatalog.expandOptions("atelier_capture", photo);
@@ -493,21 +515,22 @@ final class ChatApiTest {
 
     @Test
     void misplacedBatchConstraintsNeverDisappearSilently() {
-        var args = com.google.gson.JsonParser.parseString(
+        var args = JsonParser.parseString(
                 "{\"protect\":[],\"parts\":[{\"only\":\"stone\"},{}]}").getAsJsonObject();
         ToolCatalog.checkBuildParts(args);
         var part = args.getAsJsonArray("parts").get(1).getAsJsonObject();
-        for (String key : java.util.List.of("protect", "inside", "select", "depends", "tile")) {
+        for (String key : List.of("protect", "inside", "select", "depends", "tile")) {
             part.add(key, new JsonArray());
-            var problem = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            var problem = Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.checkBuildParts(args));
             assertTrue(problem.getMessage().contains("parts[1]." + key));
             part.remove(key);
         }
+
         var options = new JsonObject();
         options.add("select", new JsonArray());
         part.add("options", options);
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        Assertions.assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.checkBuildParts(args));
     }
 
@@ -519,13 +542,19 @@ final class ChatApiTest {
                 var name = entry.get("name").getAsString();
                 var fields = entry.getAsJsonObject("inputSchema").getAsJsonObject("properties");
                 assertTrue(role.allows(name, null));
-                if (fields.has("op"))
-                    for (var op : fields.getAsJsonObject("op").getAsJsonArray("enum"))
+
+                if (fields.has("op")) {
+                    for (var op : fields.getAsJsonObject("op").getAsJsonArray("enum")) {
                         assertTrue(role.allows(name, op.getAsString()));
-                if (role == ToolRole.OBSERVER)
+                    }
+                }
+
+                if (role == ToolRole.OBSERVER) {
                     assertFalse(fields.has("save"));
+                }
             }
         }
+
         assertFalse(ToolRole.OBSERVER.allows("atelier_scratch", "export"));
         assertFalse(ToolRole.OBSERVER.allows("atelier_build", null));
         assertTrue(ToolRole.BUILDER.allows("atelier_build", null));
@@ -546,6 +575,7 @@ final class ChatApiTest {
             assertEquals(!managed, catalog.toString().contains("atelier_message"));
             assertEquals(managed, catalog.toString().contains("atelier_agent_reply"));
             assertEquals(!managed, ToolCatalog.help("team", true, managed).toString().contains("report"));
+
             for (var entry : catalog) {
                 var tool = entry.getAsJsonObject();
                 var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
@@ -554,6 +584,7 @@ final class ChatApiTest {
                         assertEquals(!managed, properties.has("text"));
                         assertEquals(!managed, properties.toString().contains("\"report\""));
                     }
+
                     case "atelier_action" -> assertEquals(!managed, properties.toString().contains("\"resume\""));
                     case "atelier_project" -> assertTrue(properties.toString().contains("\"resume\""));
                 }
@@ -578,8 +609,8 @@ final class ChatApiTest {
         System.out.println("Initial direct catalog characters=" + initial.length());
     }
 
-    private static java.io.InputStream stream(String data) {
-        return new java.io.ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8));
+    private static InputStream stream(String data) {
+        return new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8));
     }
 
     private static URI uri(HttpServer server, String path) {
@@ -590,8 +621,8 @@ final class ChatApiTest {
         return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + text + "\"}}]}";
     }
 
-    private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
-            throws java.io.IOException {
+    private static void respond(HttpExchange exchange, int status, String body)
+            throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length);
         try (var output = exchange.getResponseBody()) {

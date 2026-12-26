@@ -30,21 +30,27 @@ public final class ProjectRegions {
         public Group {
             members = List.copyOf(members);
         }
+
         public Root leader() {
             return members.getFirst();
         }
+
         public boolean has(int id) {
             return members.stream().anyMatch(root -> root.id == id);
         }
+
         public boolean owns(String key) {
             return members.stream().anyMatch(root -> root.key.toString().equals(key));
         }
+
         public boolean contains(BlockPos pos) {
             return members.stream().anyMatch(root -> root.area.contains(pos));
         }
+
         public boolean touches(BlockBox area) {
             return members.stream().anyMatch(root -> overlaps(area, root.area));
         }
+
         public JsonObject metadata() {
             var result = new JsonObject();
             result.addProperty("region", leader().id);
@@ -63,8 +69,10 @@ public final class ProjectRegions {
             var item = element.getAsJsonObject();
             var root = new Root(Values.integer(item, "id", 0, 1, Integer.MAX_VALUE), Values.id(item, "key"),
                     Values.box(item));
-            if (!keys.add(root.key) || !ids.add(root.id))
+            if (!keys.add(root.key) || !ids.add(root.id)) {
                 throw new IllegalArgumentException("Duplicate project region");
+            }
+
             result.add(root);
         }
         return result;
@@ -82,15 +90,20 @@ public final class ProjectRegions {
         for (int i = 0; i < roots.size(); i++) {
             parent[i] = i;
             for (int j = 0; j < i; j++) {
-                if (!overlaps(roots.get(i).area, roots.get(j).area))
+                if (!overlaps(roots.get(i).area, roots.get(j).area)) {
                     continue;
-                int a = find(parent, i), b = find(parent, j);
+                }
+
+                int a = find(parent, i);
+                int b = find(parent, j);
                 parent[Math.max(a, b)] = Math.min(a, b);
             }
         }
+
         var result = new LinkedHashMap<Integer, List<Root>>();
-        for (int i = 0; i < roots.size(); i++)
+        for (int i = 0; i < roots.size(); i++) {
             result.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(roots.get(i));
+        }
         return result.values().stream().map(Group::new).toList();
     }
 
@@ -99,6 +112,7 @@ public final class ProjectRegions {
             parent[i] = parent[parent[i]];
             i = parent[i];
         }
+
         return i;
     }
 }

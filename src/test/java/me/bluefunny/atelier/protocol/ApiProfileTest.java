@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -57,10 +58,13 @@ final class ApiProfileTest {
 
     @Test
     void recognizesBaseAddressesAndPreservesCustomRoutes() {
-        for (String suffix : java.util.List.of("", "/", "/v1", "/v1/"))
+        for (String suffix : List.of("", "/", "/v1", "/v1/")) {
             assertTrue(ApiProfile.missingPath(URI.create("https://api.deepseek.com" + suffix)));
-        for (String suffix : java.util.List.of("/chat/completions", "/v1/chat/completions", "/custom"))
+        }
+
+        for (String suffix : List.of("/chat/completions", "/v1/chat/completions", "/custom")) {
             assertFalse(ApiProfile.missingPath(URI.create("https://api.deepseek.com" + suffix)));
+        }
         assertFalse(ApiProfile.missingPath(URI.create("http://localhost:8000/")));
     }
 }

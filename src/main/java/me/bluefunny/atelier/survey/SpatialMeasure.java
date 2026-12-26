@@ -3,6 +3,7 @@ package me.bluefunny.atelier.survey;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -44,21 +45,29 @@ final class SpatialMeasure {
         int required = Values.integer(options, "requiredHeight", height, 1, height);
         boolean reference = options.has("referenceY");
         int referenceY = reference ? Values.integer(options, "referenceY", 0, Integer.MIN_VALUE, Integer.MAX_VALUE) : 0;
-        int count = 0, unknown = 0, failed = 0, shown = 0;
-        long cut = 0, fill = 0;
-        var heights = new java.util.HashMap<Long, Integer>();
+        int count = 0;
+        int unknown = 0;
+        int failed = 0;
+        int shown = 0;
+        long cut = 0;
+        long fill = 0;
+        var heights = new HashMap<Long, Integer>();
+
         for (long z = box.min().getZ(); z <= box.max().getZ(); z++) {
             for (long x = box.min().getX(); x <= box.max().getX(); x++) {
-                int xx = (int) x, zz = (int) z;
+                int xx = (int) x;
+                int zz = (int) z;
                 count++;
                 var col = new JsonObject();
                 col.addProperty("x", xx);
                 col.addProperty("z", zz);
-                boolean uncertain = false, issue;
+                boolean uncertain = false;
+                boolean issue;
                 if (!terrain) {
                     int clear = 0;
                     BlockState blocker = null;
                     int blockerY = 0;
+
                     for (long y = box.min().getY(); y <= box.max().getY(); y++) {
                         var state = read.apply(new BlockPos(xx, (int) y, zz));
                         if (state == null) {
@@ -70,6 +79,7 @@ final class SpatialMeasure {
                             blockerY = (int) y;
                             break;
                         }
+
                         clear++;
                     }
                     col.addProperty("clearHeight", clear);
@@ -82,17 +92,22 @@ final class SpatialMeasure {
                     String status = clear >= required ? "pass" : uncertain ? "unknown" : "fail";
                     col.addProperty("status", status);
                     issue = !status.equals("pass");
-                    if (status.equals("unknown"))
+                    if (status.equals("unknown")) {
                         unknown++;
-                    if (status.equals("fail"))
+                    }
+
+                    if (status.equals("fail")) {
                         failed++;
+                    }
                 } else {
                     var profile = new ColumnProfile();
                     for (long y = box.max().getY(); y >= box.min().getY(); y--) {
                         var pos = new BlockPos(xx, (int) y, zz);
                         var state = read.apply(pos);
-                        if (state != null && observed != null && profile.visible())
+                        if (state != null && observed != null && profile.visible()) {
                             observed.accept(pos);
+                        }
+
                         profile.visit((int) y, state);
                     }
                     Integer ground = profile.ground;
@@ -102,18 +117,22 @@ final class SpatialMeasure {
                     addHeight(col, "groundY", ground, profile.unknown(ground));
                     uncertain = profile.unknown(ground) || profile.unknown(profile.water)
                             || profile.unknown(profile.canopy);
-                    if (uncertain)
+                    if (uncertain) {
                         unknown++;
+                    }
+
                     if (ground != null) {
                         heights.put(key(xx, zz), ground);
                         if (reference) {
                             long delta = (long) ground - referenceY;
-                            if (delta > 0)
+                            if (delta > 0) {
                                 cut += delta;
-                            else
+                            } else {
                                 fill -= delta;
+                            }
                         }
                     }
+
                     issue = uncertain;
                 }
                 if (detail || issue) {
@@ -124,6 +143,7 @@ final class SpatialMeasure {
                 }
             }
         }
+
         out.addProperty("columnsMeasured", count);
         out.addProperty("unknownColumns", unknown);
         out.addProperty("detail", detail);
@@ -137,19 +157,27 @@ final class SpatialMeasure {
                     "Air cells upward from min.y; non-air blocks obstruct. All coordinates are block cells.");
         } else {
             var slopes = new JsonArray();
-            int pairs = 0, maxDelta = 0;
+            int pairs = 0;
+            int maxDelta = 0;
+
             for (long z = box.min().getZ(); z <= box.max().getZ(); z++) {
                 for (long x = box.min().getX(); x <= box.max().getX(); x++) {
                     Integer a = heights.get(key((int) x, (int) z));
-                    if (a == null)
+                    if (a == null) {
                         continue;
+                    }
+
                     for (int[] d : new int[][]{{1, 0}, {0, 1}}) {
-                        long nx = x + d[0], nz = z + d[1];
-                        if (nx > box.max().getX() || nz > box.max().getZ())
+                        long nx = x + d[0];
+                        long nz = z + d[1];
+                        if (nx > box.max().getX() || nz > box.max().getZ()) {
                             continue;
+                        }
+
                         Integer b = heights.get(key((int) nx, (int) nz));
-                        if (b == null)
+                        if (b == null) {
                             continue;
+                        }
                         int delta = b - a;
                         pairs++;
                         maxDelta = Math.max(maxDelta, Math.abs(delta));
@@ -163,6 +191,7 @@ final class SpatialMeasure {
                     }
                 }
             }
+
             long possiblePairs = ((long) box.max().getX() - box.min().getX())
                     * ((long) box.max().getZ() - box.min().getZ() + 1)
                     + ((long) box.max().getZ() - box.min().getZ())
@@ -178,11 +207,13 @@ final class SpatialMeasure {
                 out.addProperty("cutCells", cut);
                 out.addProperty("fillCells", fill);
             }
+
             out.addProperty("columnsTruncated", detail ? count > shown : unknown > shown);
             out.addProperty("definition",
                     ColumnProfile.DEFINITION
                             + " Cut and fill count vertical height differences, not material volumes.");
         }
+
         return out;
     }
 
@@ -191,12 +222,13 @@ final class SpatialMeasure {
     }
 
     private static void addHeight(JsonObject out, String name, Integer y, boolean unknown) {
-        if (unknown)
+        if (unknown) {
             out.addProperty(name, "?");
-        else if (y == null)
+        } else if (y == null) {
             out.add(name, null);
-        else
+        } else {
             out.addProperty(name, y);
+        }
     }
 
     private static JsonObject components(BlockBox box, String mode, Function<BlockPos, BlockState> read,
@@ -207,22 +239,29 @@ final class SpatialMeasure {
         int n = sx * sy * sz;
         byte[] cells = new byte[n];
         int unknown = 0;
+
         for (int i = 0; i < n; i++) {
             var state = read.apply(position(box, i, sx, sy));
             cells[i] = state == null ? (byte) 0 : state.isAir() ? (byte) 1 : (byte) 2;
-            if (state == null)
+            if (state == null) {
                 unknown++;
+            }
         }
+
         var out = base(mode);
         out.addProperty("unknownCells", unknown);
         out.addProperty("definition",
                 "Six-neighbor air cells within bounds; outside is unmeasured. Non-air, including water, blocks" +
                         " connectivity.");
         if (mode.equals("connectivity")) {
-            BlockPos start = Values.point(options, "start"), end = Values.point(options, "end");
-            if (!inside(box, start) || !inside(box, end))
+            BlockPos start = Values.point(options, "start");
+            BlockPos end = Values.point(options, "end");
+            if (!inside(box, start) || !inside(box, end)) {
                 throw new IllegalArgumentException("start and end must be inside bounds");
-            int a = index(box, start, sx, sy), b = index(box, end, sx, sy);
+            }
+
+            int a = index(box, start, sx, sy);
+            int b = index(box, end, sx, sy);
             int[] path = search(cells, a, b, sx, sy, sz, false);
             String status = path != null
                     ? "connected"
@@ -231,51 +270,73 @@ final class SpatialMeasure {
             out.addProperty("pathLength", path == null ? -1 : path.length - 1);
             if (path != null && detail) {
                 var points = new JsonArray();
-                for (int i = 0; i < Math.min(path.length, 1024); i++)
+
+                for (int i = 0; i < Math.min(path.length, 1024); i++) {
                     points.add(Values.point(position(box, path[i], sx, sy)));
+                }
                 out.add("path", points);
                 out.addProperty("pathTruncated", path.length > 1024);
             }
+
             return out;
         }
         boolean[] seen = new boolean[n];
         var examples = new JsonArray();
-        int enclosed = 0, open = 0, uncertain = 0, total = 0;
+        int enclosed = 0;
+        int open = 0;
+        int uncertain = 0;
+        int total = 0;
+
         for (int i = 0; i < n; i++) {
-            if (cells[i] != 1 || seen[i])
+            if (cells[i] != 1 || seen[i]) {
                 continue;
+            }
             total++;
             var queue = new ArrayDeque<Integer>();
             queue.add(i);
             seen[i] = true;
             int count = 0;
-            boolean boundary = false, missing = false;
+            boolean boundary = false;
+            boolean missing = false;
+
             while (!queue.isEmpty()) {
                 int p = queue.remove();
                 count++;
-                int x = p % sx, y = (p / sx) % sy, z = p / (sx * sy);
-                if (x == 0 || y == 0 || z == 0 || x == sx - 1 || y == sy - 1 || z == sz - 1)
+                int x = p % sx;
+                int y = (p / sx) % sy;
+                int z = p / (sx * sy);
+                if (x == 0 || y == 0 || z == 0 || x == sx - 1 || y == sy - 1 || z == sz - 1) {
                     boundary = true;
+                }
+
                 for (int[] d : NEIGHBORS) {
-                    int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-                    if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz)
+                    int nx = x + d[0];
+                    int ny = y + d[1];
+                    int nz = z + d[2];
+                    if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz) {
                         continue;
+                    }
+
                     int q = (nz * sy + ny) * sx + nx;
-                    if (cells[q] == 0)
+                    if (cells[q] == 0) {
                         missing = true;
+                    }
                     if (cells[q] == 1 && !seen[q]) {
                         seen[q] = true;
                         queue.add(q);
                     }
                 }
             }
+
             String status = boundary ? "touches_boundary" : missing ? "unknown" : "enclosed";
-            if (boundary)
+            if (boundary) {
                 open++;
-            else if (missing)
+            } else if (missing) {
                 uncertain++;
-            else
+            } else {
                 enclosed++;
+            }
+
             if (examples.size() < (detail ? 1024 : LIMIT)) {
                 var c = new JsonObject();
                 c.add("sample", Values.point(position(box, i, sx, sy)));
@@ -284,6 +345,7 @@ final class SpatialMeasure {
                 examples.add(c);
             }
         }
+
         out.addProperty("components", total);
         out.addProperty("enclosed", enclosed);
         out.addProperty("touchingBoundary", open);
@@ -294,19 +356,28 @@ final class SpatialMeasure {
     }
 
     private static int[] search(byte[] cells, int start, int end, int sx, int sy, int sz, boolean allowUnknown) {
-        if (cells[start] == 2 || cells[end] == 2 || (!allowUnknown && (cells[start] == 0 || cells[end] == 0)))
+        if (cells[start] == 2 || cells[end] == 2 || (!allowUnknown && (cells[start] == 0 || cells[end] == 0))) {
             return null;
+        }
         int[] parent = new int[cells.length];
         Arrays.fill(parent, -1);
         parent[start] = start;
         var queue = new ArrayDeque<Integer>();
         queue.add(start);
+
         while (!queue.isEmpty() && parent[end] == -1) {
-            int p = queue.remove(), x = p % sx, y = (p / sx) % sy, z = p / (sx * sy);
+            int p = queue.remove();
+            int x = p % sx;
+            int y = (p / sx) % sy;
+            int z = p / (sx * sy);
             for (int[] d : NEIGHBORS) {
-                int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-                if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz)
+                int nx = x + d[0];
+                int ny = y + d[1];
+                int nz = z + d[2];
+                if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz) {
                     continue;
+                }
+
                 int q = (nz * sy + ny) * sx + nx;
                 if (parent[q] == -1 && cells[q] != 2 && (allowUnknown || cells[q] == 1)) {
                     parent[q] = p;
@@ -314,32 +385,40 @@ final class SpatialMeasure {
                 }
             }
         }
-        if (parent[end] == -1)
+
+        if (parent[end] == -1) {
             return null;
+        }
         List<Integer> reverse = new ArrayList<>();
         for (int p = end;; p = parent[p]) {
             reverse.add(p);
-            if (p == start)
+            if (p == start) {
                 break;
+            }
         }
+
         int[] result = new int[reverse.size()];
-        for (int i = 0; i < result.length; i++)
+        for (int i = 0; i < result.length; i++) {
             result[i] = reverse.get(result.length - 1 - i);
+        }
         return result;
     }
 
     private static int index(BlockBox box, BlockPos p, int sx, int sy) {
         return ((p.getZ() - box.min().getZ()) * sy + p.getY() - box.min().getY()) * sx + p.getX() - box.min().getX();
     }
+
     private static BlockPos position(BlockBox box, int i, int sx, int sy) {
         return new BlockPos(box.min().getX() + i % sx, box.min().getY() + (i / sx) % sy,
                 box.min().getZ() + i / (sx * sy));
     }
+
     private static boolean inside(BlockBox box, BlockPos p) {
         return p.getX() >= box.min().getX() && p.getX() <= box.max().getX()
                 && p.getY() >= box.min().getY() && p.getY() <= box.max().getY()
                 && p.getZ() >= box.min().getZ() && p.getZ() <= box.max().getZ();
     }
+
     private static JsonObject base(String mode) {
         var result = new JsonObject();
         result.addProperty("ok", true);

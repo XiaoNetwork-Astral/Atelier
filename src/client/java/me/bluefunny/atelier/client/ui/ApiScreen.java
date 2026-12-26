@@ -4,13 +4,22 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.stream.IntStream;
 
 import org.slf4j.LoggerFactory;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
@@ -21,10 +30,15 @@ import me.bluefunny.atelier.protocol.ChatApi;
 
 public final class ApiScreen extends ConnectionForm {
     private enum Page {
-        HOME("atelier.tab.ai"), ENDPOINT("atelier.api.interface"), MODEL("atelier.api.model_settings"), ADVANCED(
-                "atelier.advanced"), AGENTS("atelier.agent.settings");
+        HOME("atelier.tab.ai"),
+        ENDPOINT("atelier.api.interface"),
+        MODEL("atelier.api.model_settings"),
+        ADVANCED(
+                "atelier.advanced"),
+        AGENTS("atelier.agent.settings");
 
         final String title;
+
         Page(String title) {
             this.title = title;
         }
@@ -34,19 +48,31 @@ public final class ApiScreen extends ConnectionForm {
     private final Path confirmations;
     private final ApiProfile.Store profiles;
     private String credential = "";
-    private java.util.List<Object> baseline;
+    private List<Object> baseline;
     private int warningRow;
     private boolean storageError;
     private SecretEditBox keyField;
     private URI address;
     private String httpDestination;
-    private String url = "", model = "", effort = "", temperature = "", topP = "", tokens = "", timeout = "180";
+    private String url = "";
+    private String model = "";
+    private String effort = "";
+    private String temperature = "";
+    private String topP = "";
+    private String tokens = "";
+    private String timeout = "180";
     private ApiOptions.Format format = ApiOptions.Format.CHAT;
-    private boolean vision, stream, thinkingSwitch;
+    private boolean vision;
+    private boolean stream;
+    private boolean thinkingSwitch;
     private Page page = Page.HOME;
     private Component notice = Component.empty();
-    private int left, top, scroll, limit, row;
-    private final java.util.List<java.util.Map.Entry<Integer, Component>> labels = new java.util.ArrayList<>();
+    private int left;
+    private int top;
+    private int scroll;
+    private int limit;
+    private int row;
+    private final List<Map.Entry<Integer, Component>> labels = new ArrayList<>();
 
     public ApiScreen(ConnectionScreen parent, AtelierSession session) {
         this(parent, session, session.descriptor().resolveSibling("http-consents.txt"));
@@ -60,8 +86,8 @@ public final class ApiScreen extends ConnectionForm {
         reset();
     }
 
-    private java.util.List<Object> values() {
-        return java.util.List.of(url, credential, format, model, effort, temperature, topP, tokens, timeout, vision,
+    private List<Object> values() {
+        return List.of(url, credential, format, model, effort, temperature, topP, tokens, timeout, vision,
                 stream, thinkingSwitch);
     }
 
@@ -82,6 +108,7 @@ public final class ApiScreen extends ConnectionForm {
                 notice = Component.translatable("atelier.api.storage_failed");
             }
         }
+
         format = ApiOptions.Format.CHAT;
         model = effort = temperature = topP = tokens = credential = url = "";
         address = null;
@@ -97,9 +124,9 @@ public final class ApiScreen extends ConnectionForm {
             vision = options.vision();
             thinkingSwitch = options.thinkingSwitch();
             stream = options.stream();
-            temperature = java.util.Objects.toString(options.temperature(), "");
-            topP = java.util.Objects.toString(options.topP(), "");
-            tokens = java.util.Objects.toString(options.maxTokens(), "");
+            temperature = Objects.toString(options.temperature(), "");
+            topP = Objects.toString(options.topP(), "");
+            tokens = Objects.toString(options.maxTokens(), "");
             timeout = Integer.toString(options.timeoutSeconds());
             address = profile.endpoint();
             url = address.toString();
@@ -110,6 +137,7 @@ public final class ApiScreen extends ConnectionForm {
             model = defaults.model();
             effort = ApiOptions.levels(format, thinkingSwitch).contains(defaults.effort()) ? defaults.effort() : "";
         }
+
         baseline = values();
         scroll = 0;
     }
@@ -117,6 +145,7 @@ public final class ApiScreen extends ConnectionForm {
     boolean home() {
         return page == Page.HOME;
     }
+
     void back() {
         show(page == Page.AGENTS || page == Page.ENDPOINT ? Page.ADVANCED : Page.HOME);
     }
@@ -154,14 +183,16 @@ public final class ApiScreen extends ConnectionForm {
                 action("atelier.modes", host::modes).value("API").arrow();
                 group(Page.MODEL, model);
                 group(Page.ADVANCED, "");
-                if (session.chatApi() != null)
+                if (session.chatApi() != null) {
                     action("atelier.disconnect", () -> host.guard(() -> {
                         session.disconnect();
                         host.apiChanged();
                     })).danger(true);
+                }
             }
+
             case ENDPOINT -> {
-                var formats = java.util.List.of(ApiOptions.Format.values());
+                var formats = List.of(ApiOptions.Format.values());
                 choice("atelier.api.format", formats.stream().map(f -> (Component) Component.literal(f.title)).toList(),
                         formats.indexOf(format), index -> {
                             format = formats.get(index);
@@ -169,11 +200,14 @@ public final class ApiScreen extends ConnectionForm {
                             String saved = effort;
                             effort = ApiOptions.levels(format, thinkingSwitch).contains(saved) ? saved : "";
                         });
+
                 if (format == ApiOptions.Format.CHAT) {
                     action("atelier.api.thinking_switch", () -> {
                         thinkingSwitch = !thinkingSwitch;
-                        if (!ApiOptions.levels(format, thinkingSwitch).contains(effort))
+                        if (!ApiOptions.levels(format, thinkingSwitch).contains(effort)) {
                             effort = "";
+                        }
+
                         rebuildWidgets();
                     }).toggle(thinkingSwitch);
                 }
@@ -197,11 +231,13 @@ public final class ApiScreen extends ConnectionForm {
                     credential = value;
                     clear.active = clear.visible && !value.isEmpty();
                 });
+
                 add(keyField);
                 addRenderableWidget(clear);
                 clear.visible = keyField.visible;
                 clear.active = clear.visible && !credential.isEmpty();
             }
+
             case MODEL -> {
                 field("atelier.api.model", model, 256, Component.translatable("atelier.api.model_hint"),
                         value -> model = value);
@@ -209,14 +245,16 @@ public final class ApiScreen extends ConnectionForm {
                         ApiOptions.levels(format, thinkingSwitch).indexOf(effort),
                         index -> effort = ApiOptions.levels(format, thinkingSwitch).get(index));
             }
+
             case AGENTS -> {
                 for (boolean depth : new boolean[]{false, true}) {
-                    var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
+                    var levels = IntStream.rangeClosed(0, depth ? 8 : 16)
                             .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
                     choice(depth ? "atelier.agent.depth" : "atelier.agent.count", levels,
                             host.preferences().limit(depth), i -> host.preferences().limit(depth, i));
                 }
             }
+
             case ADVANCED -> {
                 group(Page.ENDPOINT, format.title);
                 action("atelier.api.stream", () -> {
@@ -237,6 +275,7 @@ public final class ApiScreen extends ConnectionForm {
                 field("atelier.api.timeout", timeout, 4, Component.literal("180"), value -> timeout = value);
             }
         }
+
         limit = Math.max(0, row + scroll + 5 + font.split(feedback(), width - 2 * Panel.INSET + 1).size() * Panel.LINE
                 + (home() && httpDestination != null ? 12 : 0) - height);
         if (scroll > limit) {
@@ -254,30 +293,36 @@ public final class ApiScreen extends ConnectionForm {
                 .aligned());
     }
 
-    private void choice(String key, java.util.List<Component> entries, int selected,
-            java.util.function.IntConsumer select) {
+    private void choice(String key, List<Component> entries, int selected,
+            IntConsumer select) {
         add(Panel.action(Component.translatable(key), button -> host.choices(button, entries, selected, select))
                 .bounds(left, top + row, width - 2 * Panel.INSET + 1, Panel.CONTROL).aligned().dropdown()
                 .value(entries.get(selected).getString()));
     }
 
     private void label(String key) {
-        if (row + 12 >= 1 && row + 12 + Panel.CONTROL <= height - 3)
-            labels.add(java.util.Map.entry(row, Component.translatable(key)));
+        if (row + 12 >= 1 && row + 12 + Panel.CONTROL <= height - 3) {
+            labels.add(Map.entry(row, Component.translatable(key)));
+        }
         row += 12;
     }
 
-    private void field(String key, String value, int max, Component hint, java.util.function.Consumer<String> change) {
+    private void field(String key, String value, int max, Component hint, Consumer<String> change) {
         int available = width - 2 * Panel.INSET + 1;
         int inset = Math.min(130, available * 2 / 5);
         boolean inline = !key.equals("atelier.api.endpoint") && font.width(Component.translatable(key)) + 14 <= inset;
-        if (!inline)
+        if (!inline) {
             inset = Panel.GAP;
+        }
+
         if (inline) {
-            if (row >= 1 && row + Panel.CONTROL <= height - 3)
-                labels.add(java.util.Map.entry(row + (Panel.CONTROL - 8) / 2, Component.translatable(key)));
-        } else
+            if (row >= 1 && row + Panel.CONTROL <= height - 3) {
+                labels.add(Map.entry(row + (Panel.CONTROL - 8) / 2, Component.translatable(key)));
+            }
+        } else {
             label(key);
+        }
+
         var field = new Panel.Field(font, left + inset, top + row, available - inset - Panel.GAP, Panel.CONTROL,
                 Component.translatable(key));
         field.setMaxLength(max);
@@ -287,7 +332,7 @@ public final class ApiScreen extends ConnectionForm {
         add(field);
     }
 
-    private <T extends net.minecraft.client.gui.components.AbstractWidget> T add(T control) {
+    private <T extends AbstractWidget> T add(T control) {
         addRenderableWidget(control);
         control.visible = control.active = row >= 1 && row + Panel.CONTROL <= height - 3;
         row += Panel.STEP;
@@ -301,6 +346,7 @@ public final class ApiScreen extends ConnectionForm {
             scroll = next;
             rebuildWidgets();
         }
+
         return true;
     }
 
@@ -312,6 +358,7 @@ public final class ApiScreen extends ConnectionForm {
         } catch (IllegalArgumentException invalid) {
             address = null;
         }
+
         httpDestination = ChatApi.remoteHttpDestination(address);
         if (!value.strip().equals(prior.strip())) {
             credential = "";
@@ -325,8 +372,10 @@ public final class ApiScreen extends ConnectionForm {
                     storageError = true;
                 }
             }
-            if (keyField != null)
+
+            if (keyField != null) {
                 keyField.setValue(credential);
+            }
         }
     }
 
@@ -342,12 +391,14 @@ public final class ApiScreen extends ConnectionForm {
             error("atelier.api.incomplete");
             return;
         }
+
         try {
             ChatApi.validate(selectedAddress, model);
         } catch (IllegalArgumentException failure) {
             error("atelier.api.connect_failed");
             return;
         }
+
         ApiOptions options;
         try {
             options = new ApiOptions(format, model, vision, stream, effort,
@@ -359,6 +410,7 @@ public final class ApiScreen extends ConnectionForm {
             error("atelier.api.invalid_options");
             return;
         }
+
         notice = Component.empty();
         if (httpDestination != null) {
             String id = UUID.nameUUIDFromBytes(httpDestination.getBytes(StandardCharsets.UTF_8)).toString();
@@ -374,6 +426,7 @@ public final class ApiScreen extends ConnectionForm {
                 return;
             }
         }
+
         submit(selectedAddress, options, done);
     }
 
@@ -404,13 +457,14 @@ public final class ApiScreen extends ConnectionForm {
             baseline = values();
             storageError = false;
             notice = Component.empty();
-        } catch (IOException | java.nio.file.InvalidPathException | SecurityException failure) {
+        } catch (IOException | InvalidPathException | SecurityException failure) {
             error("atelier.api.storage_failed");
             return;
         } catch (RuntimeException failure) {
             error("atelier.api.connect_failed");
             return;
         }
+
         done.run();
     }
 
@@ -426,11 +480,14 @@ public final class ApiScreen extends ConnectionForm {
 
     @Override
     protected void paint(GuiGraphics g, int mouseX, int mouseY, float delta) {
-        if (keyField != null && keyField.isMouseOver(mouseX, mouseY) && !host.menuOpen())
+        if (keyField != null && keyField.isMouseOver(mouseX, mouseY) && !host.menuOpen()) {
             Panel.tooltip(g, font, Component.translatable("atelier.api.plaintext"), mouseX, mouseY);
+        }
+
         g.enableScissor(left, top, left + width - 2 * Panel.INSET + 1, top + height - 2);
-        for (var label : labels)
+        for (var label : labels) {
             g.drawString(font, label.getValue(), left + 9, top + label.getKey(), host.tint(Panel.MUTED), false);
+        }
         int y = top + row;
         if (home() && httpDestination != null) {
             g.drawString(font, Panel.fit(font, httpWarning().getString(), width - 2 * Panel.INSET + 1), left, y,
@@ -438,6 +495,7 @@ public final class ApiScreen extends ConnectionForm {
                     false);
             y += 12;
         }
+
         if (page == Page.ENDPOINT && warningRow >= 1 && warningRow + 12 + Panel.CONTROL <= height - 3
                 && (httpDestination != null || ApiProfile.missingPath(address))) {
             var warning = ApiProfile.missingPath(address)
@@ -448,9 +506,11 @@ public final class ApiScreen extends ConnectionForm {
             String text = Panel.fit(font, warning.getString(), space);
             g.drawString(font, text, end - font.width(text), top + warningRow, host.tint(Panel.WARN), false);
             if (mouseX >= end - font.width(text) && mouseX <= end
-                    && mouseY >= top + warningRow && mouseY < top + warningRow + 12)
+                    && mouseY >= top + warningRow && mouseY < top + warningRow + 12) {
                 Panel.tooltip(g, font, warning, mouseX, mouseY);
+            }
         }
+
         Panel.paragraph(g, font, feedback(), left, y,
                 width - 2 * Panel.INSET + 1, host.tint(Panel.RED));
         g.disableScissor();
@@ -469,6 +529,7 @@ public final class ApiScreen extends ConnectionForm {
             keyField.setResponder(null);
             keyField.setValue("");
         }
+
         keyField = null;
     }
 
@@ -476,7 +537,7 @@ public final class ApiScreen extends ConnectionForm {
     protected void dispose() {
         releaseField();
         credential = "";
-        baseline = java.util.List.of();
+        baseline = List.of();
     }
 
 }

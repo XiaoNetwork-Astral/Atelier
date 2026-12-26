@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -45,6 +46,7 @@ final class ToolSelection {
             case "solid" -> 4;
             default -> 0;
         };
+
         MaskElement allowed = context -> {
             var pos = new BlockPos(context.getX(), context.getY(), context.getZ());
             return canvas.area.contains(pos) && (!surface || canvas.surface(pos));
@@ -62,10 +64,12 @@ final class ToolSelection {
                         : new MagicSelectionTask(positions, level, start, mode, allowed, flags);
                 task.fill(limit);
             }
+
             var result = new LinkedHashSet<BlockPos>();
             positions.forEach((x, y, z) -> {
-                if (result.size() < limit)
+                if (result.size() < limit) {
                     result.add(canvas.inside(new BlockPos(x, y, z)));
+                }
             });
             return result;
         });
@@ -73,15 +77,19 @@ final class ToolSelection {
 
     private static Set<BlockPos> selected(Canvas c, JsonObject selector) {
         var result = mask(c, AxiomTool.find(Values.required(selector, "op")), selector.getAsJsonObject("config"));
-        if (!Values.flag(selector, "invert", false))
+        if (!Values.flag(selector, "invert", false)) {
             return result;
+        }
+
         var inverse = new LinkedHashSet<BlockPos>();
         c.each(p -> {
-            if (!result.contains(p))
+            if (!result.contains(p)) {
                 inverse.add(p);
+            }
         });
         return inverse;
     }
+
     static Set<BlockPos> combine(Canvas c, JsonObject selector) {
         var result = selected(c, selector);
         for (var step : AxiomTool.steps(selector)) {
@@ -94,29 +102,35 @@ final class ToolSelection {
                 default -> throw new IllegalArgumentException("Unknown selection combination");
             }
         }
+
         return result;
     }
+
     static Set<BlockPos> mask(Canvas canvas, AxiomTool tool, JsonObject cfg) {
         var out = new LinkedHashSet<BlockPos>();
         switch (tool) {
             case MAGIC_SELECT -> {
                 return connected(canvas, cfg, false);
             }
+
             case BOX_SELECT ->
                 canvas.each(cfg.has("box") ? Values.box(cfg.getAsJsonObject("box")) : canvas.area, out::add);
             case FREEHAND_SELECT -> {
                 return canvas.stroke(cfg);
             }
+
             case LASSO_SELECT -> lasso(canvas, cfg, out);
             case MASK -> {
                 var match = Canvas.state(Values.required(cfg, "match"));
                 boolean exact = cfg.get("match").getAsString().contains("[");
                 canvas.each(p -> {
                     var state = canvas.at(p);
-                    if (exact ? state == match : state.is(match.getBlock()))
+                    if (exact ? state == match : state.is(match.getBlock())) {
                         out.add(p);
+                    }
                 });
             }
+
             case EXPAND -> {
                 var box = canvas.inside(Values.box(cfg.getAsJsonObject("source")));
                 int by = Values.integer(cfg, "amount", 1, -256, 256);
@@ -126,9 +140,11 @@ final class ToolSelection {
                         : new BlockPos(by, by, by);
                 var min = box.min().subtract(delta);
                 var max = box.max().offset(delta);
-                if (min.getX() <= max.getX() && min.getY() <= max.getY() && min.getZ() <= max.getZ())
+                if (min.getX() <= max.getX() && min.getY() <= max.getY() && min.getZ() <= max.getZ()) {
                     canvas.each(new BlockBox(min, max), out::add);
+                }
             }
+
             default -> throw new IllegalArgumentException("Choose an Axiom selection tool");
         }
         return out;
@@ -142,33 +158,41 @@ final class ToolSelection {
             var a = vertices.get(i);
             var b = vertices.get((i + 1) % vertices.size());
             canvas.cost(Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) + 1);
-            if (a.equals(b))
+            if (a.equals(b)) {
                 border.add(a);
-            else
+            } else {
                 Rasterization2D.dda(a, b, (x, y) -> border.add(new Vector2i(x, y)));
+            }
         }
+
         canvas.each(p -> {
             var q = project(p, axis);
             boolean inside = border.contains(q);
-            if (!inside)
+            if (!inside) {
                 for (int i = 0, j = vertices.size() - 1; i < vertices.size(); j = i++) {
                     var a = vertices.get(i);
                     var b = vertices.get(j);
-                    if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (double) (b.x - a.x) * (q.y - a.y) / (b.y - a.y))
+                    if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (double) (b.x - a.x) * (q.y - a.y) / (b.y - a.y)) {
                         inside = !inside;
+                    }
                 }
-            if (inside)
+            }
+
+            if (inside) {
                 out.add(p);
+            }
         });
     }
+
     private static Vector2i project(BlockPos pos, Direction.Axis axis) {
         return new Vector2i(axis == Direction.Axis.X ? pos.getY() : pos.getX(),
                 axis == Direction.Axis.Z ? pos.getY() : pos.getZ());
     }
 
     static JsonObject query(Canvas canvas, AxiomTool tool, JsonObject cfg) {
-        if (tool == AxiomTool.RULER)
+        if (tool == AxiomTool.RULER) {
             return ruler(canvas, cfg);
+        }
         var set = tool == AxiomTool.ANALYZE
                 ? mask(canvas, AxiomTool.BOX_SELECT, new JsonObject())
                 : mask(canvas, tool, cfg);
@@ -177,19 +201,24 @@ final class ToolSelection {
         result.addProperty("count", set.size());
         var sample = new JsonArray();
         Map<String, Integer> histogram = new HashMap<>();
-        var biomes = new java.util.TreeMap<String, Integer>();
+        var biomes = new TreeMap<String, Integer>();
         BlockBox box = null;
+
         for (var p : set) {
-            if (sample.size() < 16)
+            if (sample.size() < 16) {
                 sample.add(Values.point(p));
+            }
             box = box == null ? new BlockBox(p, p) : box.include(p);
             histogram.merge(BlockStateParser.serialize(canvas.at(p)), 1, Integer::sum);
             var biome = canvas.biome(p);
-            if (biome != null)
+            if (biome != null) {
                 biomes.merge(biome, 1, Integer::sum);
+            }
         }
-        if (box != null)
+
+        if (box != null) {
             result.add("bounds", Values.box(box));
+        }
         result.add("sample", sample);
         var counts = new JsonObject();
         histogram.entrySet().stream()
@@ -201,6 +230,7 @@ final class ToolSelection {
             biomes.entrySet().stream().limit(48).forEach(e -> names.addProperty(e.getKey(), e.getValue()));
             result.add("biomes", names);
         }
+
         result.addProperty("distinct", histogram.size());
         if (tool.kind == AxiomTool.Kind.SELECT) {
             var selector = new JsonObject();
@@ -208,6 +238,7 @@ final class ToolSelection {
             selector.add("config", cfg);
             result.add("selector", selector);
         }
+
         return result;
     }
 
@@ -218,6 +249,7 @@ final class ToolSelection {
         var angles = new JsonArray();
         double length = 0;
         Vec3 cross = Vec3.ZERO;
+
         for (int i = 1; i < path.size() + (closed ? 1 : 0); i++) {
             var a = path.get(i - 1).getCenter();
             var b = path.get(i % path.size()).getCenter();
@@ -231,12 +263,15 @@ final class ToolSelection {
                         Math.toDegrees(Math.acos(Math.clamp(prev.normalize().dot(b.subtract(a).normalize()), -1, 1))));
             }
         }
+
         var result = new JsonObject();
         result.addProperty("length", length);
         result.add("segments", segments);
         result.add("anglesDegrees", angles);
-        if (closed)
+        if (closed) {
             result.addProperty("projectedArea", cross.length() / 2);
+        }
+
         result.add("delta", Values.point(path.getLast().subtract(path.getFirst())));
         return result;
     }

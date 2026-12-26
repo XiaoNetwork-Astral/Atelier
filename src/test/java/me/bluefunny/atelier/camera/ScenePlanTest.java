@@ -47,6 +47,7 @@ class ScenePlanTest {
         assertTrue(tiles.stream().anyMatch(tile -> tile.contains(end)));
         assertTrue(tiles.size() <= 12);
         assertTrue(tiles.stream().mapToLong(ScenePlan::volume).sum() <= ScenePlan.MAX_VOLUME);
+
         var omitted = ScenePlan.uncovered(area, tiles);
         assertEquals(ScenePlan.volume(area), tiles.stream().mapToLong(ScenePlan::volume).sum()
                 + omitted.stream().mapToLong(ScenePlan::volume).sum());

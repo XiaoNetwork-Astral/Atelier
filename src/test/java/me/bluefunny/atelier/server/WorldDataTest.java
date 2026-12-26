@@ -15,7 +15,6 @@ import org.junit.jupiter.api.io.TempDir;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.util.datafix.DataFixers;
-import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.storage.DimensionDataStorage;
 
 final class WorldDataTest {
@@ -26,24 +25,31 @@ final class WorldDataTest {
         var data = new WorldData<>(ProjectBook.type(owner));
         Path current = folder.resolve("atelier_" + owner + ".dat");
         Path legacy = folder.resolve("axiom_atelier_" + owner + ".dat");
-        try (var storage = open(folder)) {
+        {
+            var storage = open(folder);
             data.get(storage).select(new ProjectBook.Overview("bridge", "", null, 0, false));
+            storage.save();
         }
+
         assertTrue(Files.isRegularFile(current));
         Files.move(current, legacy);
-        try (var storage = open(folder)) {
+        {
+            var storage = open(folder);
             ProjectBook book = data.get(storage);
             assertEquals("bridge", book.selected());
             book.select(new ProjectBook.Overview("market", "", null, 0, false));
+            storage.save();
         }
+
         assertFalse(Files.exists(current));
-        try (var storage = open(folder)) {
+        {
+            var storage = open(folder);
             assertEquals("market", data.get(storage).selected());
         }
     }
 
     private static DimensionDataStorage open(Path folder) {
-        return new DimensionDataStorage(new SavedData.Context(null, 0), folder, DataFixers.getDataFixer(),
+        return new DimensionDataStorage(folder.toFile(), DataFixers.getDataFixer(),
                 RegistryAccess.EMPTY);
     }
 }

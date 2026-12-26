@@ -6,10 +6,12 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -30,13 +32,13 @@ public final class ServerLink {
     private static final long STOP_OBSERVATION_NANOS = 20_000_000_000L;
     private static final int MAX_UNCONFIRMED_ACTIONS = 16;
 
-    private final java.util.function.Supplier<String> conversation;
+    private final Supplier<String> conversation;
 
     ServerLink() {
         this(null);
     }
 
-    ServerLink(java.util.function.Supplier<String> conversation) {
+    ServerLink(Supplier<String> conversation) {
         this.conversation = conversation;
     }
 
@@ -65,23 +67,27 @@ public final class ServerLink {
             world = currentWorld;
             dimension = currentDimension;
         }
+
         if (!ClientPlayNetworking.canSend(AtelierPackets.REQUEST_TYPE)) {
             return failed("The connected server does not support Atelier requests");
         }
         if (tool == null || tool.length() > 64) {
             return failed("Tool name must be at most 64 characters");
         }
+
         if (arguments == null) {
             return failed("Tool arguments are required");
         }
 
         // Include secondary calls (status polling, screenshots and receipt recovery) in the same scope.
         if (tool.equals("atelier_project")) {
-            if (arguments.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+            if (arguments.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
                 return failed("Shorten the project record");
+            }
             arguments = arguments.deepCopy();
             arguments.add("projectRoots", AtelierClient.session().anchors().projectData());
         }
+
         if (conversation != null
                 && (tool.equals("atelier_action") || tool.equals("scene") || tool.equals("atelier_project"))) {
             if (!conversation.get().equals(ReceiptCheck.text(arguments, "conversation"))) {
@@ -89,11 +95,13 @@ public final class ServerLink {
                 arguments.addProperty("conversation", conversation.get());
             }
         }
+
         long generation = AtelierClient.session().accessGeneration();
         if (generation != 0 || arguments.has("accessGeneration")) {
             arguments = arguments.deepCopy();
             arguments.addProperty("accessGeneration", generation);
         }
+
         String argumentsJson = arguments.toString();
         if (argumentsJson.length() > AtelierPackets.argumentLimit(tool)) {
             return failed("Tool arguments too large. Split the request into smaller regions.");
@@ -113,6 +121,7 @@ public final class ServerLink {
             pending.remove(id);
             rememberUnconfirmed(request);
         }
+
         return future;
     }
 
@@ -135,6 +144,7 @@ public final class ServerLink {
                     request.world(), request.dimension(), request.check()));
             return;
         }
+
         JsonObject result;
         try {
             result = JsonParser.parseString(reply.json()).getAsJsonObject();
@@ -145,6 +155,7 @@ public final class ServerLink {
         if (result.has("phase")) {
             unconfirmed.remove(ReceiptCheck.id(result, "action"));
         }
+
         request.future().complete(result);
     }
 
@@ -156,10 +167,13 @@ public final class ServerLink {
         var actions = new JsonArray();
         var minecraft = Minecraft.getInstance();
         if (minecraft.level == world && minecraft.getConnection() == session) {
-            for (var check : unconfirmed.values())
-                if (conversation == null || conversation.get().equals(check.scope()))
+            for (var check : unconfirmed.values()) {
+                if (conversation == null || conversation.get().equals(check.scope())) {
                     actions.add(check.result());
+                }
+            }
         }
+
         return actions;
     }
 
@@ -173,6 +187,7 @@ public final class ServerLink {
                 unconfirmed.remove(unconfirmed.keySet().iterator().next());
             }
         }
+
         request.unconfirmed();
     }
 
@@ -185,6 +200,7 @@ public final class ServerLink {
                 }
             });
         }
+
         for (var item : stopped) {
             var action = item.getAsJsonObject();
             actions.put(action.get("action").getAsString(), action);
@@ -206,6 +222,7 @@ public final class ServerLink {
         if (observation == null) {
             return;
         }
+
         var minecraft = Minecraft.getInstance();
         if (minecraft.level != world || minecraft.getConnection() != session) {
             stopObservation = null;
@@ -214,6 +231,7 @@ public final class ServerLink {
         if (now >= observation.deadline || observation.checking || now < observation.nextCheck) {
             return;
         }
+
         var queries = new ArrayList<CompletableFuture<Void>>();
         observation.checking = true;
         for (var entry : observation.actions.entrySet()) {
@@ -227,6 +245,7 @@ public final class ServerLink {
                         entry.setValue(reply);
                         observation.publish();
                     }
+
                     return null;
                 }));
             }
@@ -248,6 +267,7 @@ public final class ServerLink {
             if (!running(first)) {
                 return CompletableFuture.completedFuture(first);
             }
+
             return wait.signal().completeOnTimeout(null, 20, TimeUnit.SECONDS)
                     .thenComposeAsync(ignored -> call("atelier_action", args), Minecraft.getInstance());
         }).whenComplete((value, error) -> waits.remove(wait));
@@ -285,8 +305,9 @@ public final class ServerLink {
 
     // This link carries only isolated trial operations. A visit can span its request and reply.
     void followVisit(ClientLevel current) {
-        if (session != Minecraft.getInstance().getConnection())
+        if (session != Minecraft.getInstance().getConnection()) {
             return;
+        }
         dimension = current.dimension().location();
         world = current;
         pending.replaceAll((id, request) -> new Pending(id, request.future, request.startedAtNanos,
@@ -300,6 +321,7 @@ public final class ServerLink {
                     request.session, current, request.dimension, request.check));
         }
     }
+
     public void disconnect() {
         clearStopObservation();
         cancelWaits();
@@ -338,12 +360,14 @@ public final class ServerLink {
             lookup.addProperty("sequence", request.id());
             call("receipt_lookup", lookup).whenComplete((value, error) -> {
                 if (error == null && !value.has("receiptUnavailable") && !value.has("error")
-                        && request.session() == game.getConnection() && request.world() == game.level)
+                        && request.session() == game.getConnection() && request.world() == game.level) {
                     request.future().complete(value);
-                else
+                } else {
                     rememberUnconfirmed(request);
+                }
             });
         }
+
         checkStopped(now);
     }
 
@@ -378,16 +402,21 @@ public final class ServerLink {
 
     private record ReceiptCheck(String action, String request, boolean readOnly, String scope) {
         private static ReceiptCheck sent(String tool, JsonObject args, String scope) {
-            if (AtelierPackets.readOnly(tool, args))
+            if (AtelierPackets.readOnly(tool, args)) {
                 return new ReceiptCheck(null, null, true, scope);
+            }
+
             return switch (tool) {
+                case "atelier_scratch" -> "export".equals(text(args, "op"))
+                        ? newAction(args, scope)
+                        : new ReceiptCheck(null, null, false, scope);
                 case "atelier_nbt" -> "patch".equals(text(args, "op"))
                         ? newAction(args, scope)
                         : new ReceiptCheck(null, null, false, scope);
                 case "atelier_build", "atelier_stamp", "atelier_terrain", "axiom_apply", "structure_import",
                         "rewind_apply" ->
                     newAction(args, scope);
-                case "atelier_action" -> java.util.Set.of("undo", "redo").contains(text(args, "op"))
+                case "atelier_action" -> Set.of("undo", "redo").contains(text(args, "op"))
                         ? newAction(args, scope)
                         : new ReceiptCheck(id(args, "action"), null, false, scope);
                 default -> new ReceiptCheck(null, null, false, scope);
@@ -422,6 +451,7 @@ public final class ServerLink {
                                 ? ""
                                 : " If necessary, retry the original submission with the same request ID.");
             }
+
             if (readOnly) {
                 return "The read did not return a verified result. Retry the query in the same world.";
             }
@@ -430,8 +460,10 @@ public final class ServerLink {
 
         private JsonObject result() {
             var result = Values.error(message());
-            if (!readOnly)
+            if (!readOnly) {
                 result.addProperty("submission", "unknown");
+            }
+
             if (action != null) {
                 result.addProperty("action", action);
                 var query = new JsonObject();
@@ -439,6 +471,7 @@ public final class ServerLink {
                 query.addProperty("action", action);
                 result.add("check", query);
             }
+
             if (request != null) {
                 result.addProperty("request", request);
                 result.addProperty("submission", "unknown");

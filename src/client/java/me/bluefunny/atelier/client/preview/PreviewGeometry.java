@@ -5,9 +5,11 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 final class PreviewGeometry {
     private static final Direction.Axis[] AXES = Direction.Axis.values();
+
     private PreviewGeometry() {
     }
 
@@ -33,6 +35,7 @@ final class PreviewGeometry {
             double length = box.max(t) - box.min(t);
             int count = Math.clamp((int) Math.ceil(length / 3), 1, 8);
             double dash = length / (count + (count - 1) * 0.6);
+
             for (int corner = 0; corner < 4; corner++) {
                 float first = (float) ((corner & 1) == 0 ? box.min(u) : box.max(u));
                 float second = (float) ((corner & 2) == 0 ? box.min(v) : box.max(v));
@@ -54,27 +57,37 @@ final class PreviewGeometry {
             int extent = t == Direction.Axis.Y ? 4096 : range;
             float start = (float) Math.max(-extent, box.min(t));
             float end = (float) Math.min(extent, box.max(t));
-            if (end <= start)
+            if (end <= start) {
                 continue;
+            }
+
             for (int side = 1; side <= 2; side++) {
                 var normal = AXES[(axis + side) % 3];
                 var across = AXES[(axis + 3 - side) % 3];
                 for (int face = 0; face < 2; face++) {
                     boolean lower = face == 0;
-                    if (!box.contains(0, 0, 0) && lower != (Math.abs(box.min(normal)) <= Math.abs(box.max(normal))))
+                    if (!box.contains(0, 0, 0) && lower != (Math.abs(box.min(normal)) <= Math.abs(box.max(normal)))) {
                         continue;
+                    }
+
                     float plane = (float) (lower ? box.min(normal) : box.max(normal));
-                    if (normal != Direction.Axis.Y && Math.abs(plane) > range + 1)
+                    if (normal != Direction.Axis.Y && Math.abs(plane) > range + 1) {
                         continue;
+                    }
                     float alpha = opacity * (1 - .65f * Math.min(1, Math.abs(plane) / range));
                     double first = box.min(across) + .014;
                     int span = across == Direction.Axis.Y ? 4096 : range;
                     int from = Math.max(1, (int) Math.ceil(-span - first));
                     int to = (int) Math.floor(Math.min(span, box.max(across) - .5) - first);
-                    int step = Math.abs(plane) > 256 ? 4 : Math.abs(plane) > 128 ? 2 : 1;
+                    int step = 1;
+
+                    while (step * 128 < Math.abs(plane) || (long) step * 8192 < to - from) {
+                        step *= 2;
+                    }
                     for (int i = ((from + step - 1) / step) * step; i <= to; i += step) {
                         float tick = (float) (first + i);
-                        float u = side == 1 ? plane : tick, v = side == 1 ? tick : plane;
+                        float u = side == 1 ? plane : tick;
+                        float v = side == 1 ? tick : plane;
                         lineVertex(poses, out, axis, start, u, v, r, g, b, alpha);
                         lineVertex(poses, out, axis, end, u, v, r, g, b, alpha);
                     }
@@ -102,25 +115,38 @@ final class PreviewGeometry {
 
     static void regionFaces(PoseStack p, VertexConsumer b, AABB a, float r, float g, float blue, float alpha) {
         // Camera-relative box. Draw only the entry faces so each ray receives the tint once.
-        boxFaces(p, b, a, r, g, blue, alpha, !a.contains(net.minecraft.world.phys.Vec3.ZERO));
+        boxFaces(p, b, a, r, g, blue, alpha, !a.contains(Vec3.ZERO));
     }
 
     private static void boxFaces(PoseStack p, VertexConsumer b, AABB a, float r, float g, float blue, float alpha,
             boolean frontOnly) {
-        float x = (float) a.minX, y = (float) a.minY, z = (float) a.minZ;
-        float endX = (float) a.maxX, endY = (float) a.maxY, endZ = (float) a.maxZ;
-        if (!frontOnly || z > 0)
+        float x = (float) a.minX;
+        float y = (float) a.minY;
+        float z = (float) a.minZ;
+        float endX = (float) a.maxX;
+        float endY = (float) a.maxY;
+        float endZ = (float) a.maxZ;
+        if (!frontOnly || z > 0) {
             face(p, b, x, y, z, endX, y, z, endX, endY, z, x, endY, z, r, g, blue, alpha);
-        if (!frontOnly || endZ < 0)
+        }
+
+        if (!frontOnly || endZ < 0) {
             face(p, b, x, y, endZ, endX, y, endZ, endX, endY, endZ, x, endY, endZ, r, g, blue, alpha);
-        if (!frontOnly || x > 0)
+        }
+        if (!frontOnly || x > 0) {
             face(p, b, x, y, z, x, y, endZ, x, endY, endZ, x, endY, z, r, g, blue, alpha);
-        if (!frontOnly || endX < 0)
+        }
+
+        if (!frontOnly || endX < 0) {
             face(p, b, endX, y, z, endX, y, endZ, endX, endY, endZ, endX, endY, z, r, g, blue, alpha);
-        if (!frontOnly || y > 0)
+        }
+        if (!frontOnly || y > 0) {
             face(p, b, x, y, z, endX, y, z, endX, y, endZ, x, y, endZ, r, g, blue, alpha);
-        if (!frontOnly || endY < 0)
+        }
+
+        if (!frontOnly || endY < 0) {
             face(p, b, x, endY, z, endX, endY, z, endX, endY, endZ, x, endY, endZ, r, g, blue, alpha);
+        }
     }
 
     static void face(PoseStack p, VertexConsumer b, float x1, float y1, float z1, float x2, float y2, float z2,

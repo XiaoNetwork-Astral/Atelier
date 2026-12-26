@@ -61,12 +61,14 @@ public final class Survey {
         if (bounds == null || mode == null || read == null) {
             return error("invalid_request", "Bounds, mode, and reader are required.");
         }
+
         var size = new WorldSurvey.Dimensions(bounds);
         var sampling = sampling(bounds, size, mode, step);
         var sizeError = checkSize(bounds, size, mode, step, sampling);
         if (sizeError != null) {
             return sizeError;
         }
+
         return measure(bounds, size, mode, sampling, read, options, null);
     }
 
@@ -94,6 +96,7 @@ public final class Survey {
                             +
                             " or walk.");
         };
+
         result.add("bounds", boundsJson(bounds.min(), bounds.max()));
         if (sampling != null) {
             addCoverage(result, size, sampling);
@@ -102,12 +105,14 @@ public final class Survey {
             if (result.remove("rareMaterials") != null && result.toString().length() <= MAX_RESPONSE_CHARS) {
                 return result;
             }
+
             JsonObject tooLarge = error("response_limit", "Result exceeds the response limit; split the bounds.");
             tooLarge.addProperty("requestedVolume", volume);
             tooLarge.addProperty("maximumResponseCharacters", MAX_RESPONSE_CHARS);
             tooLarge.add("bounds", boundsJson(bounds.min(), bounds.max()));
             return tooLarge;
         }
+
         return result;
     }
 
@@ -116,6 +121,7 @@ public final class Survey {
                 || size.x() < 1 || size.y() < 1 || size.z() < 1) {
             return null;
         }
+
         long openColumns = MAX_VOLUME / size.y();
         long requestedLimit = !mode.equals("summary") ? Math.min(openColumns, MAX_HEIGHTMAP_COLUMNS) : openColumns;
         var requested = fitSampling(bounds, size, step, requestedLimit);
@@ -123,6 +129,7 @@ public final class Survey {
                 && (!mode.equals("map") || Math.max(requested.xs().size(), requested.zs().size()) <= 256)) {
             return requested;
         }
+
         long overviewLimit = Math.min(openColumns, MAX_OVERVIEW_COLUMNS);
         for (int coarser = step + 1; coarser <= MAX_STEP; coarser++) {
             var sampling = fitSampling(bounds, size, coarser, overviewLimit);
@@ -130,6 +137,7 @@ public final class Survey {
                 return sampling;
             }
         }
+
         return null;
     }
 
@@ -144,6 +152,7 @@ public final class Survey {
         if ((long) chunkXs.size() * chunkZs.size() > WorldSurvey.MAX_CHUNKS) {
             return null;
         }
+
         return new Sampling(step, xs, zs, chunkXs, chunkZs);
     }
 
@@ -155,6 +164,7 @@ public final class Survey {
                 chunks.add(chunk);
             }
         }
+
         return chunks;
     }
 
@@ -167,13 +177,16 @@ public final class Survey {
         if (step < 1 || step > MAX_STEP) {
             return error("invalid_step", "Step must be between 1 and " + MAX_STEP + ".");
         }
+
         if (size.x() < 1 || size.y() < 1 || size.z() < 1) {
             return error("invalid_bounds", "Bounds must have ordered minimum and maximum coordinates.");
         }
         JsonObject result;
         boolean slice = mode.equals("map") && SurveyMap.flat(size);
-        if (slice && (size.exceeds(4096) || size.x() > 256 || size.y() > 256 || size.z() > 256))
+        if (slice && (size.exceeds(4096) || size.x() > 256 || size.y() > 256 || size.z() > 256)) {
             return error("map_limit", "Split the slice into at most 4096 cells and 256 per axis.");
+        }
+
         if (overviewMode(mode) && !slice) {
             if (sampling != null) {
                 return null;
@@ -194,6 +207,7 @@ public final class Survey {
         } else {
             return null;
         }
+
         var dimensions = new JsonArray(3);
         dimensions.add(size.x());
         dimensions.add(size.y());
@@ -207,6 +221,7 @@ public final class Survey {
             case "terrain", "corridor" -> size.y() <= MAX_VOLUME;
             default -> false;
         };
+
         if (suggestFirstPart) {
             result.add("suggestedFirstPart",
                     Values.box(firstPart(bounds.min(), size, MAX_VOLUME, mode, step)));
@@ -229,6 +244,7 @@ public final class Survey {
             long maxSamplesZ = MAX_HEIGHTMAP_COLUMNS / samplesOnAxis(x, step);
             z = Math.min(z, (maxSamplesZ - 1) * step + 1);
         }
+
         long y = Math.min(size.y(), limit / x / z);
         return BlockBox.of(from, new BlockPos((int) (from.getX() + x - 1), (int) (from.getY() + y - 1),
                 (int) (from.getZ() + z - 1)));
@@ -247,6 +263,7 @@ public final class Survey {
             if (state != null) {
                 observed.accept(pos);
             }
+
             return state;
         };
     }
@@ -262,6 +279,7 @@ public final class Survey {
         long unknown = 0;
         long missingColumns = 0;
         var terrain = new ColumnProfile.Summary();
+
         for (int z : sampling.zs()) {
             for (int x : sampling.xs()) {
                 var column = new ColumnProfile();
@@ -273,6 +291,7 @@ public final class Survey {
                         unknown++;
                         continue;
                     }
+
                     known++;
                     String blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                     long count = histogram.merge(blockId, 1L, Long::sum);
@@ -286,6 +305,7 @@ public final class Survey {
                         rarePositions.remove(blockId);
                     }
                 }
+
                 terrain.add(column);
                 if (column.missing) {
                     missingColumns++;
@@ -307,6 +327,7 @@ public final class Survey {
         for (Map.Entry<String, Long> entry : histogram.entrySet()) {
             counts.addProperty(entry.getKey(), entry.getValue());
         }
+
         result.add("materialHistogram", counts);
         if (unknown == 0 && !rarePositions.isEmpty()) {
             result.add("rareMaterials", rareMaterials(histogram, rarePositions));
@@ -326,6 +347,7 @@ public final class Survey {
         for (String block : blocks.subList(0, Math.min(blocks.size(), MAX_RARE_MATERIALS))) {
             long count = histogram.get(block);
             var positions = new JsonArray();
+
             for (var pos : rarePositions.get(block)) {
                 positions.add(posJson(pos.getX(), pos.getY(), pos.getZ()));
             }
@@ -336,6 +358,7 @@ public final class Survey {
             sample.addProperty("truncated", count > positions.size());
             samples.add(sample);
         }
+
         var result = new JsonObject();
         result.addProperty("count", blocks.size());
         result.addProperty("truncated", blocks.size() > samples.size());
@@ -356,6 +379,7 @@ public final class Survey {
         long known = 0;
         long unknown = 0;
         long missingColumns = 0;
+
         for (int z : zs) {
             JsonArray topRow = new JsonArray();
             JsonArray waterRow = new JsonArray();
@@ -365,23 +389,28 @@ public final class Survey {
                     var pos = new BlockPos(x, (int) y, z);
                     BlockState state = read.apply(pos);
                     // Surface measurements never refresh concealed block states.
-                    if (state == null)
+                    if (state == null) {
                         unknown++;
-                    else {
+                    } else {
                         known++;
-                        if (observed != null && column.visible())
+                        if (observed != null && column.visible()) {
                             observed.accept(pos);
+                        }
                     }
+
                     column.visit((int) y, state);
                 }
-                if (column.missing)
+                if (column.missing) {
                     missingColumns++;
+                }
+
                 addHeightValue(topRow, column.top, column.unknown(column.top));
                 addHeightValue(waterRow, column.water, column.unknown(column.water));
             }
             topRows.add(topRow);
             waterRows.add(waterRow);
         }
+
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
         result.addProperty("mode", "heightmap");
@@ -407,6 +436,7 @@ public final class Survey {
                 payload = compact;
             }
         }
+
         for (var entry : payload.entrySet()) {
             result.add(entry.getKey(), entry.getValue());
         }
@@ -425,12 +455,14 @@ public final class Survey {
                     && waterRow.equals(water.get(endZ + 1))) {
                 endZ++;
             }
+
             for (int x = 0; x < xs.size();) {
                 int endX = x;
                 while (endX + 1 < xs.size() && topRow.get(x).equals(topRow.get(endX + 1))
                         && waterRow.get(x).equals(waterRow.get(endX + 1))) {
                     endX++;
                 }
+
                 var band = new JsonArray();
                 band.add(xs.get(x));
                 band.add(zs.get(z));
@@ -441,6 +473,7 @@ public final class Survey {
                 bands.add(band);
                 x = endX + 1;
             }
+
             z = endZ + 1;
         }
         return bands;
@@ -463,32 +496,45 @@ public final class Survey {
             Consumer<BlockPos> observed, int offset) {
         // Buffer one run at a time. A lookahead read must never grant authority for the next page.
         JsonArray runs = new JsonArray();
-        int cursor = offset, known = 0, bytes = 0;
-        int width = bounds.sizeX(), depth = bounds.sizeZ();
+        int cursor = offset;
+        int known = 0;
+        int bytes = 0;
+        int width = bounds.sizeX();
+        int depth = bounds.sizeZ();
         BlockState state = null;
+
         while (cursor < volume && runs.size() < MAX_SECTION_RUNS) {
             BlockPos start = at(bounds, width, depth, cursor);
-            if (cursor == offset)
+            if (cursor == offset) {
                 state = read.apply(start);
+            }
+
             int end = cursor + 1;
             BlockState next = null;
             while (end < volume) {
                 next = read.apply(at(bounds, width, depth, end));
-                if (!Objects.equals(next, state))
+                if (!Objects.equals(next, state)) {
                     break;
+                }
+
                 end++;
             }
             var run = sectionRun(start.getX(), start.getY(), start.getZ(), end - cursor, state);
             bytes += run.toString().length() + 1;
-            if (bytes > MAX_RESPONSE_CHARS - 1800)
+            if (bytes > MAX_RESPONSE_CHARS - 1800) {
                 break;
+            }
+
             runs.add(run);
             if (state != null) {
                 known += end - cursor;
-                if (observed != null)
-                    for (int i = cursor; i < end; i++)
+                if (observed != null) {
+                    for (int i = cursor; i < end; i++) {
                         observed.accept(at(bounds, width, depth, i));
+                    }
+                }
             }
+
             cursor = end;
             state = next;
         }
@@ -504,13 +550,16 @@ public final class Survey {
             result.addProperty("next",
                     "Call atelier_section with identical bounds and source, offset=nextOffset. Only this page has been read.");
         }
+
         addVolume(result, cursor - offset, known, cursor - offset - known);
         result.add("runs", runs);
         return result;
     }
+
     private static BlockPos at(BlockBox bounds, int width, int depth, int i) {
         return bounds.min().offset(i % width, i / width / depth, i / width % depth);
     }
+
     private static JsonObject clearance(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
         JsonArray blockerSamples = new JsonArray();
         long known = 0;
@@ -541,6 +590,7 @@ public final class Survey {
                 }
             }
         }
+
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
         result.addProperty("mode", "clearance");
@@ -614,6 +664,7 @@ public final class Survey {
         for (long value = min; value <= max; value += step) {
             samples.add((int) value);
         }
+
         if (samples.getLast() != max) {
             samples.add(max);
         }

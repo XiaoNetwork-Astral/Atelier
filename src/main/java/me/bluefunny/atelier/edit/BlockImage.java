@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.Objects;
+
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
@@ -18,8 +20,9 @@ public record BlockImage(BlockState state, @Nullable CompoundTag data, @Nullable
     public BlockImage withBiome(ResourceKey<Biome> value) {
         return new BlockImage(state, data, value);
     }
+
     public boolean sameBlock(BlockImage other) {
-        return state == other.state && java.util.Objects.equals(data, other.data);
+        return state == other.state && Objects.equals(data, other.data);
     }
 
     public static BlockImage of(BlockState state) {

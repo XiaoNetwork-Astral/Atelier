@@ -8,13 +8,10 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.storage.TagValueInput;
-import net.minecraft.world.level.storage.TagValueOutput;
 
 import me.bluefunny.atelier.edit.NbtPatch;
 
@@ -22,6 +19,7 @@ import me.bluefunny.atelier.edit.NbtPatch;
 final class NbtCodec {
     private NbtCodec() {
     }
+
     static final class Invalid extends IllegalArgumentException {
         Invalid(String reason) {
             super(reason);
@@ -29,47 +27,44 @@ final class NbtCodec {
     }
 
     static void check(ServerPlayer player, BlockState state) {
-        if (!(state.getBlock() instanceof EntityBlock) || !state.hasBlockEntity())
+        if (!(state.getBlock() instanceof EntityBlock) || !state.hasBlockEntity()) {
             throw new Invalid("Expected a block with a block entity");
-        if (state.getBlock() instanceof GameMasterBlock && !player.canUseGameMasterBlocks())
+        }
+        if (state.getBlock() instanceof GameMasterBlock && !player.canUseGameMasterBlocks()) {
             throw new Invalid("Restricted block");
+        }
     }
 
     static void verify(BlockEntity entity, BlockPos pos, BlockState state) {
         if (entity == null || entity.isRemoved() || !entity.getBlockPos().equals(pos)
                 || !entity.getType().isValid(state)
-                || entity.getBlockState().getBlock() != state.getBlock())
+                || entity.getBlockState().getBlock() != state.getBlock()) {
             throw new Invalid("Missing or incompatible block entity");
+        }
     }
 
     static BlockEntity create(BlockPos pos, BlockState state) {
-        if (!(state.getBlock() instanceof EntityBlock block))
+        if (!(state.getBlock() instanceof EntityBlock block)) {
             throw new Invalid("Expected a block entity");
+        }
         var entity = block.newBlockEntity(pos, state);
         verify(entity, pos, state);
         return entity;
     }
 
     static CompoundTag save(BlockEntity entity, HolderLookup.Provider lookup) {
-        var problems = new ProblemReporter.Collector();
-        var output = TagValueOutput.createWithContext(problems, lookup);
-        entity.saveWithoutMetadata(output);
-        if (!problems.isEmpty())
-            throw new Invalid("Block entity could not be serialized");
-        var tag = output.buildResult();
+        var tag = entity.saveWithoutMetadata(lookup);
         try {
             NbtPatch.check(tag);
         } catch (IllegalArgumentException invalid) {
             throw new Invalid("Saved NBT exceeds size or nesting limits");
         }
+
         return tag;
     }
 
     static void load(BlockEntity entity, CompoundTag tag, HolderLookup.Provider lookup) {
-        var problems = new ProblemReporter.Collector();
-        entity.loadWithComponents(TagValueInput.create(problems, lookup, tag.copy()));
-        if (!problems.isEmpty())
-            throw new Invalid("Block entity decoder rejected NBT fields or types");
+        entity.loadWithComponents(tag.copy(), lookup);
     }
 
     static JsonObject describe(BlockEntity entity, CompoundTag tag) {
@@ -87,11 +82,10 @@ final class NbtCodec {
             var entity = create(BlockPos.ZERO, state);
             var data = save(entity, lookup);
             var result = describe(entity, data);
-            var problems = new ProblemReporter.Collector();
-            var probe = new NbtFields(TagValueInput.create(problems, lookup, data.copy()));
-            entity.loadWithComponents(probe);
+            var probe = new NbtFields(data.copy());
+            entity.loadWithComponents(probe, lookup);
             result.add("observedFields", probe.fields());
-            result.addProperty("defaultDecoded", problems.isEmpty());
+            result.addProperty("defaultDecoded", data.equals(save(entity, lookup)));
             result.addProperty("partial", true);
             return result;
         } catch (Invalid failure) {

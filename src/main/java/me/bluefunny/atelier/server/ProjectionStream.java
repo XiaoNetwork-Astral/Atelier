@@ -1,6 +1,8 @@
 package me.bluefunny.atelier.server;
 
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -20,6 +22,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.edit.ActionReport;
+import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.network.AtelierPackets;
@@ -28,10 +31,12 @@ import me.bluefunny.atelier.network.ProjectionWire;
 
 /** Approval names complete server actions. View windows have no effect on the approval set. */
 final class ProjectionStream {
-    static final int LIVE_CELLS = 32768, SEND_CELLS = 4096;
-    private static final int LIVE_SECTIONS = 256, SEND_SECTIONS = 12;
+    static final int LIVE_CELLS = 32768;
+    static final int SEND_CELLS = 4096;
+    private static final int LIVE_SECTIONS = 256;
+    private static final int SEND_SECTIONS = 12;
     private final Map<UUID, Source> sources = new LinkedHashMap<>();
-    private final Set<UUID> enabled = new HashSet<>();
+    private final Map<UUID, Integer> enabled = new HashMap<>();
     private final Set<Tile> visible = new HashSet<>();
     private final ArrayList<Tile> waiting = new ArrayList<>();
     private Vec3 center;
@@ -44,11 +49,13 @@ final class ProjectionStream {
         public int hashCode() {
             return Long.hashCode(revision);
         }
+
         @Override
         public boolean equals(Object other) {
             return this == other;
         }
     }
+
     private record Tile(Source source, EditPages.Page page, boolean overview) {
         JsonObject packet(boolean add) {
             var action = source.action();
@@ -60,17 +67,20 @@ final class ProjectionStream {
             event.addProperty("section", page.section());
             if (add && overview) {
                 // The outline only describes edited locations. Keep per-block models in the detail budget.
-                var removed = new java.util.BitSet();
-                if (page.uniform() == 1)
+                var removed = new BitSet();
+                if (page.uniform() == 1) {
                     removed.or(page.cells());
-                else if (page.uniform() < 0)
+                } else if (page.uniform() < 0) {
                     for (int i = page.start(); i < page.start() + page.count(); i++) {
                         var edit = source.pages().get(i);
-                        if (edit.target().state().isAir())
+                        if (edit.target().state().isAir()) {
                             removed.set(SectionPos.sectionRelativePos(edit.pos()));
+                        }
                     }
-                event.addProperty("coverage", java.util.Base64.getEncoder().encodeToString(page.cells().toByteArray()));
-                event.addProperty("removed", java.util.Base64.getEncoder().encodeToString(removed.toByteArray()));
+                }
+
+                event.addProperty("coverage", Base64.getEncoder().encodeToString(page.cells().toByteArray()));
+                event.addProperty("removed", Base64.getEncoder().encodeToString(removed.toByteArray()));
             } else if (add) {
                 event.addProperty("runs", ProjectionWire.encode(source.pages(), page));
                 if (page.linked()) {
@@ -78,31 +88,43 @@ final class ProjectionStream {
                     for (int i = page.start(); i < page.start() + page.count(); i++) {
                         var edit = source.pages().get(i);
                         if (edit.changesBiome()
-                                && me.bluefunny.atelier.edit.BiomePatch.origin(edit.pos()).equals(edit.pos()))
+                                && BiomePatch.origin(edit.pos()).equals(edit.pos())) {
                             biomes.addProperty(Long.toString(edit.pos().asLong()),
                                     edit.target().biome().location().toString());
+                        }
                     }
-                    if (!biomes.isEmpty())
+
+                    if (!biomes.isEmpty()) {
                         event.add("biomes", biomes);
+                    }
                 }
             }
+
             return event;
         }
     }
-    void setVisible(UUID version, boolean show) {
-        if (show ? enabled.add(version) : enabled.remove(version))
+
+    void setVisible(UUID version, boolean show, int overview) {
+        Integer previous = show ? enabled.put(version, overview) : enabled.remove(version);
+        if (show ? previous == null || previous != overview : previous != null) {
             center = null;
+        }
     }
+
     void remove(BuildAction action) {
         var source = sources.remove(action.id());
-        if (source == null)
+        if (source == null) {
             return;
+        }
+
         visible.removeIf(tile -> tile.source() == source);
         waiting.clear();
         center = null;
-        if (sources.values().stream().noneMatch(s -> s.action.design().equals(action.design())))
+        if (sources.values().stream().noneMatch(s -> s.action.design().equals(action.design()))) {
             enabled.remove(action.design());
+        }
     }
+
     boolean contains(BuildAction action) {
         return sources.containsKey(action.id());
     }
@@ -110,10 +132,12 @@ final class ProjectionStream {
     void describe(ServerPlayer player, BuildAction action, String owner, Map<Integer, BlockBox> areas) {
         var source = sources.get(action.id());
         if (source == null || source.pages() != action.pages()) {
-            boolean viewing = enabled.contains(action.design());
+            Integer viewing = enabled.get(action.design());
             remove(action);
-            if (viewing)
-                enabled.add(action.design());
+            if (viewing != null) {
+                enabled.put(action.design(), viewing);
+            }
+
             source = new Source(action, action.pages(), ++sequence);
             sources.put(action.id(), source);
             center = null;
@@ -142,15 +166,18 @@ final class ProjectionStream {
                         box.max().getY());
                 continue;
             }
+
             var section = SectionPos.of(page.section());
             for (int i = page.cells().nextSetBit(0); i >= 0; i = page.cells().nextSetBit(i + 1)) {
                 BlockPos pos = section.relativeToBlockPos((short) i);
                 int id = 0;
-                for (var entry : candidates)
+                for (var entry : candidates) {
                     if (entry.getValue().contains(pos)) {
                         id = entry.getKey();
                         break;
                     }
+                }
+
                 include(limits, id, pos.getY(), pos.getY());
             }
         }
@@ -162,13 +189,16 @@ final class ProjectionStream {
             row.add(range[1]);
             out.add(row);
         });
+
         return out;
     }
+
     private static void include(Map<Integer, int[]> limits, int id, int min, int max) {
         var range = limits.computeIfAbsent(id, k -> new int[]{min, max});
         range[0] = Math.min(range[0], min);
         range[1] = Math.max(range[1], max);
     }
+
     private record Candidate(Tile tile, double distance) {
     }
 
@@ -176,60 +206,84 @@ final class ProjectionStream {
         radius = ProjectionRange.blocks(player.requestedViewDistance());
         var candidates = new ArrayList<Candidate>();
         for (var source : sources.values()) {
-            if (!enabled.contains(source.action().design()))
+            Integer overview = enabled.get(source.action().design());
+            if (overview == null) {
                 continue;
+            }
+
+            double limit = Math.max(overview, radius) + 2d;
             for (var page : source.pages.pages()) {
                 var bounds = page.bounds().aabb();
-                if (ProjectionRange.horizontalSquared(bounds, eye) <= (radius + 2) * (radius + 2))
-                    candidates.add(new Candidate(new Tile(source, page, false), bounds.distanceToSqr(eye)));
+                double distance = ProjectionRange.horizontalSquared(bounds, eye);
+                if (distance <= limit * limit) {
+                    // Distant pages carry masks only. Never query terrain or load a chunk for a distant view.
+                    boolean distant = distance > (radius + 2) * (radius + 2);
+                    candidates.add(new Candidate(new Tile(source, page, distant), bounds.distanceToSqr(eye)));
+                }
             }
         }
+
         candidates.sort(Comparator.comparingDouble(Candidate::distance));
         var desired = new HashSet<Tile>();
         waiting.clear();
         next = 0;
-        int remaining = LIVE_CELLS, detailed = 0;
+        int remaining = LIVE_CELLS;
+        int detailed = 0;
         for (var c : candidates) {
             var tile = c.tile();
-            if (tile.page.count() > remaining || detailed >= LIVE_SECTIONS)
-                tile = new Tile(tile.source, tile.page, true);
-            else {
-                remaining -= tile.page.count();
-                detailed++;
+            if (!tile.overview) {
+                if (tile.page.count() > remaining || detailed >= LIVE_SECTIONS) {
+                    tile = new Tile(tile.source, tile.page, true);
+                } else {
+                    remaining -= tile.page.count();
+                    detailed++;
+                }
             }
+
             desired.add(tile);
-            if (!visible.contains(tile))
+            if (!visible.contains(tile)) {
                 waiting.add(tile);
+            }
         }
+
         visible.removeIf(tile -> {
-            if (desired.contains(tile))
+            if (desired.contains(tile)) {
                 return false;
+            }
             send(player, tile.packet(false));
             return true;
         });
         center = eye;
     }
+
     void tick(ServerPlayer player, SelectionAccess access) {
-        if (sources.isEmpty())
+        if (sources.isEmpty()) {
             return;
+        }
         var eye = player.getEyePosition();
         if (center == null || center.distanceToSqr(eye) >= 4
-                || radius != ProjectionRange.blocks(player.requestedViewDistance()))
+                || radius != ProjectionRange.blocks(player.requestedViewDistance())) {
             refresh(player, eye);
+        }
+
         int left = SEND_CELLS;
         for (int sent = 0; sent < SEND_SECTIONS && next < waiting.size(); sent++) {
             var tile = waiting.get(next);
             int cost = tile.overview && tile.page.uniform() >= 0 ? 1 : tile.page.count();
-            if (left < cost)
+            if (left < cost) {
                 break;
+            }
+
             next++;
-            if (access.privateArea(tile.page.bounds()) && access.privateAction(tile.source.action()))
+            if (access.privateArea(tile.page.bounds()) && access.privateAction(tile.source.action())) {
                 continue;
+            }
             left -= cost;
             send(player, tile.packet(true));
             visible.add(tile);
         }
     }
+
     private static void send(ServerPlayer player, JsonObject data) {
         ServerPlayNetworking.send(player, new AtelierPackets.Display(data.toString()));
     }

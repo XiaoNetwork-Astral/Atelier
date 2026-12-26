@@ -16,11 +16,10 @@ import net.minecraft.world.level.block.BaseTorchBlock;
 import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.CandleBlock;
 import net.minecraft.world.level.block.CarpetBlock;
-import net.minecraft.world.level.block.FlowerBedBlock;
 import net.minecraft.world.level.block.FlowerBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.LanternBlock;
-import net.minecraft.world.level.block.MossyCarpetBlock;
+import net.minecraft.world.level.block.PinkPetalsBlock;
 import net.minecraft.world.level.block.SaplingBlock;
 import net.minecraft.world.level.block.StandingSignBlock;
 import net.minecraft.world.level.block.TallGrassBlock;
@@ -46,24 +45,28 @@ final class SupportCheck {
         var block = change.after().image().state().getBlock();
         var type = block.getClass();
         // Restrict ground decorations to known implementations. Subclasses can add other survival rules.
-        if (block instanceof LanternBlock || block instanceof CarpetBlock || block instanceof MossyCarpetBlock
+        if (block instanceof LanternBlock || block instanceof CarpetBlock
                 || block instanceof CandleBlock || block instanceof BaseTorchBlock || block instanceof LadderBlock
-                || type == FlowerBlock.class || type == FlowerBedBlock.class || type == StandingSignBlock.class
+                || type == FlowerBlock.class || type == PinkPetalsBlock.class || type == StandingSignBlock.class
                 || type == AzaleaBlock.class || type == BushBlock.class || type == TallGrassBlock.class
                 || type == SaplingBlock.class) {
-            if (indices == null)
+            if (indices == null) {
                 indices = new IntArrayList();
+            }
+
             indices.add(index);
         }
     }
 
     // Keep the same evenly spaced sample, including both endpoints, after the last batch.
     void seal(List<Change> changes) {
-        if (indices == null)
+        if (indices == null) {
             return;
+        }
         total = indices.size();
         int count = Math.min(total, MAX_CHECKS);
         samples = new ArrayList<>(count);
+
         for (int i = 0; i < count; i++) {
             int index = total == count ? i : (int) ((long) i * (total - 1) / (count - 1));
             samples.add(changes.get(indices.getInt(index)));
@@ -80,21 +83,25 @@ final class SupportCheck {
         if (samples.isEmpty() || !WorldSurvey.canRead(player)) {
             return;
         }
-        var level = player.level();
+        var level = player.serverLevel();
         var access = SelectionAccess.current(player);
         int count = samples.size();
         int unknown = 0;
         int unsupported = 0;
         var samples = new JsonArray();
+
         for (var change : this.samples) {
             var pos = change.pos();
-            if (access.hiddenCell(pos))
+            if (access.hiddenCell(pos)) {
                 continue;
+            }
+
             var chunk = loaded(level, pos);
             if (chunk == null) {
                 unknown++;
                 continue;
             }
+
             var state = change.after().image().state();
             // Native readback already tracked this position. Never allocate a revision for its neighbor.
             if (chunk.getBlockState(pos) != state || BlockRevisions.at(chunk, pos) != change.after().revision()) {
@@ -107,6 +114,7 @@ final class SupportCheck {
                     && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
                 direction = state.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
             }
+
             var support = pos.relative(direction);
             if (access.hiddenCell(support) || loaded(level, support) == null) {
                 unknown++;
@@ -123,17 +131,20 @@ final class SupportCheck {
                 }
             }
         }
+
         var check = new JsonObject();
         if (unsupported > 0) {
             check.addProperty("unsupported", unsupported);
             check.add("samples", samples);
         }
+
         if (unknown > 0) {
             check.addProperty("unknown", unknown);
         }
         if (total > count) {
             check.addProperty("unsampled", total - count);
         }
+
         if (!check.isEmpty()) {
             report.add("supportCheck", check);
         }

@@ -15,6 +15,7 @@ import net.minecraft.world.level.Level;
 public interface ScratchServerAccess {
     @Accessor("levels")
     Map<ResourceKey<Level>, ServerLevel> atelier$levels();
+
     @Accessor("executor")
     Executor atelier$executor();
 }

@@ -1,13 +1,16 @@
 package me.bluefunny.atelier.geometry;
 
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 
@@ -27,7 +30,18 @@ final class RevolvedProfile {
     private RevolvedProfile() {
     }
 
-    static Shapes.RevolutionReport emit(BlockPos center, BlockPos axis, List<BlockPos> points, int shell,
+    private record Geometry(Grid grid, DistanceProfile profile, ArrayDeque<Point[]> pending) {
+        // Keep the unfinished right half on the stack so even very large profiles can yield between subdivisions.
+        boolean refine() {
+            if (pending.isEmpty()) {
+                return false;
+            }
+            subdivide(pending.removeFirst(), profile.vertices, pending);
+            return true;
+        }
+    }
+
+    private static Geometry prepare(BlockPos center, BlockPos axis, List<BlockPos> points, int shell,
             double tolerance, Consumer<BlockPos> sink) {
         Objects.requireNonNull(center, "center");
         Objects.requireNonNull(axis, "axisDirection");
@@ -45,6 +59,7 @@ final class RevolvedProfile {
         for (var point : points) {
             controls.add(frame.projectControl(point, axis));
         }
+
         if (controls.getFirst().axial > controls.getLast().axial) {
             Collections.reverse(controls);
         }
@@ -53,6 +68,7 @@ final class RevolvedProfile {
                 throw new IllegalArgumentException("Profile control projections along axisDirection must be monotone");
             }
         }
+
         if (controls.getLast().axial <= controls.getFirst().axial
                 || controls.stream().allMatch(point -> point.radius <= ROUNDING_MARGIN)) {
             throw new IllegalArgumentException("Revolution requires a profile with axial length and positive radius");
@@ -61,8 +77,73 @@ final class RevolvedProfile {
         Grid grid = frame.bounds(controls);
         var polyline = new ArrayList<Point>();
         polyline.add(controls.getFirst());
-        flatten(controls.toArray(Point[]::new), polyline);
-        var profile = new DistanceProfile(frame, polyline);
+        var pending = new ArrayDeque<Point[]>();
+        pending.add(controls.toArray(Point[]::new));
+        return new Geometry(grid, new DistanceProfile(frame, polyline), pending);
+    }
+
+    // Scratch writes are staged, so a late tolerance failure can discard the whole edit. Compute neighbors
+    // on demand instead of reserving the entire bounding volume, including its empty interior.
+    static BooleanSupplier incremental(BlockPos center, BlockPos axis, List<BlockPos> points, int shell,
+            double tolerance, Consumer<BlockPos> sink) {
+        var geometry = prepare(center, axis, points, shell, tolerance, sink);
+        var grid = geometry.grid;
+        var profile = geometry.profile;
+        var outer = new Deviation();
+        var inner = new Deviation();
+        Cells cells = (x, y, z) -> material(profile.depth(x, y, z, shell + ROUNDING_MARGIN), shell);
+        var positions = Shapes.positions(BlockBox.of(new BlockPos(grid.minX, grid.minY, grid.minZ),
+                new BlockPos(grid.maxX, grid.maxY, grid.maxZ)));
+        return new BooleanSupplier() {
+            private boolean any;
+
+            @Override
+            public boolean getAsBoolean() {
+                if (geometry.refine()) {
+                    return true;
+                }
+                if (!positions.hasNext()) {
+                    if (!any) {
+                        throw new IllegalArgumentException(
+                                "The revolution contains no block centers in its requested shell");
+                    }
+
+                    return false;
+                }
+                var pos = positions.next();
+                profile.distanceTests = 0;
+                if (cells.cell(pos.getX(), pos.getY(), pos.getZ()) == MATERIAL) {
+                    // The same upper bound used in checkFaces certifies all faces for ordinary tolerances.
+                    if (tolerance < HALF_BLOCK_DIAGONAL + ROUNDING_MARGIN + MAX_DISTANCE_ERROR) {
+                        checkFaces(profile, cells, pos.getX(), pos.getY(), pos.getZ(), shell, tolerance, outer, inner);
+                    }
+                    any = true;
+                    sink.accept(pos);
+                }
+
+                return true;
+            }
+        };
+    }
+
+    private static byte material(double depth, int shell) {
+        if (depth < -ROUNDING_MARGIN) {
+            return 0;
+        }
+        return shell == 0 || depth <= shell + ROUNDING_MARGIN ? MATERIAL : CAVITY;
+    }
+
+    static Shapes.RevolutionReport emit(BlockPos center, BlockPos axis, List<BlockPos> points, int shell,
+            double tolerance, Consumer<BlockPos> sink) {
+        var geometry = prepare(center, axis, points, shell, tolerance, sink);
+        var grid = geometry.grid;
+        var profile = geometry.profile;
+        while (geometry.refine()) {
+            if (profile.vertices.size() > MAX_SEGMENTS + 1) {
+                throw new IllegalArgumentException("Profile needs more than " + MAX_SEGMENTS + " curve segments");
+            }
+        }
+
         if (grid.cells() > MAX_DISTANCE_TESTS / profile.testsPerQuery()) {
             throw new IllegalArgumentException("Revolved profile and raster bounds exceed the distance-test limit of "
                     + MAX_DISTANCE_TESTS);
@@ -71,12 +152,7 @@ final class RevolvedProfile {
         for (int y = grid.minY; y <= grid.maxY; y++) {
             for (int z = grid.minZ; z <= grid.maxZ; z++) {
                 for (int x = grid.minX; x <= grid.maxX; x++) {
-                    double depth = profile.depth(x, y, z);
-                    if (depth >= -ROUNDING_MARGIN) {
-                        raster.cells[grid.index(x, y, z)] = shell == 0 || depth <= shell + ROUNDING_MARGIN
-                                ? MATERIAL
-                                : CAVITY;
-                    }
+                    raster.cells[grid.index(x, y, z)] = material(profile.depth(x, y, z), shell);
                 }
             }
         }
@@ -90,12 +166,14 @@ final class RevolvedProfile {
         int maxX = Integer.MIN_VALUE;
         int maxY = Integer.MIN_VALUE;
         int maxZ = Integer.MIN_VALUE;
+
         for (int y = grid.minY; y <= grid.maxY; y++) {
             for (int z = grid.minZ; z <= grid.maxZ; z++) {
                 for (int x = grid.minX; x <= grid.maxX; x++) {
                     if (raster.cell(x, y, z) != MATERIAL) {
                         continue;
                     }
+
                     count++;
                     minX = Math.min(minX, x);
                     minY = Math.min(minY, y);
@@ -107,6 +185,7 @@ final class RevolvedProfile {
                 }
             }
         }
+
         if (count == 0) {
             throw new IllegalArgumentException("The revolution contains no block centers in its requested shell");
         }
@@ -119,11 +198,12 @@ final class RevolvedProfile {
                 }
             }
         }
+
         return new Shapes.RevolutionReport(new BlockPos(minX, minY, minZ), new BlockPos(maxX, maxY, maxZ), count,
                 outer.bound, outer.pos, inner.pos == null ? null : inner.bound, inner.pos);
     }
 
-    private static void flatten(Point[] controls, List<Point> out) {
+    private static void subdivide(Point[] controls, List<Point> out, ArrayDeque<Point[]> pending) {
         Point start = controls[0];
         Point end = controls[controls.length - 1];
         double error = 0;
@@ -134,10 +214,8 @@ final class RevolvedProfile {
             double radius = start.radius + t * (end.radius - start.radius);
             error = Math.max(error, Math.hypot(controls[i].axial - axial, controls[i].radius - radius));
         }
+
         if (error <= PROFILE_ERROR) {
-            if (out.size() > MAX_SEGMENTS) {
-                throw new IllegalArgumentException("Profile needs more than " + MAX_SEGMENTS + " curve segments");
-            }
             out.add(end);
             return;
         }
@@ -146,19 +224,21 @@ final class RevolvedProfile {
         Point[] work = controls.clone();
         left[0] = start;
         right[controls.length - 1] = end;
+
         for (int level = 1; level < controls.length; level++) {
             for (int i = 0; i < controls.length - level; i++) {
                 work[i] = new Point((work[i].axial + work[i + 1].axial) / 2,
                         (work[i].radius + work[i + 1].radius) / 2);
             }
+
             left[level] = work[0];
             right[controls.length - 1 - level] = work[controls.length - 1 - level];
         }
-        flatten(left, out);
-        flatten(right, out);
+        pending.addFirst(right);
+        pending.addFirst(left);
     }
 
-    private static void checkFaces(DistanceProfile profile, Raster raster, int x, int y, int z,
+    private static void checkFaces(DistanceProfile profile, Cells raster, int x, int y, int z,
             int shell, double tolerance, Deviation outer, Deviation inner) {
         for (Direction face : FACES) {
             int dx = face.getStepX();
@@ -168,6 +248,7 @@ final class RevolvedProfile {
             if (neighbor == MATERIAL) {
                 continue;
             }
+
             boolean cavity = neighbor == CAVITY;
             double level = cavity ? shell : 0;
             double faceX = x + 0.5 * dx;
@@ -183,6 +264,7 @@ final class RevolvedProfile {
                 int v = dz == 0 ? 2 : 1;
                 upper = measureFace(profile, faceX, faceY, faceZ, u, v, 0.5, level, tolerance, FACE_REFINEMENTS);
             }
+
             (cavity ? inner : outer).accept(upper, x, y, z);
         }
     }
@@ -195,6 +277,7 @@ final class RevolvedProfile {
         if (high <= tolerance) {
             return high;
         }
+
         if (low > tolerance || refinements == 0) {
             throw new IllegalArgumentException(String.format(Locale.ROOT,
                     "Revolution %s face at (%.4f, %.4f, %.4f): %s %.6f blocks against tolerance %.6f",
@@ -214,6 +297,7 @@ final class RevolvedProfile {
                         u, v, quarterSide, level, tolerance, refinements - 1));
             }
         }
+
         return measured;
     }
 
@@ -287,6 +371,7 @@ final class RevolvedProfile {
             if (width > MAX_CELLS || height > MAX_CELLS / width || depth > MAX_CELLS / (width * height)) {
                 throw new IllegalArgumentException("Revolution raster bounds exceed " + MAX_CELLS + " candidate cells");
             }
+
             return (int) (width * height * depth);
         }
 
@@ -295,11 +380,18 @@ final class RevolvedProfile {
         }
     }
 
-    private record Raster(Grid grid, byte[] cells) {
-        byte cell(int x, int y, int z) {
+    @FunctionalInterface
+    private interface Cells {
+        byte cell(int x, int y, int z);
+    }
+
+    private record Raster(Grid grid, byte[] cells) implements Cells {
+        @Override
+        public byte cell(int x, int y, int z) {
             if (x < grid.minX || x > grid.maxX || y < grid.minY || y > grid.maxY || z < grid.minZ || z > grid.maxZ) {
                 return 0;
             }
+
             return cells[grid.index(x, y, z)];
         }
     }
@@ -324,6 +416,13 @@ final class RevolvedProfile {
                 throw new IllegalArgumentException(
                         "Revolution exceeds the distance-test limit of " + MAX_DISTANCE_TESTS);
             }
+
+            return depth(x, y, z, Double.POSITIVE_INFINITY);
+        }
+
+        // For membership alone, segments farther along the axis than the shell cannot change the answer.
+        // Use the monotone profile to skip them without sacrificing the signed distance used for face checks.
+        double depth(double x, double y, double z, double window) {
             Point sample = frame.project(x, y, z);
             Point first = vertices.getFirst();
             Point last = vertices.getLast();
@@ -331,8 +430,25 @@ final class RevolvedProfile {
             // Its three-dimensional distance is the Euclidean distance in this radial/axial plane.
             double closestSquared = Math.min(capDistanceSquared(sample, first), capDistanceSquared(sample, last));
             boolean inside = false;
-            for (int i = 1; i < vertices.size(); i++) {
+            int start = 1;
+            if (Double.isFinite(window)) {
+                int end = vertices.size();
+                while (start < end) {
+                    int middle = (start + end) >>> 1;
+                    if (vertices.get(middle).axial < sample.axial - window) {
+                        start = middle + 1;
+                    } else {
+                        end = middle;
+                    }
+                }
+            }
+
+            for (int i = start; i < vertices.size(); i++) {
                 Point a = vertices.get(i - 1);
+                if (a.axial > sample.axial + window) {
+                    break;
+                }
+
                 Point b = vertices.get(i);
                 double dh = b.axial - a.axial;
                 double dr = b.radius - a.radius;
@@ -345,6 +461,7 @@ final class RevolvedProfile {
                     inside = sample.radius <= a.radius + ah / dh * dr;
                 }
             }
+
             return Math.copySign(Math.sqrt(closestSquared), inside ? 1 : -1);
         }
 

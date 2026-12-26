@@ -16,7 +16,8 @@ public interface ActiveBlockMixin {
     @Inject(method = "getActiveBlock", at = @At("HEAD"), cancellable = true)
     private static void atelier$block(CallbackInfoReturnable<BlockState> ci) {
         var input = EditorInput.current();
-        if (input != null)
+        if (input != null) {
             ci.setReturnValue(input.active());
+        }
     }
 }

@@ -2,6 +2,8 @@ package me.bluefunny.atelier.protocol;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -11,22 +13,20 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.google.gson.Strictness;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 /** Each listener belongs to one world. Each HTTP session owns one independent conversation. */
 public final class HttpMcp implements AutoCloseable {
-    private static final com.google.gson.Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private final Semaphore requests = new Semaphore(64);
     private final HttpServer listener;
@@ -36,34 +36,45 @@ public final class HttpMcp implements AutoCloseable {
     private final Map<String, Binding> sessions = new HashMap<>();
     private final Map<String, Boolean> retired = new HashMap<>();
     private final SecureRandom random = new SecureRandom();
+
     private final class Binding implements McpServer.Peer {
         final McpServer rpc = factory.apply(this);
         volatile boolean revoked;
         private String principal;
         private long accessed = System.nanoTime();
+
         @Override
         public boolean isOpen() {
             return !closed && !revoked;
         }
+
         boolean matches(String id) {
-            if (principal == null)
+            if (principal == null) {
                 principal = id;
+            }
             return principal.equals(id);
         }
     }
+
     public record Settings(String address, int port, boolean authenticate, String token) {
+
         public static final Settings LOCAL = new Settings("127.0.0.1", 0, true, "");
         public Settings {
             address = address.strip();
-            if (address.startsWith("[") && address.endsWith("]"))
+            if (address.startsWith("[") && address.endsWith("]")) {
                 address = address.substring(1, address.length() - 1);
+            }
+
             if (port < 0 || port > 65535 || address.length() > 253 ||
                     !(address.matches("[a-zA-Z0-9_.-]+")
-                            || address.indexOf(':') >= 0 && address.matches("[0-9a-fA-F:.]+")))
+                            || address.indexOf(':') >= 0 && address.matches("[0-9a-fA-F:.]+"))) {
                 throw new IllegalArgumentException("Invalid MCP listener");
+            }
+
             token = token.strip();
-            if (token.length() > 4096 || !token.isEmpty() && !token.matches("[A-Za-z0-9._~+/-]+=*"))
+            if (token.length() > 4096 || !token.isEmpty() && !token.matches("[A-Za-z0-9._~+/-]+=*")) {
                 throw new IllegalArgumentException("Invalid bearer token");
+            }
         }
 
         public boolean warnUnprotected() {
@@ -83,14 +94,16 @@ public final class HttpMcp implements AutoCloseable {
     public Settings settings() {
         return settings;
     }
+
     private final String authorization;
-    private final java.util.concurrent.ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean closed;
 
     public HttpMcp(Function<McpServer.Peer, McpServer> factory) throws IOException {
         this(factory, unused -> {
         });
     }
+
     public HttpMcp(Function<McpServer.Peer, McpServer> factory, Consumer<McpServer.Peer> onClosed) throws IOException {
         this(Settings.LOCAL, factory, onClosed);
     }
@@ -115,6 +128,7 @@ public final class HttpMcp implements AutoCloseable {
     public boolean isOpen() {
         return !closed;
     }
+
     public String url() {
         return "http://" + host + "/mcp";
     }
@@ -129,6 +143,7 @@ public final class HttpMcp implements AutoCloseable {
             headers.addProperty("Authorization", authorization);
             config.add("headers", headers);
         }
+
         return config;
     }
 
@@ -149,33 +164,43 @@ public final class HttpMcp implements AutoCloseable {
 
     private void closeBinding(String key) {
         var removed = sessions.remove(key);
-        if (removed == null)
+        if (removed == null) {
             return;
+        }
+
         removed.revoked = true;
-        if (key.startsWith("client:"))
+        if (key.startsWith("client:")) {
             retired.put(key, true);
+        }
         onClosed.accept(removed);
     }
 
     @Override
     public void close() {
         synchronized (this) {
-            if (closed)
+            if (closed) {
                 return;
+            }
+
             closed = true;
-            for (var key : List.copyOf(sessions.keySet()))
+            for (var key : List.copyOf(sessions.keySet())) {
                 closeBinding(key);
+            }
         }
+
         listener.stop(0);
         workers.shutdownNow();
     }
 
     private synchronized int disconnect(Headers headers) {
-        if (headers.getOrDefault(SESSION, List.of()).size() != 1)
+        if (headers.getOrDefault(SESSION, List.of()).size() != 1) {
             return 400;
+        }
         String id = headers.getFirst(SESSION);
-        if (!sessions.containsKey(id) || id.startsWith("client:"))
+        if (!sessions.containsKey(id) || id.startsWith("client:")) {
             return 404;
+        }
+
         closeBinding(id);
         return 204;
     }
@@ -189,13 +214,18 @@ public final class HttpMcp implements AutoCloseable {
     private boolean trusted(HttpExchange exchange) {
         Headers headers = exchange.getRequestHeaders();
         var hosts = headers.getOrDefault("Host", List.of());
-        if (hosts.size() != 1)
+        if (hosts.size() != 1) {
             return false;
+        }
+
         var local = exchange.getLocalAddress();
         var actual = hosts.getFirst();
         if (!host.equalsIgnoreCase(actual) &&
-                !(wildcard && authority(local.getAddress().getHostAddress(), local.getPort()).equalsIgnoreCase(actual)))
+                !(wildcard
+                        && authority(local.getAddress().getHostAddress(), local.getPort()).equalsIgnoreCase(actual))) {
             return false;
+        }
+
         var origins = headers.get("Origin");
         return origins == null || origins.size() == 1 && ("http://" + actual).equalsIgnoreCase(origins.getFirst());
     }
@@ -211,6 +241,7 @@ public final class HttpMcp implements AutoCloseable {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
+
             var auth = headers.get("Authorization");
             if (authorization != null && (auth == null || auth.size() != 1 || !MessageDigest.isEqual(
                     authorization.getBytes(StandardCharsets.UTF_8),
@@ -228,6 +259,7 @@ public final class HttpMcp implements AutoCloseable {
                 exchange.sendResponseHeaders(405, -1);
                 return;
             }
+
             String type = headers.getFirst("Content-Type");
             if (type == null || !"application/json".equalsIgnoreCase(type.split(";", 2)[0].strip())) {
                 exchange.sendResponseHeaders(415, -1);
@@ -237,6 +269,7 @@ public final class HttpMcp implements AutoCloseable {
                 exchange.sendResponseHeaders(429, -1);
                 return;
             }
+
             try {
                 post(exchange);
             } finally {
@@ -251,33 +284,39 @@ public final class HttpMcp implements AutoCloseable {
             exchange.sendResponseHeaders(413, -1);
             return;
         }
+
         JsonObject request;
         try {
-            var parsed = JSON.fromJson(StandardCharsets.UTF_8.newDecoder()
-                    .decode(java.nio.ByteBuffer.wrap(body)).toString(), com.google.gson.JsonElement.class);
+            var parsed = StrictJson.parse(StandardCharsets.UTF_8.newDecoder()
+                    .decode(ByteBuffer.wrap(body)).toString());
             request = parsed.isJsonObject() ? parsed.getAsJsonObject() : new JsonObject();
-        } catch (java.nio.charset.CharacterCodingException | RuntimeException invalid) {
+        } catch (CharacterCodingException | RuntimeException invalid) {
             send(exchange, 400, McpServer.error(null, -32700, "Parse error", null).toString());
             return;
         }
+
         var error = validate(exchange.getRequestHeaders(), request);
         if (error != null) {
             send(exchange, 400, error.toString());
             return;
         }
+
         var route = route(exchange.getRequestHeaders(), request);
         if (route.error != 0) {
             exchange.sendResponseHeaders(route.error, -1);
             return;
         }
-        if (route.session != null)
+        if (route.session != null) {
             exchange.getResponseHeaders().set(SESSION, route.session);
+        }
+
         try {
             String reply = route.binding.rpc.dispatch(request).get();
-            if (reply == null)
+            if (reply == null) {
                 exchange.sendResponseHeaders(202, -1);
-            else
+            } else {
                 send(exchange, 200, reply);
+            }
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (ExecutionException failure) {
@@ -292,14 +331,17 @@ public final class HttpMcp implements AutoCloseable {
     }
 
     private synchronized Route route(Headers headers, JsonObject request) {
-        if (closed)
+        if (closed) {
             return new Route(503);
+        }
         String method = request.get("method").getAsString();
         boolean modern = McpServer.MODERN_VERSION.equals(headers.getFirst("MCP-Protocol-Version"));
         boolean call = "tools/call".equals(method);
         var ids = headers.getOrDefault(SESSION, List.of());
-        if (ids.size() > 1 || !ids.isEmpty() && (modern || "initialize".equals(method)))
+        if (ids.size() > 1 || !ids.isEmpty() && (modern || "initialize".equals(method))) {
             return new Route(400);
+        }
+
         var caller = McpServer.Caller.from(object(request, "params"));
         String principal = caller.session() + "/" + caller.thread();
         String session = null;
@@ -309,37 +351,52 @@ public final class HttpMcp implements AutoCloseable {
             return new Route(new Binding(), null, 0);
         }
         if (modern || method.equals("initialize")) {
-            if (modern && caller.session().isEmpty() && caller.thread().isEmpty())
+            if (modern && caller.session().isEmpty() && caller.thread().isEmpty()) {
                 return new Route(400);
-            if (!modern && !request.has("id"))
+            }
+
+            if (!modern && !request.has("id")) {
                 return new Route(400);
+            }
             var key = modern ? "client:" + principal : token();
-            if (retired.containsKey(key))
+            if (retired.containsKey(key)) {
                 return new Route(404);
+            }
+
             if (!sessions.containsKey(key)) {
                 long now = System.nanoTime();
                 for (var id : List.copyOf(sessions.keySet())) {
                     var old = sessions.get(id);
-                    if (old.principal == null && now - old.accessed > 120_000_000_000L)
+                    if (old.principal == null && now - old.accessed > 120_000_000_000L) {
                         closeBinding(id);
+                    }
                 }
-                if (sessions.size() >= 128 || modern && retired.size() >= 1024)
+
+                if (sessions.size() >= 128 || modern && retired.size() >= 1024) {
                     return new Route(429);
+                }
                 sessions.put(key, new Binding());
             }
+
             binding = sessions.get(key);
-            if (!modern)
+            if (!modern) {
                 session = key;
+            }
         } else {
-            if (ids.isEmpty())
+            if (ids.isEmpty()) {
                 return new Route(400);
+            }
+
             var id = ids.getFirst();
             binding = sessions.get(id);
-            if (binding == null || id.startsWith("client:"))
+            if (binding == null || id.startsWith("client:")) {
                 return new Route(404);
+            }
         }
-        if (call && !binding.matches(principal))
+
+        if (call && !binding.matches(principal)) {
             return new Route(403);
+        }
         binding.accessed = System.nanoTime();
         return new Route(binding, session, 0);
     }
@@ -347,11 +404,15 @@ public final class HttpMcp implements AutoCloseable {
     private static JsonObject validate(Headers headers, JsonObject request) {
         var id = request.get("id");
         String method = McpServer.stringValue(request.get("method"));
-        if (!"2.0".equals(McpServer.stringValue(request.get("jsonrpc"))) || method == null || !McpServer.isValidId(id))
+        if (!"2.0".equals(McpServer.stringValue(request.get("jsonrpc"))) || method == null
+                || !McpServer.isValidId(id)) {
             return McpServer.error(null, -32600, "Invalid Request", null);
+        }
+
         String version = headers.getFirst("MCP-Protocol-Version");
-        if (headers.getOrDefault("MCP-Protocol-Version", List.of()).size() > 1)
+        if (headers.getOrDefault("MCP-Protocol-Version", List.of()).size() > 1) {
             return McpServer.error(id, -32020, "Header mismatch", null);
+        }
         if (version != null && !McpServer.MODERN_VERSION.equals(version)
                 && !McpServer.LEGACY_VERSIONS.contains(version)) {
             var data = new JsonObject();
@@ -362,6 +423,7 @@ public final class HttpMcp implements AutoCloseable {
             data.addProperty("requested", version);
             return McpServer.error(id, -32022, "Unsupported protocol version", data);
         }
+
         var params = object(request, "params");
         var meta = object(params, "_meta");
         String requested = McpServer.stringValue(meta.get(McpServer.PROTOCOL_VERSION_KEY));
@@ -376,8 +438,10 @@ public final class HttpMcp implements AutoCloseable {
         if (modern
                 && (!McpServer.MODERN_VERSION.equals(requested) || !matches(headers, "MCP-Protocol-Version", requested))
                 || (modern || headers.containsKey("Mcp-Method")) && !matches(headers, "Mcp-Method", method)
-                || (modern && named || headers.containsKey("Mcp-Name")) && !matches(headers, "Mcp-Name", name))
+                || (modern && named || headers.containsKey("Mcp-Name")) && !matches(headers, "Mcp-Name", name)) {
             return McpServer.error(id, -32020, "Header mismatch", null);
+        }
+
         return null;
     }
 
@@ -387,12 +451,16 @@ public final class HttpMcp implements AutoCloseable {
 
     private static boolean matches(Headers headers, String key, String expected) {
         var values = headers.get(key);
-        if (expected == null || values == null || values.size() != 1)
+        if (expected == null || values == null || values.size() != 1) {
             return false;
+        }
+
         String value = values.getFirst();
-        if (key.equals("Mcp-Name") && value.startsWith("=?base64?") && value.endsWith("?="))
+        if (key.equals("Mcp-Name") && value.startsWith("=?base64?") && value.endsWith("?=")) {
             return value.equals(
                     "=?base64?" + Base64.getEncoder().encodeToString(expected.getBytes(StandardCharsets.UTF_8)) + "?=");
+        }
+
         return expected.equals(value);
     }
 
