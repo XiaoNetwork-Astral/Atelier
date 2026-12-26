@@ -57,6 +57,7 @@ final class PeerPlayerScenario {
             Selection.callCopy(false, false);
             return clipboard;
         });
+
         context.waitFor(client -> Clipboard.INSTANCE.getClipboard() != null
                 && Clipboard.INSTANCE.getClipboard() != previousClipboard, 200);
         var clip = context.computeOnClient(client -> {
@@ -91,6 +92,7 @@ final class PeerPlayerScenario {
             ToolManager.setCurrentToolIndex((tool + 1) % ToolManager.getTools().size());
             return tool;
         });
+
         var peerContext = peer.raw("context", "{}");
         var ownerContext = owner.raw("context", "{}");
         require(!peerContext.toString().contains(privateMessage) && ownerContext.toString().contains(privateMessage),
@@ -121,6 +123,7 @@ final class PeerPlayerScenario {
             placement.startPlacement(center, region, clip.blockEntities(), clip.entities(), clip.containsAir(),
                     clip.placementDescription());
             require(placement.isPlacing(), "Axiom did not start placement from the original clipboard");
+
             boolean appliedMask = placement.applyToolMask;
             try {
                 placement.applyToolMask = false;
@@ -140,6 +143,7 @@ final class PeerPlayerScenario {
             require(game.getPlayerList().getPlayers().size() == 2, "Atelier added a player to the world");
             require(level.getBlockState(PASTE).equals(FRAME) && level.getBlockState(PASTE.east()).equals(GLASS),
                     "Axiom did not paste the original frame, glass and orientation");
+
             for (int z = 34; z <= 48; z += 2) {
                 require(level.getBlockState(new BlockPos(3, 108, z)).equals(FRAME)
                         && level.getBlockState(new BlockPos(4, 108, z)).equals(GLASS),
@@ -161,6 +165,7 @@ final class PeerPlayerScenario {
                         false, false);
                 requireMask(client.level);
             });
+
             capture(owner);
             context.runOnClient(client -> requireMask(client.level));
         } finally {
@@ -170,6 +175,7 @@ final class PeerPlayerScenario {
                 EditorWindowType.TOOL_MASKS.setOpen(wasOpen);
                 EditorUI.disable();
             });
+
             context.waitFor(client -> client.player.isCreative(), 100);
         }
     }

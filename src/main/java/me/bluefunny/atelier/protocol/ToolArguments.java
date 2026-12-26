@@ -5,6 +5,8 @@ import java.util.TreeSet;
 
 import com.google.gson.JsonObject;
 
+import me.bluefunny.atelier.axiom.AxiomTool;
+
 /** Validate model arguments before flattening options or adding trusted runtime fields. */
 final class ToolArguments {
     private ToolArguments() {
@@ -17,13 +19,15 @@ final class ToolArguments {
 
     static String optionNames(String operation) {
         var names = new TreeSet<String>();
-        if (operation.equals("export"))
+        if (operation.equals("export")) {
             names.addAll(EXPORT);
-        else {
+        } else {
             names.addAll(EDIT);
-            if (operation.equals("import"))
+            if (operation.equals("import")) {
                 names.addAll(IMPORT);
+            }
         }
+
         return String.join("、", names);
     }
 
@@ -33,33 +37,47 @@ final class ToolArguments {
         String op = Values.text(args, "op", "");
         switch (tool) {
             case "axiom_query", "axiom_edit" ->
-                me.bluefunny.atelier.axiom.AxiomTool.check(args, tool.equals("axiom_edit"));
+                AxiomTool.check(args, tool.equals("axiom_edit"));
             case "survey" -> {
                 String mode = Values.text(args, "mode", "summary");
-                if ("section".equals(mode))
+                if ("section".equals(mode)) {
                     throw new IllegalArgumentException(
                             "Use atelier_section with from, to, source and offset at the top level. Remove mode and options.");
-                if (args.has("block") && !"match".equals(mode))
+                }
+
+                if (args.has("block") && !"match".equals(mode)) {
                     throw new IllegalArgumentException("Use survey.block only with match.");
-                if ("distance".equals(mode))
+                }
+                if ("distance".equals(mode)) {
                     fields("survey.distance", args, "mode", "from", "to", "options");
+                }
             }
+
             case "capture" -> {
-                if (args.has("camera"))
+                if (args.has("camera")) {
                     fields("capture.camera", args, "camera", "region", "cameraSource", "options");
-                if (args.has("region"))
+                }
+                if (args.has("region")) {
                     Values.integer(args, "region", 0, 1, Integer.MAX_VALUE);
-                if (!args.has("camera") && !args.has("save") && (args.has("region") || args.has("cameraSource")))
+                }
+
+                if (!args.has("camera") && !args.has("save") && (args.has("region") || args.has("cameraSource"))) {
                     throw new IllegalArgumentException("Use region and cameraSource only with camera or save.");
-                if (args.has("action") && (args.has("from") || args.has("to")))
+                }
+                if (args.has("action") && (args.has("from") || args.has("to"))) {
                     throw new IllegalArgumentException("Specify capture.action or capture.from/to separately.");
+                }
             }
+
             case "structure" -> {
-                if ("import".equals(op))
+                if ("import".equals(op)) {
                     fields("structure.import", args, "op", "name", "format", "at", "options");
-                if ("export".equals(op))
+                }
+                if ("export".equals(op)) {
                     fields("structure.export", args, "op", "name", "format", "from", "to", "options");
+                }
             }
+
             case "action" -> {
                 var allowed = switch (op) {
                     case "claim" -> Set.of("regions");
@@ -71,10 +89,14 @@ final class ToolArguments {
                             "Only the player can change live work. Submit the complete design with action present.");
                     default -> throw new IllegalArgumentException("Choose an action op from the current tool list.");
                 };
-                for (var key : args.keySet())
-                    if (!Set.of("worker", "op", "options").contains(key) && !allowed.contains(key))
+
+                for (var key : args.keySet()) {
+                    if (!Set.of("worker", "op", "options").contains(key) && !allowed.contains(key)) {
                         invalid("action." + op, key);
+                    }
+                }
             }
+
             case "nbt" -> {
                 switch (op) {
                     case "inspect" -> fields("nbt.inspect", args, "op", "block");
@@ -82,9 +104,11 @@ final class ToolArguments {
                     case "diff" -> fields("nbt.diff", args, "op", "at", "other", "source");
                     case "simulate" -> {
                         fields("nbt.simulate", args, "op", "at", "block", "nbt", "ticks", "source");
-                        if (args.has("at") == args.has("block") || args.has("block") && args.has("source"))
+                        if (args.has("at") == args.has("block") || args.has("block") && args.has("source")) {
                             invalid("nbt.simulate", "choose one of at or block");
+                        }
                     }
+
                     case "patch" -> fields("nbt.patch", args, "op", "at", "nbt", "options");
                     default -> throw new IllegalArgumentException("Unknown NBT operation");
                 }
@@ -94,31 +118,38 @@ final class ToolArguments {
                     case "limits" -> fields("scratch.limits", args, "op");
                     case "allocate" -> {
                         fields("scratch.allocate", args, "op", "size", "preset");
-                        if (args.has("size") == args.has("preset"))
+                        if (args.has("size") == args.has("preset")) {
                             invalid("scratch.allocate", "choose exactly one of preset or size");
+                        }
                     }
+
                     case "read" -> fields("scratch.read", args, "op", "lease", "from", "to");
                     case "write" -> {
                         fields("scratch.write", args, "op", "lease", "parts");
                         ToolCatalog.checkBuildParts(args);
                     }
+
                     case "import", "export" -> {
                         fields("scratch." + op, args, "op", "lease", "from", "to", "target", "source", "includeAir");
                         String source = Values.text(args, "source", "design");
-                        if (!source.equals("design") && !source.equals(op.equals("import") ? "world" : "result"))
+                        if (!source.equals("design") && !source.equals(op.equals("import") ? "world" : "result")) {
                             invalid("scratch." + op, "source=" + source);
+                        }
                     }
+
                     case "reset", "release" -> fields("scratch." + op, args, "op", "lease");
                     case "run" -> fields("scratch.run", args, "op", "lease", "ticks", "press", "presses", "players");
                     default -> throw new IllegalArgumentException("Unknown scratch op");
                 }
             }
+
             case "agent_reply" -> {
                 Values.required(args, "request");
-                if ("deny".equals(op))
+                if ("deny".equals(op)) {
                     fields("agent_reply.deny", args, "op", "request");
-                else if (!"allow".equals(op))
+                } else if (!"allow".equals(op)) {
                     throw new IllegalArgumentException("Choose allow or deny");
+                }
             }
         }
     }
@@ -126,8 +157,10 @@ final class ToolArguments {
     static void options(String tool, JsonObject args, JsonObject opts) {
         String op = Values.text(args, "op", "");
         var mode = Values.text(args, "mode", "summary");
-        if (tool.equals("survey") && opts.has("area") && !mode.equals("walk") && (args.has("from") || args.has("to")))
+        if (tool.equals("survey") && opts.has("area") && !mode.equals("walk") && (args.has("from") || args.has("to"))) {
             throw new IllegalArgumentException("Choose survey.from/to or options.area.");
+        }
+
         boolean edit = switch (tool) {
             case "axiom_edit", "build", "shape", "stamp", "terrain" -> true;
             case "structure" -> "import".equals(op);
@@ -146,6 +179,7 @@ final class ToolArguments {
                 case "slope" -> Set.of("surface", "start", "end");
                 default -> Set.of("surface");
             };
+
             case "stamp" -> Set.of("air", "count", "step", "path", "orient", "rotations", "ground");
             case "survey" -> switch (mode) {
                 case "distance" -> Set.of();
@@ -156,6 +190,7 @@ final class ToolArguments {
                 case "heightmap", "walk", "cavities" -> Set.of("area", "source", "detail");
                 default -> Set.of("area", "source");
             };
+
             case "capture" -> args.has("camera")
                     ? Set.of("source")
                     : Set.of("source", "regions", "focus", "quality", "eye", "target", "rotation", "orthoWidth",
@@ -165,11 +200,14 @@ final class ToolArguments {
                 case "repair_page" -> Set.of("offset");
                 default -> Set.of();
             };
+
             default -> Set.of();
         };
-        for (var key : opts.keySet())
-            if (!allowed.contains(key) && !(edit && EDIT.contains(key)))
+        for (var key : opts.keySet()) {
+            if (!allowed.contains(key) && !(edit && EDIT.contains(key))) {
                 invalid(tool + (op.isEmpty() ? "" : "." + op), "options." + key);
+            }
+        }
     }
 
     static void part(JsonObject part, int index) {
@@ -184,16 +222,21 @@ final class ToolArguments {
             case "brush" -> Set.of("brush", "points", "center", "radius", "height");
             default -> throw new IllegalArgumentException("Unsupported parts[" + index + "].shape " + shape);
         };
-        for (var key : part.keySet())
-            if (!allowed.contains(key) && !PART.contains(key))
+
+        for (var key : part.keySet()) {
+            if (!allowed.contains(key) && !PART.contains(key)) {
                 invalid("parts[" + index + "]", key);
+            }
+        }
     }
 
     private static void fields(String operation, JsonObject args, String... fields) {
         var accepted = Set.of(fields);
-        for (var key : args.keySet())
-            if (!key.equals("worker") && !accepted.contains(key))
+        for (var key : args.keySet()) {
+            if (!key.equals("worker") && !accepted.contains(key)) {
                 invalid(operation, key);
+            }
+        }
     }
 
     private static void invalid(String operation, String key) {

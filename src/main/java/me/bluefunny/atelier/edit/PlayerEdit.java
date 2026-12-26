@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 public final class PlayerEdit {
     private record Scope(UUID author, @Nullable Set<BlockPos> positions) {
     }
+
     private static final ThreadLocal<Scope> AUTHOR = new ThreadLocal<>();
 
     private PlayerEdit() {

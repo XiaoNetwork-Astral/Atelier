@@ -2,18 +2,26 @@ package me.bluefunny.atelier.test;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.StandingSignBlock;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
@@ -26,31 +34,40 @@ import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.PlacementRules;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
 final class DesignTest {
     private DesignTest() {
     }
+
     private static void require(boolean success, String message) {
-        if (!success)
+        if (!success) {
             throw new AssertionError(message);
+        }
     }
+
     private static void designBudget() {
-        UUID owner = UUID.randomUUID(), version = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        UUID version = UUID.randomUUID();
         var history = new BuildHistory(owner);
         var before = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 37);
         var stone = BlockImage.of(Blocks.STONE.defaultBlockState());
-        var edits = new java.util.ArrayList<NativeBatch.Edit>();
-        for (var pos : BlockPos.betweenClosed(-35, -8, -32, 32, 3, -12))
+        var edits = new ArrayList<NativeBatch.Edit>();
+
+        for (var pos : BlockPos.betweenClosed(-35, -8, -32, 32, 3, -12)) {
             edits.add(new NativeBatch.Edit(pos.immutable(), before, stone));
+        }
         var action = history.add(new BuildAction(UUID.randomUUID(), owner, "test", "draft", 1, edits, Map.of()));
         action.stage(version);
         var pages = action.pages();
         require(pages != null && pages.onDisk(), "Large design was not paged");
         var snapshot = action.draftSnapshot();
-        for (var edit : edits)
+
+        for (var edit : edits) {
             require(edit.equals(pages.find(edit.pos())), "Lost position, material or revision");
+        }
         var first = edits.getFirst().pos();
         require(action.supersede(Set.of(first)) && !pages.onDisk() && action.pages().find(first) == null,
                 "Old scratch page survived revision");
@@ -63,8 +80,10 @@ final class DesignTest {
         require(!reopened.onDisk() && action.pages().find(first).equals(edits.getFirst()),
                 "No packed history after stop");
         var ids = new HashSet<String>();
-        for (int i = 0; i < 300; i++)
+
+        for (int i = 0; i < 300; i++) {
             ids.add(UUID.randomUUID().toString());
+        }
         var request = AtelierPackets.designActions(ids);
         require(request.toString().length() < AtelierPackets.MAX_ARGUMENTS_LENGTH
                 && AtelierPackets.matchesDesign(ids, request), "Long design failed to fit a review request");
@@ -114,8 +133,9 @@ final class DesignTest {
     }
 
     static void release(ClientGameTestContext context, StdioClient mcp) {
-        if (context.computeOnClient(c -> AtelierClient.session().anchors().hasLocks()))
+        if (context.computeOnClient(c -> AtelierClient.session().anchors().hasLocks())) {
             mcp.call("action", "{\"op\":\"finish\"}");
+        }
         context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 240);
     }
 
@@ -198,6 +218,7 @@ final class DesignTest {
             design.automatic(false);
             c.screen.onClose();
         });
+
         require("manual".equals(Values.text(mcp.call("context", "{}"), "permissionMode", "")), "Missing design mode");
         String large = """
                 {"parts":[{"from":[0,100,0],"to":[15,108,15],"block":"stone"}]}
@@ -217,6 +238,7 @@ final class DesignTest {
             session.draft("");
             ConnectionScreenTest.press(c, "screen.atelier.close");
         });
+
         claimArea(context, mcp, new BlockPos(0, 100, 0), new BlockPos(15, 108, 15));
         inspectDraft(mcp);
         var interrupted = context.computeOnClient(c -> {
@@ -230,6 +252,7 @@ final class DesignTest {
         context.runOnClient(c -> design.discard());
         String upperClaim = "{\"op\":\"claim\",\"regions\":[" + context.computeOnClient(c -> a.lastId()) + "]}";
         mcp.call("action", upperClaim);
+
         for (int i = 0; i < 35; i++) {
             String pos = "[" + i % 7 + ",100," + i / 7 + "]";
             mcp.call("build", "{\"parts\":[{\"from\":" + pos + ",\"to\":" + pos + ",\"block\":\"stone\"}]}");
@@ -246,22 +269,26 @@ final class DesignTest {
         mcp.call("build", large.replace("100", "155").replace("108", "158").replace("stone", "air"));
         context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(target)));
         context.runOnClient(c -> require(design.projected() && !design.ready(), "First step was not projected"));
+
         String present = "{\"op\":\"present\"}";
         mcp.call("action", present);
         context.waitFor(c -> design.ready() && design.size() == 2304, 100);
-        boolean cards = true, projection = true;
-        for (String key : java.util.List.of("layer_down", "layer_up", "layer_down", "layer_all", "projection",
+        boolean cards = true;
+        boolean projection = true;
+        for (String key : List.of("layer_down", "layer_up", "layer_down", "layer_all", "projection",
                 "projection", "cards", "cards")) {
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.atelier." + key));
             context.waitTicks(2);
             cards ^= key.equals("cards");
             projection ^= key.equals("projection");
-            boolean expectedCards = cards, expectedProjection = projection;
+            boolean expectedCards = cards;
+            boolean expectedProjection = projection;
             context.runOnClient(c -> require(session.workspace().showCards() == expectedCards
                     && session.workspace().showProjection() == expectedProjection, "Binding did not update " + key));
             context.runOnClient(c -> require(design.ready() && design.size() == 2304,
                     "Display shortcut changed the design"));
         }
+
         context.runOnClient(c -> {
             require(session.send("调整设计方案"), "Revision request failed");
             require(!design.ready() && design.projected() && design.size() == 2304,
@@ -284,6 +311,7 @@ final class DesignTest {
             require(!design.canApprove(), "Stopped draft can be started without a new instruction");
             design.approve();
         });
+
         var actions = mcp.call("action", "{\"op\":\"list\"}").getAsJsonArray("actions");
         var last = actions.get(actions.size() - 1).getAsJsonObject().get("action");
         mcp.call("action", "{\"op\":\"status\",\"action\":" + last + "}");
@@ -303,6 +331,7 @@ final class DesignTest {
             session.draft("");
             require(session.send("调整设计方案"), "Retry revision");
         });
+
         mcp.call("context", "{}");
         mcp.call("build", large.replace("stone", "air"));
         context.runOnClient(c -> {
@@ -327,6 +356,7 @@ final class DesignTest {
             var region = a.entries().getFirst();
             require(!a.undo() && a.locked(region) && a.activity(region, 0).equals("inspect"), "Lost survey lock");
         });
+
         var retired = mcp.retiredPreview(facade);
         require(retired.has("isError") && retired.get("isError").getAsBoolean()
                 && retired.toString().contains("build.preview"), "Retired override accepted " + retired);
@@ -342,6 +372,7 @@ final class DesignTest {
             require(session.send("Keep the facade and add a side wall"), "Steer rejected");
             require(before > 0 && design.size() == before, "Steer discarded an unfinished proposal");
         });
+
         mcp.call("context", "{}");
         var start = "{\"op\":\"start\",\"action\":\"" + receipt.get("action").getAsString() + "\"}";
         require(mcp.rejectedAction(start).has("isError"), "Model approved its own design");
@@ -359,6 +390,7 @@ final class DesignTest {
             a.permission(a.entries().getLast(), Anchors.Permission.READ);
             design.approve();
         });
+
         context.waitFor(c -> !design.locked() && session.link().idle(), 80);
         context.waitTicks(9);
         context.runOnClient(c -> {
@@ -373,6 +405,7 @@ final class DesignTest {
             ConnectionScreenTest.build(c);
             c.screen.onClose();
         });
+
         context.waitFor(c -> c.level.getBlockState(target).is(Blocks.SPRUCE_PLANKS)
                 && c.level.getBlockState(corner).is(Blocks.STONE_BRICKS), 160);
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), System.nanoTime()).equals("complete"),
@@ -413,6 +446,7 @@ final class DesignTest {
             design.automatic(true);
             require(design.automatic(), "Failed to enter build mode");
         });
+
         mcp.call("action", claim);
         mcp.call("survey", "{\"from\":[15,81,5]}");
         context.runOnClient(c -> c.player.lookAt(EntityAnchorArgument.Anchor.EYES, new Vec3(15.5, 82.5, 5.5)));
@@ -450,10 +484,11 @@ final class DesignTest {
                 c -> require(design.automatic() && !design.projectionVisible(), "Build mode did not carry over"));
         context.waitFor(c -> !a.hasLocks() && a.activity(a.entries().getFirst(), 0).equals("complete"), 80);
         ConnectionScreenTest.placement(context);
+
         var sample = new BlockPos(13, 92, 8);
         claimArea(context, mcp, sample, new BlockPos(16, 94, 8));
         context.runOnClient(c -> {
-            var rule = new com.google.gson.JsonObject();
+            var rule = new JsonObject();
             rule.addProperty("persistent", "false");
             require(session.presets().save(Blocks.OAK_LEAVES, rule), "Save rules");
         });
@@ -475,41 +510,44 @@ final class DesignTest {
             design.automatic(false);
             require(design.projectionVisible() && !design.automatic(), "Design mode did not restore the projection");
         });
+
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
             require(level.getBlockState(sample.above(2))
-                    .getValue(net.minecraft.world.level.block.StandingSignBlock.ROTATION) == 2,
+                    .getValue(StandingSignBlock.ROTATION) == 2,
                     "Saved rotation was not applied");
             require(level.getBlockEntity(
-                    sample.east().above(2)) instanceof net.minecraft.world.level.block.entity.BarrelBlockEntity barrel
+                    sample.east().above(2)) instanceof BarrelBlockEntity barrel
                     && barrel.isEmpty(), "Unexpected barrel contents");
-            require(level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
-                    && level.getBlockState(sample.east()).getValue(net.minecraft.world.level.block.FenceBlock.WEST)
-                    && !level.getBlockState(sample.east(2)).getValue(net.minecraft.world.level.block.FenceBlock.WEST),
+            require(level.getBlockState(sample).getValue(FenceBlock.EAST)
+                    && level.getBlockState(sample.east()).getValue(FenceBlock.WEST)
+                    && !level.getBlockState(sample.east(2)).getValue(FenceBlock.WEST),
                     "Fence auto and pinned state");
             require(level.getBlockState(sample.above()).is(Blocks.WAXED_COPPER_BLOCK)
                     && level.getBlockState(sample.above().east()).is(Blocks.COPPER_BLOCK), "Wax defaults");
             require(!level.getBlockState(sample.above().east(2))
-                    .getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+                    .getValue(LeavesBlock.PERSISTENT)
                     && level.getBlockState(sample.above().east(3))
-                            .getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT),
+                            .getValue(LeavesBlock.PERSISTENT),
                     "Leaf presets");
         });
+
         context.runOnClient(c -> session.presets().save(Blocks.OAK_LEAVES,
-                me.bluefunny.atelier.edit.PlacementRules.defaults(Blocks.OAK_LEAVES)));
+                PlacementRules.defaults(Blocks.OAK_LEAVES)));
         mcp.call("action", "{\"op\":\"finish\"}");
-        context.runOnClient(c -> session.presets().save(Blocks.BARREL, new com.google.gson.JsonObject()));
-        context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new com.google.gson.JsonObject()));
+        context.runOnClient(c -> session.presets().save(Blocks.BARREL, new JsonObject()));
+        context.runOnClient(c -> session.presets().save(Blocks.OAK_SIGN, new JsonObject()));
         claimArea(context, mcp, sample.west(), sample);
         mcp.call("build", """
                 {"parts":[{"from":[12,92,8],"block":"oak_fence"}]}
                 """);
         approve(context, mcp);
         context.waitFor(c -> c.level.getBlockState(sample.west()).is(Blocks.OAK_FENCE)
-                && c.level.getBlockState(sample.west()).getValue(net.minecraft.world.level.block.FenceBlock.EAST)
-                && c.level.getBlockState(sample).getValue(net.minecraft.world.level.block.FenceBlock.WEST), 80);
+                && c.level.getBlockState(sample.west()).getValue(FenceBlock.EAST)
+                && c.level.getBlockState(sample).getValue(FenceBlock.WEST), 80);
         mcp.call("action", "{\"op\":\"finish\"}");
         var rewindTarget = new BlockPos(13, 90, 8);
+
         for (boolean conflict : new boolean[]{false, true}) {
             var message = context.computeOnClient(c -> {
                 require(session.send("Rewind test"), "Rewind request");
@@ -524,9 +562,11 @@ final class DesignTest {
             context.runOnClient(
                     c -> require(!session.canRewind(session.lines().get(message)), "Rewind raced readback"));
             context.waitFor(c -> session.canRewind(session.lines().get(message)), 80);
-            if (conflict)
+            if (conflict) {
                 world.getServer().runOnServer(
                         s -> s.overworld().setBlock(rewindTarget, Blocks.GOLD_BLOCK.defaultBlockState(), 2));
+            }
+
             var result = context.computeOnClient(c -> session.rewind(session.lines().get(message), true, true));
             context.waitFor(c -> result.isDone(), 100);
             require(result.join() == (conflict ? 1 : 0), "Unexpected conflict count");
@@ -540,15 +580,18 @@ final class DesignTest {
                         s.overworld().getBlockState(rewindTarget).is(Blocks.GOLD_BLOCK)
                                 && s.overworld().getBlockState(rewindTarget.east()).is(Blocks.STONE),
                         "Conversation-only rewind altered the site"));
-            } else
+            } else {
                 context.waitFor(c -> c.level.getBlockState(rewindTarget).isAir()
                         && c.level.getBlockState(rewindTarget.east()).isAir(), 80);
+            }
+
             context.runOnClient(c -> {
                 require(session.lines().size() == message && session.draft().equals("Rewind test"),
                         "Did not restore the draft");
                 session.draft("");
             });
         }
+
         context.waitFor(c -> !a.hasLocks(), 80);
         context.runOnClient(c -> a.clear());
         repairs(context, world, mcp);
@@ -583,15 +626,18 @@ final class DesignTest {
                     && c.level.getBlockState(intact.from()).isAir(), "Invalid proposal was applied");
             session.design().discard();
         });
+
         mcp.call("action", claim);
         var broken = mcp.call("build", fields.replace("tall_grass[half=upper]", "stone"));
         approve(context, mcp);
         context.waitFor(c -> c.level.getBlockState(max).is(Blocks.STONE)
                 && c.level.getBlockState(intact.from()).is(Blocks.STONE), 100);
         world.getServer().runOnServer(server -> {
-            for (var pos : BlockPos.betweenClosed(min, max))
+            for (var pos : BlockPos.betweenClosed(min, max)) {
                 server.overworld().setBlock(pos.immutable(), Blocks.GOLD_BLOCK.defaultBlockState(), 2);
+            }
         });
+
         mcp.call("action", "{\"op\":\"finish\"}");
         context.waitFor(c -> !a.hasLocks(), 160);
         context.runOnClient(c -> {
@@ -615,7 +661,7 @@ final class DesignTest {
         context.waitFor(c -> !a.hasLocks(), 160);
         context.runOnClient(c -> require(a.activity(damaged, 0).equals("conflict")
                 && session.results().problem(damaged)
-                        .equals(net.minecraft.client.resources.language.I18n.get("atelier.conflicts", 7)),
+                        .equals(I18n.get("atelier.conflicts", 7)),
                 "Partial repair miscounted: " + session.results().problem(damaged)));
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + damaged.id() + "]}");
         mcp.call("build", """

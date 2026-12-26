@@ -2,17 +2,25 @@ package me.bluefunny.atelier.test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.regex.Pattern;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 
+import me.bluefunny.atelier.bridge.PromptHook;
+import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -24,22 +32,25 @@ final class ChannelTest {
     }
 
     static void run(ClientGameTestContext context,
-            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+            TestServerContext server) {
         channelDelivery(context);
         // The isolated integration fixture has no MCP archive. The river workflow already used HTTP.
-        if (Boolean.getBoolean("atelier.test.integrations"))
+        if (Boolean.getBoolean("atelier.test.integrations")) {
             switchWithoutRecipient(context, false);
+        }
         ordinaryIsolation(context);
         switchWithoutRecipient(context, true);
         ordinaryReconnectAfterStop(context);
         scenarios(context);
         int x = 1;
-        for (String op : java.util.List.of("discard", "start", "hide", "stop", "read"))
+
+        for (String op : List.of("discard", "start", "hide", "stop", "read")) {
             pendingReview(context, server, op, new BlockPos(x++, 166, 3));
+        }
     }
 
     private static void pendingReview(ClientGameTestContext context,
-            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server, String op, BlockPos pos) {
+            TestServerContext server, String op, BlockPos pos) {
         var session = AtelierClient.session();
         var a = session.anchors();
         var descriptor = connect(context, false);
@@ -51,13 +62,14 @@ final class ChannelTest {
                 session.send("Review fixture");
                 return a.lastId();
             });
+
             require(mcp.raw("context", "{}").toString().contains("Review fixture"), "Missing new work instruction");
             mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
             String build = "{\"parts\":[{\"from\":" + Values.point(pos) + ",\"block\":\"stone\"}]}";
             mcp.call("build", build);
             mcp.call("action", "{\"op\":\"present\"}");
             server.runOnServer(game -> game.overworld().setBlock(pos,
-                    net.minecraft.world.level.block.Blocks.GLASS.defaultBlockState(), 2));
+                    Blocks.GLASS.defaultBlockState(), 2));
             context.runOnClient(c -> session.design().approve());
             context.waitFor(c -> session.design().canOverride(), 100);
             if (op.equals("read")) {
@@ -67,6 +79,7 @@ final class ChannelTest {
                 require(mcp.call("build", build).get("planned").getAsInt() == 1, "Revised target rejected");
                 return;
             }
+
             context.waitTicks(9);
             context.runOnClient(c -> {
                 switch (op) {
@@ -75,27 +88,32 @@ final class ChannelTest {
                     case "hide" -> {
                         a.add(pos);
                         var mask = a.find(a.lastId());
-                        a.permission(mask, me.bluefunny.atelier.client.Anchors.Permission.DENY);
+                        a.permission(mask, Anchors.Permission.DENY);
                         require(a.hidden(mask.bounds()), "Missing mask");
                     }
+
                     default -> session.design().discard();
                 }
             });
             context.waitFor(c -> session.link().idle(), 100);
-            if (op.equals("start"))
-                context.waitFor(c -> c.level.getBlockState(pos).is(net.minecraft.world.level.block.Blocks.STONE), 100);
+            if (op.equals("start")) {
+                context.waitFor(c -> c.level.getBlockState(pos).is(Blocks.STONE), 100);
+            }
+
             var response = mcp.raw("context", "{}");
             require(response.getAsJsonArray("content").size() == 1 && !response.toString().contains("siteChange"),
                     "Obsolete review after " + op + " " + response);
-            if (op.equals("stop"))
+            if (op.equals("stop")) {
                 require(StdioClient.read(response, 0).get("constructionPaused").getAsBoolean(),
                         "Review resumed a stop");
+            }
         } finally {
             context.runOnClient(c -> {
                 session.design().discard();
                 session.disconnect();
                 a.clear();
             });
+
             context.waitFor(c -> session.link().idle(), 100);
         }
     }
@@ -147,6 +165,7 @@ final class ChannelTest {
                 assertLineStatus(context, afterReconnect, "atelier.channel_queued");
                 successor.assertNoNotifications();
             }
+
             LOGGER.info("Atelier E Claude channel rejected early delivery, exclusive recipients and no replay");
         } finally {
             context.runOnClient(game -> session.disconnect());
@@ -169,6 +188,7 @@ final class ChannelTest {
                 var reply = successor.raw("context", "{}");
                 require(reply.getAsJsonArray("content").size() == 1,
                         "The new bridge received a request intended for the previous channel");
+
                 boolean paused = StdioClient.read(reply, 0).get("constructionPaused").getAsBoolean();
                 if (restoredMcp) {
                     context.runOnClient(c -> require(session.lines().stream()
@@ -180,6 +200,7 @@ final class ChannelTest {
                     require(successor.raw("action", "{\"op\":\"resume\"}").has("isError"),
                             "A new transport granted itself permission");
                 }
+
                 successor.assertNoNotifications();
             }
             context.runOnClient(game -> session.disconnect());
@@ -246,6 +267,7 @@ final class ChannelTest {
             require(points.size() == 1
                     && points.get(0).getAsJsonObject().get("from").equals(Values.point(RiverFixture.NORTH)),
                     "The tool result did not carry the original selection after the player cleared it");
+
             var lookup = selected.raw("context", "{\"message_id\":\"" + message.get("id").getAsString() + "\"}");
             require(lookup.get("isError").getAsBoolean()
                     && StdioClient.read(lookup, 0).get("error").getAsString().contains("playerMessages"),
@@ -263,26 +285,27 @@ final class ChannelTest {
         }
     }
 
-    private static String userPrompt(ClientGameTestContext context, java.nio.file.Path descriptor, String prompt,
+    private static String userPrompt(ClientGameTestContext context, Path descriptor, String prompt,
             String id) {
         try {
-            var command = me.bluefunny.atelier.bridge.PromptHook
-                    .command(java.nio.file.Path.of(System.getProperty("atelier.test.jar")), descriptor);
+            var command = PromptHook
+                    .command(Path.of(System.getProperty("atelier.test.jar")), descriptor);
             var builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT);
             builder.environment().put("CLAUDE_CODE_SESSION_ID", id);
             var hook = builder.start();
-            var input = new com.google.gson.JsonObject();
+            var input = new JsonObject();
             input.addProperty("session_id", id);
             input.addProperty("hook_event_name", "UserPromptSubmit");
             input.addProperty("prompt", prompt);
             try (var stdin = hook.getOutputStream()) {
-                stdin.write(input.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                stdin.write(input.toString().getBytes(StandardCharsets.UTF_8));
             }
+
             context.waitFor(c -> !hook.isAlive(), 100);
             require(hook.exitValue() == 0, "Prompt hook process failed");
-            return new String(hook.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (java.io.IOException error) {
-            throw new java.io.UncheckedIOException(error);
+            return new String(hook.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
         }
     }
 
@@ -306,6 +329,7 @@ final class ChannelTest {
                 require(session.send("First retry"), "Could not queue a second instruction");
                 session.interrupt();
             });
+
             require(StdioClient.read(client.raw("context", "{}"), 0).get("constructionPaused").getAsBoolean(),
                     "A message delivered after a second stop resumed work");
             context.runOnClient(game -> require(session.send("New instruction"), "Could not send fresh instruction"));
@@ -318,8 +342,9 @@ final class ChannelTest {
             require(userPrompt(context, descriptor, "@Atelier Resume", "another-claude").isBlank(),
                     "Wrong conversation received a receipt");
             String signal = userPrompt(context, descriptor, "@Atelier Continue building", "local-claude");
-            var match = java.util.regex.Pattern.compile("ticket=([a-f0-9-]{36})").matcher(signal);
+            var match = Pattern.compile("ticket=([a-f0-9-]{36})").matcher(signal);
             require(match.find() && !signal.contains("Continue building"), "Missing host receipt or exposed input");
+
             String resume = "{\"op\":\"resume\",\"ticket\":\"" + match.group(1) + "\"}";
             require(!client.call("action", resume).get("constructionPaused").getAsBoolean(),
                     "Fresh host input did not resume");
@@ -345,6 +370,7 @@ final class ChannelTest {
                     session.draft("Unsubmitted after reconnect");
                     session.interrupt();
                 });
+
                 sendSelected(context, previousMessage, RiverFixture.NORTH);
                 var denied = replacement.raw("action", "{\"op\":\"resume\"}");
                 require(denied.get("isError").getAsBoolean(), "A second peer resumed the active host's work");
@@ -396,6 +422,7 @@ final class ChannelTest {
                 session.send("Synthetic preview only");
                 return a.lastId();
             });
+
             mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + parent + "]}");
             var worker = mcp.call("team",
                     "{\"op\":\"delegate\",\"name\":\"Review\",\"task\":\"Check dimensions\",\"readOnly\":true,\"region\":"
@@ -407,10 +434,12 @@ final class ChannelTest {
                     "Read-only camera write " + refused);
             mcp.call("team", "{\"op\":\"report\",\"worker\":" + worker + ",\"text\":\"Done\"}");
             LOGGER.info("Read-only camera write rejected");
+
             mcp.call("build", """
                     {"parts":[{"block":"stone","from":[2,101,2],"to":[4,103,4]}]}
                     """);
             mcp.beginCounts();
+
             mcp.call("build", """
                     {"parts":[{"block":"air","from":[1,100,1],"to":[5,104,5]},
                     {"block":"glass","from":[1,100,1],"to":[5,104,5],"shell":1}]}
@@ -419,8 +448,10 @@ final class ChannelTest {
                     {"mode":"map","from":[1,102,1],"to":[5,102,5]}
                     """);
             require(slice.get("occupied").getAsInt() == 16 && slice.get("air").getAsInt() == 9, "Glass shell " + slice);
+
             LOGGER.info("Scenario glass {}", mcp.endCounts());
             mcp.beginCounts();
+
             mcp.call("build", """
                     {"parts":[{"block":"grass_block","from":[7,100,2],"to":[12,100,7]},
                     {"block":"moss_block","from":[8,101,3],"to":[11,101,6]},
@@ -439,6 +470,7 @@ final class ChannelTest {
                     "{\"mode\":\"map\",\"options\":{\"area\":" + hill.get("bounds") + ",\"image\":true}}");
             require(diagram.getAsJsonArray("content").size() == 2 && !StdioClient.read(diagram, 0).has("rows")
                     && StdioClient.read(diagram, 0).get("high").equals(hill.get("high")), "Map round trip");
+
             LOGGER.info("Scenario terrain {}", mcp.endCounts());
             mcp.beginCounts();
             mcp.call("build",
@@ -451,8 +483,10 @@ final class ChannelTest {
                             """);
             require(route.get("connected").getAsBoolean() && route.get("extraSteps").getAsInt() == 0
                     && route.get("pinchedSteps").getAsInt() > 0, "Bridge route " + route);
+
             LOGGER.info("Scenario bridge {}", mcp.endCounts());
             mcp.beginCounts();
+
             mcp.call("build", """
                     {"parts":[{"block":"stone","from":[1,100,11],"to":[12,100,15]},
                     {"block":"quartz_block","from":[6,101,11],"to":[6,103,13]},
@@ -486,6 +520,7 @@ final class ChannelTest {
                     """);
             require(section.get("airHeight").getAsInt() == 3 && section.getAsJsonArray("rows").size() == 9,
                     "Interior section " + section);
+
             LOGGER.info("Scenario interior {}", mcp.endCounts());
             mcp.call("action", "{\"op\":\"present\"}");
             context.waitFor(c -> session.design().ready(), 100);
@@ -508,6 +543,7 @@ final class ChannelTest {
                 session.anchors().add(RiverFixture.SOUTH);
                 session.send("Inspect both endpoints");
             });
+
             context.waitFor(
                     client -> !session.lines().isEmpty() && session.lines().getLast().text().equals("Probe finished"),
                     3600);
@@ -525,6 +561,7 @@ final class ChannelTest {
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
+
             return session.descriptor().toAbsolutePath();
         });
     }

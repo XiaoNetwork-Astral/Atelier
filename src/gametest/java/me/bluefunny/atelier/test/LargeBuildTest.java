@@ -66,6 +66,7 @@ final class LargeBuildTest {
             require(level.getChunkSource().getChunkNow(chunk.x, chunk.z) != null
                     && level.getChunkSource().getChunkNow(chunk.x + 1, chunk.z) != null,
                     "Both large build fixture chunks must already be loaded");
+
             for (var pos : bounds) {
                 require(level.getBlockState(pos).isAir(), "Large build requires empty fixture space at " + pos);
             }
@@ -84,6 +85,7 @@ final class LargeBuildTest {
                 } catch (IOException failure) {
                     throw new UncheckedIOException(failure);
                 }
+
                 return session.descriptor().toAbsolutePath();
             });
             try (var mcp = new StdioClient(context, descriptor)) {
@@ -190,6 +192,7 @@ final class LargeBuildTest {
                     var level = server.overworld();
                     var chunk = level.getChunkSource().getChunkNow(change.getX() >> 4, change.getZ() >> 4);
                     require(chunk != null, "Review probe chunk must already be loaded");
+
                     var state = chunk.getBlockState(change);
                     require(state.isAir() && level.setBlock(change, Blocks.STONE.defaultBlockState(), 2),
                             "Could not add an obstruction in the large camera focus");
@@ -228,6 +231,7 @@ final class LargeBuildTest {
                         "Wide build fixture was loaded or held before the MCP request: " + chunk);
                 positions.add(pos);
             }
+
             return List.copyOf(positions);
         });
         require(targets.stream().map(ChunkPos::new).distinct().count() == COLD_TARGETS,
@@ -239,6 +243,7 @@ final class LargeBuildTest {
             part.addProperty("block", "minecraft:quartz_block");
             parts.add(part);
         }
+
         String id = UUID.randomUUID().toString();
         var options = new JsonObject();
         options.addProperty("request", id);
@@ -258,6 +263,7 @@ final class LargeBuildTest {
             throw new AssertionError("Cold 65-chunk action returned a preparation error: " + accepted
                     + ". Public status: " + StdioClient.read(observed, 0));
         }
+
         require(id.equals(accepted.get("action").getAsString()) && accepted.get("planned").getAsInt() == COLD_TARGETS
                 && Values.box(accepted.getAsJsonObject("bounds")).equals(bounds),
                 "Cold grid did not plan one edit in all 65 requested chunks: " + accepted);
@@ -285,6 +291,7 @@ final class LargeBuildTest {
             var status = action(mcp, "status", id);
             int changed = status.get("changed").getAsInt();
             partial |= changed > 0 && changed < COLD_TARGETS;
+
             switch (status.get("phase").getAsString()) {
                 case "queued", "running" -> context.waitTicks(8);
                 case "complete" -> {
@@ -294,6 +301,7 @@ final class LargeBuildTest {
                     require(!requireProgress || partial, "No intermediate cold-grid progress was observed: " + status);
                     return;
                 }
+
                 default -> {
                     var details = mcp.call("action", """
                             {"op":"details","action":"%s","options":{"limit":3}}
@@ -302,6 +310,7 @@ final class LargeBuildTest {
                 }
             }
         }
+
         throw new AssertionError("Cold grid action timed out: " + action(mcp, "status", id));
     }
 
@@ -316,6 +325,7 @@ final class LargeBuildTest {
                     && from.equals(change.get("from").getAsString()) && to.equals(change.get("to").getAsString()),
                     "Cold grid recorded a duplicate, extra or incorrect edit: " + change);
         }
+
         require(remaining.isEmpty() && !details.has("nextOffset"), "Cold grid history missed targets: " + remaining);
     }
 
@@ -337,6 +347,7 @@ final class LargeBuildTest {
                     : built ? actual.is(Blocks.BLUE_TERRACOTTA) : actual.isAir();
             require(expected, "Large action " + (built ? "write" : "undo") + " differs at " + pos + ": " + actual);
         }
+
         require(level.getBlockState(fixture.bounds.max().above()).isAir(), "Large build crossed its vertical boundary");
     }
 
@@ -351,12 +362,14 @@ final class LargeBuildTest {
                 context.waitTicks(requireProgress ? 2 : 8);
                 continue;
             }
+
             require(phase.equals("complete") && processed == CHANGED && status.get("changed").getAsInt() == CHANGED
                     && status.get("skipped").getAsInt() == 0 && status.get("unconfirmed").getAsInt() == 0,
                     "Large action did not finish all batches: " + status);
             require(!requireProgress || partial, "No confirmed intermediate batch observed for " + id);
             return;
         }
+
         throw new AssertionError("Large action timed out: " + id);
     }
 
@@ -398,6 +411,7 @@ final class LargeBuildTest {
             require(eastChunk != null && westChunk != null, "Large build fixture lost one of its loaded chunks");
             int east = 0;
             int west = 0;
+
             for (var pos : bounds) {
                 if (pos.getX() >> 4 == seam) {
                     if (eastChunk.getBlockState(pos).is(Blocks.BLUE_TERRACOTTA)) {
@@ -407,6 +421,7 @@ final class LargeBuildTest {
                     west++;
                 }
             }
+
             if (east != eastBefore || west != westBefore) {
                 batches.add(new Batch(east - eastBefore, west - westBefore));
                 eastBefore = east;
@@ -424,13 +439,16 @@ final class LargeBuildTest {
                 int changes = batch.east + batch.west;
                 require(changes > 0 && changes <= PACE && batch.east >= 0 && batch.west >= 0,
                         "Dispatch exceeded the requested limit or reverted earlier work: " + batch);
-                if (batch.east > 0 && batch.west > 0)
+                if (batch.east > 0 && batch.west > 0) {
                     crossings++;
+                }
+
                 east += batch.east;
                 west += batch.west;
                 require(east == 0 || west == 0 || east == perChunk - 1 || west == perChunk,
                         "Spreading work across chunks before either was complete: " + batches);
             }
+
             require(east == perChunk - 1 && west == perChunk && crossings <= 1 && batches.size() > 1,
                     "Lost changes or repeatedly crossed the chunk seam: " + batches);
         }

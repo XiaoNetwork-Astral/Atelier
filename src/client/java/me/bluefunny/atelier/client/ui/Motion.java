@@ -20,8 +20,9 @@ final class Motion {
 
     // The surface travels slightly past its destination and returns with zero velocity.
     static float spring(float t) {
-        if (t <= 0 || t >= 1)
+        if (t <= 0 || t >= 1) {
             return Math.clamp(t, 0f, 1f);
+        }
         float u = t - 1;
         return 1 + u * u * (2.55f * u + 1.55f);
     }
@@ -32,8 +33,9 @@ final class Motion {
     }
 
     static int sidebar(int from, int to, float t) {
-        if (to <= from)
+        if (to <= from) {
             return Math.round(from + (to - from) * fade(t));
+        }
         return Math.min(to + 4, Math.round(from + (to - from) * spring(t)));
     }
 
@@ -58,16 +60,20 @@ final class Motion {
             // Establish a solid surface before the foreground becomes readable.
             float background = content == null ? alpha : Math.min(1, alpha * 3);
             Panel.frame(g, box.left(), box.top(), box.width(), box.height(), background, tone);
-            if (content == null || alpha < .02f)
+            if (content == null || alpha < .02f) {
                 return;
+            }
+
             boolean clip = extent < 1;
-            if (clip)
+            if (clip) {
                 g.enableScissor(box.left() + 2, box.top() + 2, box.right() - 2, box.bottom() - 2);
+            }
             try {
                 content.run();
             } finally {
-                if (clip)
+                if (clip) {
                     g.disableScissor();
+                }
             }
         }
 
@@ -84,8 +90,9 @@ final class Motion {
     }
 
     static void veil(GuiGraphics g, int x, int y, int w, int h, float strength) {
-        if (strength <= 0)
+        if (strength <= 0) {
             return;
+        }
         g.nextStratum();
         Panel.surface(g, x, y, w, h, Panel.alpha(Panel.CANVAS, strength));
     }

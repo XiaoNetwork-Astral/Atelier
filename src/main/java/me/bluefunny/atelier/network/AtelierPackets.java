@@ -64,8 +64,10 @@ public final class AtelierPackets {
     public static JsonElement designActions(Set<String> ids) {
         var ordered = new JsonArray();
         ids.stream().sorted().forEach(ordered::add);
-        if (ids.size() <= 200)
+        if (ids.size() <= 200) {
             return ordered;
+        }
+
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256")
                     .digest(ordered.toString().getBytes(StandardCharsets.UTF_8));
@@ -76,12 +78,16 @@ public final class AtelierPackets {
     }
 
     public static boolean matchesDesign(Set<String> ids, JsonElement supplied) {
-        if (supplied == null || !supplied.isJsonArray())
+        if (supplied == null || !supplied.isJsonArray()) {
             return designActions(ids).equals(supplied);
+        }
         var remaining = new HashSet<>(ids);
-        for (var id : supplied.getAsJsonArray())
-            if (!id.isJsonPrimitive() || !remaining.remove(id.getAsString()))
+        for (var id : supplied.getAsJsonArray()) {
+            if (!id.isJsonPrimitive() || !remaining.remove(id.getAsString())) {
                 return false;
+            }
+        }
+
         return remaining.isEmpty();
     }
 
@@ -100,12 +106,16 @@ public final class AtelierPackets {
     }
 
     public static int argumentLimit(String tool) {
-        if ("management".equals(tool))
+        if ("management".equals(tool)) {
             return 65536;
-        if ("atelier_project".equals(tool))
+        }
+        if ("atelier_project".equals(tool)) {
             return 131072;
-        if ("atelier_build".equals(tool))
+        }
+
+        if ("atelier_build".equals(tool)) {
             return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;
+        }
         return "structure_import".equals(tool) || "axiom_apply".equals(tool)
                 ? MAX_ARGUMENTS_LENGTH + MAX_STRUCTURE_BYTES / 3 * 4 + 10
                 : MAX_ARGUMENTS_LENGTH;
@@ -126,6 +136,7 @@ public final class AtelierPackets {
         if (value.length() > maxLength) {
             throw new IllegalArgumentException(name + " exceeds " + maxLength + " characters");
         }
+
         return value;
     }
 
@@ -146,6 +157,7 @@ public final class AtelierPackets {
 
     // Transport heartbeat, never forwarded to models or cached as a receipt.
     public static final String WORKING = "{\"atelierPending\":true}";
+
     public record Reply(long id, String json) implements CustomPacketPayload {
         public Reply {
             json = checked(json, MAX_REPLY_LENGTH, "reply");

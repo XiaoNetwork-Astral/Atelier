@@ -42,8 +42,9 @@ final class OpenAiIdentity {
     }
 
     private static void require(boolean valid, String message) {
-        if (!valid)
+        if (!valid) {
             throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY, message);
+        }
     }
 
     static Profile verify(String token, JsonObject jwks, String clientId, String nonce, Instant now,
@@ -54,6 +55,7 @@ final class OpenAiIdentity {
             if (parts.length != 3) {
                 throw new IllegalArgumentException();
             }
+
             JsonObject header = parseObject(utf8(decode(parts[0])));
             if (!"RS256".equals(string(header, "alg")) || header.has("crit") || header.has("b64")) {
                 throw new IllegalArgumentException();
@@ -78,14 +80,18 @@ final class OpenAiIdentity {
             require((refreshing && !claims.has("nonce")) || constantTimeEquals(nonce, string(claims, "nonce")),
                     "Invalid id_token nonce");
             require(subject != null && !subject.isBlank(), "Missing id_token subject (sub)");
+
             String name = string(claims, "name");
             if (name == null || name.isBlank()) {
                 String email = string(claims, "email");
-                if (email != null && email.indexOf('@') > 0)
+                if (email != null && email.indexOf('@') > 0) {
                     name = email.substring(0, 1) + "***" + email.substring(email.indexOf('@'));
+                }
             }
-            if (name != null)
+
+            if (name != null) {
                 name = name.replaceAll("[\\p{Cc}\\p{Cf}§]", "").strip();
+            }
             return new Profile(subject, name);
         } catch (SignIn.Failure failure) {
             throw failure;
@@ -104,6 +110,7 @@ final class OpenAiIdentity {
         if (!audience.isJsonArray()) {
             return clientId.equals(string(claims, "aud"));
         }
+
         JsonArray values = audience.getAsJsonArray();
         if (values.size() > 1 && !clientId.equals(authorizedParty)) {
             return false;
@@ -113,6 +120,7 @@ final class OpenAiIdentity {
             if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
                 return false;
             }
+
             includesClient |= clientId.equals(value.getAsString());
         }
         return includesClient;
@@ -129,6 +137,7 @@ final class OpenAiIdentity {
                 if (match != null) {
                     throw new IllegalArgumentException();
                 }
+
                 match = candidate;
             }
         }
@@ -136,12 +145,14 @@ final class OpenAiIdentity {
                 || !"sig".equals(string(match, "use"))) {
             throw new IllegalArgumentException();
         }
+
         var modulus = new BigInteger(1, decode(string(match, "n")));
         var exponent = new BigInteger(1, decode(string(match, "e")));
         if (modulus.bitLength() < 2048 || modulus.bitLength() > 8192 || exponent.bitLength() < 2
                 || exponent.bitLength() > 32 || !exponent.testBit(0)) {
             throw new IllegalArgumentException();
         }
+
         return new RSAPublicKeySpec(modulus, exponent);
     }
 
@@ -185,6 +196,7 @@ final class OpenAiIdentity {
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
             throw new IllegalArgumentException();
         }
+
         return value.getAsBigDecimal().longValueExact();
     }
 
@@ -195,6 +207,7 @@ final class OpenAiIdentity {
             if (reader.peek() != JsonToken.END_DOCUMENT) {
                 throw new IOException();
             }
+
             return object;
         }
     }
@@ -207,22 +220,26 @@ final class OpenAiIdentity {
             case BEGIN_OBJECT -> {
                 var object = new JsonObject();
                 reader.beginObject();
+
                 while (reader.hasNext()) {
                     String key = reader.nextName();
                     if (object.has(key)) {
                         throw new IOException();
                     }
+
                     object.add(key, readValue(reader, depth + 1));
                 }
                 reader.endObject();
                 yield object;
             }
+
             case BEGIN_ARRAY -> {
                 var array = new JsonArray();
                 reader.beginArray();
                 while (reader.hasNext()) {
                     array.add(readValue(reader, depth + 1));
                 }
+
                 reader.endArray();
                 yield array;
             }
@@ -233,6 +250,7 @@ final class OpenAiIdentity {
                 reader.nextNull();
                 yield JsonNull.INSTANCE;
             }
+
             default -> throw new IOException();
         };
     }

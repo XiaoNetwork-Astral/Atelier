@@ -14,9 +14,12 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -28,12 +31,13 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class CodexSocketTest {
     @Test
-    void managedPipeHandshakeAndClose(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+    void managedPipeHandshakeAndClose(@TempDir Path temp) throws Exception {
         var script = temp.resolve("FakeServer.java");
-        java.nio.file.Files.writeString(script, """
+        Files.writeString(script, """
                 class FakeServer {
                     public static void main(String[] args)throws Exception{
                         var in=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
@@ -47,7 +51,7 @@ final class CodexSocketTest {
                 }
                 """);
         var builder = new ProcessBuilder(
-                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
         builder.environment().put("CODEX_HOME", temp.toString());
         var closed = new AtomicInteger();
         ProcessHandle handle;
@@ -57,14 +61,16 @@ final class CodexSocketTest {
             var result = connection.request("model/list", new JsonObject()).get(5, TimeUnit.SECONDS);
             handle = ProcessHandle.of(result.get("pid").getAsLong()).orElseThrow();
         }
+
         handle.onExit().get(5, TimeUnit.SECONDS);
         assertEquals(1, closed.get());
     }
+
     @Test
-    void sharedServiceReusesAndRestartsOnePipe(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp)
+    void sharedServiceReusesAndRestartsOnePipe(@TempDir Path temp)
             throws Exception {
         var script = temp.resolve("FakeShared.java");
-        java.nio.file.Files.writeString(script, """
+        Files.writeString(script, """
                 class FakeShared{
                 public static void main(String[] args)throws Exception{
                 var in=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
@@ -82,15 +88,16 @@ final class CodexSocketTest {
         var starts = new AtomicInteger();
         var lost = new AtomicInteger();
         var builder = new ProcessBuilder(
-                java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
         builder.environment().put("CODEX_HOME", temp.toString());
         try (var s = new CodexSocket.Service((endpoint, event, disconnect) -> {
             starts.incrementAndGet();
+
             try {
-                return java.util.concurrent.CompletableFuture
+                return CompletableFuture
                         .completedFuture(CodexSocket.launch(builder, event, disconnect));
             } catch (Exception ex) {
-                return java.util.concurrent.CompletableFuture.failedFuture(ex);
+                return CompletableFuture.failedFuture(ex);
             }
         })) {
             var a = s.attach(CodexSocket.LOCAL, e -> {
@@ -98,6 +105,7 @@ final class CodexSocketTest {
             });
             var b = s.attach(CodexSocket.LOCAL, e -> {
             }, lost::incrementAndGet);
+
             var first = a.get(15, TimeUnit.SECONDS);
             var second = b.get(15, TimeUnit.SECONDS);
             CodexThreads.initialize(first).get(5, TimeUnit.SECONDS);
@@ -110,8 +118,10 @@ final class CodexSocketTest {
             var proc = ProcessHandle.of(pid).orElseThrow();
             proc.destroy();
             proc.onExit().get(10, TimeUnit.SECONDS);
-            for (int i = 0; i < 100 && lost.get() == 0; i++)
+
+            for (int i = 0; i < 100 && lost.get() == 0; i++) {
                 Thread.sleep(20);
+            }
             assertEquals(1, lost.get());
             var fresh = s.attach(CodexSocket.LOCAL, e -> {
             }, () -> {
@@ -124,6 +134,7 @@ final class CodexSocketTest {
             handle.onExit().get(5, TimeUnit.SECONDS);
         }
     }
+
     @Test
     void rejectsNonLoopbackAndCredentialsWithoutConnecting() {
         for (String url : List.of("ws://localhost:1234", "ws://127.0.0.2:1234", "wss://127.0.0.1:1234",
@@ -146,6 +157,7 @@ final class CodexSocketTest {
                         disconnected.incrementAndGet();
                         disconnectedSignal.countDown();
                     });
+
             try (Socket peer = listener.accept()) {
                 peer.setSoTimeout(3000);
                 handshake(peer);
@@ -171,8 +183,10 @@ final class CodexSocketTest {
                     assertEquals("approval", rejected.get("id").getAsString());
                     assertEquals(-32601, rejected.getAsJsonObject("error").get("code").getAsInt());
                     send(peer, 0x81, "{\"id\":\"p1\",\"method\":\"item/fileChange/requestApproval\",\"params\":{}}");
-                    for (int i = 0; i < 200 && events.size() < 2; i++)
+
+                    for (int i = 0; i < 200 && events.size() < 2; i++) {
                         Thread.sleep(5);
+                    }
                     assertEquals("p1", events.get(1).get("id").getAsString());
                     var decision = new JsonObject();
                     decision.addProperty("decision", "decline");
@@ -185,6 +199,7 @@ final class CodexSocketTest {
                     peer.close();
                     assertThrows(ExecutionException.class, () -> pending.get(3, TimeUnit.SECONDS));
                 }
+
                 assertTrue(disconnectedSignal.await(3, TimeUnit.SECONDS));
                 assertEquals(1, disconnected.get());
             }
@@ -201,8 +216,10 @@ final class CodexSocketTest {
         int state = 0;
         while (state < 4) {
             int b = in.read();
-            if (b < 0)
+            if (b < 0) {
                 throw new IllegalStateException("EOF during handshake");
+            }
+
             bytes.write(b);
             state = switch (state) {
                 case 0 -> b == '\r' ? 1 : 0;
@@ -211,12 +228,14 @@ final class CodexSocketTest {
                 default -> b == '\n' ? 4 : 0;
             };
         }
+
         String key = null;
         for (String line : bytes.toString(StandardCharsets.ISO_8859_1).split("\r\n")) {
-            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("sec-websocket-key:")) {
+            if (line.toLowerCase(Locale.ROOT).startsWith("sec-websocket-key:")) {
                 key = line.substring(line.indexOf(':') + 1).trim();
             }
         }
+
         assertNotNull(key);
         String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
                 .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.US_ASCII)));
@@ -243,14 +262,18 @@ final class CodexSocketTest {
         assertEquals(1, opcode & 15);
         assertTrue((length & 128) != 0);
         length &= 127;
-        if (length == 126)
+        if (length == 126) {
             length = (in.read() << 8) | in.read();
+        }
+
         assertTrue(length < 65536);
         byte[] mask = in.readNBytes(4);
         byte[] payload = in.readNBytes(length);
         assertEquals(length, payload.length);
-        for (int i = 0; i < length; i++)
+        for (int i = 0; i < length; i++) {
             payload[i] ^= mask[i % 4];
+        }
+
         return new String(payload, StandardCharsets.UTF_8);
     }
 }

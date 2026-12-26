@@ -59,6 +59,7 @@ public final class Values {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
             throw new IllegalArgumentException("Expected text for " + key);
         }
+
         return value.getAsString();
     }
 
@@ -67,6 +68,7 @@ public final class Values {
         if (value.isEmpty()) {
             throw new IllegalArgumentException("Missing " + key);
         }
+
         return value;
     }
 
@@ -79,6 +81,7 @@ public final class Values {
         if (value < low || value > high) {
             throw new IllegalArgumentException(key + " must be between " + low + " and " + high);
         }
+
         return value;
     }
 
@@ -90,6 +93,7 @@ public final class Values {
                 throw new IllegalArgumentException("Expected an integer in range for " + key);
             }
         }
+
         throw new IllegalArgumentException("Expected an integer for " + key);
     }
 
@@ -101,6 +105,7 @@ public final class Values {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Expected a boolean for " + key);
         }
+
         return value.getAsBoolean();
     }
 

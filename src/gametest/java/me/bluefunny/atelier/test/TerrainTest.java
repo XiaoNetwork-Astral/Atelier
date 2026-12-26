@@ -1,7 +1,10 @@
 package me.bluefunny.atelier.test;
 
+import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -9,8 +12,14 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.edit.Terrain;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -24,12 +33,13 @@ public final class TerrainTest {
     public static void run(ServerPlayer player) {
         var level = player.level();
         largePlane(player);
-        var original = new java.util.LinkedHashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        var original = new LinkedHashMap<BlockPos, BlockState>();
         for (BlockPos pos : REGION) {
             var state = level.getBlockState(pos);
             require(state.isAir(), "Terrain test requires an empty isolated region at " + pos.toShortString());
             original.put(pos.immutable(), state);
         }
+
         try {
             for (int z = 24; z <= 26; z++) {
                 for (int x = 10; x <= 12; x++) {
@@ -37,6 +47,7 @@ public final class TerrainTest {
                     for (int y = 120; y < height; y++) {
                         level.setBlock(new BlockPos(x, y, z), Blocks.STONE.defaultBlockState(), 2);
                     }
+
                     level.setBlock(new BlockPos(x, height, z), Blocks.GRASS_BLOCK.defaultBlockState(), 2);
                 }
             }
@@ -45,11 +56,12 @@ public final class TerrainTest {
             JsonObject protectedCell = new JsonObject();
             protectedCell.add("from", Values.point(new BlockPos(10, 122, 24)));
             protectedCell.add("to", Values.point(new BlockPos(10, 122, 24)));
-            var protections = new com.google.gson.JsonArray();
+            var protections = new JsonArray();
             protections.add(protectedCell);
             smoothArgs.add("protect", protections);
             BuildPlan smooth = completed(Terrain.plan(player, smoothArgs));
             var smoothDraft = draft(player, smooth);
+
             for (int z = 24; z <= 26; z++) {
                 for (int x = 10; x <= 12; x++) {
                     BlockPos top = new BlockPos(x, 122, z);
@@ -62,6 +74,7 @@ public final class TerrainTest {
                     }
                 }
             }
+
             require(smoothDraft.edits().stream().allMatch(edit -> REGION.contains(edit.pos())),
                     "Terrain plan escaped the requested region");
             require(smoothDraft.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(11, 126, 25))
@@ -119,18 +132,20 @@ public final class TerrainTest {
     private static void largePlane(ServerPlayer player) {
         var level = player.level();
         var area = BlockBox.of(new BlockPos(32, 120, 32), new BlockPos(47, 122, 47));
-        var original = new java.util.LinkedHashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        var original = new LinkedHashMap<BlockPos, BlockState>();
         for (BlockPos pos : area) {
             var state = level.getBlockState(pos);
             require(state.isAir(), "Large terrain fixture must be empty at " + pos.toShortString());
             original.put(pos.immutable(), state);
         }
+
         try {
             for (int z = 32; z <= 47; z++) {
                 for (int x = 32; x <= 47; x++) {
                     level.setBlock(new BlockPos(x, 120, z), Blocks.STONE.defaultBlockState(), 2);
                 }
             }
+
             JsonObject args = new JsonObject();
             args.add("from", Values.point(area.min()));
             args.add("to", Values.point(area.max()));
@@ -145,15 +160,16 @@ public final class TerrainTest {
             var other = draft.edits().get(1);
             require(stale.support() != null && other.support() != null, "Raised columns need support snapshots");
             level.setBlock(stale.support().pos(), Blocks.DIRT.defaultBlockState(), 2);
-            require(!stale.support().observed().equals(me.bluefunny.atelier.edit.ObservedBlock.read(
+            require(!stale.support().observed().equals(ObservedBlock.read(
                     level.getChunkAt(stale.support().pos()), stale.support().pos())),
                     "Changed support was not detected");
-            require(other.support().observed().equals(me.bluefunny.atelier.edit.ObservedBlock.read(
+            require(other.support().observed().equals(ObservedBlock.read(
                     level.getChunkAt(other.support().pos()), other.support().pos())), "Unchanged support became stale");
-            var action = new me.bluefunny.atelier.edit.BuildAction(UUID.randomUUID(), player.getUUID(), "test",
+
+            var action = new BuildAction(UUID.randomUUID(), player.getUUID(), "test",
                     "terrain",
                     16, draft.edits(), draft.dependencies());
-            action.replaceRemaining(me.bluefunny.atelier.edit.BlockImage.of(Blocks.GRASS_BLOCK.defaultBlockState()));
+            action.replaceRemaining(BlockImage.of(Blocks.GRASS_BLOCK.defaultBlockState()));
             require(action.edits().getFirst().support().equals(stale.support()), "Material replacement lost support");
 
             args.addProperty("block", "minecraft:air");
@@ -206,7 +222,7 @@ public final class TerrainTest {
                 "Could not prepare terrain fixture: " + fixtureDone);
 
         DesignTest.reclaim(context, mcp);
-        var mark = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var mark = new HistoryProbe(context);
         var receipt = mcp.call("terrain",
                 """
                         {"from":[24,120,24],"to":[26,124,26],
@@ -260,13 +276,14 @@ public final class TerrainTest {
             require(response.has("isError") && "world_changed".equals(Values.text(conflict, "code", ""))
                     && conflict.getAsJsonArray("changes").contains(Values.point(support)),
                     "Stale terrain support did not require reinspection: " + conflict);
-            context.runOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().design().discard());
-            context.waitFor(c -> me.bluefunny.atelier.client.AtelierClient.session().link().idle(), 120);
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> AtelierClient.session().link().idle(), 120);
             require(match(mcp, "[25,122,24]", "[26,122,24]", "minecraft:air").get("matched").getAsInt() == 2,
                     "A rejected terrain stage wrote part of the surface");
         } finally {
             SiteAuditTest.manualUndo(context, support, Blocks.MOSS_BLOCK);
         }
+
         mcp.reread(min, max);
         var originalSurface = match(mcp, "[24,121,24]", "[26,121,26]", "minecraft:moss_block");
         var originalCenter = match(mcp, "[25,122,25]", "[25,122,25]", "minecraft:stone");
@@ -291,12 +308,13 @@ public final class TerrainTest {
         if (y != null) {
             args.addProperty("y", y);
         }
+
         args.addProperty("block", "minecraft:stone");
         args.addProperty("surface", "minecraft:grass_block");
         return args;
     }
 
-    private static BuildPlan completed(java.util.concurrent.CompletableFuture<BuildPlan> future) {
+    private static BuildPlan completed(CompletableFuture<BuildPlan> future) {
         require(future.isDone(), "Fixture chunks must already be loaded");
         return future.join();
     }
@@ -328,6 +346,7 @@ public final class TerrainTest {
             if (!phase.equals("queued") && !phase.equals("running") && !phase.equals("stopping")) {
                 return status;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Terrain workflow action timed out: " + id);

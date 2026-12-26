@@ -9,6 +9,8 @@ import java.util.HashMap;
 
 import com.google.gson.JsonObject;
 
+import me.bluefunny.atelier.protocol.LiveReply;
+
 /** Reads a terminal Responses event before releasing text or any tool calls. */
 public final class ResponsesEvents {
     private static final int MAX_STREAM_CHARS = 8 * 1024 * 1024;
@@ -17,22 +19,24 @@ public final class ResponsesEvents {
     }
 
     static JsonObject read(InputStream body, ResponsesJson json, String requestId) throws IOException {
-        return read(body, json, requestId, new me.bluefunny.atelier.protocol.LiveReply());
+        return read(body, json, requestId, new LiveReply());
     }
 
     public static JsonObject read(InputStream body, ResponsesJson json, String requestId,
-            me.bluefunny.atelier.protocol.LiveReply live, String... secrets) throws IOException {
+            LiveReply live, String... secrets) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
         var data = new StringBuilder();
         var reasoning = new HashMap<String, JsonObject>();
         String eventType = "";
         int chars = 0;
+
         try {
             String line;
             while ((line = reader.readLine()) != null) {
                 if (line.length() >= MAX_STREAM_CHARS - chars) {
                     throw PlanInference.responseFailure("Responses stream is too large", 200, requestId);
                 }
+
                 chars += line.length() + 1;
                 if (line.isEmpty()) {
                     if (!data.isEmpty()) {
@@ -41,6 +45,7 @@ public final class ResponsesEvents {
                         if (event == null) {
                             throw invalid(requestId);
                         }
+
                         String type = ResponsesJson.string(event, "type");
                         if (type.isEmpty() || (!eventType.isEmpty() && !eventType.equals(type))) {
                             throw invalid(requestId);
@@ -53,12 +58,14 @@ public final class ResponsesEvents {
                                 var response = ResponsesJson.object(event, "response");
                                 return json.reply(response, reasoning);
                             }
+
                             case "response.failed" -> {
                                 var response = ResponsesJson.object(event, "response");
                                 var error = response == null ? null : ResponsesJson.object(response, "error");
                                 throw PlanInference.remoteFailure("Responses stream failed", 200, error, requestId,
                                         "error", secrets);
                             }
+
                             case "response.incomplete", "response.cancelled" -> throw PlanInference.responseFailure(
                                     "Responses stream was incomplete", 200, requestId);
                             case "error" -> throw PlanInference.remoteFailure(
@@ -72,6 +79,7 @@ public final class ResponsesEvents {
                                     }
                                 }
                             }
+
                             default -> {
                                 // Deltas are provisional. The terminal event carries the finalized response.
                             }
@@ -81,12 +89,14 @@ public final class ResponsesEvents {
                     eventType = "";
                     continue;
                 }
+
                 int colon = line.indexOf(':');
                 String field = colon < 0 ? line : line.substring(0, colon);
                 String value = colon < 0 ? "" : line.substring(colon + 1);
                 if (value.startsWith(" ")) {
                     value = value.substring(1);
                 }
+
                 if ("event".equals(field)) {
                     eventType = value;
                 } else if ("data".equals(field)) {
@@ -98,6 +108,7 @@ public final class ResponsesEvents {
         } catch (RuntimeException malformed) {
             throw invalid(requestId);
         }
+
         throw PlanInference.responseFailure("Responses stream ended before completion", 200, requestId);
     }
 

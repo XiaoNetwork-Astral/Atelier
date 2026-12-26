@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -29,8 +30,9 @@ public final class CodexTranscript {
 
     void rewind(long id) {
         selections.values().removeIf(selection -> selection.id >= id);
-        if (!selections.containsKey(currentSelection))
+        if (!selections.containsKey(currentSelection)) {
             currentSelection = null;
+        }
     }
 
     void submit(String clientId, Mailbox.Message message) {
@@ -51,6 +53,7 @@ public final class CodexTranscript {
             userVersion++;
             currentSelection = submission == null ? null : entry.clientId();
         }
+
         if (submission != null) {
             submission.selection.addProperty("itemId", entry.id());
             submission.accepted = true;
@@ -78,6 +81,7 @@ public final class CodexTranscript {
         if (submission != null) {
             submission.uncertain = true;
         }
+
         clearCurrent(clientId);
     }
 
@@ -99,11 +103,13 @@ public final class CodexTranscript {
                 exact = selections.values().stream()
                         .filter(entry -> messageId.equals(string(entry.selection, "itemId"))).findFirst().orElse(null);
             }
+
             if (exact != null && exact.accepted && !exact.uncertain) {
                 context.add("submitted", exact.selection.deepCopy());
             }
             return;
         }
+
         var current = selections.get(currentSelection);
         if (current != null) {
             context.add("submitted", current.selection.deepCopy());
@@ -117,6 +123,7 @@ public final class CodexTranscript {
                 if (submission.selection.has("itemId")) {
                     reference.add("itemId", submission.selection.get("itemId"));
                 }
+
                 previous.add(reference);
             }
         }
@@ -159,11 +166,14 @@ public final class CodexTranscript {
         });
         return List.copyOf(entries);
     }
-    void history(JsonObject thread, java.util.function.Consumer<Entry> output,
-            java.util.function.Consumer<String> answered) {
+
+    void history(JsonObject thread, Consumer<Entry> output,
+            Consumer<String> answered) {
         JsonArray turns = array(thread, "turns");
-        if (turns == null)
+        if (turns == null) {
             return;
+        }
+
         for (JsonElement turnElement : turns) {
             if (!turnElement.isJsonObject()) {
                 continue;
@@ -174,25 +184,31 @@ public final class CodexTranscript {
             if (items == null) {
                 continue;
             }
+
             boolean reply = false;
             for (JsonElement itemElement : items) {
-                if (!itemElement.isJsonObject())
+                if (!itemElement.isJsonObject()) {
                     continue;
+                }
+
                 var entry = accept(itemElement.getAsJsonObject(), model);
                 if (entry.isPresent()) {
                     output.accept(entry.get());
                     reply = !entry.get().user();
                 }
             }
-            if (reply && "completed".equals(string(turn, "status")))
+
+            if (reply && "completed".equals(string(turn, "status"))) {
                 answered.accept(string(turn, "id"));
+            }
         }
     }
 
     /** A resumed thread can coalesce steers. Keep the player's exact lines through the last completed turn. */
     public boolean rememberThrough(JsonObject thread, String id) {
-        if (id.isBlank() || !thread.has("turns"))
+        if (id.isBlank() || !thread.has("turns")) {
             return false;
+        }
         var prefix = new JsonArray();
         for (var item : thread.getAsJsonArray("turns")) {
             prefix.add(item);
@@ -203,6 +219,7 @@ public final class CodexTranscript {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -230,6 +247,7 @@ public final class CodexTranscript {
             if (text.isEmpty()) {
                 return Optional.empty();
             }
+
             String clientId = string(item, "clientId");
             return Optional.of(new Entry(id, true, text,
                     clientId != null ? clientId : string(item, "clientUserMessageId")));
@@ -242,6 +260,7 @@ public final class CodexTranscript {
         if (text == null || text.isEmpty()) {
             return Optional.empty();
         }
+
         String model = string(item, "model");
         return Optional.of(new Entry(id, false, text, null, model == null || model.isBlank() ? turnModel : model));
     }
@@ -254,6 +273,7 @@ public final class CodexTranscript {
         if (!moderationElement.isJsonObject()) {
             return true;
         }
+
         JsonObject moderation = moderationElement.getAsJsonObject();
         JsonElement moderated = moderation.get("moderated");
         if (moderated == null || !moderated.isJsonPrimitive()
@@ -263,6 +283,7 @@ public final class CodexTranscript {
         if (moderated.getAsBoolean()) {
             return true;
         }
+
         JsonElement displayElement = moderation.get("display");
         if (displayElement == null || displayElement.isJsonNull()) {
             return false;
@@ -270,6 +291,7 @@ public final class CodexTranscript {
         if (!displayElement.isJsonObject()) {
             return true;
         }
+
         String mode = string(displayElement.getAsJsonObject(), "mode");
         // Fail closed for future/unknown display modes rather than exposing hidden content.
         return !"show".equals(mode);
@@ -284,6 +306,7 @@ public final class CodexTranscript {
             if (!element.isJsonObject()) {
                 continue;
             }
+
             JsonObject part = element.getAsJsonObject();
             if ("text".equals(string(part, "type"))) {
                 String value = string(part, "text");
@@ -291,6 +314,7 @@ public final class CodexTranscript {
                     if (!text.isEmpty()) {
                         text.append('\n');
                     }
+
                     text.append(value);
                 }
             }

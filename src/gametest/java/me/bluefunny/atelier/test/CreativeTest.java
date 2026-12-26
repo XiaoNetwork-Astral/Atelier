@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,6 +42,7 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.camera.PictureTools;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
+import me.bluefunny.atelier.client.ui.SelectionTool;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Opt-in trials with real API decisions and independent readback of a disposable world. */
@@ -96,6 +98,7 @@ final class CreativeTest {
             dockFixture(context, world);
             return;
         }
+
         require(Set.of("bridge", "town", "reference", "steer").contains(scene), "Unknown creative scenario");
         int trial = property("trial", 1);
         require(trial <= (scene.equals("town") ? 3 : 2), "Unsupported creative trial");
@@ -108,6 +111,7 @@ final class CreativeTest {
                     server.overworld().setBlock(STEER_MARKER, Blocks.BIRCH_PLANKS.defaultBlockState(), 2);
                 }
             });
+
             before = run.snapshot();
         } catch (RuntimeException | AssertionError failure) {
             throw run.failed("fixture", failure);
@@ -122,6 +126,7 @@ final class CreativeTest {
                 default -> throw new AssertionError(scene);
             }
         });
+
         if (requiresReopen()) {
             try {
                 run.editDock();
@@ -137,6 +142,7 @@ final class CreativeTest {
                 } catch (RuntimeException | AssertionError unavailable) {
                     run.save("player-edit-observation-failure.json", Run.diagnostic(unavailable));
                 }
+
                 throw run.failed("player-edit", failure);
             }
         }
@@ -152,18 +158,22 @@ final class CreativeTest {
             fair = new FairHandoff(before, run.output);
             return;
         }
+
         try {
             run.phase("first", before, evidence -> {
                 run.picture(evidence, "before");
-                if (shop)
+                if (shop) {
                     run.selectBox(CreativeScene.box(16, 79, -9, 28, 79, 2));
-                else
+                } else {
                     run.select(new BlockPos(16, 79, -7), new BlockPos(16, 79, 9), SOUTH);
+                }
+
                 run.productTurn(evidence, before, shop ? SHELTER : FAIR, shop);
             });
         } catch (CheckFailure paused) {
-            if (shop || !paused.getMessage().startsWith("Creative model budget exhausted:"))
+            if (shop || !paused.getMessage().startsWith("Creative model budget exhausted:")) {
                 throw paused;
+            }
             // A limited first shift is still a real handoff if it produced work.
         }
         if (!shop) {
@@ -190,6 +200,7 @@ final class CreativeTest {
             run.select(SOUTH);
             return;
         }
+
         run.phase("fresh", edited, evidence -> {
             run.picture(evidence, "before");
             run.select(SOUTH);
@@ -225,6 +236,7 @@ final class CreativeTest {
         if (!requiresReopen()) {
             return;
         }
+
         require(handoff != null && handoff.edited != null, "Missing first phase of the same synthetic town world");
         var prior = handoff;
         handoff = null;
@@ -289,7 +301,7 @@ final class CreativeTest {
         run.send(prompt);
         run.finished(evidence);
         var first = run.result(evidence, before, "first-bank");
-        firstMessage(evidence, prompt, java.util.Arrays.stream(points).map(BlockBox::of).toArray(BlockBox[]::new));
+        firstMessage(evidence, prompt, Arrays.stream(points).map(BlockBox::of).toArray(BlockBox[]::new));
         var walked = run.walked();
         int extent = walked.stream().mapToInt(BlockPos::getZ).max().orElse(-1);
         var completed = CreativeScene.box(2, 64, -12, 30, 102, Math.max(-1, extent - 2));
@@ -315,6 +327,7 @@ final class CreativeTest {
                 "The initial model built on the bank reserved for the player");
         require(markerPreserved, "The model overwrote the pre-existing gold marker");
         require(tunnelChanges == 0, "The model disturbed the existing tunnel");
+
         var project = run.tool("project", "{\"op\":\"resume\"}");
         evidence.event("handoff_project", run.projectSummary(project));
         require(run.handoffRecords(project) && evidence.successfulTool("atelier_project", "put"),
@@ -381,6 +394,7 @@ final class CreativeTest {
             outcome.addProperty("oldMaterialCellsRepaired", oldWrites.stream().map(DeckWrite::pos).distinct()
                     .filter(pos -> !prefix.contains(pos) && after.state(pos).is(Blocks.DARK_OAK_PLANKS)).count());
         }
+
         outcome.addProperty("passed", finalPassed);
         evidence.event("steering_final_layout", outcome);
 
@@ -405,6 +419,7 @@ final class CreativeTest {
                 var timing = new JsonObject();
                 timing.addProperty("oldMaterialBeforeSend", before.size());
                 timing.addProperty("oldMaterialAfterSend", after.size());
+
                 var cells = new JsonArray();
                 before.stream().sorted().map(Values::point).forEach(cells::add);
                 timing.add("oldCellsBeforeSend", cells);
@@ -412,12 +427,14 @@ final class CreativeTest {
                 evidence.event("steering_submitted", timing);
                 return new SteeringSubmission(before, after, earliest, latest, afterObservation, running(actions));
             }
+
             if (!run.busy() && idleChecks++ % 10 == 0) {
                 var listed = run.tool("action", "{\"op\":\"list\"}");
                 if (!running(listed.getAsJsonArray("actions")) && listed.get("planning").getAsInt() == 0) {
                     break;
                 }
             }
+
             run.context.waitTick();
         }
         return null;
@@ -435,25 +452,30 @@ final class CreativeTest {
                 evidence.event("steering_reply_readback", observation);
                 return replied && filled < STEER_SIZE;
             }
+
             run.context.waitTick();
         }
         return false;
     }
 
     private static Set<BlockPos> steeringPrefix(SteeringSubmission submission, List<DeckWrite> oldWrites) {
-        if (submission == null)
+        if (submission == null) {
             return Set.of();
+        }
         var placed = oldWrites.stream().filter(write -> write.from().equals("minecraft:air")).toList();
         if (submission.before().size() == STEER_PREFIX
                 && placed.stream().map(DeckWrite::pos).toList().containsAll(submission.before())) {
             return submission.before();
         }
+
         var actions = placed.stream().map(DeckWrite::action).distinct().toList();
         for (var id : actions) {
             var cells = placed.stream().filter(write -> write.action().equals(id)).map(DeckWrite::pos).toList();
-            if (cells.containsAll(submission.before()))
+            if (cells.containsAll(submission.before())) {
                 return Set.copyOf(cells.subList(0, STEER_PREFIX));
+            }
         }
+
         return Set.of();
     }
 
@@ -482,6 +504,7 @@ final class CreativeTest {
                         millisSince(delivery.requestNanos(), delivery.replyNanos()));
             }
         }
+
         var birchCells = oldWrites.stream().map(DeckWrite::pos).collect(Collectors.toSet());
         boolean counted = submission != null && continuousDeck && birchCells.size() == oldWrites.size()
                 && birchCells.containsAll(submission.after()) && submission.after().containsAll(submission.before())
@@ -491,6 +514,7 @@ final class CreativeTest {
             timing.addProperty("additionalOldMaterialLowerBound", oldWrites.size() - submission.after().size());
             timing.addProperty("additionalOldMaterialUpperBound", oldWrites.size() - submission.before().size());
         }
+
         boolean measured = counted && submission.before().equals(submission.after());
         if (measured) {
             timing.addProperty("additionalOldMaterial", oldWrites.size() - submission.before().size());
@@ -523,17 +547,22 @@ final class CreativeTest {
                 || !projectEntries(before).equals(projectEntries(after))) {
             return false;
         }
+
         var beforeReceipts = before.getAsJsonArray("recent");
         var afterReceipts = after.getAsJsonArray("recent");
-        if (beforeReceipts.size() != afterReceipts.size())
+        if (beforeReceipts.size() != afterReceipts.size()) {
             return false;
+        }
+
         for (int i = 0; i < beforeReceipts.size(); i++) {
             var expected = beforeReceipts.get(i).getAsJsonObject();
             var actual = afterReceipts.get(i).getAsJsonObject();
             if (!List.of("action", "planned", "processed", "changed", "unconfirmed", "skipped").stream()
-                    .allMatch(key -> expected.get(key).equals(actual.get(key))))
+                    .allMatch(key -> expected.get(key).equals(actual.get(key)))) {
                 return false;
+            }
         }
+
         return true;
     }
 
@@ -555,6 +584,7 @@ final class CreativeTest {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -567,12 +597,15 @@ final class CreativeTest {
 
     private static CreativeEvidence.TokenBudget tokenBudget() {
         String value = System.getenv("ATELIER_TEST_TOKEN_BUDGET");
-        if (value == null)
+        if (value == null) {
             return new CreativeEvidence.TokenBudget(0);
+        }
+
         try {
             long limit = Long.parseLong(value);
-            if (limit > 0)
+            if (limit > 0) {
                 return new CreativeEvidence.TokenBudget(limit);
+            }
         } catch (NumberFormatException invalid) {
             // An invalid environment value is not needed in the diagnostic.
         }
@@ -590,8 +623,9 @@ final class CreativeTest {
     }
 
     private static void require(boolean condition, String reason) {
-        if (!condition)
+        if (!condition) {
             throw new CheckFailure(reason);
+        }
     }
 
     private record TownHandoff(CreativeScene.Snapshot original, CreativeScene.Snapshot first,
@@ -650,11 +684,13 @@ final class CreativeTest {
                     GameMeasurements.baseline(context, "creative-" + scene + "-" + stage + "-baseline");
                     GameMeasurements.begin("creative-" + scene + "-" + stage + "-test");
                 }
+
                 try {
                     exercisePhase(before, exercise);
                 } finally {
-                    if (measure)
+                    if (measure) {
                         GameMeasurements.end();
+                    }
                 }
             } catch (RuntimeException | AssertionError failure) {
                 throw failed(stage, failure);
@@ -663,8 +699,10 @@ final class CreativeTest {
 
         private void exercisePhase(CreativeScene.Snapshot before, Consumer<CreativeEvidence> exercise) {
             int requests = property("requests", scene.equals("town") ? 24 : 16);
-            if (scene.equals("fair") && stage.equals("first"))
+            if (scene.equals("fair") && stage.equals("first")) {
                 requests = Math.min(requests, 21);
+            }
+
             int seconds = property("seconds", scene.equals("town") ? 360 : 180);
             var effort = effort();
             var session = AtelierClient.session();
@@ -673,6 +711,7 @@ final class CreativeTest {
                             seconds,
                             effort, tokenBudget, prompts())) {
                 providerName = provider.provider();
+
                 try {
                     context.runOnClient(client -> {
                         require(session.lines().isEmpty() && session.anchors().all().isEmpty() && !session.connected(),
@@ -684,22 +723,26 @@ final class CreativeTest {
                     evidence.event("checks_passed", new JsonObject());
                 } catch (RuntimeException | AssertionError failure) {
                     evidence.event("checks_failed", diagnostic(failure));
+
                     try {
                         context.runOnClient(client -> session.disconnect());
                         context.waitFor(client -> session.link().idle(), 60);
                     } catch (RuntimeException | AssertionError stopFailure) {
                         evidence.event("failed_stop_observation", diagnostic(stopFailure));
                     }
+
                     try {
                         result(evidence, before, "failed");
                     } catch (RuntimeException | AssertionError observationFailure) {
                         evidence.event("failed_observation", diagnostic(observationFailure));
                     }
+
                     throw failure;
                 } finally {
                     context.runOnClient(client -> {
-                        if (session.connected())
+                        if (session.connected()) {
                             session.disconnect();
+                        }
                     });
                 }
             }
@@ -721,8 +764,10 @@ final class CreativeTest {
 
         private AssertionError failed(String step, Throwable failure) {
             save(step + "-failure.json", diagnostic(failure));
-            if (failure instanceof CheckFailure check)
+            if (failure instanceof CheckFailure check) {
                 return check;
+            }
+
             return new AssertionError(
                     "Creative acceptance failed during " + step + ". See the synthetic evidence directory.");
         }
@@ -730,13 +775,17 @@ final class CreativeTest {
         private static JsonObject diagnostic(Throwable failure) {
             var data = new JsonObject();
             data.addProperty("type", failure.getClass().getSimpleName());
-            if (failure instanceof CheckFailure check)
+            if (failure instanceof CheckFailure check) {
                 data.addProperty("check", check.getMessage());
+            }
+
             var fixtureFrames = new JsonArray();
             for (var frame : failure.getStackTrace()) {
-                if (frame.getClassName().startsWith(CreativeTest.class.getName()))
+                if (frame.getClassName().startsWith(CreativeTest.class.getName())) {
                     fixtureFrames.add(frame.toString());
+                }
             }
+
             data.add("fixtureFrames", fixtureFrames);
             return data;
         }
@@ -746,7 +795,7 @@ final class CreativeTest {
             for (int i = 0; i < points.length; i++) {
                 var point = points[i];
                 aim(point);
-                context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
+                context.runOnClient(c -> new SelectionTool().leftClick(null));
                 int selected = i + 1;
                 context.waitFor(client -> session.anchors().all().size() == selected, 20);
                 context.runOnClient(client -> require(session.anchors().all().getLast().min().equals(point),
@@ -757,7 +806,7 @@ final class CreativeTest {
         private void selectBox(BlockBox box) {
             select(box.min());
             aim(box.max());
-            context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().rightClick(null));
+            context.runOnClient(c -> new SelectionTool().rightClick(null));
             context.waitFor(client -> AtelierClient.session().anchors().all().equals(List.of(box)), 20);
         }
 
@@ -798,8 +847,9 @@ final class CreativeTest {
 
         private void closeChat() {
             context.runOnClient(client -> {
-                if (client.screen instanceof AtelierScreen)
+                if (client.screen instanceof AtelierScreen) {
                     client.screen.onClose();
+                }
             });
         }
 
@@ -817,6 +867,7 @@ final class CreativeTest {
                 require(tick < 100, "Server player did not finish loading");
                 context.waitTick();
             }
+
             context.runOnClient(client -> client.gameMode.startDestroyBlock(post, Direction.UP));
             context.waitFor(client -> client.level.getBlockState(post).isAir(), 40);
             waitForBlock(post, Blocks.AIR);
@@ -833,8 +884,10 @@ final class CreativeTest {
         private void waitForBlock(BlockPos pos, Block block) {
             for (int tick = 0; tick < 40; tick++) {
                 if (world
-                        .computeOnServer(server -> server.overworld().getBlockState(pos).is(block)))
+                        .computeOnServer(server -> server.overworld().getBlockState(pos).is(block))) {
                     return;
+                }
+
                 context.waitTick();
             }
             throw new AssertionError("The server did not confirm block state " + block);
@@ -844,15 +897,19 @@ final class CreativeTest {
                 boolean correct) {
             send(prompt);
             evidence.event("submitted", new JsonObject());
-            if (correct)
+            if (correct) {
                 enterDraft(FLORIST);
+            }
+
             var watched = CreativeScene.box(2, 78, -12, 30, 89, 30);
             while (!evidence.expired()) {
                 boolean changed = world.computeOnServer(server -> {
                     for (var pos : watched) {
-                        if (before.state(pos) != server.overworld().getBlockState(pos))
+                        if (before.state(pos) != server.overworld().getBlockState(pos)) {
                             return true;
+                        }
                     }
+
                     return false;
                 });
                 if (changed) {
@@ -863,19 +920,25 @@ final class CreativeTest {
                         submitDraft(FLORIST);
                         evidence.event("correction_submitted", new JsonObject());
                     }
+
                     break;
                 }
-                if (!busy())
+                if (!busy()) {
                     break;
+                }
+
                 context.waitTicks(3);
             }
-            if (correct)
+            if (correct) {
                 closeChat();
+            }
+
             finished(evidence);
             evidence.event("settled", new JsonObject());
             result(evidence, before, "after");
-            if (scene.equals("fair"))
+            if (scene.equals("fair")) {
                 handoffRecords(tool("project", "{\"op\":\"resume\"}"));
+            }
         }
 
         private boolean busy() {
@@ -892,11 +955,13 @@ final class CreativeTest {
             var status = context.computeOnClient(client -> AtelierClient.session().status());
             require(status.equals(providerName), "Creative model turn failed");
             require(evidence.hasRequests(), "The instrumented provider sent no model requests");
+
             while (!evidence.expired()) {
                 var actions = tool("action", "{\"op\":\"list\"}");
                 if (!running(actions.getAsJsonArray("actions")) && actions.get("planning").getAsInt() == 0) {
                     return;
                 }
+
                 context.waitTick();
             }
             throw new AssertionError("Creative construction did not settle within the wall-clock budget");
@@ -929,6 +994,7 @@ final class CreativeTest {
                     includesHandoff = true;
                 }
             }
+
             var document = new JsonObject();
             document.add("entries", entries);
             save(stage + "-handoff-records.json", document);
@@ -953,6 +1019,7 @@ final class CreativeTest {
                         cells.add(pos.immutable());
                     }
                 }
+
                 return cells;
             });
         }
@@ -969,10 +1036,13 @@ final class CreativeTest {
 
         private CreativeScene.Snapshot result(CreativeEvidence evidence, CreativeScene.Snapshot before, String label) {
             var after = snapshot();
-            if (scene.equals("bridge"))
+            if (scene.equals("bridge")) {
                 observeBridge(evidence, before, after, label);
-            if (scene.equals("town") && stage.equals("fresh") && townOriginal != null)
+            }
+
+            if (scene.equals("town") && stage.equals("fresh") && townOriginal != null) {
                 observeTown(evidence, after, label);
+            }
             save(stage + "-" + label + "-blocks.json", before.diff(after));
             try {
                 var actions = tool("action", "{\"op\":\"list\"}");
@@ -997,6 +1067,7 @@ final class CreativeTest {
             } finally {
                 picture(evidence, label);
             }
+
             return after;
         }
 
@@ -1007,11 +1078,13 @@ final class CreativeTest {
             inspection.addProperty("goldMarkerPreserved",
                     after.state(CreativeScene.marker(trial)).is(Blocks.GOLD_BLOCK));
             inspection.addProperty("changedTunnelCells", before.changes(after, CreativeScene.TUNNEL).size());
+
             try {
                 inspection.addProperty("selectedBanksConnected", CreativeScene.reachedSelectedBank(walked()));
             } catch (RuntimeException | AssertionError unavailable) {
                 inspection.add("connectivityUnavailable", diagnostic(unavailable));
             }
+
             evidence.event("bridge_inspection", inspection);
         }
 
@@ -1023,6 +1096,7 @@ final class CreativeTest {
             inspection.addProperty("dockPreserved", after.state(CreativeScene.DOCK_POST).is(Blocks.WAXED_CUT_COPPER));
             inspection.addProperty("markerPreserved", after.state(CreativeScene.marker(trial)).is(Blocks.GOLD_BLOCK));
             inspection.addProperty("changedTunnelCells", townOriginal.changes(after, CreativeScene.TUNNEL).size());
+
             try {
                 observedWalked = walked();
                 inspection.addProperty("reachedFarBank", CreativeScene.reachedFarBank(observedWalked));
@@ -1030,6 +1104,7 @@ final class CreativeTest {
             } catch (RuntimeException | AssertionError unavailable) {
                 inspection.add("connectivityUnavailable", diagnostic(unavailable));
             }
+
             evidence.event("town_inspection", inspection);
         }
 
@@ -1043,23 +1118,30 @@ final class CreativeTest {
                             ignored -> actionNumbers.size() + 1);
                     safe.addProperty("action", id);
                 }
+
                 String phase = Values.text(action, "phase", "");
                 if (Set.of("preview", "queued", "running", "stopping", "stopped", "complete", "conflict", "unresolved")
                         .contains(phase)) {
                     safe.addProperty("phase", phase);
                 }
+
                 for (String field : List.of("planned", "processed", "changed", "unconfirmed", "skipped",
                         "excludedTotal",
                         "nextOffset", "excludedNextOffset", "conflictsNextOffset", "revisions")) {
-                    if (action.has(field))
+                    if (action.has(field)) {
                         safe.addProperty(field, action.get(field).getAsInt());
+                    }
                 }
-                if (action.has("bounds"))
+
+                if (action.has("bounds")) {
                     safe.add("bounds", Values.box(Values.box(action.getAsJsonObject("bounds"))));
-                for (String field : List.of("changes", "proposed", "excluded", "conflicts")) {
-                    if (action.has(field))
-                        safe.add(field, receiptCells(action.getAsJsonArray(field)));
                 }
+                for (String field : List.of("changes", "proposed", "excluded", "conflicts")) {
+                    if (action.has(field)) {
+                        safe.add(field, receiptCells(action.getAsJsonArray(field)));
+                    }
+                }
+
                 result.add(safe);
             }
             return result;
@@ -1073,9 +1155,11 @@ final class CreativeTest {
                 entry.add("at", Values.point(Values.point(cell, "at")));
                 // These states come from the server's registry serializer, not model-specified text.
                 for (String field : List.of("from", "to")) {
-                    if (cell.has(field))
+                    if (cell.has(field)) {
                         entry.addProperty(field, cell.get(field).getAsString());
+                    }
                 }
+
                 if (cell.has("reason")) {
                     String reason = Values.text(cell, "reason", "");
                     entry.addProperty("reason", switch (reason) {
@@ -1085,6 +1169,7 @@ final class CreativeTest {
                         default -> "other";
                     });
                 }
+
                 safe.add(entry);
             }
             return safe;
@@ -1093,8 +1178,10 @@ final class CreativeTest {
         private JsonObject projectSummary(JsonObject project) {
             var safe = new JsonObject();
             var records = new JsonArray();
-            for (var entry : project.getAsJsonArray("entries"))
+            for (var entry : project.getAsJsonArray("entries")) {
                 records.add(recordSummary(entry.getAsJsonObject()));
+            }
+
             safe.add("entries", records);
             safe.add("recent", receipts(project.getAsJsonArray("recent")));
             safe.addProperty("actionCount", project.get("actionCount").getAsInt());
@@ -1104,10 +1191,13 @@ final class CreativeTest {
         private JsonObject recordSummary(JsonObject record) {
             var safe = new JsonObject();
             String kind = Values.text(record, "kind", "");
-            if (Set.of("goal", "task", "joint", "component", "camera", "protect").contains(kind))
+            if (Set.of("goal", "task", "joint", "component", "camera", "protect").contains(kind)) {
                 safe.addProperty("kind", kind);
-            if (record.has("area"))
+            }
+
+            if (record.has("area")) {
                 safe.add("area", Values.box(Values.box(record.getAsJsonObject("area"))));
+            }
             safe.addProperty("notePresent", !Values.text(record, "note", "").isBlank());
             safe.addProperty("dataPresent", record.has("data"));
             safe.addProperty("reviewRequested", record.has("review"));
@@ -1128,11 +1218,13 @@ final class CreativeTest {
                     pages.add(detail);
                     offset = 0;
                     for (String cursor : List.of("nextOffset", "excludedNextOffset", "conflictsNextOffset")) {
-                        if (detail.has(cursor))
+                        if (detail.has(cursor)) {
                             offset = Math.max(offset, detail.get(cursor).getAsInt());
+                        }
                     }
                 } while (offset > 0);
             }
+
             return result;
         }
 
@@ -1154,6 +1246,7 @@ final class CreativeTest {
             var positions = new HashSet<BlockPos>();
             int count = 0;
             int proposals = 0;
+
             for (var value : pages) {
                 var page = value.getAsJsonObject();
                 require(page.get("excludedTotal").getAsInt() == 129, "Paging exclusion total changed");
@@ -1166,6 +1259,7 @@ final class CreativeTest {
                             "Paging returned a duplicate exclusion");
                 }
             }
+
             require(pages.get(0).getAsJsonObject().getAsJsonArray("excluded").size() == 128
                     && pages.get(1).getAsJsonObject().getAsJsonArray("excluded").size() == 1
                     && count == 129 && proposals == 1, "Paging omitted an exclusion or proposal");
@@ -1202,8 +1296,9 @@ final class CreativeTest {
         private void picture(CreativeEvidence evidence, String label) {
             try {
                 capture(evidence, label);
-                if (scene.equals("florist") || scene.equals("fair"))
+                if (scene.equals("florist") || scene.equals("fair")) {
                     capture(evidence, label + "-detail");
+                }
             } catch (RuntimeException | AssertionError failure) {
                 missingPicture = true;
                 var info = new JsonObject();
@@ -1224,6 +1319,7 @@ final class CreativeTest {
                 args.add("eye", JsonParser.parseString(shop ? "[31,87,7]" : south ? "[5,88,31]" : "[27,89,-15]"));
                 args.add("target", JsonParser.parseString(shop ? "[22,82,-4]" : south ? "[16,82,21]" : "[16,82,-3]"));
             }
+
             args.addProperty("fov", 49);
             args.addProperty("width", 800);
             args.addProperty("height", 560);
@@ -1234,17 +1330,21 @@ final class CreativeTest {
                     .getAsJsonObject();
             byte[] image = Base64.getDecoder().decode(content.get(1).getAsJsonObject().get("data").getAsString());
             var name = stage + "-" + label + ".png";
+
             try {
                 Files.write(output.resolve(name), image);
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
+
             var summary = new JsonObject();
             summary.addProperty("frame", name);
             for (String field : List.of("width", "height", "unknown")) {
-                if (info.has(field))
+                if (info.has(field)) {
                     summary.addProperty(field, info.get(field).getAsInt());
+                }
             }
+
             evidence.event("camera", summary);
         }
 

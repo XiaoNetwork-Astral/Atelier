@@ -21,6 +21,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -67,6 +68,7 @@ final class OpenAiOAuth implements AutoCloseable {
         if (DYNAMIC_CLIENT_ID.equals(clientId)) {
             query.put("agent_name_hint", "Atelier");
         }
+
         query.put("response_type", "code");
         query.put("redirect_uri", redirect.toString());
         query.put("scope", REQUEST_SCOPES);
@@ -78,6 +80,7 @@ final class OpenAiOAuth implements AutoCloseable {
         if (requestConsent) {
             query.put("prompt", "consent");
         }
+
         return URI.create(AUTHORIZE + '?' + form(query));
     }
 
@@ -86,17 +89,20 @@ final class OpenAiOAuth implements AutoCloseable {
         if (!pending.getAsBoolean()) {
             return CompletableFuture.failedFuture(new SignIn.Failure(SignIn.Reason.CANCELLED));
         }
+
         return post(TOKEN, Map.of("grant_type", "authorization_code", "client_id", clientId, "code", code,
                 "code_verifier", verifier, "redirect_uri", redirect.toString(), "resource", RESOURCE))
                 .thenCompose(reply -> {
                     if (!pending.getAsBoolean()) {
                         throw new SignIn.Failure(SignIn.Reason.CANCELLED);
                     }
+
                     JsonObject tokens = tokenResponse(reply, false, clientId, code, verifier, nonce);
                     String identity = OpenAiIdentity.string(tokens, "id_token");
                     if (identity == null || identity.isBlank()) {
                         throw new SignIn.Failure(SignIn.Reason.INVALID_IDENTITY, "Missing id_token");
                     }
+
                     Credentials credentials = credentials(tokens, null);
                     return get(JWKS).thenApply(keys -> new Authorization(
                             OpenAiIdentity.verify(identity, successObject(keys), clientId, nonce, Instant.now()),
@@ -105,22 +111,26 @@ final class OpenAiOAuth implements AutoCloseable {
     }
 
     CompletableFuture<Credentials> refresh(String clientId, Credentials previous, String nonce,
-            java.util.function.Predicate<String> sameSubject) {
+            Predicate<String> sameSubject) {
         return post(TOKEN, Map.of("grant_type", "refresh_token", "client_id", clientId,
                 "refresh_token", previous.refreshToken(), "resource", RESOURCE))
                 .thenCompose(reply -> {
                     var tokens = tokenResponse(reply, true, clientId, previous.refreshToken(), previous.accessToken(),
                             nonce);
                     var updated = credentials(tokens, previous);
-                    if (!tokens.has("id_token"))
+                    if (!tokens.has("id_token")) {
                         return CompletableFuture.completedFuture(updated);
+                    }
+
                     String identity = OpenAiIdentity.string(tokens, "id_token");
                     return get(JWKS).thenApply(keys -> {
                         var profile = OpenAiIdentity.verify(identity, successObject(keys), clientId, nonce,
                                 Instant.now(), true);
-                        if (!sameSubject.test(profile.subject()))
+                        if (!sameSubject.test(profile.subject())) {
                             throw new SignIn.Failure(SignIn.Reason.ACCOUNT_MISMATCH,
                                     "Refreshed id_token subject changed");
+                        }
+
                         return updated;
                     });
                 });
@@ -138,12 +148,14 @@ final class OpenAiOAuth implements AutoCloseable {
             if (metadata.status() != 200) {
                 return CompletableFuture.completedFuture(false);
             }
+
             JsonObject config;
             try {
                 config = object(metadata);
             } catch (SignIn.Failure invalid) {
                 return CompletableFuture.completedFuture(false);
             }
+
             if (!OpenAiIdentity.ISSUER.equals(OpenAiIdentity.string(config, "issuer"))
                     || !REVOKE.toString().equals(OpenAiIdentity.string(config, "revocation_endpoint"))) {
                 return CompletableFuture.completedFuture(false);
@@ -153,12 +165,14 @@ final class OpenAiOAuth implements AutoCloseable {
                         if (reply.status() >= 500) {
                             throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE);
                         }
+
                         return reply.status() == 200 && reply.body().isBlank();
                     });
         }).exceptionallyCompose(failed -> {
             if (retries >= 2 || isClosed()) {
                 return CompletableFuture.completedFuture(false);
             }
+
             return CompletableFuture.supplyAsync(() -> null,
                     CompletableFuture.delayedExecutor(500L << retries, TimeUnit.MILLISECONDS))
                     .thenCompose(unused -> revoke(clientId, refreshToken, retries + 1));
@@ -183,12 +197,14 @@ final class OpenAiOAuth implements AutoCloseable {
                 if (closed) {
                     return CompletableFuture.failedFuture(new SignIn.Failure(SignIn.Reason.CLOSED));
                 }
+
                 result = transport.apply(request);
                 requests.add(result);
             }
         } catch (RuntimeException failed) {
             return CompletableFuture.failedFuture(new SignIn.Failure(SignIn.Reason.UNAVAILABLE));
         }
+
         return result.handle((reply, error) -> {
             synchronized (this) {
                 requests.remove(result);
@@ -198,6 +214,7 @@ final class OpenAiOAuth implements AutoCloseable {
                         ? new SignIn.Failure(SignIn.Reason.CLOSED)
                         : new SignIn.Failure(SignIn.Reason.UNAVAILABLE, ServiceError.local(error));
             }
+
             return reply;
         });
     }
@@ -238,6 +255,7 @@ final class OpenAiOAuth implements AutoCloseable {
             if (error == null && response.has("error") && response.get("error").isJsonObject()) {
                 error = OpenAiIdentity.string(response.getAsJsonObject("error"), "code");
             }
+
             if ("invalid_client".equals(error)) {
                 throw new SignIn.Failure(SignIn.Reason.INVALID_CLIENT, detail);
             }
@@ -248,6 +266,7 @@ final class OpenAiOAuth implements AutoCloseable {
                 throw new SignIn.Failure(SignIn.Reason.INVALID_GRANT, detail);
             }
         }
+
         throw new SignIn.Failure(SignIn.Reason.UNAVAILABLE, detail);
     }
 
@@ -261,6 +280,7 @@ final class OpenAiOAuth implements AutoCloseable {
             if (scope == null && (tokens.has("scope") || previous == null)) {
                 throw new IllegalArgumentException();
             }
+
             Set<String> scopes = scope == null
                     ? previous.scopes()
                     : Stream.of(scope.split(" +")).collect(Collectors.toUnmodifiableSet());
@@ -270,6 +290,7 @@ final class OpenAiOAuth implements AutoCloseable {
                     || (scopes.contains("offline_access") && refreshToken == null)) {
                 throw new IllegalArgumentException();
             }
+
             Instant expiresAt = Instant.now().plusSeconds(seconds);
             return new Credentials(accessToken, refreshToken, scopes, expiresAt,
                     expiresAt.minusSeconds(Math.min(seconds / 10, 60)));
@@ -306,6 +327,7 @@ final class OpenAiOAuth implements AutoCloseable {
             pending = List.copyOf(requests);
             requests.clear();
         }
+
         pending.forEach(request -> request.cancel(true));
         if (http != null) {
             http.shutdownNow();
@@ -368,6 +390,7 @@ final class OpenAiOAuth implements AutoCloseable {
                     return;
                 }
             }
+
             body.onNext(buffers);
         }
 

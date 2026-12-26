@@ -13,7 +13,8 @@ abstract class TestPayloadMixin {
     @Inject(method = "<init>", at = @At("RETURN"))
     private void bytes(String payload, CallbackInfo ci) {
         // Integrated test servers can pass the packet object without a codec round trip.
-        if (Thread.currentThread().getName().equals("Server thread"))
+        if (Thread.currentThread().getName().equals("Server thread")) {
             GameMeasurements.display(payload);
+        }
     }
 }

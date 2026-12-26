@@ -1,12 +1,18 @@
 package me.bluefunny.atelier.protocol;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+
+import me.bluefunny.atelier.axiom.AxiomTool;
 
 /** The same input schemas drive MCP discovery and direct API function calls. */
 public final class ToolCatalog {
@@ -38,13 +44,17 @@ public final class ToolCatalog {
             messageId.addProperty("description", "仅增强 Codex 用于查询旧提交的选点快照。");
             context.getAsJsonObject("properties").add("message_id", messageId);
         }
+
         add(tools, "context",
                 "选点、维度与朝向。按 label 引用选区，确定施工目标后用 action claim 声明选区 id。坐标为绝对 [x,y,z]，未选点不取准星。help=工具短名查参数。", context);
+
         add(tools, "mark", "新建署名 AI 的本地选区，权限由玩家设置，见 readOnly。name 不重复，禁用默认编号名如选区 3。from/to 含两端。不改世界或现有选区，不授权施工。",
                 object("name from", "name", text, "from", point, "to", point));
+
         add(tools, "section",
                 "精确测绘 from/to 含两端，最多 32768 格、64 区块。每页最多 512 段，原范围传 offset=nextOffset 续读。source=world 读现场，默认含设计。",
                 object("from to", "from", point, "to", point, "source", text, "offset", integer, "load", flag));
+
         add(tools, "survey",
                 "distance 算两点距离与方向。map 返回等高图数据，单层为平面或剖面，options.image 可附图。默认含当前设计，options.source=world 只读现场。summary 可接 pointSpan.survey，与 heightmap 均在大范围自动采样。精确方块状态用 atelier_section，每页最多 512 段。"
                         + "walk 顶层 from/to 取脚下地面整块或直楼梯，options.area 可限界。范围含两端，最多读 32768 格、64 区块。",
@@ -57,15 +67,18 @@ public final class ToolCatalog {
         part.addProperty("description",
                 "{block,from,to?} 填框，加 width 沿线铺总宽。block 按状态写入，连接按邻居自动计算，可显式指定属性覆盖，铜可传 waxed:false。"
                         + "only 限制覆盖材料。方块实体可选 nbt，先查 help=nbt。");
+
         var keep = type("array");
         keep.addProperty("description", "要保留的方块名或 {from,to} 区域，例如 [\"oak_log\"]");
         keep.add("items", new JsonObject());
+
         var nbtPatch = object("", "set", array(object("path value", "path", array(text), "value", text)),
                 "remove", array(object("path", "path", array(text))));
         add(tools, "nbt", "方块实体高级工具。inspect 用方块名发现默认数据和解码字段，read、diff 读选区，simulate 试验，patch 提交设计。SNBT 语法和权限见 help=nbt。",
                 object("op", "op", choices("inspect", "read", "diff", "simulate", "patch"), "block", text, "at", point,
                         "other", point,
                         "source", choices("design", "world"), "nbt", nbtPatch, "ticks", integer, "options", options));
+
         add(tools, "scratch",
                 "独立临时红石试验区，用于试跑按钮、活塞等方块。limits 查当前可用预设与尺寸上限，allocate 传 preset 或精确 size，后续传 lease，局部坐标从零起。双向复制见 help=scratch。",
                 object("op", "op",
@@ -78,26 +91,34 @@ public final class ToolCatalog {
                         "source", text, "includeAir", flag, "ticks", integer, "press", point, "presses",
                         array(object("at tick", "at", point, "tick", integer)), "players",
                         array(object("at", "at", point, "to", point, "tick", integer, "until", integer))));
+
         add(tools, "build",
                 "写入当前设计，可修改。air 删除，inside 限界，protect 仅本次保留。完整方案用 action present 交付。"
                         + "默认按负载调度，仅玩家明确指定节奏时用 options.pace、options.interval。造型与蒙版见 help=build。",
                 object("parts", "parts", array(part), "label", text,
                         "inside", range, "protect", keep, "options", options));
+
         add(tools, "axiom", "列出 Axiom 工具。传 op 查询单项参数与本人权限。独立选取不更改玩家选区或剪贴板。", object("", "op", axiomOptions(null)));
+
         add(tools, "axiom_query", "Axiom 选取、标注和测量。from/to 是计算边界，config 放工具参数，selector 可再过滤。",
                 object("op from to", "op", axiomOptions(false), "from", point, "to", point, "config", range, "selector",
                         range, "source", choices("design", "world")));
+
         add(tools, "axiom_edit", "Axiom 笔刷、造型、变换、建造和选区操作。from/to 框内运算，config 放参数，selector 可过滤输出。先用 axiom 查 op。按普通方案提交。",
                 object("op from to", "op", axiomOptions(true), "from", point, "to", point, "config", range, "selector",
                         range, "options", options));
+
         add(tools, "shape", "Axiom 原生造型。type 如 cylinder、cone、torus，size 为各轴直径或高度。详见 help=shape。",
                 object("type center size block", "type", text, "center", point, "size", vector(number),
                         "block", text, "hollow", flag, "yaw", number, "options", options));
+
         add(tools, "stamp", "仅按要求复制。source 为 {from,to}，at 是目标最小角。镜像后旋转。阵列、沿路径、接地见 help=stamp。",
                 object("source", "source", range, "at", point, "rotate", integer, "mirror", text, "options", options));
+
         add(tools, "task", "主代理用 set 编排本会话的有序 steps，可随时重排和增删。第一个未完成项为当前阶段。施工项由验收自动完成，纯勘察项自行标 done。get 查清单。",
                 object("op", "op", choices("get", "set"), "steps",
                         array(object("id title", "id", text, "title", text, "done", flag))));
+
         add(tools, "action",
                 "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。补修单用 repair 传 ticket 默认取全部可修项，可选 positions。补修设计完成后 present。repair_page 查差异，repair_end 结束补修。",
                 object("op", "op",
@@ -107,6 +128,7 @@ public final class ToolCatalog {
                                 "finish"),
                         "action", text, "ticket", text, "positions", array(point), "regions", array(integer), "options",
                         options));
+
         add(tools, "project",
                 "projects 查看相交选区自动组成的工程。传父选区 region，resume 续建，history 分页查施工。get/put/remove/ack 需 kind、name，同名附 list 返回的 source，put 可附 note。"
                         + "task 带 area 跟踪待建区手改，protect 必填 area，持续禁建。",
@@ -115,19 +137,23 @@ public final class ToolCatalog {
                         choices(PROJECT_KINDS.toArray(String[]::new)), "note",
                         text, "state", text, "area", range,
                         "data", type("object"), "offset", integer));
+
         add(tools, "capture",
                 "默认含当前设计，options.source=world 只拍现场。传 action 或 from/to 自动取景。view 可选 side、plan、overview、detail。"
                         + "save 命名，camera 复拍。跨工程用 region 选父区。手动构图见 help=capture。",
                 object("", "action", text, "from", point, "to", point, "view", text, "camera", text, "save", text,
                         "region", integer, "cameraSource", text, "options", options));
+
         add(tools, "terrain", "框内地形。整平和噪声需指定 y。详见 help=terrain。",
                 object("op from to block", "op", choices("level", "smooth", "noise", "slope"), "from", point, "to",
                         point,
                         "block", text, "y", integer, "options", options));
+
         add(tools, "structure", "Axiom 蓝图和示意图。玩家明确要求保存时才导出 from/to，导入 at。默认省略容器内容，始终省略实体。详见 help=structure。",
                 object("op name", "op", choices("export", "import"), "name", text, "format",
                         choices("bp", "schem", "schematic", "litematic", "nbt"), "from", point, "to", point,
                         "at", point, "options", options));
+
         add(tools, "team",
                 TEAM_HELP,
                 object("op", "op",
@@ -142,12 +168,15 @@ public final class ToolCatalog {
                         "selection", text, "readOnly", flag, "question", text,
                         "choices",
                         array(text), "worker", integer, "text", text));
+
         add(tools, "message", "向游戏内玩家发送简短回复。", object("text", "text", text));
+
         for (var item : tools) {
             var property = type("integer");
             property.addProperty("description", "仅外部子代理传递派发所得 worker");
             item.getAsJsonObject().getAsJsonObject("inputSchema").getAsJsonObject("properties").add("worker", property);
         }
+
         return tools;
     }
 
@@ -162,16 +191,18 @@ public final class ToolCatalog {
             if (name.equals("atelier_team")) {
                 properties.remove("text");
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
-                        .remove(new com.google.gson.JsonPrimitive("report"));
+                        .remove(new JsonPrimitive("report"));
                 t.addProperty("description",
                         "title 用 name 为新会话命名，ask 提问，permission 申请写权，resize 传最终 area 或 faces 多面有符号偏移调整已接管范围，stash 仅应玩家明确要求暂存，outline/update 申请局部更新，delegate 分工，status 查进度。权限、调整、暂存与更新需玩家确认。参数见 help=team。");
             } else if (name.equals("atelier_action")) {
                 properties.getAsJsonObject("op").getAsJsonArray("enum")
-                        .remove(new com.google.gson.JsonPrimitive("resume"));
+                        .remove(new JsonPrimitive("resume"));
             }
         }
-        if (codexSnapshots)
+
+        if (codexSnapshots) {
             addAgentReply(available);
+        }
         return available;
     }
 
@@ -187,31 +218,43 @@ public final class ToolCatalog {
     // Load less frequent operations from a prior help result in this conversation only.
     public static JsonArray direct(JsonArray messages, boolean vision) {
         var available = managedTools(false);
-        var active = new java.util.HashSet<>(
-                java.util.Set.of("context", "survey", "section", "build", "action", "team", "task"));
-        if (vision)
+        var active = new HashSet<>(
+                Set.of("context", "survey", "section", "build", "action", "team", "task"));
+        if (vision) {
             active.add("capture");
-        if (messages != null)
+        }
+
+        if (messages != null) {
             for (var raw : messages) {
-                if (!raw.isJsonObject())
+                if (!raw.isJsonObject()) {
                     continue;
+                }
+
                 var tool = optionalHelp(raw.getAsJsonObject());
-                if (tool != null)
+                if (tool != null) {
                     active.add(tool);
+                }
             }
-        if (active.stream().anyMatch(name -> name.startsWith("axiom")))
-            active.addAll(java.util.Set.of("axiom", "axiom_query", "axiom_edit"));
+        }
+
+        if (active.stream().anyMatch(name -> name.startsWith("axiom"))) {
+            active.addAll(Set.of("axiom", "axiom_query", "axiom_edit"));
+        }
         available.asList().removeIf(v -> {
             var t = v.getAsJsonObject();
             var name = t.get("name").getAsString().substring(8);
             if (messages != null && !active.contains(name)
-                    || !vision && name.equals("capture"))
+                    || !vision && name.equals("capture")) {
                 return true;
-            if (name.equals("survey") && !vision)
+            }
+            if (name.equals("survey") && !vision) {
                 t.addProperty("description", t.get("description").getAsString().replace("options.image 可附图。", ""));
-            if (name.equals("context") && messages != null)
+            }
+
+            if (name.equals("context") && messages != null) {
                 t.addProperty("description", t.get("description").getAsString()
                         + " 未加载时用 help 查短名，下轮可调用：axiom 原生工具、mark 标记、shape 造型、stamp 复制、terrain 地形、structure 文件、project 项目、scratch 草稿区试验、nbt 方块实体。");
+            }
             return false;
         });
         return available;
@@ -220,13 +263,16 @@ public final class ToolCatalog {
     static String optionalHelp(JsonObject message) {
         var content = message.get("content");
         if (!message.has("role") || !"tool".equals(message.get("role").getAsString())
-                || content == null || !content.isJsonPrimitive())
+                || content == null || !content.isJsonPrimitive()) {
             return null;
+        }
+
         String text = content.getAsString().strip();
-        if (!text.startsWith("{") || !text.contains("\"usage\""))
+        if (!text.startsWith("{") || !text.contains("\"usage\"")) {
             return null;
+        }
         try {
-            var receipt = com.google.gson.JsonParser.parseString(text).getAsJsonObject();
+            var receipt = JsonParser.parseString(text).getAsJsonObject();
             if (receipt.has("tool") && receipt.has("usage")) {
                 String name = receipt.get("tool").getAsString();
                 return switch (name) {
@@ -253,8 +299,10 @@ public final class ToolCatalog {
 
     public static JsonObject help(String topic, boolean vision, boolean managed) {
         String name = topic.startsWith("atelier_") ? topic.substring(8) : topic;
-        if (!vision && name.equals("capture"))
+        if (!vision && name.equals("capture")) {
             throw new IllegalArgumentException("Images disabled. Use survey map or section.");
+        }
+
         String edit = (name.equals("build")
                 ? "label、inside、protect 只在 build 顶层传递。"
                 : "在 options 内传 label、inside、protect。")
@@ -272,6 +320,7 @@ public final class ToolCatalog {
                                 ? "顶层 source 可选 design 或 world。查询不传 options。"
                                 : "修改最多 32768 格。克隆时框内要包含源和目标。options 可用 "
                                         + ToolArguments.optionNames(name) + "。" + edit);
+
             case "section" -> "精确读取 from/to，超过每页 512 段用同样范围和 nextOffset 作为 offset 续读。source=world 读取真实世界。";
             case "nbt" ->
                 """
@@ -281,6 +330,7 @@ public final class ToolCatalog {
                         nbt 格式 {"set":[{"path":["Items","0","count"],"value":"3"}],"remove":[{"path":["CustomName"]}]}，两组均可省略其一。路径逐级写字符串，列表下标从 "0" 开始，新列表一次写全。value 为 SNBT 字符串，字节用 1b，文本用单引号包在值中。保留其他数据，禁止改根 id、x、y、z、keepPacked。
                         批量建造把同一 nbt 放在 build 的 parts 项内。每份提案最多 16 种配置、65536 个位置和 16 MiB，每格最多 64 KiB。每种配置在独立草稿维度试跑至少 100 tick 并重载，pendingUpdates 大于零表示仍有延迟更新。首次区块加载的等待时间另计。只测试方块自身，不运行相邻机器。运行后数据变化会阻止整批回滚，持续运转的机器宜单独提交。启用需服主确认和独立权限，拒绝时不要改道绕过。试验通过仍可能受邻居和外部机器影响。
                         """;
+
             case "scratch" ->
                 """
                         limits 返回当前上限和能申请的预设边长，不占名额。allocate 传 preset=small/medium/large/huge（边长 8/16/32/64 的立方体）或精确 size=[x,y,z]，二选一。管理员限制边长和体积，默认边长最多 64、体积 262144。空白空间不占用方块配额，每份最多 4096 格非空气方块，清空后可复用。每次写入或复制不超过 1024 格，每份最多跟踪 4096 个导入位置（含空气）。6000 游戏刻到期（正常约 5 分钟），玩家专属区域内按规格紧凑分配，服主可调配额。之后传 lease。waiting_space 等空间，running 运行中，用 read 查进展，别重复申请。frozen 表示已冻结，租期照常计算。过载时先看 halted 和 next，首次可检查修正再试，重复过载等待玩家检查。
@@ -289,10 +339,12 @@ public final class ToolCatalog {
                         run 可加 players=[{at,to?,tick?,until?}]，至多4个静默测试玩家。at 为脚部格，头顶留空，to 同高度水平行走，省略则站立测试活塞载人。生效区间 [tick,until)，默认整次。结果含局部脚部坐标 feet、最低最高高度 minY/maxY、是否受阻 blocked 和是否到达 arrived。
                         空闲自动暂停，reset 回到修改后的初始设计。read 查局部试跑结果或设计，省略空气，halted 时缩小问题范围再试。export 将局部设计 from/to 送回真实坐标最小角 target，仅 resultReady=true 时 source=result 可复制已试跑结果，修改后须再试跑，原位仅改动格，includeAir=true 才删除，最多128格。按当前权限模式走正常审核，不能导出试跑中的运动状态。结束用 release。
                         """;
+
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
             case "message" -> "text 为给玩家的简短回复。";
             case "mark" ->
                 "禁访区外可标记选区。name 最多 36 字符，不用默认编号。省略 to 标记单格。AI 父选区额度见 context.aiParentLimit。返回 readOnly=true 时需先获玩家批准才能写入，施工前须接管。";
+
             case "context" ->
                 """
                         AI 自建区读写权限由玩家预设，以返回的 readOnly 为准。施工仅限已接管的可写范围，单点也不例外，禁访区始终不可访问。points 按 label 或 name 引用选点和选区，id 是内部标识，显示编号会复用（from/to 含两端），优先使用本次提交快照。projectRegion 是关联工程的根选区 id，详情按需查 project。
@@ -302,6 +354,7 @@ public final class ToolCatalog {
                         constructionPaused 表示停工；lastStop 的 state、actions 与 cancelledPlans 记录最近停工回执，\
                         unconfirmedActions 列出尚未核实的动作，重试前先查状态。普通 MCP 闲置时不保证主动投递，消息通常随下次工具结果返回。
                         """;
+
             case "capture" ->
                 """
                         示例 {"action":"动作编号","view":"side","save":"桥侧"}，下次 {"camera":"桥侧"} 原样复拍。复拍不可同时 save 或改变构图，允许 options.source 切换现场或设计。保存与复拍可传 region 指定父选区，工程合并后有同名机位时，先用 project list 查 source，再通过 cameraSource 指定。
@@ -312,6 +365,7 @@ public final class ToolCatalog {
                         orthoWidth 指定正交宽度。大范围按预算分块概览。options.regions 可传 1–8 个 {from,to} 替代 action/from/to。
                         光照和流体简化，实体省略，未采样和缺失的数据不能当作没有遮挡。
                         """;
+
             case "build" ->
                 """
                         parts 依次叠加。朝向按方块默认值或显式属性。需要自然凋落时指定 persistent=false。
@@ -334,12 +388,14 @@ public final class ToolCatalog {
                         brush 可选 sphere/cube/cylinder/cone/capsule/disk/octahedron。最多 128 项。
                         """
                         + edit;
+
             case "shape" -> """
                     type 支持 sphere、cuboid、octahedron、cylinder、supersphere、supercylinder、capsule、tube、
                     cone、pyramid、torus、dodecahedron、icosahedron。size 各轴 1–64，yaw 绕竖轴旋转，hollow 空心。
                     options 可含 only、centerEvenDiameters、ringH/ringV（环截面直径）、thickness（管厚）、
                     capHeight、coneRounding、exponent。旋转后最多检查 131072 格，产出最多 32768 格。
                     """ + edit;
+
             case "stamp" ->
                 """
                         mirror 可用 none、x、z。rotate 顺时针 0/90/180/270 度。options 用 count（1–64）和 step:[x,y,z]
@@ -352,11 +408,13 @@ public final class ToolCatalog {
                         air=true 包含空气。含方块实体的样本暂不可盖章。
                         """
                         + edit;
+
             case "terrain" -> """
                     from/to 限定范围，block 是填充材料。level 整平到 y，smooth 按 3×3 邻域平滑，noise 以 y 为基准。
                     options 可设 surface 表层材料，噪声 amplitude（默认 4）、frequency（0.08）、seed（0）。
                     slope 沿 options.start 和 end 两点的水平连线插值标高。流体、装饰或关联物件等跳过整列并返回 excluded。
                     """ + edit;
+
             case "structure" ->
                 """
                         玩家明确要求持久化文件才用 export，from 和 to 为现场范围。默认 format=bp，保存到 Axiom 蓝图目录。
@@ -368,6 +426,7 @@ public final class ToolCatalog {
                         + "export 的 options 仅可用 " + ToolArguments.optionNames("export")
                         + "。import 的 options 可用 " + ToolArguments.optionNames("import")
                         + "。以下施工规则仅用于 import。" + edit;
+
             case "survey" ->
                 """
                         默认 summary，用聚合结果了解范围。要查某格的朝向或连接属性，用小范围 atelier_section。from/to 各轴尺寸为最大坐标减最小坐标加 1。每次最多读取 32768 格和 64 区块。
@@ -387,8 +446,10 @@ public final class ToolCatalog {
                         作为连接条件的位置请在编辑的 options.depends 声明，变化后要重新勘察。
                         """
                         .formatted(vision ? "可用 options.image=true 请求 PNG，detail=true 同时返回原始字符行。" : "");
+
             case "task" ->
                 "set 传完整 steps 数组，每项为短 id、title、可选 done 布尔值。顺序可调整，id 保持稳定。施工项验收前不能删除或标完。归档和中断后先核对再 set 恢复，不恢复旧投影。get 查全表。";
+
             case "action" ->
                 """
                         禁访区外可自由观察。交稿前须用 claim 和 regions 数组接管覆盖全部改动的可写选区，可追加。无合适选区时用 mark 创建，只读时先用 team permission 申请可写。结束或放弃时用 finish 释放，待审方案用 present。
@@ -404,6 +465,7 @@ public final class ToolCatalog {
                         options.request 用于同号重试。撤销、重做由玩家操作。
                         停工后先查 context 的 lastStop 和 unconfirmedActions，勿重复提交未知结果；恢复方式按当前连接和工具返回的提示操作。
                         """;
+
             case "project" ->
                 """
                         工程由相交父选区自动归组。projects 列出工程，传 region 查 resume 或 history。换会话后先核对现场。
@@ -431,11 +493,13 @@ public final class ToolCatalog {
                     [{"op":"box_select","from":[1,50,1],"to":[5,55,5],"source":"world",
                       "config":{"box":{"from":[1,50,1],"to":[4,54,4]}}}]
                     """;
+
             case "axiom_edit" -> """
                     [{"op":"builder_clone","from":[1,50,1],"to":[13,55,5],
                       "config":{"source":{"from":[1,50,1],"to":[5,55,5]},"offset":[8,0,0]},
                       "options":{"label":"复制桥墩"}}]
                     """;
+
             case "structure" ->
                 """
                         [{"op":"export","name":"pier","format":"bp","from":[1,50,1],"to":[5,55,5],"options":{"preview":true}},
@@ -443,18 +507,23 @@ public final class ToolCatalog {
                         """;
             default -> null;
         };
-        if (examples != null)
-            result.add("examples", com.google.gson.JsonParser.parseString(examples));
+        if (examples != null) {
+            result.add("examples", JsonParser.parseString(examples));
+        }
+
         return result;
     }
 
     public static void checkBuildParts(JsonObject args) {
-        if (!args.has("parts") || !args.get("parts").isJsonArray())
+        if (!args.has("parts") || !args.get("parts").isJsonArray()) {
             return;
+        }
         var parts = args.getAsJsonArray("parts");
         for (int i = 0; i < parts.size(); i++) {
-            if (!parts.get(i).isJsonObject())
+            if (!parts.get(i).isJsonObject()) {
                 continue;
+            }
+
             var part = parts.get(i).getAsJsonObject();
             for (String key : List.of("protect", "inside", "select", "depends", "tile")) {
                 boolean nested = part.has("options") && part.get("options").isJsonObject()
@@ -465,6 +534,7 @@ public final class ToolCatalog {
                             + " is invalid here. Use build." + target + " for the entire batch.");
                 }
             }
+
             ToolArguments.part(part, i);
         }
     }
@@ -481,36 +551,47 @@ public final class ToolCatalog {
             var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
             fields.put(tool.get("name").getAsString(), Set.copyOf(properties.keySet()));
         }
+
         return Map.copyOf(fields);
     }
 
     public static void expandOptions(String tool, JsonObject args) {
         var fields = TOP_LEVEL.get(tool);
-        if (fields == null)
+        if (fields == null) {
             throw new IllegalArgumentException("Unknown Atelier tool");
+        }
+
         var options = args.get("options");
-        if (options != null && !options.isJsonObject())
+        if (options != null && !options.isJsonObject()) {
             throw new IllegalArgumentException("options must be an object");
+        }
         String name = tool.substring(8);
         for (var key : args.keySet()) {
-            if (key.equals("preview") && name.equals("build"))
+            if (key.equals("preview") && name.equals("build")) {
                 throw new IllegalArgumentException("Remove build.preview. The session controls design review.");
-            if (!fields.contains(key))
+            }
+            if (!fields.contains(key)) {
                 throw new IllegalArgumentException("Unknown " + name + " field " + key + ". Check help=" + name
                         + " for supported fields and options.");
+            }
         }
+
         ToolArguments.check(name, args);
         if (options != null) {
             var nested = options.getAsJsonObject();
             for (var key : nested.keySet()) {
-                if (fields.contains(key))
+                if (fields.contains(key)) {
                     throw new IllegalArgumentException("Move options." + key + " to the top level of " + name + ".");
+                }
                 if (key.equals("preview")
-                        && !(name.equals("structure") && "export".equals(Values.text(args, "op", ""))))
+                        && !(name.equals("structure") && "export".equals(Values.text(args, "op", "")))) {
                     throw new IllegalArgumentException(
                             "Remove options.preview. Only structure export supports file previews.");
-                if (name.equals("action") && (key.equals("area") || key.equals("block")))
+                }
+
+                if (name.equals("action") && (key.equals("area") || key.equals("block"))) {
                     throw new IllegalArgumentException("Remove options." + key + ". Check help=action.");
+                }
             }
             ToolArguments.options(name, args, nested);
             args.remove("options");
@@ -532,6 +613,7 @@ public final class ToolCatalog {
         for (int i = 0; i < fields.length; i += 2) {
             properties.add((String) fields[i], (JsonObject) fields[i + 1]);
         }
+
         schema.add("properties", properties);
         schema.addProperty("additionalProperties", false);
         if (!required.isEmpty()) {
@@ -539,6 +621,7 @@ public final class ToolCatalog {
             List.of(required.split(" ")).forEach(keys::add);
             schema.add("required", keys);
         }
+
         return schema;
     }
 
@@ -556,7 +639,7 @@ public final class ToolCatalog {
     }
 
     private static JsonObject axiomOptions(Boolean edit) {
-        return choices(java.util.Arrays.stream(me.bluefunny.atelier.axiom.AxiomTool.values())
+        return choices(Arrays.stream(AxiomTool.values())
                 .filter(t -> edit == null || t.edit() == edit).map(t -> t.id()).toArray(String[]::new));
     }
 

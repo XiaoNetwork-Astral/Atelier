@@ -21,6 +21,7 @@ import net.minecraft.world.phys.AABB;
 final class RebuildPlayback {
     private record Arrival(BlockPos pos, double seconds) {
     }
+
     private final List<Arrival> path = new ArrayList<>();
     private final BlockBox area;
     private final long epoch;
@@ -30,6 +31,7 @@ final class RebuildPlayback {
     private static float time(JsonObject cfg, String key, double fallback) {
         return (float) Canvas.number(cfg, key, fallback, 0, 120);
     }
+
     RebuildPlayback(Canvas canvas, JsonObject cfg) {
         var parameters = new RebuildParameters(time(cfg, "startDelay", .1), time(cfg, "maxDelay", 30),
                 time(cfg, "airDelay", .12),
@@ -47,19 +49,25 @@ final class RebuildPlayback {
         var random = Canvas.random(cfg);
         queue.add(new Arrival(seed, parameters.startDelay()));
         times.put(seed, (double) parameters.startDelay());
+
         double end = parameters.startDelay() + parameters.maxDelay();
         while (!queue.isEmpty()) {
             var current = queue.remove();
             var p = current.pos;
-            if (times.get(p) < current.seconds)
+            if (times.get(p) < current.seconds) {
                 continue;
+            }
+
             var state = canvas.at(p);
-            if (!state.isAir() && canvas.selected(p))
+            if (!state.isAir() && canvas.selected(p)) {
                 path.add(current);
+            }
             for (var d : Direction.values()) {
                 var next = p.relative(d);
-                if (!area.contains(next))
+                if (!area.contains(next)) {
                     continue;
+                }
+
                 var other = canvas.at(next);
                 double delay = other.isAir()
                         ? parameters.airDelay()
@@ -75,37 +83,51 @@ final class RebuildPlayback {
                 }
             }
         }
-        if (path.isEmpty())
+
+        if (path.isEmpty()) {
             throw new IllegalArgumentException("Empty playback");
+        }
         epoch = System.nanoTime();
     }
+
     int count() {
         return path.size();
     }
+
     BlockBox bounds() {
         return area;
     }
+
     double duration() {
         return path.getLast().seconds + FLASH;
     }
+
     boolean finished(long now) {
         return (now - epoch) * 1e-9 >= duration();
     }
+
     void draw(WorldRenderContext context, long now) {
         double time = (now - epoch) * 1e-9;
-        while (first < path.size() && time - path.get(first).seconds > FLASH)
+        while (first < path.size() && time - path.get(first).seconds > FLASH) {
             first++;
+        }
+
         int last = first;
-        while (last < path.size() && path.get(last).seconds <= time)
+        while (last < path.size() && path.get(last).seconds <= time) {
             last++;
-        if (first >= last)
+        }
+        if (first >= last) {
             return;
+        }
+
         var lines = context.consumers().getBuffer(RenderType.secondaryBlockOutline());
         var eye = context.camera().getPosition();
         for (int i = first; i < last; i += Math.max(1, (last - first + 511) / 512)) {
             var cell = path.get(i);
-            if (eye.distanceToSqr(cell.pos.getCenter()) > 96 * 96)
+            if (eye.distanceToSqr(cell.pos.getCenter()) > 96 * 96) {
                 continue;
+            }
+
             float a = (float) (1 - (time - cell.seconds) / FLASH);
             ShapeRenderer.renderLineBox(context.matrixStack(), lines, new AABB(cell.pos).inflate(.003), .6f + .4f * a,
                     .9f, 1f, a);

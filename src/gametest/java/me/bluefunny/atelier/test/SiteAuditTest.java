@@ -10,6 +10,8 @@ import com.moulberry.axiom.render.regions.ChunkedBlockRegion;
 import com.moulberry.axiom.utils.RegionHelper;
 import com.moulberry.axiom.world_modification.Dispatcher;
 
+import org.slf4j.LoggerFactory;
+
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.core.BlockBox;
@@ -43,14 +45,14 @@ final class SiteAuditTest {
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
         checkProject(context, server, mcp);
-        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+        LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Atelier verified pre-order survey conflicts, manual edits, 36 exclusions, scoped amendments and project isolation");
         checkBucketEdits(context, server, mcp);
-        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+        LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Atelier verified bucket edit attribution, natural water flow and local rereads");
         checkFencePlacement(context, server, mcp);
         checkPairedAndInPlacePlacement(context, server, mcp);
-        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+        LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Atelier verified placement attribution, fence neighbor reread, paired doors and slab stacking");
     }
 
@@ -68,6 +70,7 @@ final class SiteAuditTest {
             for (var pos : BlockBox.of(new BlockPos(5, 180, 1), new BlockPos(7, 190, 12))) {
                 require(level.getBlockState(pos).isAir(), "Site fixture is not empty at " + pos);
             }
+
             level.setBlock(new BlockPos(5, 180, 1), Blocks.OAK_DOOR.defaultBlockState(), 2);
             level.setBlock(new BlockPos(5, 181, 1), Blocks.OAK_DOOR.defaultBlockState()
                     .setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 2);
@@ -120,7 +123,7 @@ final class SiteAuditTest {
                 && detail.get("unsampledColumns").equals(overview.get("unsampledColumns")),
                 "Detailed overview lost its grid or coverage: " + detail);
         SurveyTest.compareHeightmap(overview, detail);
-        org.slf4j.LoggerFactory.getLogger(SiteAuditTest.class).info(
+        LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Heightmap overview: compact={} characters, detail={} characters, bands={}",
                 overview.toString().length(), detail.toString().length(),
                 overview.has("bands") ? overview.getAsJsonArray("bands").size() : 0);
@@ -143,6 +146,7 @@ final class SiteAuditTest {
         for (var author : latest.getAsJsonArray("changedBy")) {
             require(author.getAsString().equals(playerId), "Manual edit attributed to the wrong player");
         }
+
         mcp.reread(new BlockPos(5, 182, 1), new BlockPos(7, 183, 1));
         finish(context, mcp, "build", """
                 {"parts":[{"from":[5,183,1],"block":"stone_bricks"}]}
@@ -164,6 +168,7 @@ final class SiteAuditTest {
             require(game.overworld().getBlockState(new BlockPos(6, 182, 1)).isAir()
                     && game.overworld().getBlockState(new BlockPos(7, 182, 1)).isAir(), "Retained cells changed");
         });
+
         HistoryProbe.awaitVerified(context);
         DesignTest.reclaim(context, mcp);
         checkRereadAfterWorldChange(context, server, mcp);
@@ -193,6 +198,7 @@ final class SiteAuditTest {
                 require(positions.add(entry.getAsJsonObject().getAsJsonArray("at").toString()),
                         "Duplicate exclusion: " + page);
             }
+
             offset = page.has("excludedNextOffset") ? page.get("excludedNextOffset").getAsInt() : -1;
         } while (offset >= 0);
         require(positions.size() == 36, "Incomplete exclusion pages: " + positions);
@@ -239,6 +245,7 @@ final class SiteAuditTest {
                     && level.getBlockState(new BlockPos(6, 188, 1)).is(Blocks.GOLD_BLOCK)
                     && level.getBlockState(new BlockPos(7, 188, 1)).is(Blocks.GOLD_BLOCK), "Scoped palette differs");
         });
+
         HistoryProbe.awaitVerified(context);
         var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\"}");
         require(await(context, mcp, undo.get("action").getAsString()).get("changed").getAsInt() == 3,
@@ -258,6 +265,7 @@ final class SiteAuditTest {
                     && level.getBlockState(new BlockPos(6, 188, 1)).is(Blocks.GOLD_BLOCK)
                     && level.getBlockState(new BlockPos(7, 188, 1)).is(Blocks.GOLD_BLOCK), "Redo lost amended palette");
         });
+
         var local = mcp.call("project", "{\"op\":\"history\"}");
         require(local.getAsJsonArray("history").asList().stream().anyMatch(a -> a.getAsJsonObject()
                 .get("action").getAsString().equals(id)), "Revised palette missing from project history: " + local);
@@ -369,6 +377,7 @@ final class SiteAuditTest {
                     "Fence fixture is occupied");
             level.setBlock(oldFence, Blocks.OAK_FENCE.defaultBlockState(), Block.UPDATE_CLIENTS);
         });
+
         try {
             String section = """
                     {"from":%s,"to":%s,"load":false}
@@ -383,6 +392,7 @@ final class SiteAuditTest {
                 var hit = new BlockHitResult(Vec3.atCenterOf(oldFence).add(0.125, 0, 0), Direction.EAST,
                         oldFence, false);
                 require(placeBlock(player, Items.OAK_FENCE, hit), "Vanilla fence placement failed");
+
                 var oldAfter = level.getBlockState(oldFence);
                 var newAfter = level.getBlockState(newFence);
                 require(oldAfter.equals(before.setValue(BlockStateProperties.EAST, true))
@@ -413,6 +423,7 @@ final class SiteAuditTest {
         focus(context, mcp, fixture);
         server.runOnServer(game -> {
             var level = game.overworld();
+
             for (var pos : fixture) {
                 require(level.getBlockState(pos).isAir(), "Placement fixture is occupied at " + pos);
             }
@@ -420,6 +431,7 @@ final class SiteAuditTest {
             level.setBlock(slab, Blocks.STONE_SLAB.defaultBlockState().setValue(BlockStateProperties.SLAB_TYPE,
                     SlabType.BOTTOM), Block.UPDATE_CLIENTS);
         });
+
         try {
             exact(mcp, """
                     {"from":%s,"to":%s,"load":false}
@@ -445,6 +457,7 @@ final class SiteAuditTest {
                         "Slab did not stack in place");
                 return player.getUUID().toString();
             });
+
             requirePlayerChanges(mcp, author, Set.of(door, door.above(), slab));
             mcp.call("action", "{\"op\":\"finish\"}");
         } finally {
@@ -478,6 +491,7 @@ final class SiteAuditTest {
             mcp.expectChanged(request, oldFence, newFence);
             return;
         }
+
         var receipt = mcp.call("build", request);
         try {
             require(receipt.get("planned").getAsInt() == 2, "Reread must include both fence cells: " + receipt);
@@ -538,6 +552,7 @@ final class SiteAuditTest {
                 require(game.overworld().getBlockState(pos).isAir(), "Bucket fixture is occupied at " + pos);
             }
         });
+
         try {
             server.runOnServer(game -> {
                 var level = game.overworld();
@@ -550,6 +565,7 @@ final class SiteAuditTest {
                         }
                     }
                 }
+
                 level.setBlock(pickup, Blocks.WATER.defaultBlockState(), Block.UPDATE_ALL);
                 require(level.getFluidState(pickup).isSource(), "The pickup basin needs an isolated water source");
             });
@@ -566,6 +582,7 @@ final class SiteAuditTest {
                         "A full bucket did not place a water source");
                 return player.getUUID().toString();
             });
+
             context.waitFor(client -> !client.level.getFluidState(flow).isEmpty(), 200);
             server.runOnServer(game -> {
                 var level = game.overworld();
@@ -626,6 +643,7 @@ final class SiteAuditTest {
             for (int slot = 0; slot < oldItems.size(); slot++) {
                 inventory.setItem(slot, oldItems.get(slot));
             }
+
             player.setPos(oldPosition);
             player.setXRot(oldPitch);
         }
@@ -678,15 +696,18 @@ final class SiteAuditTest {
         for (int i = 0; i < 120; i++) {
             var status = mcp.call("action", "{\"op\":\"status\",\"action\":\"" + id + "\"}");
             String phase = status.get("phase").getAsString();
-            if (!phase.equals("queued") && !phase.equals("running") && !phase.equals("preview"))
+            if (!phase.equals("queued") && !phase.equals("running") && !phase.equals("preview")) {
                 return status;
+            }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Action timed out: " + id);
     }
 
     private static void require(boolean condition, String message) {
-        if (!condition)
+        if (!condition) {
             throw new AssertionError(message);
+        }
     }
 }

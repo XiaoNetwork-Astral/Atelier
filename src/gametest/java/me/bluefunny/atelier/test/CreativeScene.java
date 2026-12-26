@@ -54,6 +54,7 @@ final class CreativeScene {
                 }
             }
         }
+
         if (!flat) {
             fill(level, box(13, 65, -2, 17, 67, 18), Blocks.AIR);
             var marker = marker(trial);
@@ -61,6 +62,7 @@ final class CreativeScene {
                     Blocks.STONE_BRICKS);
             place(level, marker, Blocks.GOLD_BLOCK);
         }
+
         if (scenario.equals("town")) {
             fill(level, box(21, 79, 17, 25, 79, 22), Blocks.SPRUCE_PLANKS);
             place(level, DOCK_POST, Blocks.SPRUCE_LOG);
@@ -71,20 +73,27 @@ final class CreativeScene {
     }
 
     private static Block bank(int y) {
-        if (y < 77)
+        if (y < 77) {
             return Blocks.STONE;
-        if (y < 79)
+        }
+        if (y < 79) {
             return Blocks.DIRT;
-        if (y == 79)
+        }
+
+        if (y == 79) {
             return Blocks.COARSE_DIRT;
+        }
         return Blocks.AIR;
     }
 
     private static Block channel(int y) {
-        if (y < 70)
+        if (y < 70) {
             return Blocks.STONE;
-        if (y <= 72)
+        }
+        if (y <= 72) {
             return Blocks.WATER;
+        }
+
         return Blocks.AIR;
     }
 
@@ -95,6 +104,7 @@ final class CreativeScene {
                 fill(level, box(x, 81, z, x, 85, z), Blocks.STRIPPED_SPRUCE_LOG);
             }
         }
+
         fill(level, box(7, 82, -9, 10, 83, -9), Blocks.CYAN_STAINED_GLASS);
         fill(level, box(7, 82, -4, 10, 83, -4), Blocks.CYAN_STAINED_GLASS);
         fill(level, box(6, 82, -8, 6, 83, -5), Blocks.CYAN_STAINED_GLASS);
@@ -122,6 +132,7 @@ final class CreativeScene {
                 states.put(pos.immutable(), state);
             }
         }
+
         return new Snapshot(Map.copyOf(states));
     }
 
@@ -137,6 +148,7 @@ final class CreativeScene {
                 }
             }
         }
+
         while (!open.isEmpty()) {
             var current = open.removeFirst();
             for (var direction : Direction.Plane.HORIZONTAL) {
@@ -150,6 +162,7 @@ final class CreativeScene {
                 }
             }
         }
+
         return walked;
     }
 
@@ -165,6 +178,7 @@ final class CreativeScene {
                 || base.max(Direction.Axis.Z) - base.min(Direction.Axis.Z) < .5) {
             return false;
         }
+
         return clear(level, floor.above()) && clear(level, floor.above(2));
     }
 
@@ -193,6 +207,7 @@ final class CreativeScene {
                 raised.add(pos.immutable());
             }
         }
+
         return raised;
     }
 
@@ -204,24 +219,30 @@ final class CreativeScene {
     static boolean distinctShape(Snapshot before, Set<BlockPos> raised) {
         Set<BlockPos> source = new HashSet<>();
         for (var pos : REFERENCE) {
-            if (pos.getY() >= 81 && !before.state(pos).isAir())
+            if (pos.getY() >= 81 && !before.state(pos).isAir()) {
                 source.add(pos.immutable());
+            }
         }
-        if (source.size() != raised.size())
+
+        if (source.size() != raised.size()) {
             return true;
+        }
         var target = normalized(raised);
         for (boolean mirror : new boolean[]{false, true}) {
             Set<BlockPos> rotation = new HashSet<>();
             for (var pos : source) {
                 rotation.add(new BlockPos(mirror ? -pos.getX() : pos.getX(), pos.getY(), pos.getZ()));
             }
+
             for (int turn = 0; turn < 4; turn++) {
-                if (normalized(rotation).equals(target))
+                if (normalized(rotation).equals(target)) {
                     return false;
+                }
                 Set<BlockPos> next = new HashSet<>();
                 for (var pos : rotation) {
                     next.add(new BlockPos(-pos.getZ(), pos.getY(), pos.getX()));
                 }
+
                 rotation = next;
             }
         }
@@ -236,6 +257,7 @@ final class CreativeScene {
         for (var pos : cells) {
             result.add(pos.offset(-x, -y, -z));
         }
+
         return result;
     }
 
@@ -255,6 +277,7 @@ final class CreativeScene {
                     changed.add(pos.immutable());
                 }
             }
+
             return changed;
         }
 
@@ -268,6 +291,7 @@ final class CreativeScene {
                 cell.addProperty("to", BlockStateParser.serialize(after.state(pos)));
                 cells.add(cell);
             }
+
             data.add("changes", cells);
             return data;
         }

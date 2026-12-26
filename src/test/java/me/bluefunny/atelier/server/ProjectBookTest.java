@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
@@ -20,6 +21,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.saveddata.SavedData;
 
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -27,12 +29,14 @@ final class ProjectBookTest {
     @Test
     void unknownToolsAndControlPacketsAreNotReads() {
         var args = new JsonObject();
-        for (var op : List.of("rewind_apply", "selection_update", "repair_apply", "design_approve", "custom_tool"))
-            assertFalse(me.bluefunny.atelier.network.AtelierPackets.readOnly(op, args));
+        for (var op : List.of("rewind_apply", "selection_update", "repair_apply", "design_approve", "custom_tool")) {
+            assertFalse(AtelierPackets.readOnly(op, args));
+        }
+
         args.addProperty("op", "ack");
-        assertFalse(me.bluefunny.atelier.network.AtelierPackets.readOnly("atelier_project", args));
+        assertFalse(AtelierPackets.readOnly("atelier_project", args));
         args.addProperty("op", "get");
-        assertTrue(me.bluefunny.atelier.network.AtelierPackets.readOnly("atelier_project", args));
+        assertTrue(AtelierPackets.readOnly("atelier_project", args));
     }
 
     private static ProjectRegions.Root region(int id, int from, int to) {
@@ -51,9 +55,10 @@ final class ProjectBookTest {
         assertEquals(oldest, joined.getFirst().leader());
         assertEquals(List.of(oldest, left, bridge), joined.getFirst().members());
         assertEquals(3, ProjectRegions.groups(List.of(oldest, left, adjacent)).size());
+
         var gap = new ProjectRegions.Root(5, bridge.key(), region(5, 6, 19).area());
         assertEquals(4, ProjectRegions.groups(List.of(oldest, left, gap, adjacent)).size());
-        var data = new com.google.gson.JsonArray();
+        var data = new JsonArray();
         data.add(bridge.encode());
         assertEquals(List.of(bridge), ProjectRegions.decode(data));
         data.add(bridge.encode());
@@ -71,8 +76,10 @@ final class ProjectBookTest {
         var access = new SelectionAccess(List.of(), List.of());
         var query = ProjectBook.Overview.parse(new JsonObject(), false);
         var note = JsonParser.parseString("{\"kind\":\"goal\",\"name\":\"goal\"}").getAsJsonObject();
-        for (var group : groups)
+
+        for (var group : groups) {
             book.command(note, "put", book.resolve(note, group, access));
+        }
         assertThrows(IllegalArgumentException.class, () -> book.resolve(note, joined, access));
         var protect = JsonParser.parseString("{\"kind\":\"protect\",\"name\":\"well\"}").getAsJsonObject();
         protect.add("area", Values.box(right.area()));
@@ -81,6 +88,7 @@ final class ProjectBookTest {
         assertEquals(3, book.overview(query, null, access, joined, false).getAsJsonArray("entries").size());
         assertEquals(1, book.overview(query, null, access, groups.getFirst(), false).getAsJsonArray("entries").size());
         assertEquals(2, book.overview(query, null, access, groups.getLast(), false).getAsJsonArray("entries").size());
+
         var masked = new SelectionAccess(List.of(right.area()), List.of());
         assertEquals(1, book.overview(query, null, masked, groups.getLast(), false).getAsJsonArray("entries").size());
         assertEquals(scope, book.resolve(protect, groups.getLast(), access));
@@ -118,6 +126,7 @@ final class ProjectBookTest {
         assertFalse(resume.has("openTasks"));
         assertFalse(resume.has("review"));
         put.addProperty("kind", "unknown");
+
         var error = assertThrows(IllegalArgumentException.class, () -> book.command(put, "put"));
         assertTrue(error.getMessage().contains("goal"));
         assertTrue(error.getMessage().contains("name"));
@@ -141,6 +150,7 @@ final class ProjectBookTest {
             goal.addProperty("name", "goal-" + i);
             book.command(goal, "put");
         }
+
         plot.addProperty("kind", "protect");
         book.command(plot, "put");
         var first = book.overview(resume, null);
@@ -148,6 +158,7 @@ final class ProjectBookTest {
         assertTrue(first.getAsJsonArray("entries").asList().stream()
                 .allMatch(entry -> entry.getAsJsonObject().get("kind").getAsString().equals("goal")));
         var hint = first.get("hint").getAsString();
+
         for (String term : List.of("project list", "kind=protect", "area", "task", "玩家明确")) {
             assertTrue(hint.contains(term), hint);
         }
@@ -174,6 +185,7 @@ final class ProjectBookTest {
         saved.add("records", records);
         var codec = ProjectBook.type(UUID.randomUUID()).codec().apply(new SavedData.Context(null, 0));
         var book = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
+
         for (String args : List.of(
                 "{\"project\":\"rejected\",\"offset\":-1}",
                 "{\"project\":\"rejected\",\"area\":{\"from\":[1,2]}}",
@@ -201,6 +213,7 @@ final class ProjectBookTest {
             receipt.addProperty("phase", sequence <= 33 || sequence == 41 ? "running" : "complete");
             records.addProperty("receipt/" + id, receipt.toString());
         }
+
         var saved = new JsonObject();
         saved.add("records", records);
         var codec = ProjectBook.type(owner).codec().apply(new SavedData.Context(null, 0));
@@ -215,6 +228,7 @@ final class ProjectBookTest {
             entry.add("area", JsonParser.parseString("{\"from\":[0,64,0]}"));
             original.command(entry, "put");
         }
+
         original.reviewChange("default", "task/plot-10");
         var encoded = codec.encodeStart(JsonOps.INSTANCE, original).result().orElseThrow();
         var book = codec.parse(JsonOps.INSTANCE, encoded).result().orElseThrow();
@@ -239,11 +253,13 @@ final class ProjectBookTest {
                     assertFalse(result.has(summary));
                 }
             }
+
             var entries = result.getAsJsonArray("entries");
             assertEquals(List.of(16, 9, 0).get(page).intValue(), entries.size());
             for (var item : entries) {
                 pagedNotes.add(item.getAsJsonObject().get("name").getAsString());
             }
+
             var unresolved = result.getAsJsonArray("unresolved");
             assertEquals(page < 2 ? 16 : 1, unresolved.size());
             for (var value : unresolved) {
@@ -252,6 +268,7 @@ final class ProjectBookTest {
                 assertEquals("unresolved", item.get("phase").getAsString());
                 assertEquals("running", item.get("lastKnownPhase").getAsString());
             }
+
             if (page < 2) {
                 assertEquals((page + 1) * 16, result.get("nextOffset").getAsInt());
                 assertEquals(result.get("nextOffset"), result.get("unresolvedNextOffset"));
@@ -261,6 +278,7 @@ final class ProjectBookTest {
                 assertFalse(result.has("unresolvedNextOffset"));
             }
         }
+
         assertEquals(notes, pagedNotes);
         assertEquals(ids.subList(0, 33), pagedActions);
     }
@@ -285,6 +303,7 @@ final class ProjectBookTest {
             assertThrows(IllegalArgumentException.class, () -> book.command(ack, "ack"));
             assertEquals(waiting, codec.encodeStart(JsonOps.INSTANCE, book).result().orElseThrow());
         }
+
         var ack = book.command(put, "ack");
         assertEquals(JsonParser.parseString("""
                 {"kind":"camera","name":"bridge-view","acknowledged":true}

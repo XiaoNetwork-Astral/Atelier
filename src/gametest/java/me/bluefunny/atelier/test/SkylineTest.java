@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Base64;
 
 import javax.imageio.ImageIO;
@@ -49,6 +50,7 @@ final class SkylineTest {
             }
         });
         DesignTest.claimArea(context, mcp, new BlockPos(-31, 176, -31), LAST_DISTRICT);
+
         try {
             checkObliqueDome(context, server, mcp);
             build(context, mcp, """
@@ -92,6 +94,7 @@ final class SkylineTest {
                 var level = game.overworld();
                 require(level.getBlockState(new BlockPos(0, 201, 20)).is(Blocks.DEEPSLATE_BRICKS),
                         "Tower spire is missing");
+
                 for (int z = 2; z <= 10; z++) {
                     int y = (int) Math.floor(190 + 11 * (z + 10) / 30.5);
                     require(level.getBlockState(new BlockPos(0, y, z)).isAir(),
@@ -101,6 +104,7 @@ final class SkylineTest {
             var flagged = camera(mcp);
             require(flagged.has("review") && flagged.get("review").getAsString().equals(roof),
                     "View was not marked for the overlapping roof: " + flagged);
+
             for (String state : new String[]{"open", "done", "cancelled"}) {
                 var task = mcp.call("project", """
                         {"op":"get","kind":"task","name":"roof-%s"}
@@ -109,11 +113,13 @@ final class SkylineTest {
                         ? task.has("review") && task.get("review").getAsString().equals(roof)
                         : !task.has("review"), "Unexpected review state for roof-" + state + ": " + task);
             }
+
             var after = mcp.raw("capture", "{\"camera\":\"" + CAMERA + "\"}");
             var afterInfo = StdioClient.read(after, 0);
             for (String key : new String[]{"from", "to", "focus", "eye", "target", "fov", "width", "height"}) {
                 require(beforeInfo.get(key).equals(afterInfo.get(key)), "Saved camera changed " + key);
             }
+
             byte[] second = image(after);
             save(context, "atelier-skyline-after.png", second);
             int visibleAfter = goldPixels(second);
@@ -135,6 +141,7 @@ final class SkylineTest {
                         game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
                     }
                 }
+
                 game.overworld().setBlock(FIRST_DISTRICT, Blocks.AIR.defaultBlockState(), 2);
                 game.overworld().setBlock(LAST_DISTRICT, Blocks.AIR.defaultBlockState(), 2);
             });
@@ -204,6 +211,7 @@ final class SkylineTest {
         require(result.get("blocksPerSample").getAsInt() == 1, "Surveyed districts must retain block resolution");
         require(result.get("unsurveyed").getAsLong() > 0 && result.get("unknown").getAsLong() > 0,
                 "The space between districts must stay unknown");
+
         try {
             var png = ImageIO.read(new ByteArrayInputStream(overview));
             require(png.getWidth() == 512 && png.getHeight() == 384, "Overview must honor image dimensions");
@@ -217,12 +225,13 @@ final class SkylineTest {
                     }
                 }
             }
+
             require(hatched, "Unsampled space must be distinguishable in the overview PNG");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
         var fixed = mcp.raw("capture", "{\"camera\":\"districts_test\"}");
-        require(java.util.Arrays.equals(overview, image(fixed)), "Saved overview lost its regions or camera");
+        require(Arrays.equals(overview, image(fixed)), "Saved overview lost its regions or camera");
         save(context, "atelier-skyline-districts.png", overview);
 
         String action = build(context, mcp, """
@@ -236,12 +245,14 @@ final class SkylineTest {
         require(coverage.get("unsurveyed").getAsLong() > 0, "Sparse action must disclose gaps");
         for (var target : new BlockPos[]{FIRST_DISTRICT, LAST_DISTRICT}) {
             boolean found = false;
+
             for (var region : coverage.getAsJsonArray("sampledRegions")) {
                 if (Values.box(region.getAsJsonObject()).contains(target)) {
                     found = true;
                     break;
                 }
             }
+
             require(found, "Sparse action location was skipped: " + target);
         }
     }
@@ -265,6 +276,7 @@ final class SkylineTest {
         fill(level, -1, 177, 3, 1, 180, 3, Blocks.AIR.defaultBlockState());
         fill(level, -3, 181, 3, -2, 182, 3, Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState());
         fill(level, 2, 181, 3, 3, 182, 3, Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState());
+
         for (var pos : BlockBox.of(new BlockPos(-8, 176, -8), new BlockPos(8, 176, 24))) {
             if (level.getBlockState(pos).is(Blocks.GRASS_BLOCK) && !level.getBlockState(pos.above()).isAir()) {
                 level.setBlock(pos, Blocks.DIRT.defaultBlockState(), 2);
@@ -288,6 +300,7 @@ final class SkylineTest {
             part.add("to", point(radius, 185 + step, 10));
             parts.add(part);
         }
+
         var args = new JsonObject();
         args.add("parts", parts);
         var options = new JsonObject();
@@ -311,6 +324,7 @@ final class SkylineTest {
                 int inner = 99;
                 int outer = -1;
                 int count = 0;
+
                 for (int radius = 0; radius <= 9; radius++) {
                     if (level.getBlockState(new BlockPos(16 + radius, y, 16)).is(Blocks.QUARTZ_BLOCK)) {
                         inner = Math.min(inner, radius);
@@ -318,6 +332,7 @@ final class SkylineTest {
                         count++;
                     }
                 }
+
                 double t = (y - 180) / 12.0;
                 double analyticRadius = 8 * (1 - t * t);
                 double analyticThickness = 2 * Math.sqrt(1 + Math.pow(4 * t / 3, 2));
@@ -384,6 +399,7 @@ final class SkylineTest {
             require(level.getBlockState(outerAt).is(Blocks.QUARTZ_BLOCK)
                     && level.getBlockState(innerAt).is(Blocks.QUARTZ_BLOCK),
                     "Reported error locations were not part of the written shell");
+
             for (int step : new int[]{2, 4, 6}) {
                 var axis = new BlockPos(step, 183 + step, 0);
                 require(level.getBlockState(axis).isAir(), "Oblique dome was solid at " + axis);
@@ -393,6 +409,7 @@ final class SkylineTest {
                     int inner = 10;
                     int outer = -1;
                     int cells = 0;
+
                     for (int radial = 1; radial <= 9; radial++) {
                         if (level.getBlockState(axis.offset(0, 0, radial * sign)).is(Blocks.QUARTZ_BLOCK)) {
                             inner = Math.min(inner, radial);
@@ -400,6 +417,7 @@ final class SkylineTest {
                             cells++;
                         }
                     }
+
                     double outerError = Math.abs(outer + 0.5 - radius);
                     double innerError = Math.abs(profileDistance(step * Math.sqrt(2), inner - 0.5) - DOME_SHELL);
                     require(outer > 0 && cells == outer - inner + 1 && outerError <= DOME_TOLERANCE
@@ -409,6 +427,7 @@ final class SkylineTest {
                 }
             }
         });
+
         HistoryProbe.awaitVerified(context);
         var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + action + "\"}").get("action")
                 .getAsString();
@@ -424,6 +443,7 @@ final class SkylineTest {
             double t = sample / 4096.0;
             distance = Math.min(distance, Math.hypot(8 * Math.sqrt(2) * t - axial, 8 * (1 - t * t) - radial));
         }
+
         return distance;
     }
 
@@ -453,6 +473,7 @@ final class SkylineTest {
                         && state.get("unconfirmed").getAsInt() == 0, "Skyline edit failed: " + state);
                 return state;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Skyline edit timed out: " + id);
@@ -488,6 +509,7 @@ final class SkylineTest {
                     }
                 }
             }
+
             return count;
         } catch (IOException e) {
             throw new UncheckedIOException(e);

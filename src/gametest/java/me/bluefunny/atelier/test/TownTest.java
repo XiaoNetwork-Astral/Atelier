@@ -37,6 +37,7 @@ final class TownTest {
                     require(level.getBlockState(pos).isAir(), "Town fixture is not empty at " + pos);
                 }
             }
+
             level.setBlock(new BlockPos(0, 94, 0), Blocks.OAK_DOOR.defaultBlockState(), 2);
             level.setBlock(new BlockPos(0, 95, 0), Blocks.OAK_DOOR.defaultBlockState()
                     .setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 2);
@@ -47,6 +48,7 @@ final class TownTest {
             level.setBlock(new BlockPos(2, 95, 13), Blocks.OAK_STAIRS.defaultBlockState()
                     .setValue(StairBlock.FACING, Direction.NORTH), 2);
         });
+
         Map<BlockPos, BlockState> before = snapshot(server, area);
         var first = mcp.call("survey", """
                 {"from":[-5,92,-5],"to":[-3,99,-3],"mode":"clearance"}
@@ -110,6 +112,7 @@ final class TownTest {
                         .equals(level.getBlockState(new BlockPos(x + 5, 95, 13))),
                         "Copied window state or orientation differs at " + x);
             }
+
             require(level.getBlockState(new BlockPos(10, 96, 13)).is(Blocks.OAK_PLANKS)
                     && level.getBlockState(new BlockPos(11, 96, 13)).is(Blocks.GLASS)
                     && level.getBlockState(new BlockPos(12, 96, 13)).is(Blocks.OAK_STAIRS)
@@ -143,6 +146,7 @@ final class TownTest {
         server.runOnServer(game -> {
             var level = game.overworld();
             int[][] arch = {{15, 94}, {16, 95}, {17, 96}, {18, 95}, {19, 94}};
+
             for (int[] point : arch) {
                 require(level.getBlockState(new BlockPos(point[0], point[1], 20)).is(Blocks.STONE_BRICKS),
                         "Old arch geometry was not restored");
@@ -151,6 +155,7 @@ final class TownTest {
                     && level.getBlockState(new BlockPos(18, 96, 20)).isAir()
                     && level.getBlockState(new BlockPos(14, 94, 20)).is(Blocks.GOLD_BLOCK),
                     "Rework retained the new arch or overwrote the hand-built bridgehead");
+
             for (int x = 15; x <= 19; x++) {
                 require(level.getBlockState(new BlockPos(x, 97, 21)).is(Blocks.IRON_BLOCK), "Railing changed");
             }
@@ -183,6 +188,7 @@ final class TownTest {
             for (var pos : area) {
                 states.put(pos.immutable(), game.overworld().getBlockState(pos));
             }
+
             return states;
         });
     }
@@ -208,6 +214,7 @@ final class TownTest {
             if (!phase.equals("running") && !phase.equals("queued") && !phase.equals("preview")) {
                 return status;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Town edit timed out: " + id);

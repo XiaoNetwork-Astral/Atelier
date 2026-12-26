@@ -16,7 +16,8 @@ abstract class EditorMaskMixin {
             "createSolidSourceMask"}, at = @At("HEAD"), cancellable = true)
     private static void atelier$mask(CallbackInfoReturnable<MaskElement> ci) {
         var input = EditorInput.current();
-        if (input != null)
+        if (input != null) {
             ci.setReturnValue(input.mask());
+        }
     }
 }

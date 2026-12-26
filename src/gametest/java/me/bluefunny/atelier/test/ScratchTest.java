@@ -1,24 +1,57 @@
 package me.bluefunny.atelier.test;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.StreamSupport;
+
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.util.TriState;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.storage.TagValueOutput;
+import net.minecraft.world.phys.Vec3;
+
+import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.camera.WorldMesh;
 import me.bluefunny.atelier.client.ui.ConnectionScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.client.ui.SelectionTool;
+import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.server.ScratchLeaseTest;
 import me.bluefunny.atelier.server.ScratchSpace;
 
 final class ScratchTest {
     private static void require(boolean ok, Object value) {
-        if (!ok)
+        if (!ok) {
             throw new AssertionError(value);
+        }
     }
+
     private static String waitRequest(String lease) {
         return "{\"lease\":\"" + lease + "\",\"op\":\"read\"}";
     }
+
     private static void checkScratchParts(ClientGameTestContext context, StdioClient mcp, String id) {
         var prefix = "{\"lease\":\"" + id + "\",\"op\":\"write\",\"parts\":[";
         require(mcp.raw("scratch", prefix + """
@@ -42,25 +75,30 @@ final class ScratchTest {
     static JsonObject admin(ClientGameTestContext context, String op, String lease, JsonObject settings) {
         var payload = settings == null ? new JsonObject() : settings.deepCopy();
         payload.addProperty("op", op);
-        if (lease != null)
+        if (lease != null) {
             payload.addProperty("lease", lease);
-        var response = context.computeOnClient(c -> me.bluefunny.atelier.client.AtelierClient.scratch(payload));
+        }
+
+        var response = context.computeOnClient(c -> AtelierClient.scratch(payload));
         context.waitFor(c -> response.isDone(), 120);
         return response.join();
     }
-    static java.util.concurrent.CompletableFuture<JsonObject> trial(ClientGameTestContext context,
+
+    static CompletableFuture<JsonObject> trial(ClientGameTestContext context,
             String conversation, String params) {
-        var payload = com.google.gson.JsonParser.parseString(params).getAsJsonObject();
+        var payload = JsonParser.parseString(params).getAsJsonObject();
         payload.addProperty("conversation", conversation);
         return context.computeOnClient(c -> AtelierClient.session().link().call("atelier_scratch", payload));
     }
+
     static JsonObject await(ClientGameTestContext context,
-            java.util.concurrent.CompletableFuture<JsonObject> f) {
+            CompletableFuture<JsonObject> f) {
         context.waitFor(c -> f.isDone(), 160);
         return f.join();
     }
+
     static void revokeAccess(ClientGameTestContext context,
-            net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext server) {
+            TestServerContext server) {
         var session = AtelierClient.session();
         var descriptor = ChannelTest.connect(context, false);
         var lease = await(context, trial(context, "access", "{\"op\":\"allocate\",\"size\":[1,1,1]}"))
@@ -69,19 +107,21 @@ final class ScratchTest {
             client.call("context", "{}");
             int region = context.computeOnClient(c -> {
                 session.anchors().clear();
-                session.anchors().add(new net.minecraft.core.BlockPos(6, 174, 2));
+                session.anchors().add(new BlockPos(6, 174, 2));
                 session.conversations().create();
                 require(session.conversations().active() != session && session.conversations().active().connected(),
                         "Second MCP session unavailable");
                 return session.anchors().lastId();
             });
+
             client.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
             client.call("build", "{\"parts\":[{\"from\":[6,174,2],\"block\":\"stone\"}]}");
             client.call("action", "{\"op\":\"present\"}");
             context.waitFor(c -> session.design().ready() && session.anchors().hasLocks(), 100);
             server.runOnServer(
                     game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
-                            com.moulberry.axiom.restrictions.AxiomPermission.PLAYER_TELEPORT));
+                            AxiomPermission.PLAYER_TELEPORT));
+
             try {
                 context.waitTicks(4);
                 context.runOnClient(c -> require(session.ready() && session.design().ready(),
@@ -89,11 +129,12 @@ final class ScratchTest {
             } finally {
                 server.runOnServer(game -> TestAccess.restore());
             }
+
             var job = trial(context, "access", "{\"op\":\"run\",\"ticks\":80,\"lease\":\"" + lease + "\"}");
             context.waitTicks(5);
             require(!job.isDone(), "Trial did not start");
             server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
-                    com.moulberry.axiom.restrictions.AxiomPermission.USE));
+                    AxiomPermission.USE));
             try {
                 context.waitTicks(6);
                 context.runOnClient(c -> {
@@ -102,12 +143,13 @@ final class ScratchTest {
                     require(!session.design().hasDraft() && !session.anchors().hasLocks(),
                             "Revocation retained a design or selection claim");
                     require(session.lines().stream().anyMatch(line -> line.text().equals(
-                            net.minecraft.client.resources.language.I18n.get("atelier.access.revoked"))),
+                            I18n.get("atelier.access.revoked"))),
                             "Missing permission notice");
+
                     try {
                         session.connectMcp();
                         throw new AssertionError("Reconnected while revoked");
-                    } catch (java.io.IOException expected) {
+                    } catch (IOException expected) {
                         // A client-side refusal avoids opening another transport.
                     }
                 });
@@ -119,10 +161,11 @@ final class ScratchTest {
             } finally {
                 server.runOnServer(game -> TestAccess.restore());
             }
+
             context.waitTicks(5);
             // Deliver a pre-revocation request after access has already returned.
-            context.runOnClient(c -> net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.send(
-                    new me.bluefunny.atelier.network.AtelierPackets.Request(-87, c.level.dimension().location(),
+            context.runOnClient(c -> ClientPlayNetworking.send(
+                    new AtelierPackets.Request(-87, c.level.dimension().location(),
                             "atelier_scratch",
                             "{\"op\":\"release\",\"conversation\":\"access\",\"lease\":\"" + lease + "\"}")));
             var held = await(context, trial(context, "access", waitRequest(lease)));
@@ -157,10 +200,12 @@ final class ScratchTest {
         require(paused.get("elapsed").getAsInt() == elapsed, paused);
         admin(context, "resume", lease, null);
         context.waitTicks(60);
+
         var done = await(context, trial(context, "isolated", waitRequest(lease)));
         require(done.get("elapsed").getAsInt() == 50, done);
         admin(context, "destroy", lease, null);
     }
+
     private static JsonObject serverLimit(ClientGameTestContext context, int limit) {
         var current = admin(context, "get", null, null);
         var settings = current.getAsJsonObject("limits").deepCopy();
@@ -170,6 +215,7 @@ final class ScratchTest {
         require(reply.has("limits") && !reply.getAsJsonObject("limits").has("parallel"), reply);
         return reply;
     }
+
     private static JsonObject capacityCall(ClientGameTestContext ctx, String request) {
         return await(ctx, trial(ctx, "capacity", request));
     }
@@ -188,8 +234,10 @@ final class ScratchTest {
         String key = "{\"lease\":\"" + lease + "\",";
         String run = key + "\"op\":\"run\",\"ticks\":2}";
         try {
-            for (int y = 0; y < 4; y++)
+            for (int y = 0; y < 4; y++) {
                 slab(ctx, key, y, "stone");
+            }
+
             ctx.waitTicks(2);
             var rejected = capacityCall(ctx, key + """
                     "op":"write","parts":[{"from":[0,4,0],"block":"stone"}]}
@@ -204,14 +252,17 @@ final class ScratchTest {
                     paused);
             admin(ctx, "resume", lease, null);
             var result = new JsonObject();
+
             for (int i = 0; i < 50; i++) {
                 ctx.waitTicks(5);
                 result = capacityCall(ctx, key + """
                         "op":"read","from":[0,0,0],"to":[0,0,0]}
                         """);
-                if (!"running".equals(result.get("state").getAsString()))
+                if (!"running".equals(result.get("state").getAsString())) {
                     break;
+                }
             }
+
             require(result.get("resultReady").getAsBoolean() && result.get("elapsed").getAsInt() == 2, result);
             for (int y = 0; y < 4; y++) {
                 var slice = capacityCall(ctx, key + """
@@ -220,11 +271,14 @@ final class ScratchTest {
                 require(slice.getAsJsonArray("blocks").size() == 1024, "Lost part of a frozen draft");
             }
             ctx.waitTicks(20);
-            for (int y = 0; y < 4; y++)
+            for (int y = 0; y < 4; y++) {
                 slab(ctx, key, y, "air");
+            }
+
             require(capacityCall(ctx, waitRequest(lease)).getAsJsonArray("blocks").isEmpty(), "Empty cells retained");
-            for (int y = 4; y < 8; y++)
+            for (int y = 4; y < 8; y++) {
                 slab(ctx, key, y, "stone");
+            }
             var moved = capacityCall(ctx, run);
             require(moved.get("resultReady").getAsBoolean() && moved.get("elapsed").getAsInt() == 4, moved);
             ctx.waitTicks(20);
@@ -237,6 +291,7 @@ final class ScratchTest {
             ctx.waitTicks(20);
             slab(ctx, key, 4, "stone");
             ctx.waitTicks(2);
+
             var fixed = capacityCall(ctx, run);
             require(fixed.get("resultReady").getAsBoolean() && fixed.get("ticks").getAsInt() == 2, fixed);
             System.out.println(
@@ -247,8 +302,8 @@ final class ScratchTest {
     }
 
     private static void simultaneous(ClientGameTestContext context) {
-        var leases = new java.util.ArrayList<String>();
-        var jobs = new java.util.ArrayList<java.util.concurrent.CompletableFuture<JsonObject>>();
+        var leases = new ArrayList<String>();
+        var jobs = new ArrayList<CompletableFuture<JsonObject>>();
         for (int i = 0; i < 3; i++) {
             String size = i == 2 ? "[2,2,1]" : "[1,1,1]";
             var allocated = await(context, trial(context, "trial" + i, "{\"op\":\"allocate\",\"size\":" + size + "}"));
@@ -267,11 +322,13 @@ final class ScratchTest {
                     "{\"op\":\"write\",\"lease\":\"" + lease + "\",\"parts\":" + parts + "}"));
             require(!placed.has("error"), placed);
         }
+
         for (int i = 0; i < 3; i++) {
             String presses = i == 2 ? ",\"presses\":[{\"at\":[0,1,0],\"tick\":0},{\"at\":[0,1,0],\"tick\":39}]" : "";
             jobs.add(trial(context, "trial" + i,
                     "{\"op\":\"run\",\"ticks\":70,\"lease\":\"" + leases.get(i) + "\"" + presses + "}"));
         }
+
         context.waitTicks(6);
         var running = admin(context, "list", null, null);
         require(running.getAsJsonArray("entries").asList().stream()
@@ -283,11 +340,13 @@ final class ScratchTest {
         require("frozen".equals(stopped.get("state").getAsString()) && frozen > 0 && frozen < 70, stopped);
         require(await(context, trial(context, "new", "{\"op\":\"allocate\",\"size\":[1,1,1]}")).has("error"),
                 "disabled allocation");
+
         for (int i = 1; i < 3; i++) {
             var complete = await(context, jobs.get(i));
             require("ready".equals(complete.get("state").getAsString()) && complete.get("elapsed").getAsInt() == 70,
                     complete);
         }
+
         var paused = await(context, trial(context, "trial0", waitRequest(leases.getFirst())));
         require("frozen".equals(paused.get("state").getAsString()) && paused.get("elapsed").getAsInt() == frozen,
                 paused);
@@ -303,19 +362,22 @@ final class ScratchTest {
                 require(done.getAsJsonArray("blocks").toString().contains("lit=false"), done);
                 require(done.getAsJsonArray("updates").toString().contains("lit=true"), done);
             }
+
             admin(context, "destroy", leases.get(i), null);
         }
     }
+
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         context.runOnClient(mc -> {
-            var foot = Blocks.RED_BED.defaultBlockState().setValue(net.minecraft.world.level.block.BedBlock.PART,
-                    net.minecraft.world.level.block.state.properties.BedPart.FOOT);
-            var head = foot.setValue(net.minecraft.world.level.block.BedBlock.PART,
-                    net.minecraft.world.level.block.state.properties.BedPart.HEAD);
-            var mesh = me.bluefunny.atelier.client.camera.WorldMesh.capture(mc.level,
-                    java.util.Map.of(BlockPos.ZERO, foot, BlockPos.ZERO.north(), head));
+            var foot = Blocks.RED_BED.defaultBlockState().setValue(BedBlock.PART,
+                    BedPart.FOOT);
+            var head = foot.setValue(BedBlock.PART,
+                    BedPart.HEAD);
+            var mesh = WorldMesh.capture(mc.level,
+                    Map.of(BlockPos.ZERO, foot, BlockPos.ZERO.north(), head));
             require(mesh.quadCount() > 12, "No bed geometry " + mesh.quadCount());
         });
+
         context.waitFor(c -> c.getOverlay() == null, 400);
         context.runOnClient(
                 c -> require("zh_cn".equals(c.getLanguageManager().getSelected()), "Expected Chinese scratch UI"));
@@ -328,30 +390,33 @@ final class ScratchTest {
                 throw new IllegalStateException(ex);
             }
         });
+
         try (var mcp = new StdioClient(context, path)) {
             mcp.call("context", "{}");
             require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[65,64,64]}").has("isError"), "Volume limit");
-            var permission = new java.util.concurrent.atomic.AtomicReference<>(
-                    net.fabricmc.fabric.api.util.TriState.DEFAULT);
-            var configure = new java.util.concurrent.atomic.AtomicReference<>(
-                    net.fabricmc.fabric.api.util.TriState.FALSE);
-            me.lucko.fabric.api.permissions.v0.PermissionCheckEvent.EVENT
+            var permission = new AtomicReference<>(
+                    TriState.DEFAULT);
+            var configure = new AtomicReference<>(
+                    TriState.FALSE);
+            PermissionCheckEvent.EVENT
                     .register((source, node) -> switch (node) {
                         case "atelier.scratch.manage" -> permission.get();
                         case "atelier.scratch.configure" -> configure.get();
-                        default -> net.fabricmc.fabric.api.util.TriState.DEFAULT;
+                        default -> TriState.DEFAULT;
                     });
-            permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+
+            permission.set(TriState.TRUE);
             var restricted = admin(context, "get", null, null);
             require(!restricted.has("limits") && restricted.get("admin").getAsBoolean(), restricted);
-            configure.set(net.fabricmc.fabric.api.util.TriState.TRUE);
-            permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            configure.set(TriState.TRUE);
+            permission.set(TriState.FALSE);
             var settings = admin(context, "get", null, null);
             require(settings.has("limits") && !settings.get("admin").getAsBoolean(), settings);
-            permission.set(net.fabricmc.fabric.api.util.TriState.DEFAULT);
+            permission.set(TriState.DEFAULT);
             ManagementTest.run(context, mcp);
             var access = admin(context, "get", null, null);
             require(access.has("limits"), access);
+
             var limits = access.getAsJsonObject("limits");
             limits.addProperty("revision", access.get("revision").getAsInt());
             limits.addProperty("perPlayer", 4);
@@ -365,6 +430,7 @@ final class ScratchTest {
             var full = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[6,24,6]}");
             var right = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[6,24,6]}");
             require(right.get("state").getAsString().equals("ready"), right);
+
             var wait = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[12,7,12]}");
             require(wait.get("state").getAsString().equals("waiting_space"), wait);
             var waiting = wait.get("lease").getAsString();
@@ -383,6 +449,7 @@ final class ScratchTest {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
                 ConnectionScreenTest.press(c, "5");
             });
+
             var concurrent = saved.getAsJsonObject("limits").deepCopy();
             concurrent.addProperty("revision", saved.get("revision").getAsInt());
             concurrent.addProperty("maxAreas", 127);
@@ -390,10 +457,11 @@ final class ScratchTest {
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.apply");
                 require(c.screen.children().stream()
-                        .noneMatch(item -> item instanceof net.minecraft.client.gui.components.AbstractWidget w
+                        .noneMatch(item -> item instanceof AbstractWidget w
                                 && w.active && w.visible),
                         "Settings accepted edits during a pending save");
             });
+
             context.waitTicks(10);
             var rejected = admin(context, "get", null, null).getAsJsonObject("limits");
             require(rejected.get("perPlayer").getAsInt() == 4 && rejected.get("maxAreas").getAsInt() == 127,
@@ -411,17 +479,19 @@ final class ScratchTest {
                 ConnectionScreenTest.press(c, "128");
                 ConnectionScreenTest.press(c, "atelier.apply");
             });
+
             context.waitTicks(5);
             require(admin(context, "get", null, null).getAsJsonObject("limits").get("perPlayer").getAsInt() == 4,
                     "Setting was not restored");
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-manage");
-            permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
-            configure.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            permission.set(TriState.FALSE);
+            configure.set(TriState.FALSE);
             var otherOwner = new JsonObject();
-            otherOwner.addProperty("owner", java.util.UUID.randomUUID().toString());
+            otherOwner.addProperty("owner", UUID.randomUUID().toString());
             require(!admin(context, "destroy", lease, otherOwner).get("allowed").getAsBoolean(), "Revoked delegation");
+
             var own = admin(context, "list", null, null);
             require(own.get("allowed").getAsBoolean() && !own.get("admin").getAsBoolean()
                     && !own.has("limits") && own.getAsJsonArray("entries").size() == 4, own);
@@ -432,16 +502,16 @@ final class ScratchTest {
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.tab"));
             context.waitTicks(6);
             context.runOnClient(c -> require(c.screen.children().stream()
-                    .noneMatch(item -> item instanceof net.minecraft.client.gui.components.Button b &&
+                    .noneMatch(item -> item instanceof Button b &&
                             b.getMessage().getString()
-                                    .equals(net.minecraft.network.chat.Component
+                                    .equals(Component
                                             .translatable("atelier.scratch.perPlayer").getString())),
                     "Administrative settings leaked"));
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
             context.waitTicks(8);
             context.takeScreenshot("atelier-scratch-own");
-            permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
-            configure.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+            permission.set(TriState.TRUE);
+            configure.set(TriState.TRUE);
             require(admin(context, "get", null, null).has("limits"), "Node grant");
             context.runOnClient(c -> c.setScreen(null));
             admin(context, "resume", lease, null);
@@ -485,18 +555,20 @@ final class ScratchTest {
             require(!test.has("halted") && test.toString().contains("lit=true")
                     && test.toString().contains("lit=false"), test);
             require(test.toString().split("lit=true", -1).length == 3, test);
+
             var after = mcp.call("scratch", token + "\"op\":\"read\"}");
             require(after.get("resultReady").getAsBoolean() && after.toString().contains("5, 1, 3 minecraft:stone"),
                     after);
             var pos = new BlockPos(3, 192, 1);
             world.getServer().runOnServer(server -> {
-                var scratch = java.util.stream.StreamSupport.stream(server.getAllLevels().spliterator(), false)
+                var scratch = StreamSupport.stream(server.getAllLevels().spliterator(), false)
                         .filter(ScratchSpace::temporary).findFirst().orElseThrow();
                 require(scratch != null && scratch.getBlockState(new BlockPos(2051, 65, 2051)).isAir(), "Scratch leak");
                 require(!scratch.setBlock(new BlockPos(2051, 65, 2051), Blocks.TNT.defaultBlockState(), 3),
                         "Unowned write");
                 server.overworld().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
             });
+
             var imported = mcp.call("scratch", token + "\"op\":\"import\",\"from\":[3,192,1],\"target\":[0,0,0]}");
             require(!imported.get("resultReady").getAsBoolean() && imported.getAsJsonArray("updates").isEmpty(),
                     imported);
@@ -526,6 +598,7 @@ final class ScratchTest {
             require(!same.get(0).getAsJsonObject().get("group").equals(same.get(1).getAsJsonObject().get("group")),
                     same);
             context.runOnClient(c -> session.title("载人测试"));
+
             var renamed = admin(context, "list", null, null).getAsJsonArray("entries");
             require(renamed.asList().stream().noneMatch(v -> v.getAsJsonObject().get("ambiguous").getAsBoolean())
                     && renamed.asList().stream()
@@ -537,28 +610,30 @@ final class ScratchTest {
                 var visit = new JsonObject();
                 visit.addProperty("op", "visit");
                 visit.addProperty("lease", lease);
-                me.bluefunny.atelier.client.AtelierClient.scratch(visit);
+                AtelierClient.scratch(visit);
             });
+
             context.waitFor(
                     c -> c.level != null && ScratchSpace.isScratch(c.level.dimension()) && c.player.isSpectator(),
                     150);
             context.waitFor(c -> c.level.getBlockState(new BlockPos(-4094, 64, -4094)).is(Blocks.GLASS), 160);
             world.getServer().runOnServer(server -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
-                var output = net.minecraft.world.level.storage.TagValueOutput
-                        .createWithContext(net.minecraft.util.ProblemReporter.DISCARDING, server.registryAccess());
+                var output = TagValueOutput
+                        .createWithContext(ProblemReporter.DISCARDING, server.registryAccess());
                 player.saveWithoutId(output);
                 var tag = output.buildResult();
                 require(tag.getStringOr("Dimension", "").equals("minecraft:overworld"), "Saved a temporary dimension");
-                require(tag.read("Pos", net.minecraft.world.phys.Vec3.CODEC).orElseThrow().distanceTo(before) < 1,
+                require(tag.read("Pos", Vec3.CODEC).orElseThrow().distanceTo(before) < 1,
                         "Visitor position persisted");
-                require(tag.read("playerGameType", net.minecraft.world.level.GameType.LEGACY_ID_CODEC)
+                require(tag.read("playerGameType", GameType.LEGACY_ID_CODEC)
                         .orElseThrow() == mode, "Spectator mode persisted");
                 System.out.println("Atelier scratch: saved the visitor's permanent position, mode and dimension");
             });
+
             context.waitFor(c -> c.level.getBlockState(new BlockPos(-4085, 64, -4093)).is(Blocks.IRON_BLOCK), 160);
             context.waitTicks(85);
-            context.runOnClient(c -> require(me.bluefunny.atelier.client.ui.SelectionTool.hintBounds() != null,
+            context.runOnClient(c -> require(SelectionTool.hintBounds() != null,
                     "Visit hints expired"));
             context.takeScreenshot("atelier-scratch-visit");
             var cards = ConnectionScreenTest.binding(context, "key.atelier.cards");
@@ -569,17 +644,17 @@ final class ScratchTest {
             context.runOnClient(c -> c.options.hideGui = true);
             context.waitTicks(5);
             context.runOnClient(
-                    c -> require(me.bluefunny.atelier.client.ui.SelectionTool.hintBounds() == null, "F1 hints"));
+                    c -> require(SelectionTool.hintBounds() == null, "F1 hints"));
             context.runOnClient(c -> c.options.hideGui = false);
             context.waitTicks(4);
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-return");
             context.runOnClient(c -> c.screen.children().stream()
-                    .filter(v -> v instanceof net.minecraft.client.gui.components.Button b
+                    .filter(v -> v instanceof Button b
                             && b.getMessage().getString().startsWith("草稿 ")
                             && !b.getMessage().getString().startsWith("草稿 1 "))
-                    .map(net.minecraft.client.gui.components.Button.class::cast)
+                    .map(Button.class::cast)
                     .findFirst().orElseThrow().onPress());
             context.waitFor(c -> c.screen == null && c.player.getX() > -4086, 80);
             context.waitTicks(12);
@@ -597,10 +672,11 @@ final class ScratchTest {
                 visit.addProperty("lease", lease);
                 AtelierClient.scratch(visit);
             });
+
             context.waitFor(
                     c -> c.level != null && ScratchSpace.isScratch(c.level.dimension()) && c.player.isSpectator(),
                     150);
-            permission.set(net.fabricmc.fabric.api.util.TriState.FALSE);
+            permission.set(TriState.FALSE);
             context.waitTicks(25);
             require(context.computeOnClient(c -> c.level != null && ScratchSpace.isScratch(c.level.dimension())),
                     "Own visit required an administrative grant");
@@ -615,12 +691,13 @@ final class ScratchTest {
                 back.addProperty("op", "back");
                 AtelierClient.scratch(back);
             });
+
             context.waitFor(c -> c.level != null && !ScratchSpace.isScratch(c.level.dimension())
                     && c.gameMode.getPlayerMode() == mode && c.player.position().distanceTo(before) < 2, 160);
             context.waitTicks(6);
             require(admin(context, "destroy", other, null).get("allowed").getAsBoolean(),
                     "Owner could not destroy own draft");
-            permission.set(net.fabricmc.fabric.api.util.TriState.TRUE);
+            permission.set(TriState.TRUE);
             require(session.design().hasDraft(), "Revocation removed the design");
             var reviewed = mcp.call("action", "{\"op\":\"present\"}");
             require(!reviewed.has("error") && session.design().ready(), reviewed);
@@ -631,7 +708,7 @@ final class ScratchTest {
                     "Released draft remained");
             serverLimit(context, 128);
             ProbeTest.run(context, world);
-            world.getServer().runOnServer(server -> me.bluefunny.atelier.server.ScratchLeaseTest
+            world.getServer().runOnServer(server -> ScratchLeaseTest
                     .run(server.getPlayerList().getPlayers().getFirst()));
         }
     }

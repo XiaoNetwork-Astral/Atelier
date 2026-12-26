@@ -89,6 +89,7 @@ public final class LinksTest {
             if (!(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
                 throw new AssertionError("Chest block entity was not created");
             }
+
             long initialRevision = BlockRevisions.at(chunk, pos);
             var initialData = BlockImage.read(chunk, pos).data();
             if (initialData == null) {
@@ -135,6 +136,7 @@ public final class LinksTest {
                 }
             }
         }
+
         throw new AssertionError("No isolated air position was available near y=103");
     }
 }

@@ -70,6 +70,7 @@ final class SteerTest {
         String instruction = "Use dark oak planks from block 31 onward.";
         String id = null;
         boolean restored = false;
+
         try {
             context.getInput().pressKey(GLFW.GLFW_KEY_Y);
             context.waitForScreen(AtelierScreen.class);
@@ -110,6 +111,7 @@ final class SteerTest {
                     session.anchors().undo();
                 }
             });
+
             var reply = mcp.raw("context", "{}");
             double deliveryMillis = (System.nanoTime() - submitted.started()) / 1_000_000.0;
             require((!reply.has("isError") || !reply.get("isError").getAsBoolean())
@@ -140,8 +142,10 @@ final class SteerTest {
                     "Deck did not finish after the material change: " + completed);
             readSingleToolResult(mcp.raw("context", "{}"));
             var expected = new HashMap<>(first);
-            for (var pos : deck)
+
+            for (var pos : deck) {
                 expected.putIfAbsent(pos.immutable(), "minecraft:dark_oak_planks");
+            }
             require(expected.equals(readBlocks(server, deck)),
                     "Material change altered the original batch or missed a plank");
             HistoryProbe.awaitVerified(context);
@@ -159,6 +163,7 @@ final class SteerTest {
                     if (client.screen instanceof AtelierScreen screen) {
                         screen.onClose();
                     }
+
                     session.draft(previousDraft);
                 });
             }
@@ -215,11 +220,14 @@ final class SteerTest {
                 && awaitTerminal(context, mcp, rest.get("action").getAsString(), 300).get("changed").getAsInt() == 5,
                 "Did not revise exactly the old tail and five pending positions");
         var expected = new HashMap<BlockPos, String>();
-        for (var pos : deck)
+
+        for (var pos : deck) {
             expected.put(pos.immutable(),
                     original.containsKey(pos) && !pos.equals(tail)
                             ? "minecraft:birch_planks"
                             : "minecraft:dark_oak_planks");
+        }
+
         require(readBlocks(server, area).equals(expected), "Correction touched the wrong row");
         HistoryProbe.awaitVerified(context);
         late.rewind(6);
@@ -240,6 +248,7 @@ final class SteerTest {
         String quartz = "minecraft:quartz_block";
         String gold = "minecraft:gold_block";
         require(readBlocks(server, area).isEmpty(), "Overlapping history fixture must start empty");
+
         try {
             String base = buildHistoryLayer(context, mcp, area, stone, 4);
             String overlay = buildHistoryLayer(context, mcp, area, quartz, 4);
@@ -267,6 +276,7 @@ final class SteerTest {
         } finally {
             server.runOnServer(game -> {
                 var level = game.overworld();
+
                 for (var pos : area) {
                     level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
                 }
@@ -297,6 +307,7 @@ final class SteerTest {
         if (area != null) {
             args.add("area", Values.box(area));
         }
+
         String action = HistoryProbe.playerAction(context, args.toString()).get("action").getAsString();
         var settled = awaitTerminal(context, mcp, action, 300);
         String phase = skipped == 0 ? "complete" : "conflict";
@@ -361,6 +372,7 @@ final class SteerTest {
             var stopped = stopAtFirstBatch(context, mcp, id);
             var actual = verifyStop(context, server, mcp, "Stamp array", id, destination, stopped);
             assertSource(server, sourceMin);
+
             var sample = readBlocks(server, BlockBox.of(sourceMin, sourceMax));
             actual.forEach((pos, state) -> {
                 var offset = pos.subtract(destination.min());
@@ -373,6 +385,7 @@ final class SteerTest {
             if (id != null && !restored) {
                 stopAndUndo(context, mcp, id);
             }
+
             server.runOnServer(game -> {
                 var level = game.overworld();
                 for (var pos : BlockBox.of(sourceMin, sourceMax)) {
@@ -380,6 +393,7 @@ final class SteerTest {
                 }
             });
         }
+
         require(countNonAir(server, destination) == 0, "Stamp cleanup left destination blocks");
         assertSourceAir(server, sourceMin, sourceMax);
     }
@@ -408,8 +422,10 @@ final class SteerTest {
                     if (phase.equals("presented")) {
                         require(mcp.call("action", "{\"op\":\"present\"}").has("awaitingPlayer"),
                                 "No pending linked approval");
-                    } else if (phase.equals("complete"))
+                    } else if (phase.equals("complete")) {
                         DesignTest.approve(context, mcp);
+                    }
+
                     var checkpoint = phase.equals("complete") ? awaitTerminal(context, mcp, id, 300) : status(mcp, id);
                     require(checkpoint.get("phase").getAsString().equals(phase.equals("presented") ? "preview" : phase),
                             "Linked group missed the requested stop phase: " + checkpoint);
@@ -422,6 +438,7 @@ final class SteerTest {
                             "An empty linked group did not stop: " + stopped.terminal());
                     require(!phase.equals("preview") || count == 0, "Stopping an unstarted preview placed a door");
                     require(!phase.equals("complete") || count == 2, "Stopping completed work changed the door");
+
                     if (count == 2) {
                         require(actual.get(lower).contains("half=lower") && actual.get(upper).contains("half=upper"),
                                 "The linked door did not preserve both halves: " + actual);
@@ -473,12 +490,14 @@ final class SteerTest {
         require(Objects.equals(last, terminal.get("lastChanged")) && Objects.equals(last, details.get("lastChanged")),
                 label + " lastChanged disagrees with the ordered changes");
         var reported = new HashMap<BlockPos, String>();
+
         for (var entry : entries) {
             var change = entry.getAsJsonObject();
             var pos = Values.point(change, "at");
             require(bounds.contains(pos) && reported.putIfAbsent(pos, change.get("to").getAsString()) == null,
                     label + " reported an outside or duplicate position: " + pos);
         }
+
         var actual = readBlocks(server, bounds);
         require(actual.equals(reported), label + " world does not match its stopped receipt: " + actual);
         context.waitTicks(STOP_TEST_INTERVAL + 1);
@@ -512,6 +531,7 @@ final class SteerTest {
             require(undone.get("phase").getAsString().equals("complete") && undone.get("changed").getAsInt() == count,
                     label + " undo did not restore the confirmed portion: " + undone);
         }
+
         require(countNonAir(server, bounds) == 0, label + " undo left a tail block");
     }
 
@@ -539,6 +559,7 @@ final class SteerTest {
                     && current.get("unconfirmed").getAsInt() == 0) {
                 return current;
             }
+
             require(!isFinished(current), "Action ended before the requested checkpoint: " + current);
             context.waitTicks(1);
         }
@@ -553,6 +574,7 @@ final class SteerTest {
                     && processed < current.get("planned").getAsInt()) {
                 return current;
             }
+
             require(!isFinished(current), "Operation ended before a partial batch could be stopped: " + current);
             context.waitTicks(1);
         }
@@ -566,6 +588,7 @@ final class SteerTest {
             if (isFinished(current)) {
                 return current;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Action timed out: " + id + " " + status(mcp, id));
@@ -608,6 +631,7 @@ final class SteerTest {
                     blocks.put(pos.immutable(), BlockStateParser.serialize(state));
                 }
             }
+
             return blocks;
         });
     }

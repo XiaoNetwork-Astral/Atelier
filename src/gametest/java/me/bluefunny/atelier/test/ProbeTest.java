@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.test;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.StreamSupport;
 
 import com.google.gson.JsonObject;
 
@@ -15,9 +16,11 @@ final class ProbeTest {
     private final String lease;
 
     private static void require(boolean condition, Object actual) {
-        if (!condition)
+        if (!condition) {
             throw new AssertionError(actual);
+        }
     }
+
     private ProbeTest(ClientGameTestContext context, String size) {
         this.context = context;
         var value = ScratchTest.await(context, ScratchTest.trial(context, "probes",
@@ -39,9 +42,11 @@ final class ProbeTest {
     private JsonObject read() {
         return call("\"op\":\"read\"");
     }
+
     private void place(String parts) {
         call("\"op\":\"write\",\"parts\":[" + parts + "]");
     }
+
     private void close() {
         call("\"op\":\"release\"");
     }
@@ -137,9 +142,10 @@ final class ProbeTest {
             var data = (ScratchPlayerData) list;
             require(list.getPlayerCount() == counts[0] && data.atelier$advancements().size() == counts[1]
                     && data.atelier$stats().size() == counts[2], "Probe leaked into player records");
-            require(java.util.stream.StreamSupport.stream(server.getAllLevels().spliterator(), false)
+            require(StreamSupport.stream(server.getAllLevels().spliterator(), false)
                     .filter(ScratchSpace::temporary).allMatch(w -> w.players().isEmpty()), "Persistent scratch probe");
         });
+
         System.out.println(
                 "Atelier scratch probes: pressure plate, timed lever, blocked path, frozen passenger, boundary, identity cleanup passed");
     }

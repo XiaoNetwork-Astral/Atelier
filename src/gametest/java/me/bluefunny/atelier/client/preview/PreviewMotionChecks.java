@@ -1,17 +1,26 @@
 package me.bluefunny.atelier.client.preview;
 
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.BitSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.network.ProjectionRange;
 
 /** Checks render geometry with explicit times so the assertions are independent of frame rate. */
 public final class PreviewMotionChecks {
@@ -37,9 +46,11 @@ public final class PreviewMotionChecks {
             var found = new boolean[1];
             effects.visit((cell, time) -> {
                 if (cell.pos.equals(pos) && cell.state.is(block) && cell.removal() == (block == Blocks.AIR)
-                        && cell.adjustment() == replacing)
+                        && cell.adjustment() == replacing) {
                     found[0] = true;
+                }
             });
+
             return found[0];
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
@@ -49,45 +60,50 @@ public final class PreviewMotionChecks {
     private static void rangeAndCoverage() {
         Preview preview = new Preview();
         preview.apply(window(List.of(new BlockPos(455, 230, 0), new BlockPos(528, 100, 0)), true), START);
-        int far = me.bluefunny.atelier.network.ProjectionRange.blocks(32);
+        int far = ProjectionRange.blocks(32);
         preview.collectNearby(Vec3.ZERO, far * far);
         require(preview.nearby.size() == 1 && preview.nearby.getFirst().cells.getFirst().pos.getX() == 455,
                 "32 chunks must include distant, tall previews and still cull beyond 512");
         preview.collectNearby(Vec3.ZERO, 128 * 128);
         require(preview.nearby.isEmpty(), "Reducing view distance retained a distant preview");
-        var mask = new java.util.BitSet();
+        var mask = new BitSet();
         mask.set(0, 4096);
         mask.clear(128);
-        var removed = new java.util.BitSet();
+        var removed = new BitSet();
         removed.set(60, 76);
         var json = new JsonObject();
         json.addProperty("section", 0L);
-        json.addProperty("coverage", java.util.Base64.getEncoder().encodeToString(mask.toByteArray()));
-        json.addProperty("removed", java.util.Base64.getEncoder().encodeToString(removed.toByteArray()));
+        json.addProperty("coverage", Base64.getEncoder().encodeToString(mask.toByteArray()));
+        json.addProperty("removed", Base64.getEncoder().encodeToString(removed.toByteArray()));
+
         var merged = new ProjectionCoverage(json);
         merged.partition(List.of());
-        for (var span : merged.spans)
+        for (var span : merged.spans) {
             for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
                     BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
-                int slot = net.minecraft.core.SectionPos.sectionRelativePos(pos);
+                int slot = SectionPos.sectionRelativePos(pos);
                 require(mask.get(slot) && span.removal == removed.get(slot), "Merged across a gap or removal");
                 mask.clear(slot);
             }
+        }
+
         require(mask.isEmpty() && merged.spans.size() < 24, "Missing or fragmented distant projection");
-        var inner = new me.bluefunny.atelier.client.Anchors.Anchor(2, new BlockPos(0, 2, 3), new BlockPos(9, 10, 6),
+        var inner = new Anchors.Anchor(2, new BlockPos(0, 2, 3), new BlockPos(9, 10, 6),
                 true, "", 2, false, "minecraft:overworld");
-        var outer = new me.bluefunny.atelier.client.Anchors.Anchor(1, BlockPos.ZERO, new BlockPos(20, 20, 20),
+        var outer = new Anchors.Anchor(1, BlockPos.ZERO, new BlockPos(20, 20, 20),
                 true, "", 1, false, "minecraft:overworld");
         merged.partition(List.of(inner, outer));
-        for (var span : merged.spans)
+        for (var span : merged.spans) {
             for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
                     BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
-                int slot = net.minecraft.core.SectionPos.sectionRelativePos(pos);
+                int slot = SectionPos.sectionRelativePos(pos);
                 require(!mask.get(slot) && slot != 128 && span.removal == removed.get(slot)
                         && span.owner == (inner.bounds().contains(pos) ? inner : outer),
                         "Repartitioning lost a gap, removal or selection boundary");
                 mask.set(slot);
             }
+        }
+
         require(mask.cardinality() == 4095, "Repartitioning dropped covered blocks");
     }
 
@@ -98,6 +114,7 @@ public final class PreviewMotionChecks {
         var left = new RegionCallout.Rect(0, 0, 370, 450);
         var right = new RegionCallout.Rect(430, 0, 370, 450);
         float[] bounds = {.4f, .6f, .2f, .8f};
+
         for (int i = 0; i < 45; i++) {
             // Alternating obstacles should not flip the cards. A sustained change should.
             long now = START + i * 16_000_000L;
@@ -105,12 +122,16 @@ public final class PreviewMotionChecks {
             var a = first.place(800, 450, 120, 63, crosshair, List.of(), panel, bounds, now);
             var b = second.place(800, 450, 120, 63, crosshair, List.of(a), panel, bounds, now);
             require(!a.overlaps(b), "Callouts competed for the same slot");
-            if (i < 18)
+            if (i < 18) {
                 require(a.x() >= 400 && b.x() >= 400, "Transient obstruction flipped callouts");
-            if (i == 44)
+            }
+
+            if (i == 44) {
                 require(a.x() < 400 && b.x() < 400, "Callouts did not move after a sustained change");
+            }
         }
     }
+
     private static void followsReverseTurn() {
         Preview preview = new Preview();
         List<BlockPos> cells = List.of(new BlockPos(4, 150, 1), new BlockPos(3, 150, 1), new BlockPos(2, 150, 1),
@@ -130,28 +151,35 @@ public final class PreviewMotionChecks {
     private static void animatesDefaultBatch() {
         var effects = new ConstructionEffects();
         var column = new ArrayList<BlockPos>();
-        for (int y = 153; y <= 166; y++)
+        for (int y = 153; y <= 166; y++) {
             column.add(new BlockPos(0, y, 4));
+        }
+
         effects.receive(window(column, false).getAsJsonArray("cells"), START);
         effects.advance(START, Vec3.ZERO, c -> true, c -> false);
         require(effects.size() == 0, "Animated before the client observed the edit");
-        var cells = new java.util.LinkedHashSet<Integer>();
+        var cells = new LinkedHashSet<Integer>();
         for (int ms = 0; ms <= 1100; ms += 10) {
             effects.advance(START + (130L + ms) * 1_000_000L, Vec3.ZERO, c -> true, c -> true);
             int elapsed = ms;
             effects.visit((cell, time) -> {
                 require(time >= 0 && time < 1 && !cell.removal() && !cell.adjustment(),
                         "Unexpected placement animation");
-                if (elapsed == 500)
+                if (elapsed == 500) {
                     require(time > 0.5 && time < .91, "Playback accelerated");
+                }
+
                 cells.add(cell.index);
             });
-            if (ms == 90)
+            if (ms == 90) {
                 require(cells.contains(0) && !cells.contains(13), "Column did not sweep in order");
-            if (ms == 500)
+            }
+
+            if (ms == 500) {
                 require(effects.size() == 14, "Truncated the lifetime of confirmed placements");
+            }
         }
-        require(new ArrayList<>(cells).equals(java.util.stream.IntStream.range(0, 14).boxed().toList()),
+        require(new ArrayList<>(cells).equals(IntStream.range(0, 14).boxed().toList()),
                 "Lost placement or wrong sweep direction");
         require(effects.size() == 0, "Material overlay outlived confirmed placements");
     }
@@ -162,7 +190,7 @@ public final class PreviewMotionChecks {
                 .getAsJsonArray("cells");
         points.get(1).getAsJsonArray().add(true);
         points.get(0).getAsJsonArray().set(3,
-                new com.google.gson.JsonPrimitive(Block.getId(Blocks.AIR.defaultBlockState())));
+                new JsonPrimitive(Block.getId(Blocks.AIR.defaultBlockState())));
         effects.receive(points, START);
         effects.advance(START, Vec3.ZERO, c -> c.index != 2, c -> true);
         effects.advance(START + 120_000_000L, Vec3.ZERO, c -> true, c -> true);
@@ -173,9 +201,11 @@ public final class PreviewMotionChecks {
         effects.receive(points, START + 130_000_000L);
         effects.advance(START + 1_900_000_000L, Vec3.ZERO, c -> true, c -> true);
         require(effects.size() == 0, "Effects did not expire");
+
         var batch = new ArrayList<BlockPos>();
-        for (int i = 180; i > 0; i--)
+        for (int i = 180; i > 0; i--) {
             batch.add(new BlockPos(i, 0, 0));
+        }
         effects.receive(window(batch, false).getAsJsonArray("cells"), START);
         effects.advance(START, Vec3.ZERO, c -> true, c -> true);
         require(effects.size() == 16, "Unbounded batch");
@@ -218,6 +248,7 @@ public final class PreviewMotionChecks {
             cell.add(state);
             cells.add(cell);
         }
+
         event.add("cells", cells);
         return event;
     }

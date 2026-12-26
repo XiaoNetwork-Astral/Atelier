@@ -9,17 +9,22 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
 
+import net.minecraft.world.phys.Vec3;
+
 @Mixin(value = GradientPainterTool.class, remap = false)
 public interface GradientPainterAccess {
     @Invoker("createToolPather")
     AsyncToolPather atelier$pather(BrushShape shape);
+
     @Accessor("chunkedBlockRegion")
     ChunkedBlockRegion atelier$output();
 
     @Accessor("direction")
-    void atelier$direction(net.minecraft.world.phys.Vec3 direction);
+    void atelier$direction(Vec3 direction);
+
     @Accessor("pos1")
-    void atelier$start(net.minecraft.world.phys.Vec3 from);
+    void atelier$start(Vec3 from);
+
     @Accessor("pos2")
-    void atelier$end(net.minecraft.world.phys.Vec3 to);
+    void atelier$end(Vec3 to);
 }

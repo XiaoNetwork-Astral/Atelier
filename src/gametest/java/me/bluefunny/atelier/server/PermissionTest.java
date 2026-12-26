@@ -14,6 +14,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 
+import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent;
+
 import me.bluefunny.atelier.Atelier;
 import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.edit.NativeBatch;
@@ -30,10 +32,12 @@ public final class PermissionTest {
     public static void run(ServerPlayer player) {
         var missing = new AtomicReference<AtelierPermission>();
         var grants = new AtomicReference<>(TriState.DEFAULT);
-        me.lucko.fabric.api.permissions.v0.PermissionCheckEvent.EVENT.register((source, node) -> {
+        PermissionCheckEvent.EVENT.register((source, node) -> {
             var denied = missing.get();
-            if (denied != null && denied.node.equals(node))
+            if (denied != null && denied.node.equals(node)) {
                 return TriState.FALSE;
+            }
+
             return node.startsWith("atelier.") ? grants.get() : TriState.DEFAULT;
         });
         try {
@@ -43,6 +47,7 @@ public final class PermissionTest {
                 require(!right.allowed(player), "Explicit denial ignored " + right);
                 missing.set(null);
             }
+
             missing.set(AtelierPermission.USE);
             require(!Atelier.canUse(player) && !WorldSurvey.canRead(player) && !NativeBatch.canBuild(player)
                     && !ScratchSpace.canUse(player), "Use denial");
@@ -81,6 +86,7 @@ public final class PermissionTest {
         require(level.getBlockState(src).isAir() && level.getBlockState(target).isAir(), "Occupied test area");
         var site = new Worksite(player);
         var chat = UUID.randomUUID();
+
         try {
             level.setBlock(src, Blocks.STONE.defaultBlockState(), 2);
             var source = Values.box(BlockBox.of(src));
@@ -97,6 +103,7 @@ public final class PermissionTest {
             missing.set(AtelierPermission.STRUCTURE_IMPORT);
             reject("structure access", () -> Structures.importPlan(player, payload));
             missing.set(null);
+
             var plan = Structures.importPlan(player, payload);
             AccessTest.claim(site, player, chat, UUID.randomUUID(), target);
             var args = new JsonObject();
@@ -127,10 +134,13 @@ public final class PermissionTest {
             require(denied.getMessage().contains(message), denied.toString());
             return;
         }
+
         throw new AssertionError("Expected denial " + message);
     }
+
     private static void require(boolean result, String message) {
-        if (!result)
+        if (!result) {
             throw new AssertionError(message);
+        }
     }
 }

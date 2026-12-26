@@ -3,6 +3,7 @@ package me.bluefunny.atelier.protocol;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -16,7 +17,9 @@ import com.google.gson.JsonObject;
 /** Routes one App Server thread on the client executor. The socket never owns world state. */
 public final class CodexChat {
     public enum Delivery {
-        ACCEPTED, REJECTED, UNKNOWN
+        ACCEPTED,
+        REJECTED,
+        UNKNOWN
     }
 
     private final Executor main;
@@ -29,14 +32,18 @@ public final class CodexChat {
     private final Map<String, Long> tools = new HashMap<>();
     private final String thread;
     private final CodexModels models = new CodexModels();
+
     public CodexModels models() {
         return models;
     }
+
     private String turn;
     private CodexRequests inbox;
+
     public void prompts(CodexRequests requests) {
         this.inbox = requests;
     }
+
     private String completion;
     private String failureKey;
     private String throughTurn = "";
@@ -54,7 +61,7 @@ public final class CodexChat {
         var error = turn.get("error");
         var info = error != null && error.isJsonObject() ? error.getAsJsonObject().get("codexErrorInfo") : null;
         String category = "unknown";
-        if (info != null && info.isJsonPrimitive())
+        if (info != null && info.isJsonPrimitive()) {
             category = switch (info.getAsString()) {
                 case "unauthorized" -> "auth";
                 case "modelNotFound" -> "model";
@@ -62,8 +69,9 @@ public final class CodexChat {
                 case "usageLimitExceeded", "rateLimitExceeded" -> "limit";
                 default -> "unknown";
             };
-        else if (info != null && info.isJsonObject()) {
+        } else if (info != null && info.isJsonObject()) {
             var data = info.getAsJsonObject();
+
             for (String key : List.of("httpConnectionFailed", "responseStreamConnectionFailed",
                     "responseStreamDisconnected", "responseTooManyFailedAttempts")) {
                 if (data.has(key) && data.get(key).isJsonObject()) {
@@ -76,14 +84,17 @@ public final class CodexChat {
                 }
             }
         }
+
         return "atelier.codex.turn." + category;
     }
+
     private String turnModel = "";
 
     // A turn can finish before the server acknowledges its last start or steer request.
     public String pollCompletion(boolean waitingForAgents) {
-        if (busy() || waitingForAgents && "completed".equals(completion))
+        if (busy() || waitingForAgents && "completed".equals(completion)) {
             return null;
+        }
         String status = completion;
         completion = null;
         return status;
@@ -92,6 +103,7 @@ public final class CodexChat {
     public String speaker() {
         return turnModel.isBlank() ? models.model() : turnModel;
     }
+
     private String interruptedTurn;
     private String interruptingTurn;
     private long turnEvents;
@@ -128,13 +140,15 @@ public final class CodexChat {
     /** New threads have no persistent record until the first turn. Forks already have one. */
     public void nameNewThread(UUID scope, boolean fork) {
         pendingName = "atelier_" + scope;
-        if (fork)
+        if (fork) {
             publishName();
+        }
     }
 
     private void publishName() {
-        if (pendingName == null || naming || closed || nameAttempts >= 3)
+        if (pendingName == null || naming || closed || nameAttempts >= 3) {
             return;
+        }
         var params = new JsonObject();
         params.addProperty("threadId", thread);
         params.addProperty("name", pendingName);
@@ -142,8 +156,9 @@ public final class CodexChat {
         naming = true;
         request.apply("thread/name/set", params).whenCompleteAsync((reply, failure) -> {
             naming = false;
-            if (failure == null)
+            if (failure == null) {
                 pendingName = null;
+            }
         }, main);
     }
 
@@ -166,9 +181,11 @@ public final class CodexChat {
     private Consumer<String> answered = ignored -> {
     };
     private String replyTurn;
+
     public void answered(Consumer<String> listener) {
         answered = listener;
     }
+
     public void history(JsonObject history) {
         models.attached(history);
         turnModel = models.model();
@@ -179,12 +196,15 @@ public final class CodexChat {
                 if ("inProgress".equals(text(previous, "status"))) {
                     turn = text(previous, "id");
                     String model = text(previous, "model");
-                    if (!model.isBlank())
+                    if (!model.isBlank()) {
                         turnModel = model;
-                } else
+                    }
+                } else {
                     throughTurn = text(previous, "id");
+                }
             }
         }
+
         transcript.history(history, entry -> show(entry, true), answered);
     }
 
@@ -194,9 +214,10 @@ public final class CodexChat {
             return;
         }
         if (inbox != null && (event.has("id") || "serverRequest/resolved".equals(text(event, "method")))) {
-            inbox.event(event, thread, java.util.Objects.equals(turn, interruptedTurn) ? null : turn);
+            inbox.event(event, thread, Objects.equals(turn, interruptedTurn) ? null : turn);
             return;
         }
+
         switch (text(event, "method")) {
             case "thread/settings/updated" -> models.updated(params.getAsJsonObject("threadSettings"));
             case "turn/started" -> {
@@ -204,9 +225,11 @@ public final class CodexChat {
                 if (turn != null && !turn.equals(nextTurn)) {
                     endTurn();
                 }
+
                 String actual = text(params.getAsJsonObject("turn"), "model");
-                if (!actual.isBlank() || !nextTurn.equals(turn))
+                if (!actual.isBlank() || !nextTurn.equals(turn)) {
                     turnModel = actual.isBlank() ? models.model() : actual;
+                }
                 completion = null;
                 turn = nextTurn;
                 turnEvents++;
@@ -214,6 +237,7 @@ public final class CodexChat {
                 if (interruptOnStart) {
                     interrupt();
                 }
+
                 deliver();
             }
             case "turn/completed" -> {
@@ -222,33 +246,42 @@ public final class CodexChat {
                     var completed = params.getAsJsonObject("turn");
                     throughTurn = turn;
                     completion = text(completed, "status");
-                    if ("completed".equals(completion) && turn.equals(replyTurn))
+                    if ("completed".equals(completion) && turn.equals(replyTurn)) {
                         answered.accept(turn);
+                    }
+
                     failureKey = "failed".equals(completion) ? failedTurn(completed) : null;
                     endTurn();
                     deliver();
                 }
             }
+
             case "item/started" -> {
                 var item = params.getAsJsonObject("item");
                 if (isTool(text(item, "type")) && text(params, "turnId").equals(turn)) {
-                    if (inbox != null)
+                    if (inbox != null) {
                         inbox.item(item, true);
+                    }
+
                     tools.computeIfAbsent(text(item, "id"), key -> mailbox.beginTool());
                 }
             }
             case "item/completed" -> {
                 var item = params.getAsJsonObject("item");
-                if (inbox != null && text(params, "turnId").equals(turn))
+                if (inbox != null && text(params, "turnId").equals(turn)) {
                     inbox.item(item, false);
+                }
+
                 var tool = tools.remove(text(item, "id"));
                 if (tool != null) {
                     mailbox.finishTool(tool);
                 }
                 transcript.accept(item).ifPresent(entry -> {
                     String eventTurn = text(params, "turnId");
-                    if (eventTurn.equals(turn))
+                    if (eventTurn.equals(turn)) {
                         replyTurn = entry.user() ? null : turn;
+                    }
+
                     if (show(entry, turn == null || eventTurn.equals(turn))
                             && eventTurn.equals(turn) && !eventTurn.equals(interruptedTurn)) {
                         externalInput.run();
@@ -281,6 +314,7 @@ public final class CodexChat {
                 if (restored != null) {
                     receipt.accept(restored, Delivery.ACCEPTED);
                 }
+
                 return false;
             }
         }
@@ -290,17 +324,21 @@ public final class CodexChat {
 
     public void refreshModels() {
         var done = models.refresh(request, main);
-        if (models.resolvingDefault())
+        if (models.resolvingDefault()) {
             done.thenRun(this::deliver);
+        }
     }
 
     private final Map<Long, String> boundaries = new HashMap<>();
+
     public boolean canRewind(long id) {
         return !busy() && !closed && boundaries.containsKey(id);
     }
+
     public CompletableFuture<Void> rewind(long id) {
-        if (!canRewind(id))
+        if (!canRewind(id)) {
             return CompletableFuture.failedFuture(new IllegalStateException("No complete turn"));
+        }
         var params = threadParams();
         params.addProperty("beforeTurnId", boundaries.get(id));
         return request.apply("thread/revert", params).thenAcceptAsync(result -> {
@@ -319,6 +357,7 @@ public final class CodexChat {
         if (sending == null) {
             return;
         }
+
         sendingId = UUID.randomUUID().toString();
         transcript.submit(sendingId, sending);
         send(sendingId, true);
@@ -341,6 +380,7 @@ public final class CodexChat {
             models.apply(params);
             turnModel = models.model();
         }
+
         request.apply(expected == null ? "turn/start" : "turn/steer", params).whenCompleteAsync((result, failure) -> {
             if (closed) {
                 return;
@@ -353,12 +393,14 @@ public final class CodexChat {
                 } else {
                     complete(failure instanceof CodexSocket.RpcException ? Delivery.REJECTED : Delivery.UNKNOWN);
                 }
+
                 return;
             }
             if (expected == null && result.has("turn")) {
                 var started = text(result.getAsJsonObject("turn"), "id");
-                if (started != null && !started.isBlank())
+                if (started != null && !started.isBlank()) {
                     boundaries.put(sending.id(), started);
+                }
             }
             // A fast response may have completed its entire turn before the start acknowledgement.
             if (expected == null && version == turnEvents) {
@@ -383,16 +425,19 @@ public final class CodexChat {
                 complete(Delivery.REJECTED);
                 return;
             }
+
             var latest = result.getAsJsonArray("data").get(0).getAsJsonObject();
             if (version == turnEvents) {
                 String active = "inProgress".equals(text(latest, "status")) ? text(latest, "id") : null;
                 if (!previous.equals(active)) {
                     endTurn();
                     turn = active;
-                    if (turn != null)
+                    if (turn != null) {
                         completion = null;
+                    }
                 }
             }
+
             if (!previous.equals(turn)) {
                 send(clientId, false);
             } else {
@@ -412,14 +457,17 @@ public final class CodexChat {
         } else if (status == Delivery.UNKNOWN) {
             transcript.uncertain(sendingId);
         }
-        if (!observedReceipt)
+
+        if (!observedReceipt) {
             receipt.accept(sending.id(), status);
+        }
         observedReceipt = false;
         sending = null;
         sendingId = null;
         if (interruptOnStart) {
             interrupt();
         }
+
         deliver();
     }
 
@@ -431,9 +479,11 @@ public final class CodexChat {
         if (turn == null) {
             return;
         }
+
         String interrupted = turn;
-        if (inbox != null)
+        if (inbox != null) {
             inbox.expireExcept(null);
+        }
         interruptedTurn = interrupted;
         interruptingTurn = interrupted;
         var params = threadParams();
@@ -442,6 +492,7 @@ public final class CodexChat {
             if (closed || !interrupted.equals(interruptingTurn)) {
                 return;
             }
+
             interruptingTurn = null;
             if (failure == null && interrupted.equals(turn)) {
                 endTurn();
@@ -452,8 +503,10 @@ public final class CodexChat {
 
     private void endTurn() {
         replyTurn = null;
-        if (inbox != null)
+        if (inbox != null) {
             inbox.expireExcept(null);
+        }
+
         turnEvents++;
         turn = null;
         interruptingTurn = null;

@@ -6,6 +6,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -23,15 +24,20 @@ final class StructureFiles {
     }
 
     static CompletableFuture<JsonObject> exchange(Path game, ServerLink link, JsonObject args, BooleanSupplier live) {
-        for (String internal : java.util.List.of("data", "partAt", "partIndex", "lastPart"))
-            if (args.has(internal))
+        for (String internal : List.of("data", "partAt", "partIndex", "lastPart")) {
+            if (args.has(internal)) {
                 throw new IllegalArgumentException("Unknown structure option " + internal);
+            }
+        }
+
         String op = Values.required(args, "op");
         var archive = AxiomArchive.resolve(game, args, op.equals("export"));
         return switch (op) {
             case "export" -> {
-                if (Files.exists(archive.file(), LinkOption.NOFOLLOW_LINKS))
+                if (Files.exists(archive.file(), LinkOption.NOFOLLOW_LINKS)) {
                     throw new IllegalArgumentException("Structure already exists. Use another name.");
+                }
+
                 var export = new Export(archive, link, args, live);
                 yield export.next();
             }
@@ -40,6 +46,7 @@ final class StructureFiles {
                     args.addProperty("data", read(archive.file()));
                     yield link.call("structure_import", args);
                 }
+
                 var clipboard = archive.read();
                 yield upload(link, args, live, clipboard, clipboard.parts(Values.flag(args, "air", false)), 0);
             }
@@ -49,13 +56,17 @@ final class StructureFiles {
 
     private static CompletableFuture<JsonObject> upload(ServerLink link, JsonObject args, BooleanSupplier live,
             StructureClipboard clipboard, ArrayDeque<StructureClipboard.Part> parts, int index) {
-        if (!live.getAsBoolean())
+        if (!live.getAsBoolean()) {
             throw new IllegalStateException("Stopped while importing structure");
+        }
+
         var request = args.deepCopy();
         clipboard.uploadNext(parts, request, index, Values.flag(args, "contents", false));
         return link.call("structure_import", request).thenCompose(reply -> {
-            if (parts.isEmpty() || !Values.flag(reply, "received", false))
+            if (parts.isEmpty() || !Values.flag(reply, "received", false)) {
                 return CompletableFuture.completedFuture(reply);
+            }
+
             return upload(link, args, live, clipboard, parts, index + 1);
         });
     }
@@ -63,7 +74,9 @@ final class StructureFiles {
     private static final class Export {
         private final AxiomArchive archive;
         private final ServerLink link;
-        private final JsonObject args, report = new JsonObject(), omitted = new JsonObject();
+        private final JsonObject args;
+        private final JsonObject report = new JsonObject();
+        private final JsonObject omitted = new JsonObject();
         private final BooleanSupplier live;
         private final BlockBox bounds;
         private final boolean preview;
@@ -81,9 +94,11 @@ final class StructureFiles {
             if (bounds.sizeX() <= 0 || bounds.sizeY() <= 0 || bounds.sizeZ() <= 0 ||
                     bounds.sizeX() > budget / bounds.sizeY() / bounds.sizeZ() ||
                     !BlockPos.of(bounds.min().asLong()).equals(bounds.min()) ||
-                    !BlockPos.of(bounds.max().asLong()).equals(bounds.max()))
+                    !BlockPos.of(bounds.max().asLong()).equals(bounds.max())) {
                 throw new IllegalArgumentException(
                         "This native clipboard exceeds available client memory or world bounds");
+            }
+
             remaining.add(bounds);
             report.addProperty("preview", preview);
             report.addProperty("ready", true);
@@ -98,7 +113,9 @@ final class StructureFiles {
         private void split(BlockBox area) {
             var lo = area.min();
             var hi = area.max();
-            int x = area.sizeX(), y = area.sizeY(), z = area.sizeZ();
+            int x = area.sizeX();
+            int y = area.sizeY();
+            int z = area.sizeZ();
             var step = x >= y && x >= z
                     ? new BlockPos(1, 0, 0)
                     : y >= z ? new BlockPos(0, 1, 0) : new BlockPos(0, 0, 1);
@@ -109,15 +126,20 @@ final class StructureFiles {
         }
 
         CompletableFuture<JsonObject> next() {
-            if (!live.getAsBoolean())
+            if (!live.getAsBoolean()) {
                 throw new IllegalStateException("Stopped while exporting structure");
+            }
             if (remaining.isEmpty()) {
-                if (!preview)
+                if (!preview) {
                     archive.save(clipboard);
+                }
+
                 return CompletableFuture.completedFuture(report);
             }
-            while (remaining.peek().sizeX() > 16 || remaining.peek().sizeY() > 16 || remaining.peek().sizeZ() > 16)
+            while (remaining.peek().sizeX() > 16 || remaining.peek().sizeY() > 16 || remaining.peek().sizeZ() > 16) {
                 split(remaining.remove());
+            }
+
             var area = remaining.remove();
             var request = args.deepCopy();
             Values.box(area).entrySet().forEach(e -> request.add(e.getKey(), e.getValue()));
@@ -128,25 +150,36 @@ final class StructureFiles {
                         return next();
                     }
                 }
-                if (reply.has("error"))
+
+                if (reply.has("error")) {
                     return CompletableFuture.completedFuture(reply);
+                }
                 if (preview && !Values.flag(reply, "ready", false)) {
                     reply.remove("suggestedParts");
                     reply.remove("sliceInstructions");
                     reply.add("blockedPart", Values.box(area));
                     return CompletableFuture.completedFuture(reply);
                 }
-                if (!preview)
+
+                if (!preview) {
                     clipboard.append(bounds.min(), area, Values.required(reply, "data"));
-                for (String key : java.util.List.of("blocks", "blockEntities", "blockEntityContentsOmitted"))
-                    if (reply.has(key))
+                }
+                for (String key : List.of("blocks", "blockEntities", "blockEntityContentsOmitted")) {
+                    if (reply.has(key)) {
                         sum(report, key, reply.get(key).getAsLong());
-                if (reply.has("omittedBlockEntityTypes"))
+                    }
+                }
+
+                if (reply.has("omittedBlockEntityTypes")) {
                     reply.getAsJsonObject("omittedBlockEntityTypes").entrySet()
                             .forEach(e -> sum(omitted, e.getKey(), e.getValue().getAsLong()));
-                for (String key : java.util.List.of("dataVersion", "contentsPermission"))
-                    if (reply.has(key))
+                }
+                for (String key : List.of("dataVersion", "contentsPermission")) {
+                    if (reply.has(key)) {
                         report.add(key, reply.get(key));
+                    }
+                }
+
                 return next();
             });
         }

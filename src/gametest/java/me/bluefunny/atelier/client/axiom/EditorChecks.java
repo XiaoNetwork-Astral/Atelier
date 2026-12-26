@@ -2,19 +2,23 @@ package me.bluefunny.atelier.client.axiom;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.axiom.AxiomTool;
+import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class EditorChecks {
     private EditorChecks() {
     }
+
     private static final String LO = "'from':[-10,112,-10],'to':[11,133,11]";
     private static final String PATH = "'points':[[0,120,0],[2,120,0]]";
     private static final String BRUSH = PATH + ",'radius':3";
@@ -22,6 +26,7 @@ public final class EditorChecks {
     private static final String COLORS = "'palette':['gold_block','diamond_block']";
     private static final String SOURCE = "'source':{'from':[-1,119,0],'to':[0,120,1]}";
     private static final String SEED = "'at':[0,120,0]";
+
     private static String args(AxiomTool tool) {
         return switch (tool) {
             case ANALYZE, DRAIN, FILL_NEAREST, SIMULATE_GRAVITY, SMOOTH_SNOW, WATERLOG, UPDATE_BLOCKS, HOLLOW -> "";
@@ -65,12 +70,13 @@ public final class EditorChecks {
     }
 
     public static JsonObject example(AxiomTool tool) {
-        if (tool == AxiomTool.FLUID_BALL)
+        if (tool == AxiomTool.FLUID_BALL) {
             return input(tool, "'block':'water','points':[[0,120,-1]],'radius':1,'flowLength':0,'fillEdges':false");
+        }
         return input(tool, args(tool));
     }
 
-    public static java.util.Map<net.minecraft.core.BlockPos, me.bluefunny.atelier.edit.BlockImage> expected(
+    public static Map<BlockPos, BlockImage> expected(
             JsonObject scene, AxiomTool tool, JsonObject input) {
         var output = AxiomRunner.calculate(scene, tool, input);
         return AxiomCanvas.decode(Values.box(input), output.get("data").getAsString());
@@ -79,31 +85,39 @@ public final class EditorChecks {
     public static void check(JsonObject scene) {
         var errors = new LinkedHashMap<String, Throwable>();
         for (var tool : AxiomTool.values()) {
-            if (tool == AxiomTool.SET_BIOME || tool == AxiomTool.BIOME_PAINTER)
+            if (tool == AxiomTool.SET_BIOME || tool == AxiomTool.BIOME_PAINTER) {
                 continue;
+            }
+
             try {
                 var args = input(tool, args(tool));
                 AxiomTool.check(args, tool.edit());
                 var result = AxiomRunner.calculate(scene, tool, args);
                 if (tool.edit()) {
                     var changes = AxiomCanvas.decode(Values.box(args), result.get("data").getAsString());
-                    if (changes.isEmpty())
+                    if (changes.isEmpty()) {
                         throw new AssertionError("Empty delta");
+                    }
                     if (tool == AxiomTool.SCRIPT_BRUSH
-                            && changes.values().stream().anyMatch(i -> !i.state().is(Blocks.GOLD_BLOCK)))
+                            && changes.values().stream().anyMatch(i -> !i.state().is(Blocks.GOLD_BLOCK))) {
                         throw new AssertionError("Unexpected Lua material");
+                    }
+
                     System.out.println("Editor " + tool + " writes " + changes.size());
-                } else
+                } else {
                     System.out.println("Editor " + tool + " query "
                             + result.toString().substring(0, Math.min(100, result.toString().length())));
+                }
             } catch (Throwable failure) {
                 errors.put(tool.id(), failure);
                 System.out.println("Tool failure " + tool + " " + failure);
                 failure.printStackTrace();
             }
         }
-        if (!errors.isEmpty())
+
+        if (!errors.isEmpty()) {
             throw new AssertionError(errors);
+        }
         for (var tweak : List.of("'mode':'translate','offset':[1,0,0],'relative':true,'copies':2",
                 "'mode':'rotate','angle':30,'center':[0,120,0],'copies':4,'translation':[0,1.5,0]",
                 "'mode':'twist','angle':45,'axis':'x'",
@@ -111,15 +125,19 @@ public final class EditorChecks {
             var args = input(AxiomTool.MODIFY, SOURCE + ",'at':[0,124,0]," + tweak);
             AxiomTool.check(args, true);
             var output = AxiomRunner.calculate(scene, AxiomTool.MODIFY, args);
-            if (AxiomCanvas.decode(Values.box(args), output.get("data").getAsString()).isEmpty())
+            if (AxiomCanvas.decode(Values.box(args), output.get("data").getAsString()).isEmpty()) {
                 throw new AssertionError(tweak);
+            }
         }
+
         var airInput = input(AxiomTool.FLOODFILL, "'at':[1,130,1],'limit':32," + BLOCK);
         var airResult = AxiomRunner.calculate(scene, AxiomTool.FLOODFILL, airInput);
         var filled = AxiomCanvas.decode(Values.box(airInput), airResult.get("data").getAsString());
         var empty = new Canvas(scene);
-        if (filled.isEmpty() || filled.size() > 32 || filled.keySet().stream().anyMatch(p -> !empty.at(p).isAir()))
+        if (filled.isEmpty() || filled.size() > 32 || filled.keySet().stream().anyMatch(p -> !empty.at(p).isAir())) {
             throw new AssertionError("Air flood bounds");
+        }
+
         for (String script : List.of("while true do end", "return debug.getregistry()", "return io.open(1)",
                 "setBlock(x,y+500,z,blocks.gold_block)")) {
             try {

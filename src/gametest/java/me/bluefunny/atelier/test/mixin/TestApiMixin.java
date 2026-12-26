@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.test.mixin;
 
+import java.io.InputStream;
 import java.net.http.HttpResponse;
 import java.util.concurrent.CompletableFuture;
 
@@ -14,6 +15,7 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import me.bluefunny.atelier.protocol.ChatApi;
+import me.bluefunny.atelier.protocol.LiveReply;
 import me.bluefunny.atelier.test.CreativeEvidence;
 
 @Mixin(value = ChatApi.class, remap = false)
@@ -30,8 +32,8 @@ abstract class TestApiMixin {
     }
 
     @Inject(method = "read", at = @At("HEAD"))
-    private void atelier$observeStatus(HttpResponse<java.io.InputStream> response,
-            me.bluefunny.atelier.protocol.LiveReply progress, CallbackInfoReturnable<JsonObject> callback) {
+    private void atelier$observeStatus(HttpResponse<InputStream> response,
+            LiveReply progress, CallbackInfoReturnable<JsonObject> callback) {
         CreativeEvidence.responseStatus((ChatApi) (Object) this, response.statusCode());
     }
 
@@ -42,8 +44,8 @@ abstract class TestApiMixin {
     }
 
     @Inject(method = "read", at = @At("RETURN"))
-    private void atelier$observeResponse(HttpResponse<java.io.InputStream> response,
-            me.bluefunny.atelier.protocol.LiveReply progress, CallbackInfoReturnable<JsonObject> callback) {
+    private void atelier$observeResponse(HttpResponse<InputStream> response,
+            LiveReply progress, CallbackInfoReturnable<JsonObject> callback) {
         CreativeEvidence.reply((ChatApi) (Object) this, callback.getReturnValue());
     }
 }

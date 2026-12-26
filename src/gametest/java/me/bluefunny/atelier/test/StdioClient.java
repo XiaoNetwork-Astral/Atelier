@@ -18,6 +18,7 @@ import com.google.gson.JsonParser;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.core.BlockPos;
 
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Drives the published Java entry point just like an external MCP host. */
@@ -39,13 +40,16 @@ final class StdioClient implements AutoCloseable {
     StdioClient(ClientGameTestContext context, Path descriptor) {
         this(context, descriptor, null);
     }
+
     StdioClient(ClientGameTestContext context, Path descriptor, String id) {
         this.context = context;
         try {
             var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             var cli = new ProcessBuilder(java, "-jar", System.getProperty("atelier.test.jar"), descriptor.toString());
-            if (id != null)
+            if (id != null) {
                 cli.environment().put("CLAUDE_CODE_SESSION_ID", id);
+            }
+
             process = cli.redirectError(ProcessBuilder.Redirect.INHERIT).start();
             input = process.outputWriter(StandardCharsets.UTF_8);
             output = process.inputReader(StandardCharsets.UTF_8);
@@ -59,11 +63,13 @@ final class StdioClient implements AutoCloseable {
         if (!"atelier".equals(server.getAsJsonObject("serverInfo").get("name").getAsString())) {
             throw new AssertionError("Unexpected MCP server");
         }
+
         send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
         var tools = request("tools/list", new JsonObject());
         if (tools.getAsJsonArray("tools").size() < 7) {
             throw new AssertionError("Missing Atelier tools");
         }
+
         for (var item : tools.getAsJsonArray("tools")) {
             var tool = item.getAsJsonObject();
             schemas.put(tool.get("name").getAsString().substring("atelier_".length()),
@@ -74,11 +80,13 @@ final class StdioClient implements AutoCloseable {
     boolean published(String name) {
         return schemas.containsKey(name);
     }
+
     JsonObject call(String name, String args) {
         var result = raw(name, args);
         if (result.has("isError") && result.get("isError").getAsBoolean()) {
             throw new AssertionError("Tool failed: " + name + " " + result);
         }
+
         return read(result, 0);
     }
 
@@ -87,11 +95,15 @@ final class StdioClient implements AutoCloseable {
         var error = read(result, 0);
         if (!result.has("isError") || !result.get("isError").getAsBoolean() || !error.has("code")
                 || !"world_changed".equals(error.get("code").getAsString()) || error.has("action")
-                || error.get("total").getAsInt() != expected.length)
+                || error.get("total").getAsInt() != expected.length) {
             throw new AssertionError("Expected rejection of the whole build: " + result);
-        for (var pos : expected)
-            if (!error.getAsJsonArray("changes").contains(Values.point(pos)))
+        }
+
+        for (var pos : expected) {
+            if (!error.getAsJsonArray("changes").contains(Values.point(pos))) {
                 throw new AssertionError("Missing conflict at " + pos + " in " + error);
+            }
+        }
     }
 
     void reread(BlockPos from, BlockPos to) {
@@ -113,8 +125,10 @@ final class StdioClient implements AutoCloseable {
     JsonObject rejectedOperation(String tool, String args) {
         var action = JsonParser.parseString(args).getAsJsonObject();
         var ops = schemas.get(tool).getAsJsonObject("properties").getAsJsonObject("op").getAsJsonArray("enum");
-        if (ops.contains(action.get("op")))
+        if (ops.contains(action.get("op"))) {
             throw new AssertionError("Forbidden " + tool + " operation advertised to the model");
+        }
+
         var params = new JsonObject();
         params.addProperty("name", "atelier_" + tool);
         params.add("arguments", action);
@@ -124,8 +138,10 @@ final class StdioClient implements AutoCloseable {
     // Send the retired override without client validation to exercise the game-side check.
     JsonObject retiredPreview(String args) {
         var build = JsonParser.parseString(args).getAsJsonObject();
-        if (schemas.get("build").getAsJsonObject("properties").has("preview"))
+        if (schemas.get("build").getAsJsonObject("properties").has("preview")) {
             throw new AssertionError("Retired preview override is advertised");
+        }
+
         validateArguments("build", build);
         build.addProperty("preview", false);
         var params = new JsonObject();
@@ -144,9 +160,11 @@ final class StdioClient implements AutoCloseable {
             measuredCalls++;
             argumentChars += arguments.toString().length();
         }
+
         var result = request("tools/call", params);
-        if (measuring && result.has("isError") && result.get("isError").getAsBoolean())
+        if (measuring && result.has("isError") && result.get("isError").getAsBoolean()) {
             errors++;
+        }
         if (measuring && result.has("content")) {
             for (var item : result.getAsJsonArray("content")) {
                 var content = item.getAsJsonObject();
@@ -157,6 +175,7 @@ final class StdioClient implements AutoCloseable {
                 }
             }
         }
+
         return result;
     }
 
@@ -176,6 +195,7 @@ final class StdioClient implements AutoCloseable {
         if (schema == null) {
             throw new AssertionError("Unknown published tool: " + name);
         }
+
         validateValue(name, arguments, schema);
     }
 
@@ -192,6 +212,7 @@ final class StdioClient implements AutoCloseable {
                         && value.getAsBigDecimal().stripTrailingZeros().scale() <= 0;
                 default -> throw new AssertionError("Unsupported published type: " + type);
             };
+
             if (!matches) {
                 throw new AssertionError("Expected " + type + " for " + path + ": " + value);
             }
@@ -204,6 +225,7 @@ final class StdioClient implements AutoCloseable {
                     break;
                 }
             }
+
             if (!match) {
                 throw new AssertionError("Invalid value for " + path + ": " + value);
             }
@@ -215,6 +237,7 @@ final class StdioClient implements AutoCloseable {
                 }
             }
         }
+
         if (value.isJsonObject() && schema.has("properties")) {
             var properties = schema.getAsJsonObject("properties");
             for (var entry : value.getAsJsonObject().entrySet()) {
@@ -228,6 +251,7 @@ final class StdioClient implements AutoCloseable {
                 }
             }
         }
+
         if (value.isJsonArray()) {
             var array = value.getAsJsonArray();
             if ((schema.has("minItems") && array.size() < schema.get("minItems").getAsInt())
@@ -250,6 +274,7 @@ final class StdioClient implements AutoCloseable {
         request.add("params", params);
         send(request.toString());
         var response = readWireMessage();
+
         while (!response.has("id") && response.has("method")) {
             notifications.addLast(response);
             response = readWireMessage();
@@ -257,6 +282,7 @@ final class StdioClient implements AutoCloseable {
         if (!response.has("result") || !request.get("id").equals(response.get("id"))) {
             throw new AssertionError("Unexpected MCP reply: " + response);
         }
+
         return response.getAsJsonObject("result");
     }
 
@@ -295,13 +321,17 @@ final class StdioClient implements AutoCloseable {
         var input = JsonParser.parseString(request).getAsJsonObject();
         if (!"protect".equals(input.get("kind").getAsString()) ||
                 context.computeOnClient(
-                        c -> me.bluefunny.atelier.client.AtelierClient.session().team().question() != null))
+                        c -> AtelierClient.session().team().question() != null)) {
             throw new AssertionError("Expected a new protection request");
+        }
+
         allowProtection = true;
         try {
             var receipt = call("project", request);
-            if (allowProtection)
+            if (allowProtection) {
                 throw new AssertionError("Protection reduced without player approval: " + receipt);
+            }
+
             return receipt;
         } finally {
             allowProtection = false;
@@ -318,10 +348,12 @@ final class StdioClient implements AutoCloseable {
         });
         context.waitFor(client -> {
             if (allowProtection) {
-                var prompt = me.bluefunny.atelier.client.AtelierClient.session().team().question();
+                var prompt = AtelierClient.session().team().question();
                 if (prompt != null) {
-                    if (!prompt.approval() || prompt.nativeRequest())
+                    if (!prompt.approval() || prompt.nativeRequest()) {
                         throw new AssertionError("Unexpected player question");
+                    }
+
                     allowProtection = false;
                     prompt.answer(0);
                 }
@@ -332,6 +364,7 @@ final class StdioClient implements AutoCloseable {
         if (line == null) {
             throw new AssertionError("stdio bridge closed before replying");
         }
+
         return JsonParser.parseString(line).getAsJsonObject();
     }
 

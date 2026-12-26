@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.preview;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
@@ -23,15 +25,19 @@ import net.minecraft.client.renderer.ShapeRenderer;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.DraftLabel;
 import me.bluefunny.atelier.client.ui.SelectionTool;
+import me.bluefunny.atelier.network.ProjectionRange;
 import me.bluefunny.atelier.protocol.Values;
 
 final class RegionOverlay {
     private static final RenderType CONTRAST = outline("projection_contrast", 7, true);
-    void focus(AABB cell, net.minecraft.world.phys.Vec3 camera) {
+
+    void focus(AABB cell, Vec3 camera) {
         var buffers = Minecraft.getInstance().renderBuffers().bufferSource();
         var box = cell.inflate(.017).move(-camera.x, -camera.y, -camera.z);
         var poses = new PoseStack();
@@ -40,6 +46,7 @@ final class RegionOverlay {
         ShapeRenderer.renderLineBox(poses, buffers.getBuffer(THROUGH_FOCUS), box, 1, .85f, .2f, 1);
         buffers.endBatch(THROUGH_FOCUS);
     }
+
     private static final RenderType EDGE = outline("region", 2.0, false);
     private static final RenderType GRID = outline("grid", 1.4, false);
     private static final RenderType FOCUS = outline("focus", 3.5, false);
@@ -69,6 +76,7 @@ final class RegionOverlay {
 
     private record Outline(AABB box, int color, boolean active, AABB grid) {
     }
+
     private final List<Outline> visible = new ArrayList<>();
     private final Map<Integer, AABB> previous = new LinkedHashMap<>();
     private final Map<Integer, RegionCallout> cards = new LinkedHashMap<>();
@@ -93,6 +101,7 @@ final class RegionOverlay {
 
     private record Draft(int number, AABB box, String player, String title, String size, String state, int color) {
     }
+
     private static final int[] DRAFT_COLORS = {0xff80beff, 0xffffbb75, 0xffdb9fff, 0xfff78da9, 0xffb6ed82, 0xff79e4fc,
             0xfffee78f, 0xffae9eff};
     private final List<Draft> drafts = new ArrayList<>();
@@ -105,7 +114,8 @@ final class RegionOverlay {
             clear();
             return;
         }
-        var origin = net.minecraft.world.phys.Vec3.atLowerCornerOf(Values.point(layout, "scratchPlot"));
+
+        var origin = Vec3.atLowerCornerOf(Values.point(layout, "scratchPlot"));
         String player = Values.required(layout, "player");
         drafts.add(new Draft(0, Values.box(layout).aabb().move(origin).inflate(.035), player, "", "", "", 0xff60e7cb));
         for (var value : layout.getAsJsonArray("drafts")) {
@@ -113,19 +123,24 @@ final class RegionOverlay {
             int n = item.get("number").getAsInt();
             if (item.has("probes")) {
                 var base = Values.box(item).min();
+
                 for (var route : item.getAsJsonArray("probes")) {
                     var feet = route.getAsJsonArray();
-                    double x = feet.get(0).getAsDouble(), y = feet.get(1).getAsDouble(), z = feet.get(2).getAsDouble();
+                    double x = feet.get(0).getAsDouble();
+                    double y = feet.get(1).getAsDouble();
+                    double z = feet.get(2).getAsDouble();
                     passengers.add(new AABB(x - .3, y, z - .3, x + .3, y + 1.8, z + .3)
                             .move(base.getX(), base.getY(), base.getZ()).move(origin));
                 }
             }
+
             drafts.add(new Draft(n, Values.box(item).aabb().move(origin).inflate(.01), player,
-                    me.bluefunny.atelier.client.DraftLabel.fit(item, net.minecraft.client.Minecraft.getInstance().font,
+                    DraftLabel.fit(item, Minecraft.getInstance().font,
                             148),
                     Values.required(item, "size"), Values.required(item, "state"),
                     DRAFT_COLORS[(drafts.size() - 1) % DRAFT_COLORS.length]));
         }
+
         cards.keySet().removeIf(id -> drafts.stream().noneMatch(d -> d.number == id));
     }
 
@@ -135,17 +150,23 @@ final class RegionOverlay {
         visible.clear();
         order.clear();
         var client = Minecraft.getInstance();
-        if (client.options.hideGui)
+        if (client.options.hideGui) {
             return;
+        }
+
         var camera = context.camera().getPosition();
         var end = camera.add(client.player.getViewVector(1).scale(64));
-        for (var probe : passengers)
+        for (var probe : passengers) {
             visible.add(new Outline(probe.move(-camera.x, -camera.y, -camera.z), 0xffffd869, true, null));
+        }
+
         Draft target = null;
         double nearest = Double.POSITIVE_INFINITY;
         for (var d : drafts) {
-            if (d.number == 0 || d.box.contains(camera))
+            if (d.number == 0 || d.box.contains(camera)) {
                 continue;
+            }
+
             var hit = d.box.clip(camera, end);
             double dist = hit.isPresent() ? hit.get().distanceToSqr(camera) : Double.POSITIVE_INFINITY;
             if (dist < nearest) {
@@ -153,6 +174,7 @@ final class RegionOverlay {
                 target = d;
             }
         }
+
         for (var d : drafts) {
             boolean outer = d.number == 0;
             boolean hover = d == target || outer && target == null && d.box.clip(camera, end).isPresent();
@@ -169,6 +191,7 @@ final class RegionOverlay {
                         through, now);
             }
         }
+
         cards.values().removeIf(card -> card.expired(now));
         order.addAll(cards.values());
     }
@@ -181,6 +204,7 @@ final class RegionOverlay {
                     from.minZ + (target.minZ - from.minZ) * f, from.maxX + (target.maxX - from.maxX) * f,
                     from.maxY + (target.maxY - from.maxY) * f, from.maxZ + (target.maxZ - from.maxZ) * f);
         }
+
         previous.put(id, target);
         return target;
     }
@@ -197,20 +221,24 @@ final class RegionOverlay {
             clear();
             return;
         }
-        if (entries.isEmpty() && !previous.isEmpty())
+        if (entries.isEmpty() && !previous.isEmpty()) {
             previous.clear();
+        }
+
         var camera = context.camera().getPosition();
         double far = client.gameRenderer.getDepthFar();
-        gridRange = me.bluefunny.atelier.network.ProjectionRange.blocks(client.options.renderDistance().get());
+        gridRange = ProjectionRange.blocks(client.options.renderDistance().get());
         var sight = camera.add(client.player.getViewVector(1).scale(gridRange));
-        var live = new java.util.HashSet<Integer>();
-        var pointed = new java.util.HashSet<>(hits);
+        var live = new HashSet<Integer>();
+        var pointed = new HashSet<>(hits);
         for (var a : entries) {
             boolean invalid = anchors.dragging(a) && anchors.rejectedDrag() != null;
             var geometry = invalid ? anchors.rejectedDrag() : a;
             var target = geometry.bounds().aabb().inflate(.014);
-            if (target.distanceToSqr(camera) > far * far)
+            if (target.distanceToSqr(camera) > far * far) {
                 continue;
+            }
+
             live.add(a.id());
             var from = follow(a.id(), new AABB(geometry.from()));
             var to = follow(-a.id(), new AABB(geometry.to()));
@@ -233,6 +261,7 @@ final class RegionOverlay {
                 visible.add(new Outline(to.inflate(.032).move(-camera.x, -camera.y, -camera.z),
                         anchors.movingCorner(a, false) ? 0xffffd760 : 0xff428aff, true, null));
             }
+
             if (hover && client.screen == null && !anchors.dragging()) {
                 String detail = I18n.get(a.ai() ? "atelier.ai.creator" : "atelier.owner",
                         client.player.getName().getString());
@@ -245,6 +274,7 @@ final class RegionOverlay {
                         color, through, now);
             }
         }
+
         var air = SelectionTool.cursorPreview(client);
         if (air != null && !anchors.dragging() && hits.stream().noneMatch(a -> a.isPoint() && a.from().equals(air))) {
             live.add(0);
@@ -253,6 +283,7 @@ final class RegionOverlay {
             visible.add(new Outline(cursor.move(-camera.x, -camera.y, -camera.z),
                     valid ? Anchors.IDLE_COLOR : 0xffff4357, !valid, null));
         }
+
         previous.keySet().retainAll(live);
         cards.entrySet().removeIf(e -> !live.contains(e.getKey()) || e.getValue().expired(now));
         order.clear();
@@ -261,9 +292,10 @@ final class RegionOverlay {
     }
 
     private static void reserve(List<RegionCallout.Rect> placed,
-            net.minecraft.client.gui.navigation.ScreenRectangle area) {
-        if (area != null)
+            ScreenRectangle area) {
+        if (area != null) {
             placed.add(new RegionCallout.Rect(area.left(), area.top(), area.width(), area.height()));
+        }
     }
 
     boolean hud(GuiGraphics g, int tipWidth, int tipHeight) {
@@ -278,11 +310,13 @@ final class RegionOverlay {
     }
 
     private boolean hud(GuiGraphics g, int tipWidth, int tipHeight, List<RegionCallout> visibleCards, long now) {
-        if (visibleCards.isEmpty())
+        if (visibleCards.isEmpty()) {
             return false;
+        }
         var placed = new ArrayList<RegionCallout.Rect>();
         var session = AtelierClient.session();
-        int w = g.guiWidth(), h = g.guiHeight();
+        int w = g.guiWidth();
+        int h = g.guiHeight();
         var chat = session.workspace().chatBounds(w, h);
         var passive = chat == null
                 ? null
@@ -290,24 +324,32 @@ final class RegionOverlay {
         reserve(placed, session.workspace().notices().bounds(w));
         reserve(placed, SelectionTool.hintBounds());
         placed.add(new RegionCallout.Rect(w / 2 - 112, h - 44, 224, 44));
-        if (tipWidth > 0)
+        if (tipWidth > 0) {
             placed.add(new RegionCallout.Rect((w - tipWidth) / 2, 8, tipWidth, tipHeight));
+        }
+
         int occupied = placed.size();
         float[] bounds = {.5f, .5f, .5f, .5f};
-        for (var card : visibleCards)
-            if (card.fresh(now))
+        for (var card : visibleCards) {
+            if (card.fresh(now)) {
                 card.include(bounds);
+            }
+        }
+
         for (var card : visibleCards) {
             card.draw(g, placed, passive, bounds, now);
-            if (placed.size() - occupied >= Math.max(2, h / 58 * 2))
+            if (placed.size() - occupied >= Math.max(2, h / 58 * 2)) {
                 break;
+            }
         }
+
         return placed.size() > occupied;
     }
 
     void render(WorldRenderContext context, RenderType depthTestedFill) {
-        if (visible.isEmpty())
+        if (visible.isEmpty()) {
             return;
+        }
         var poses = new PoseStack();
         var renderer = Minecraft.getInstance();
         var buffers = renderer.renderBuffers().bufferSource();
@@ -315,8 +357,10 @@ final class RegionOverlay {
         var fill = through ? THROUGH_FILL : depthTestedFill;
         var out = buffers.getBuffer(fill);
         for (var item : visible) {
-            if (!item.active)
+            if (!item.active) {
                 continue;
+            }
+
             int color = item.color;
             PreviewGeometry.regionFaces(poses, out, item.box,
                     (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, .16f);
@@ -333,13 +377,17 @@ final class RegionOverlay {
         for (var item : visible) {
             int tint = item.color;
             if (type == GRID || type == THROUGH_GRID) {
-                if (item.grid != null)
+                if (item.grid != null) {
                     PreviewGeometry.grid(poses, out, item.grid, gridRange, .35f + .65f * ((tint >> 16) & 255) / 255f,
                             .35f + .65f * ((tint >> 8) & 255) / 255f, .35f + .65f * (tint & 255) / 255f, alpha);
+                }
+
                 continue;
             }
-            if (item.active != (type == FOCUS || type == THROUGH_FOCUS))
+            if (item.active != (type == FOCUS || type == THROUGH_FOCUS)) {
                 continue;
+            }
+
             ShapeRenderer.renderLineBox(poses, out, item.box, (tint >> 16 & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, alpha);
         }

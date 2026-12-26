@@ -37,11 +37,14 @@ abstract class TestPeerLinkMixin {
     @Inject(method = "receive", at = @At("HEAD"), cancellable = true)
     private void atelier$dropPeerReply(AtelierPackets.Reply packet, CallbackInfo callback) {
         String label = System.getProperty("atelier.test.peerLostLabel");
-        if (label == null || !pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json()))
+        if (label == null || !pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json())) {
             return;
+        }
+
         var receipt = JsonParser.parseString(packet.json()).getAsJsonObject();
-        if (!receipt.has("action") || !receipt.has("phase") || !receipt.has("label"))
+        if (!receipt.has("action") || !receipt.has("phase") || !receipt.has("label")) {
             return;
+        }
         String phase = receipt.get("phase").getAsString();
         String name = receipt.get("label").getAsString();
         if (atelier$draftDrops > 0 && "preview".equals(phase) && label.equals(name)) {
@@ -55,6 +58,7 @@ abstract class TestPeerLinkMixin {
         } else {
             return;
         }
+
         atelier$expireDropped = true;
         callback.cancel();
     }

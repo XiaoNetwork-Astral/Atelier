@@ -25,7 +25,8 @@ import me.bluefunny.atelier.protocol.Values;
 public final class ConnectionShapeTest {
     private final ServerPlayer player;
     private final Worksite site;
-    private final UUID conversation = UUID.randomUUID(), task = UUID.randomUUID();
+    private final UUID conversation = UUID.randomUUID();
+    private final UUID task = UUID.randomUUID();
     private UUID id = UUID.randomUUID();
     private final Set<String> ids = new LinkedHashSet<>();
     private static final BlockPos A = new BlockPos(15, 158, 3);
@@ -106,6 +107,7 @@ public final class ConnectionShapeTest {
         require(proposed.size() == 1 && !proposed.get(B).getValue(CrossCollisionBlock.WEST),
                 "Private neighbor exposed");
         require(proposed.get(B).getValue(CrossCollisionBlock.EAST), "Readable neighbor outside claim ignored");
+
         var review = args();
         review.add("actions", AtelierPackets.designActions(ids));
         require(site.design(player, "design_present", review).has("presented"), "Private edge blocked submission");
@@ -121,6 +123,7 @@ public final class ConnectionShapeTest {
         args.addProperty("version", id.toString());
         return args;
     }
+
     private void add(BlockPos pos, String state) {
         var args = args();
         args.addProperty("request", UUID.randomUUID().toString());
@@ -135,12 +138,14 @@ public final class ConnectionShapeTest {
         require(result.has("action"), result.toString());
         ids.add(Values.required(result, "action"));
     }
+
     private void commit() {
         var review = args();
         review.add("actions", AtelierPackets.designActions(ids));
         require(site.design(player, "design_present", review).has("presented"), "Presentation rejected");
         require(site.design(player, "design_approve", review).has("started"), "Design approval rejected");
     }
+
     private void waitForCommit(ClientGameTestContext context, TestSingleplayerContext world) {
         for (int i = 0; i < 120; i++) {
             if (world.getServer().computeOnServer(s -> {
@@ -149,20 +154,26 @@ public final class ConnectionShapeTest {
                     var query = args();
                     query.addProperty("action", action);
                     var receipt = site.action(player, query);
-                    if (!Values.text(receipt, "phase", "").equals("complete"))
+                    if (!Values.text(receipt, "phase", "").equals("complete")) {
                         return false;
+                    }
                 }
+
                 id = UUID.randomUUID();
                 ids.clear();
                 return true;
-            }))
+            })) {
                 return;
+            }
+
             context.waitTick();
         }
         throw new AssertionError("Shape commit timed out");
     }
+
     private static void require(boolean check, String why) {
-        if (!check)
+        if (!check) {
             throw new AssertionError(why);
+        }
     }
 }

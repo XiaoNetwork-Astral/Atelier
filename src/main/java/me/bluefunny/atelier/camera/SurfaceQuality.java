@@ -30,6 +30,7 @@ public final class SurfaceQuality {
             if (side && Math.abs(face.normal().y) > 0.9) {
                 continue;
             }
+
             var size = footprint(view, face);
             if (size.area <= 0) {
                 continue;
@@ -53,6 +54,7 @@ public final class SurfaceQuality {
                 return new Estimate(size.shortAxis, sizes.size());
             }
         }
+
         return new Estimate(0, 0);
     }
 
@@ -63,6 +65,7 @@ public final class SurfaceQuality {
         if (depth < RasterCamera.NEAR) {
             return new Footprint(0, 0);
         }
+
         double u = delta.dot(axes.right());
         double v = delta.dot(axes.up());
         double scale = view.scale() / (view.orthoWidth() > 0 ? 1 : depth);
@@ -71,6 +74,7 @@ public final class SurfaceQuality {
         if (x < 0 || y < 0 || x >= view.width() || y >= view.height()) {
             return new Footprint(0, 0);
         }
+
         double nx = face.normal.dot(axes.right());
         double ny = face.normal.dot(axes.up());
         double nz = face.normal.dot(axes.forward());

@@ -10,6 +10,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Only synchronous kernels may run here. No change to the player's editor, buffers or global masks. */
 public record EditorInput(Function<BlockPos, BlockState> source, BlockState active, MaskElement mask) {
+
     private static final ThreadLocal<EditorInput> CURRENT = new ThreadLocal<>();
 
     public static EditorInput current() {
@@ -17,8 +18,9 @@ public record EditorInput(Function<BlockPos, BlockState> source, BlockState acti
     }
 
     static <T> T run(Canvas canvas, BlockState active, MaskElement mask, Supplier<T> call) {
-        if (current() != null)
+        if (current() != null) {
             throw new IllegalStateException("Nested Axiom drawing");
+        }
         CURRENT.set(new EditorInput(canvas::at, active, mask));
         try {
             return call.get();

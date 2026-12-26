@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -42,14 +43,16 @@ public final class StampTest {
         BlockPos groundA = new BlockPos(10, 120, 6);
         BlockPos groundB = new BlockPos(14, 121, 6);
         BlockPos lowGround = new BlockPos(10, 119, 7);
-        var fixture = net.minecraft.core.BlockBox.of(new BlockPos(10, 119, 2), new BlockPos(15, 122, 11));
+        var fixture = BlockBox.of(new BlockPos(10, 119, 2), new BlockPos(15, 122, 11));
         var original = new LinkedHashMap<BlockPos, BlockState>();
+
         for (BlockPos pos : fixture) {
             var state = level.getBlockState(pos);
             require(!state.hasBlockEntity(),
                     "Stamp fixture cannot temporarily replace a block entity at " + pos.toShortString());
             original.put(pos.immutable(), state);
         }
+
         try {
             original.keySet().forEach(pos -> level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2));
             level.setBlock(first, Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.EAST), 2);
@@ -66,6 +69,7 @@ public final class StampTest {
             args.add("step", Values.point(new BlockPos(4, 0, 0)));
             var future = Stamp.plan(player, args);
             require(future.isDone(), "Fixture source chunks must already be loaded");
+
             var plan = future.join();
             var view = WorldSurvey.read(player, plan.bounds(), false);
             require(view.isDone(), "Fixture target chunks must already be loaded");
@@ -81,13 +85,14 @@ public final class StampTest {
                 require(edits.stream().anyMatch(edit -> edit.pos().equals(stone)
                         && edit.target().state().is(Blocks.STONE)), "Array position was incorrect");
             }
+
             level.setBlock(groundA, Blocks.STONE.defaultBlockState(), 2);
             level.setBlock(groundB, Blocks.STONE.defaultBlockState(), 2);
             JsonObject routed = args.deepCopy();
             routed.remove("at");
             routed.remove("count");
             routed.remove("step");
-            var path = new com.google.gson.JsonArray();
+            var path = new JsonArray();
             path.add(Values.point(new BlockPos(10, 122, 6)));
             path.add(Values.point(new BlockPos(14, 122, 6)));
             routed.add("path", path);
@@ -99,6 +104,7 @@ public final class StampTest {
             var placements = routePlan.feedback().getAsJsonArray("placements");
             require(placements.size() == 2 && Values.point(placements.get(0).getAsJsonObject().get("actual"), "actual")
                     .equals(new BlockPos(10, 121, 6)), "Actual ground-aligned placement was not reported");
+
             var routeView = WorldSurvey.read(player, routePlan.bounds(), false).join();
             var routeDraft = routePlan.prepare(player, routeView);
             require(routeDraft.edits().size() == 4 && routeDraft.dependencies().isEmpty()
@@ -106,6 +112,7 @@ public final class StampTest {
                             .equals(List.of(groundA, groundB)),
                     "Ground-aligned placements need anchor support dependencies");
             level.setBlock(groundA, Blocks.STONE_BRICKS.defaultBlockState(), 2);
+
             try {
                 routePlan.prepare(player, routeView);
                 throw new AssertionError("A changed anchor must reject the draft");
@@ -115,6 +122,7 @@ public final class StampTest {
             } finally {
                 level.setBlock(groundA, Blocks.STONE.defaultBlockState(), 2);
             }
+
             JsonObject facing = routed.deepCopy();
             facing.remove("rotate");
             facing.addProperty("orient", "path");
@@ -131,7 +139,8 @@ public final class StampTest {
                     "Corner and terminal direction were not reported");
             JsonObject local = routed.deepCopy();
             local.remove("rotate");
-            var angles = new com.google.gson.JsonArray();
+
+            var angles = new JsonArray();
             angles.add(0);
             angles.add(180);
             local.add("rotations", angles);
@@ -152,6 +161,7 @@ public final class StampTest {
                     "Footprint must include matching targets and report the gap and unsampled ground");
             level.setBlock(matchingTarget, Blocks.AIR.defaultBlockState(), 2);
             assessed.add("tile", Values.box(BlockBox.of(groundA.above(), groundA.above().south())));
+
             var trimmedPlan = Stamp.plan(player, assessed).join();
             var trimmed = prepare(player, trimmedPlan);
             require(trimmed.edits().size() == 2 && trimmed.dependencies().isEmpty()
@@ -168,18 +178,20 @@ public final class StampTest {
             BlockPos wetTarget = new BlockPos(10, 121, 7);
             var oldWetTarget = level.getBlockState(wetTarget);
             require(oldWetTarget.isAir(), "Stamp target fixture requires an empty cell");
+
             try {
                 level.setBlock(wetTarget, Blocks.WATER.defaultBlockState(), 2);
                 rejectsSensitive(() -> prepare(player, Stamp.plan(player, routed).join()), wetTarget);
             } finally {
                 level.setBlock(wetTarget, oldWetTarget, 2);
             }
+
             JsonObject ambiguous = routed.deepCopy();
             ambiguous.add("at", Values.point(new BlockPos(10, 122, 6)));
             rejects(() -> completed(Stamp.plan(player, ambiguous)));
 
             JsonObject outside = args.deepCopy();
-            outside.add("inside", Values.box(net.minecraft.core.BlockBox.of(new BlockPos(10, 122, 6))));
+            outside.add("inside", Values.box(BlockBox.of(new BlockPos(10, 122, 6))));
             rejects(() -> completed(Stamp.plan(player, outside)));
             JsonObject limit = args.deepCopy();
             limit.getAsJsonObject("source").add("to", Values.point(first.offset(32768, 0, 0)));
@@ -199,6 +211,7 @@ public final class StampTest {
         var select = routed.deepCopy();
         select.add("select", positions(groundA.above()));
         var oldB = level.getBlockState(groundB);
+
         try {
             for (var state : List.of(Blocks.WATER.defaultBlockState(), Blocks.AIR.defaultBlockState())) {
                 level.setBlock(groundB, state, 2);
@@ -233,6 +246,7 @@ public final class StampTest {
         var target = anchor.above().east();
         crossChunk.add("select", positions(target));
         var oldAnchor = level.getBlockState(anchor);
+
         try {
             level.setBlock(anchor, Blocks.STONE.defaultBlockState(), 2);
             var draft = prepare(player, Stamp.plan(player, crossChunk).join());
@@ -260,6 +274,7 @@ public final class StampTest {
         args.addProperty("count", 40);
         args.add("step", Values.point(new BlockPos(8, 0, 0)));
         args.add("tile", Values.box(BlockBox.of(target)));
+
         try {
             level.setBlock(source, Blocks.STONE.defaultBlockState(), 2);
             requireOnlyA(prepare(player, Stamp.plan(player, args).join()), target, Map.of());
@@ -283,6 +298,7 @@ public final class StampTest {
         ground.addProperty("minY", anchorA.getY());
         ground.addProperty("maxY", anchorB.getY());
         args.add("ground", ground);
+
         try {
             level.setBlock(anchorB, Blocks.DIRT.defaultBlockState(), 2);
             var plan = Stamp.plan(player, args).join();
@@ -313,6 +329,7 @@ public final class StampTest {
         var depends = new JsonArray();
         depends.add(Values.point(reference));
         args.add("depends", depends);
+
         try {
             level.setBlock(matching, Blocks.STONE.defaultBlockState(), 2);
             var plan = Stamp.plan(player, args).join();
@@ -331,6 +348,7 @@ public final class StampTest {
         if (entries == null) {
             return false;
         }
+
         try {
             return entries.containsKey(SectionPos.sectionRelativePos(pos));
         } finally {
@@ -351,11 +369,13 @@ public final class StampTest {
         var server = world.getServer();
         var originals = server.computeOnServer(game -> {
             Map<BlockPos, BlockState> states = new LinkedHashMap<>();
+
             for (var pos : List.of(source, source.east(), anchorA, anchorB, a, a.east(), b, b.east())) {
                 var state = game.overworld().getBlockState(pos);
                 require(state.isAir(), "Paced stamp fixture needs empty space at " + pos.toShortString());
                 states.put(pos, state);
             }
+
             return states;
         });
         var args = route(source, source.east(), anchorA, anchorB);
@@ -363,6 +383,7 @@ public final class StampTest {
         ground.addProperty("minY", 150);
         ground.addProperty("maxY", 150);
         args.add("ground", ground);
+
         try {
             var drifts = List.of(new Drift(anchorA, true, Set.of()), new Drift(anchorA, false, Set.of(a.east())),
                     new Drift(anchorB, false, Set.of(b, b.east())));
@@ -371,6 +392,7 @@ public final class StampTest {
                 if (drift.firstPlacementComplete()) {
                     request.add("select", positions(a.east(), b.east()));
                 }
+
                 var action = server.computeOnServer(game -> {
                     var player = game.getPlayerList().getPlayers().getFirst();
                     var level = player.level();
@@ -378,6 +400,7 @@ public final class StampTest {
                     for (var pos : List.of(source, source.east(), anchorA, anchorB)) {
                         level.setBlock(pos, Blocks.STONE.defaultBlockState(), 2);
                     }
+
                     var draft = prepare(player, Stamp.plan(player, request).join());
                     var build = new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "Grounded stamp", 1, 1,
                             draft.edits(), draft.dependencies());
@@ -391,6 +414,7 @@ public final class StampTest {
                             "Paced stamp must confirm its first A cell before changing a support");
                     game.overworld().setBlock(drift.anchor(), Blocks.DIRT.defaultBlockState(), 2);
                 });
+
                 tickStamp(context, world, action, action.edits().size());
                 server.runOnServer(game -> {
                     require(action.finished() && action.skipped().keySet().equals(drift.skipped())
@@ -417,6 +441,7 @@ public final class StampTest {
                     if (alreadySubmitted.getAndSet(true)) {
                         level.setBlock(anchorA, Blocks.DIRT.defaultBlockState(), 2);
                     }
+
                     return true;
                 });
             });
@@ -438,6 +463,7 @@ public final class StampTest {
             })) {
                 return;
             }
+
             context.waitTick();
         }
         throw new AssertionError("Timed out waiting for " + processed + " processed stamp cells");
@@ -448,6 +474,7 @@ public final class StampTest {
         for (var point : points) {
             positions.add(Values.point(point));
         }
+
         var selector = new JsonObject();
         selector.add("positions", positions);
         var selection = new JsonArray();
@@ -462,6 +489,7 @@ public final class StampTest {
         for (var point : points) {
             path.add(Values.point(point));
         }
+
         args.add("path", path);
         return args;
     }
@@ -476,6 +504,7 @@ public final class StampTest {
                 "Path fixture needs both destination chunks loaded");
         var oldB = level.getBlockState(b);
         require(level.getBlockState(a).isAir() && !oldB.hasBlockEntity(), "Path fixture needs safe temporary cells");
+
         try {
             level.setBlock(b, Blocks.WATER.defaultBlockState(), 2);
             require(level.getBlockState(b).is(Blocks.WATER), "Path fixture needs water at the filtered destination");
@@ -536,10 +565,11 @@ public final class StampTest {
                     .equals(expected.getMessage()), "Sensitive stamp was rejected for an unexpected reason");
             return;
         }
+
         throw new AssertionError("Expected stamp rejection for an unprotected sensitive target");
     }
 
-    private static void completed(java.util.concurrent.CompletableFuture<?> future) {
+    private static void completed(CompletableFuture<?> future) {
         require(future.isDone(), "Test must not wait on chunk loading");
         future.join();
     }
@@ -553,6 +583,7 @@ public final class StampTest {
             if (expected.getCause() instanceof IllegalArgumentException) {
                 return;
             }
+
             throw expected;
         }
         throw new AssertionError("Expected stamp rejection");

@@ -26,6 +26,7 @@ abstract class BlockItemPlacementMixin {
         if (PlayerEdit.author() == null) {
             return original.call(item, context, state);
         }
+
         BlockPos pos = context.getClickedPos();
         Set<BlockPos> targets = new HashSet<>();
         targets.add(pos.immutable());
@@ -33,6 +34,7 @@ abstract class BlockItemPlacementMixin {
         if (partner != null) {
             targets.add(partner);
         }
+
         var previous = context.getLevel().getBlockState(pos);
         BlockPos oldPartner = BlockLinks.partner(pos, previous);
         if (oldPartner != null && BlockLinks.paired(pos, previous, oldPartner,

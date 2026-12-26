@@ -21,6 +21,7 @@ public final class PngImage {
         } catch (IOException e) {
             throw new IllegalStateException("Could not encode PNG", e);
         }
+
         return bytes.toByteArray();
     }
 }

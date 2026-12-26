@@ -22,6 +22,7 @@ class NativeAgentsTest {
     private final List<String> asks = new ArrayList<>();
     private final List<String> released = new ArrayList<>();
     private final NativeAgents<String> gate = new NativeAgents<>((agent, ok) -> released.add(agent + ok));
+
     @Test
     void requiresVerifiedParentAndNativeSpawn() {
         var thread = JsonParser
@@ -39,6 +40,7 @@ class NativeAgentsTest {
         thread.addProperty("parentThreadId", "lead");
         assertFalse(NativeAgents.directChild(thread, "child", "lead"));
     }
+
     @Test
     void independentAndSharedPeersMustWaitForLead() {
         var proof = new CompletableFuture<Boolean>();
@@ -53,6 +55,7 @@ class NativeAgentsTest {
         assertFalse(call.isDone());
         assertSame(call, gate.request(host, "child", () -> proof, asks::add, 0));
         assertTrue(gate.request(other, "child", () -> proof, asks::add, 0).isCompletedExceptionally());
+
         var next = gate.request(other, "second", () -> proof, asks::add, 0);
         assertEquals(2, asks.size());
         gate.decide(asks.get(1), null, 2);
@@ -66,6 +69,7 @@ class NativeAgentsTest {
         assertFalse(gate.busy());
         assertEquals(List.of("workertrue"), released);
     }
+
     @Test
     void timeoutsAndDisconnectCannotBeApprovedAfterwards() {
         var yes = CompletableFuture.completedFuture(true);
@@ -77,6 +81,7 @@ class NativeAgentsTest {
         assertTrue(timed.isCompletedExceptionally());
         assertFalse(gate.busy());
         assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), () -> "mistake", 1));
+
         var proof = new CompletableFuture<Boolean>();
         var call = gate.request(host, "child", () -> proof, asks::add, 0);
         gate.reset();

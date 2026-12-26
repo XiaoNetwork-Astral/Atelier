@@ -12,6 +12,7 @@ public final class TestAccess {
 
     private record Denial(UUID player, AxiomPermission permission) {
     }
+
     private static volatile Denial active;
 
     public static void deny(ServerPlayer player, AxiomPermission permission) {

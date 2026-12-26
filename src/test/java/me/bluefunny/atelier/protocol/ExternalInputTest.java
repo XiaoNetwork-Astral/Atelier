@@ -1,9 +1,11 @@
 package me.bluefunny.atelier.protocol;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
 class ExternalInputTest {
     @Test
     void hostProofIsLocalFreshAndSingleUse() {
@@ -15,6 +17,7 @@ class ExternalInputTest {
         input.stop(2000);
         assertEquals("-", input.issue("host-2", 2001, 2002));
         assertEquals("-", input.issue("host-1", 1999, 2001));
+
         String token = input.issue("thread-a", 2001, 2001);
         assertFalse(input.consume("wrong", 2002));
         assertTrue(input.consume(token, 2002));

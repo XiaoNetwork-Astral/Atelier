@@ -2,6 +2,7 @@ package me.bluefunny.atelier.client;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -18,9 +19,11 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 
 public final class ArchiveTest {
     private static void check(boolean ok, Object message) {
-        if (!ok)
+        if (!ok) {
             throw new AssertionError(message);
+        }
     }
+
     public static void run(ClientGameTestContext ctx, TestServerContext server) {
         var session = AtelierClient.session();
         var model = new StageTest.Model();
@@ -33,6 +36,7 @@ public final class ArchiveTest {
             level.setBlock(max, Blocks.EMERALD_BLOCK.defaultBlockState(), 2);
             level.setBlock(min.east(), Blocks.GLASS.defaultBlockState(), 2);
         });
+
         var clipboard = ctx.computeOnClient(game -> {
             session.connectApi(model);
             session.anchors().clear();
@@ -41,6 +45,7 @@ public final class ArchiveTest {
             return Clipboard.INSTANCE.getClipboard();
         });
         ctx.waitFor(game -> session.link().idle(), 100);
+
         for (String format : List.of("bp", "schem")) {
             var name = "测试 结构 " + UUID.randomUUID();
             var args = new JsonObject();
@@ -48,6 +53,7 @@ public final class ArchiveTest {
             args.addProperty("format", format);
             var archive = ctx.computeOnClient(game -> AxiomArchive.resolve(game.gameDirectory.toPath(), args, true));
             check(Files.notExists(archive.file()), archive);
+
             try {
                 ctx.runOnClient(game -> check(session.send("export"), "Unable to start archive turn"));
                 ctx.waitFor(game -> session.busy() && model.response != null && !model.response.isDone(), 120);
@@ -59,6 +65,7 @@ public final class ArchiveTest {
                         && Files.notExists(archive.file()), preview);
                 var output = ConversationTest.tool(ctx, session, "structure", export + "}}");
                 check(!output.has("isError") && Files.isRegularFile(archive.file()), output);
+
                 var bytes = Files.readAllBytes(archive.file());
                 ctx.runOnClient(game -> {
                     var data = archive.read();
@@ -70,6 +77,7 @@ public final class ArchiveTest {
                             "Native round trip failed " + format + " " + lo + " " + data.region().max() + " "
                                     + data.entities().size());
                     check(Clipboard.INSTANCE.getClipboard() == clipboard, "Export replaced player clipboard");
+
                     var bad = args.deepCopy();
                     bad.addProperty("name", "../bad");
                     try {
@@ -78,13 +86,15 @@ public final class ArchiveTest {
                     } catch (IllegalArgumentException expected) {
                     }
                 });
+
                 try {
                     var result = ConversationTest.tool(ctx, session, "structure", export + "}}");
                     check(result.has("isError"), result);
                 } catch (RuntimeException expected) {
                     check(expected.toString().contains("already exists"), expected);
                 }
-                check(java.util.Arrays.equals(bytes, Files.readAllBytes(archive.file())), "Existing export replaced");
+
+                check(Arrays.equals(bytes, Files.readAllBytes(archive.file())), "Existing export replaced");
                 if (format.equals("bp")) {
                     ConversationTest.claim(ctx, session, session.anchors().lastId());
                     var result = ConversationTest.tool(ctx, session, "structure",
@@ -101,8 +111,10 @@ public final class ArchiveTest {
                             && game.level.getBlockState(max.above(50)).is(Blocks.EMERALD_BLOCK), 240);
                     server.runOnServer(game -> check(((ChestBlockEntity) game.overworld().getBlockEntity(min.above(50)))
                             .getItem(0).getCount() == 3, "Container data lost"));
-                } else
+                } else {
                     ctx.runOnClient(game -> model.done());
+                }
+
                 ctx.waitFor(game -> !session.busy(), 100);
             } catch (IOException failure) {
                 throw new AssertionError(failure);
@@ -114,6 +126,7 @@ public final class ArchiveTest {
                 }
             }
         }
+
         ctx.runOnClient(game -> session.disconnect());
     }
 }

@@ -43,9 +43,11 @@ final class BatchTest {
         DispatchTest.run(context, world);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
-            for (var pos : List.of(WEST, EAST))
+            for (var pos : List.of(WEST, EAST)) {
                 level.setBlock(pos.below(), Blocks.STONE.defaultBlockState(), 2);
+            }
         });
+
         for (var left : List.of(BED.setValue(BedBlock.PART, BedPart.FOOT),
                 CHEST.setValue(ChestBlock.TYPE, ChestType.LEFT))) {
             var right = left.getBlock() instanceof BedBlock
@@ -63,17 +65,22 @@ final class BatchTest {
                     var id = UUID.randomUUID();
                     a.stage(id);
                     b.stage(id);
+
                     try {
                         BuildAction.approveDesign(List.of(a), 0);
                         throw new AssertionError("Approved an incomplete linked pair");
                     } catch (IllegalArgumentException expected) {
                         require(expected.getMessage().contains("15, 143, 4"), "Missing recovery position");
                     }
+
                     BuildAction.approveDesign(List.of(a, b), 0);
-                    if (mode.equals("changed"))
+                    if (mode.equals("changed")) {
                         level.setBlock(EAST, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
-                    if (mode.equals("stop"))
+                    }
+                    if (mode.equals("stop")) {
                         b.stop("stop");
+                    }
+
                     return new Group(history, a, b);
                 });
                 tick(context, world, group.history());
@@ -89,6 +96,7 @@ final class BatchTest {
                         level.setBlock(EAST, Blocks.AIR.defaultBlockState(), 2);
                         return;
                     }
+
                     require(level.getBlockState(WEST) == left && level.getBlockState(EAST) == right,
                             "Wrong structure " + group.left().skipped() + group.right().skipped());
                     var changes = List.of(group.left().changes().getFirst(), group.right().changes().getFirst());
@@ -104,6 +112,7 @@ final class BatchTest {
                     undo.guardRestore(() -> true, () -> true);
                     undo.start(0);
                 });
+
                 tick(context, world, group.history());
                 world.getServer().runOnServer(server -> require(server.overworld().isEmptyBlock(WEST)
                         && server.overworld().isEmptyBlock(EAST), "Cross-chunk undo failed"));
@@ -116,15 +125,18 @@ final class BatchTest {
             if (world.getServer().computeOnServer(server -> {
                 history.tick(server.overworld(), server.getPlayerList().getPlayers().getFirst());
                 return history.pending().isEmpty();
-            }))
+            })) {
                 return;
+            }
+
             context.waitTick();
         }
         throw new AssertionError("Timed out on a linked dispatch");
     }
 
     private static void require(boolean check, String error) {
-        if (!check)
+        if (!check) {
             throw new AssertionError(error);
+        }
     }
 }

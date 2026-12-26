@@ -14,17 +14,24 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.bridge.PrivateFile;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.protocol.HttpMcp;
+import me.bluefunny.atelier.protocol.ServiceError;
 
 final class McpScreen extends ConnectionForm {
     private record Profile(boolean http, HttpMcp.Settings settings) {
     }
+
     private static final int INSECURE = 0xffffca68;
     private final AtelierSession session;
     private final Path path;
     private Profile saved;
-    private boolean http, authenticate, blocked;
-    private String address, port, token;
-    private int left, top;
+    private boolean http;
+    private boolean authenticate;
+    private boolean blocked;
+    private String address;
+    private String port;
+    private String token;
+    private int left;
+    private int top;
     private Component notice = Component.empty();
     private int color = Panel.MUTED;
 
@@ -37,13 +44,16 @@ final class McpScreen extends ConnectionForm {
             String source = PrivateFile.read(path);
             if (source != null) {
                 var data = new Gson().fromJson(source, Profile.class);
-                if (data.settings() == null)
+                if (data.settings() == null) {
                     throw new IOException();
+                }
+
                 saved = data;
             }
         } catch (IOException | RuntimeException failed) {
             blocked = true;
         }
+
         reset();
     }
 
@@ -54,8 +64,9 @@ final class McpScreen extends ConnectionForm {
         authenticate = saved.settings().authenticate();
         token = saved.settings().token();
         notice = Component.empty();
-        if (blocked)
+        if (blocked) {
             error("atelier.settings.failed");
+        }
     }
 
     boolean modified() {
@@ -77,11 +88,14 @@ final class McpScreen extends ConnectionForm {
     }
 
     boolean apply() {
-        if (!modified())
+        if (!modified()) {
             return true;
+        }
         try {
-            if (blocked)
+            if (blocked) {
                 throw new IOException();
+            }
+
             var settings = http
                     ? new HttpMcp.Settings(address, port.isBlank() ? 0 : Integer.parseInt(port), authenticate, token)
                     : saved.settings();
@@ -93,6 +107,7 @@ final class McpScreen extends ConnectionForm {
                 notice = Component.translatable("atelier.mcp.needs_restart");
                 color = Panel.WARN;
             }
+
             return true;
         } catch (IllegalArgumentException invalid) {
             host.saveFailure();
@@ -100,6 +115,7 @@ final class McpScreen extends ConnectionForm {
         } catch (IOException | RuntimeException failure) {
             error("atelier.settings.failed");
         }
+
         return false;
     }
 
@@ -152,6 +168,7 @@ final class McpScreen extends ConnectionForm {
             warning(g, left + 9, y, max, host.tint(INSECURE));
             y += Panel.STEP;
         }
+
         g.drawWordWrap(font, notice, left + 9, y, max, host.tint(color));
         g.disableScissor();
     }
@@ -178,12 +195,21 @@ final class McpScreen extends ConnectionForm {
         private static final int LABEL = 12;
         private static final int ACTION_GAP = 10;
         private static final int LISTENER_HEIGHT = LABEL + 2 * Panel.STEP + Panel.CONTROL;
-        private int x, y, w, h, left, top, actionsY, noticeY, side;
+        private int x;
+        private int y;
+        private int w;
+        private int h;
+        private int left;
+        private int top;
+        private int actionsY;
+        private int noticeY;
+        private int side;
         private Panel.Field addressField;
         private Panel.Action copy;
         private SecretEditBox tokenField;
         private Panel.Field portField;
-        private boolean confirmStop, confirmRestart;
+        private boolean confirmStop;
+        private boolean confirmRestart;
         private boolean returning;
 
         ServiceDialog() {
@@ -216,8 +242,10 @@ final class McpScreen extends ConnectionForm {
             noticeY = actionsY + Panel.STEP;
             addRenderableWidget(Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "screen.atelier.close",
                     Panel.Icon.CLOSE, this::onClose));
-            if (http)
+            if (http) {
                 listener();
+            }
+
             serviceControls();
         }
 
@@ -236,10 +264,12 @@ final class McpScreen extends ConnectionForm {
         @Override
         public void removed() {
             releaseField();
-            if (!returning)
+            if (!returning) {
                 host.discard();
-            else if (confirmRestart || confirmStop)
+            } else if (confirmRestart || confirmStop) {
                 notice = Component.empty();
+            }
+
             super.removed();
         }
 
@@ -260,18 +290,23 @@ final class McpScreen extends ConnectionForm {
                 if (http) {
                     g.drawString(font, addressField.getMessage(), addressField.getX(), top, Panel.MUTED, false);
                     g.drawString(font, portField.getMessage(), portField.getX(), top, Panel.MUTED, false);
-                    if (insecure())
+                    if (insecure()) {
                         warning(g, left + 5, top + LABEL + 2 * Panel.STEP, span() - 10, INSECURE);
+                    }
                 }
+
                 if (!notice.getString().isBlank()) {
                     g.enableScissor(left, noticeY, left + span(), y + h - 3);
                     g.drawWordWrap(font, notice, left, noticeY, span(), color);
                     g.disableScissor();
-                    if (my >= noticeY && my < y + h && mx >= left && mx < left + span())
+                    if (my >= noticeY && my < y + h && mx >= left && mx < left + span()) {
                         Panel.tooltip(g, font, notice, mx, my);
+                    }
                 }
-                if (portField != null && portField.isMouseOver(mx, my))
+
+                if (portField != null && portField.isMouseOver(mx, my)) {
                     Panel.tooltip(g, font, Component.translatable("atelier.mcp.port_auto"), mx, my);
+                }
                 super.render(g, mx, my, delta);
             });
         }
@@ -286,26 +321,32 @@ final class McpScreen extends ConnectionForm {
                 rebuildWidgets();
                 return;
             }
+
             confirmRestart = confirmStop = false;
             boolean start = restart || !running();
             if (start && !McpScreen.this.apply()) {
                 rebuildWidgets();
                 return;
             }
-            if (running())
+            if (running()) {
                 session.disconnect();
+            }
+
             notice = Component.empty();
             try {
                 if (start) {
                     session.connectMcp();
-                    if (http)
+                    if (http) {
                         session.startHttp(saved.settings());
+                    }
                 }
             } catch (IOException | RuntimeException failed) {
-                if (session.activeMode() == AtelierSession.Mode.MCP)
+                if (session.activeMode() == AtelierSession.Mode.MCP) {
                     session.disconnect();
+                }
+
                 notice = Component.translatable("atelier.connect_failed")
-                        .append("  " + me.bluefunny.atelier.protocol.ServiceError.local(failed, token));
+                        .append("  " + ServiceError.local(failed, token));
                 color = Panel.RED;
             }
             rebuildWidgets();
@@ -353,8 +394,10 @@ final class McpScreen extends ConnectionForm {
                     ConnectionScreen.copyConfig(session, http, host::jar).bounds(left, actionsY, main, Panel.CONTROL)
                             .quiet());
             copy.active = runningMatches();
-            if (http && session.http() != null)
+            if (http && session.http() != null) {
                 copy.help(Component.translatable("atelier.mcp.running", session.http().url()));
+            }
+
             String label = running()
                     ? confirmStop ? "atelier.mcp.confirm_stop" : "atelier.mcp.stop"
                     : "atelier.mcp.start";
@@ -362,8 +405,10 @@ final class McpScreen extends ConnectionForm {
                     .button(left + main + Panel.GAP, actionsY, side, Component.translatable(label),
                             () -> operate(false))
                     .danger(running()).confirm(confirmStop));
-            if (!running())
+            if (!running()) {
                 power.primary();
+            }
+
             var restart = addRenderableWidget(Panel.button(left + span() - side, actionsY, side,
                     Component.translatable(confirmRestart ? "atelier.mcp.confirm_restart" : "atelier.mcp.restart"),
                     () -> operate(true)).confirm(confirmRestart));

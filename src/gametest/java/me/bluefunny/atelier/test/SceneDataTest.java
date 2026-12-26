@@ -31,6 +31,7 @@ public final class SceneDataTest {
         JsonObject scene = future.join();
         var blocks = SceneData.decode(scene);
         var snapshot = SceneData.snapshot(scene);
+
         for (int z = 8; z <= 9; z++) {
             for (int x = 15; x <= 16; x++) {
                 BlockPos pos = new BlockPos(x, 80, z);
@@ -40,6 +41,7 @@ public final class SceneDataTest {
                         .equals(blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState())), "State mismatch at " + pos);
             }
         }
+
         require(scene.get("unknown").getAsInt() == 0, "Loaded fixture contains unknown cells");
         JsonObject damaged = scene.deepCopy();
         damaged.addProperty("data", Base64.getEncoder().encodeToString(new byte[]{1, 2, 3}));
@@ -75,6 +77,7 @@ public final class SceneDataTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+
         scene.addProperty("data", Base64.getEncoder().encodeToString(bytes.toByteArray()));
         var view = SceneData.snapshot(scene);
         require(!view.knows(new BlockPos(5, 80, 8)), "Reported unknown cell must stay unknown");
@@ -89,6 +92,7 @@ public final class SceneDataTest {
         } catch (IllegalArgumentException expected) {
             return;
         }
+
         throw new AssertionError("Expected invalid scene to be rejected");
     }
 

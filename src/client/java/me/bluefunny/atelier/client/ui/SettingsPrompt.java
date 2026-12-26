@@ -1,8 +1,11 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.List;
+
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 
 /** Keep the underlying editor alive until the player has made a choice. */
 final class SettingsPrompt extends Screen {
@@ -13,8 +16,11 @@ final class SettingsPrompt extends Screen {
     private final String saveKey;
     private final Runnable save;
     private final Runnable discard;
-    private int x, y, w, h;
-    private java.util.List<net.minecraft.util.FormattedCharSequence> risk = java.util.List.of();
+    private int x;
+    private int y;
+    private int w;
+    private int h;
+    private List<FormattedCharSequence> risk = List.of();
 
     SettingsPrompt(ConnectionScreen editor, Runnable enable) {
         this(editor, "atelier.scratch.nbtEdit", Component.translatable("atelier.scratch.nbtRisk"),
@@ -53,22 +59,26 @@ final class SettingsPrompt extends Screen {
     protected void init() {
         boolean warning = discard == null;
         String stay = warning ? "gui.cancel" : "atelier.settings.continue";
-        int keep = span(stay), commit = span(saveKey);
+        int keep = span(stay);
+        int commit = span(saveKey);
         int drop = warning ? 0 : span("atelier.settings.discard") + Panel.GAP;
         int row = keep + commit + Panel.GAP + drop;
         w = Math.min(width - 16, Math.max(Math.max(font.width(title) + 42, warning ? 262 : 230), row + 20));
         boolean stacked = row > w - 20;
-        risk = warning ? font.split(message, w - 2 * Panel.INSET) : java.util.List.of();
+        risk = warning ? font.split(message, w - 2 * Panel.INSET) : List.of();
         int lines = warning ? risk.size() * 12 + 6 : 0;
         int extra = stacked ? Panel.STEP * (warning ? 1 : 2) : 0;
         h = 32 + lines + extra + Panel.CONTROL + Panel.INSET;
         var bounds = editor.dialogBounds(this, w, h);
         x = bounds.left();
         y = bounds.top();
+
         int right = x + w - Panel.INSET;
         int bottom = y + h - Panel.INSET - Panel.CONTROL;
-        if (stacked)
+        if (stacked) {
             keep = commit = w - 20;
+        }
+
         int stayX = right - keep - (warning || stacked ? 0 : Panel.GAP + commit);
         int stayY = bottom - (stacked && !warning ? Panel.STEP : 0);
         var cancel = action(stay, stayX, stayY, keep, () -> {
@@ -110,6 +120,7 @@ final class SettingsPrompt extends Screen {
                     discard == null ? Panel.WARN : Panel.AQUA);
             g.drawString(font, Panel.fit(font, title.getString(), w - 40), x + 30, y + 12, Panel.INK, false);
             int lineY = y + 32;
+
             for (var line : risk) {
                 g.drawString(font, line, x + Panel.INSET, lineY, Panel.INK, false);
                 lineY += 12;

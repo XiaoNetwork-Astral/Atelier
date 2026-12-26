@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.server;
 
+import java.util.UUID;
+
 import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockPos;
@@ -14,23 +16,29 @@ public final class ScratchLeaseTest {
     public static void owners(ServerPlayer player) {
         var space = new ScratchSpace();
         var server = player.getServer();
-        var otherId = java.util.UUID.randomUUID();
+        var otherId = UUID.randomUUID();
         var first = space.world(player);
         try {
             var second = space.world(server, otherId);
             if (first == second || first.dimension() == second.dimension() || first != space.world(player)
-                    || second != space.world(server, otherId) || !first.noSave() || !second.noSave())
+                    || second != space.world(server, otherId) || !first.noSave() || !second.noSave()) {
                 throw new AssertionError("Shared or persistent scratch level");
+            }
+
             first.fault("test", new IllegalArgumentException());
-            if (second.failed() || !first.failed())
+            if (second.failed() || !first.failed()) {
                 throw new AssertionError("Cross-owner fault");
+            }
         } finally {
             space.leave(null);
         }
+
         try {
             var restarted = space.world(player);
-            if (restarted.dimension() == first.dimension() || restarted.failed())
+            if (restarted.dimension() == first.dimension() || restarted.failed()) {
                 throw new AssertionError("Reused temporary world");
+            }
+
             System.out.println(
                     "Atelier NBT: distinct private dimensions per UUID, owner-local fault and fresh restart passed");
         } finally {
@@ -56,16 +64,20 @@ public final class ScratchLeaseTest {
         save.add("revision", config.get("revision"));
         save.addProperty("maxAreas", 0);
         var suspended = space.manage(player, save);
+
         try {
             var list = new JsonObject();
             list.addProperty("op", "list");
             space.advance(world, now + 5999);
             var entries = space.manage(player, list).getAsJsonArray("entries");
-            if (entries.size() != 1 || !"ready".equals(Values.required(entries.get(0).getAsJsonObject(), "state")))
+            if (entries.size() != 1 || !"ready".equals(Values.required(entries.get(0).getAsJsonObject(), "state"))) {
                 throw new AssertionError("Active lease under reduced quota expired early: " + entries);
+            }
+
             space.advance(world, now + 6000);
-            if (!space.manage(player, list).getAsJsonArray("entries").isEmpty())
+            if (!space.manage(player, list).getAsJsonArray("entries").isEmpty()) {
                 throw new AssertionError("Active lease under reduced quota did not expire");
+            }
         } finally {
             current.addProperty("op", "save");
             current.add("revision", suspended.get("revision"));

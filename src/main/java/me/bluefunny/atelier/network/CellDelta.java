@@ -18,8 +18,9 @@ public final class CellDelta {
     }
 
     public static void add(JsonObject event, String name, SectionCells cells) {
-        if (cells.isEmpty())
+        if (cells.isEmpty()) {
             return;
+        }
         var values = new JsonArray();
         cells.sections((section, bits) -> {
             if (bits.cardinality() < 48) {
@@ -31,6 +32,7 @@ public final class CellDelta {
                 values.add(mask);
             }
         });
+
         event.add(name, values);
     }
 
@@ -40,8 +42,10 @@ public final class CellDelta {
             if (item.isJsonArray()) {
                 var mask = item.getAsJsonArray();
                 var bits = BitSet.valueOf(Base64.getDecoder().decode(mask.get(1).getAsString()));
-                if (bits.length() > 4096)
+                if (bits.length() > 4096) {
                     throw new IllegalArgumentException("Invalid receipt section");
+                }
+
                 count += bits.cardinality();
                 SectionCells.each(mask.get(0).getAsLong(), bits, consumer);
             } else {
@@ -49,6 +53,7 @@ public final class CellDelta {
                 consumer.accept(BlockPos.of(item.getAsLong()));
             }
         }
+
         return count;
     }
 }

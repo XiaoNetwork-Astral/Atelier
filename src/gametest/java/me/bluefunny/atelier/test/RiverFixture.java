@@ -56,6 +56,7 @@ final class RiverFixture {
                     for (int y = MIN_Y; y < 77; y++) {
                         level.setBlock(new BlockPos(x, y, z), stone, 2);
                     }
+
                     level.setBlock(new BlockPos(x, 77, z), dirt, 2);
                     level.setBlock(new BlockPos(x, 78, z), dirt, 2);
                     level.setBlock(new BlockPos(x, 79, z), grass, 2);
@@ -79,6 +80,7 @@ final class RiverFixture {
                 level.setBlock(new BlockPos(x, 64, z), stone, 2);
                 level.setBlock(new BlockPos(x, 68, z), stone, 2);
             }
+
             for (int y = 65; y <= 67; y++) {
                 level.setBlock(new BlockPos(12, y, z), stone, 2);
                 level.setBlock(new BlockPos(18, y, z), stone, 2);

@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.Arrays;
 import java.util.List;
+
+import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -9,6 +12,8 @@ import net.minecraft.client.resources.language.I18n;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 
+import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.protocol.ApiOptions;
 import me.bluefunny.atelier.test.mixin.TestI18nInvoker;
 
 /** Compare painted edges, including the padding outside a borderless edit box. */
@@ -27,15 +32,19 @@ public final class LayoutChecks {
         Language.inject(translations);
         String key = "atelier.run.question";
         String translated = Component.translatable(key).getString();
-        if (!translated.equals(I18n.get(key)) || translated.equals(key))
+        if (!translated.equals(I18n.get(key)) || translated.equals(key)) {
             throw new AssertionError("Translation sources disagree for " + locale);
+        }
         if (("en_us".equals(locale) && !"Apply".equals(I18n.get("atelier.apply")))
-                || ("zh_cn".equals(locale) && !"应用".equals(I18n.get("atelier.apply"))))
+                || ("zh_cn".equals(locale) && !"应用".equals(I18n.get("atelier.apply")))) {
             throw new AssertionError("Missing " + locale + " translations");
-        for (var state : me.bluefunny.atelier.client.AtelierSession.RunState.values()) {
+        }
+
+        for (var state : AtelierSession.RunState.values()) {
             var label = AtelierScreen.railStatus(state);
-            if (c.font.width(label) > 59)
+            if (c.font.width(label) > 59) {
                 throw new AssertionError("Session status too wide for compact sidebar: " + label);
+            }
         }
     }
 
@@ -44,67 +53,83 @@ public final class LayoutChecks {
         var control = c.screen.children().stream()
                 .filter(child -> child instanceof Panel.Action a && a.visible && a.getMessage().equals(label))
                 .map(Panel.Action.class::cast).findFirst().orElseThrow();
-        var expected = me.bluefunny.atelier.protocol.ApiOptions.Format.CHAT.title;
-        if (!control.visibleValue(c.font).equals(expected))
+        var expected = ApiOptions.Format.CHAT.title;
+        if (!control.visibleValue(c.font).equals(expected)) {
             throw new AssertionError("Clipped protocol name at width " + c.screen.width);
+        }
     }
 
     static void quota() {
         for (var arc : CodexScreen.ARCS) {
             var thresholds = arc.stream().mapToInt(CodexScreen.Pixel::threshold).summaryStatistics();
             if (thresholds.getMin() != 0 || thresholds.getMax() != 99
-                    || arc.stream().filter(p -> p.threshold() < 50).count() * 2 != arc.size())
+                    || arc.stream().filter(p -> p.threshold() < 50).count() * 2 != arc.size()) {
                 throw new AssertionError("Quota must distinguish empty, partial and full rings");
+            }
+
             for (var pixel : arc) {
                 var mirror = new CodexScreen.Pixel(-1 - pixel.dx(), pixel.dy(), 99 - pixel.threshold());
                 if (!arc.contains(mirror)
-                        || arc.stream().noneMatch(p -> p.dx() == pixel.dx() && p.dy() == -1 - pixel.dy()))
+                        || arc.stream().noneMatch(p -> p.dx() == pixel.dx() && p.dy() == -1 - pixel.dy())) {
                     throw new AssertionError("Off-center quota pixel " + pixel);
+                }
             }
         }
     }
 
     static void motion() {
-        if (Motion.progress(-1, Motion.OPEN) != 0 || Motion.progress(Motion.OPEN + 1, Motion.OPEN) != 1)
+        if (Motion.progress(-1, Motion.OPEN) != 0 || Motion.progress(Motion.OPEN + 1, Motion.OPEN) != 1) {
             throw new AssertionError("Transition time must clamp at both ends");
+        }
         var center = Motion.Origin.CENTER;
         var fromLeft = new Motion.Origin(0, 0);
         var fromRight = new Motion.Origin(800, 480);
+
         for (int w : new int[]{148, 304, 380}) {
             var first = center.bounds(24, 18, w, 180, Motion.spring(0));
             var peak = center.bounds(24, 18, w, 180, Motion.spring(.6f));
             var last = center.bounds(24, 18, w, 180, Motion.spring(1));
             if (first.left() <= 24 || first.top() <= 18 || first.width() >= w || first.height() >= 180
                     || peak.width() <= w || peak.height() <= 180 || last.left() != 24 || last.top() != 18
-                    || last.width() != w || last.height() != 180)
+                    || last.width() != w || last.height() != 180) {
                 throw new AssertionError("Window did not grow and settle at its layout bounds");
+            }
+
             var left = fromLeft.bounds(24, 18, w, 180, 0);
             var right = fromRight.bounds(24, 18, w, 180, 0);
             if (left.left() >= first.left() || left.top() >= first.top()
-                    || right.left() <= first.left() || right.top() <= first.top())
+                    || right.left() <= first.left() || right.top() <= first.top()) {
                 throw new AssertionError("Dialog ignored the triggering control");
+            }
         }
+
         int previous = 134;
         for (int i = 0; i <= 100; i++) {
             int open = Motion.sidebar(0, 134, i / 100f);
             int close = Motion.sidebar(134, 0, i / 100f);
-            if (open < 0 || open > 138 || close < 0 || close > previous)
+            if (open < 0 || open > 138 || close < 0 || close > previous) {
                 throw new AssertionError("Sidebar overshot its safe bounds");
+            }
+
             previous = close;
         }
         int halfway = Motion.sidebar(0, 134, .2f);
-        if (Motion.sidebar(halfway, 0, 0) != halfway || Motion.sidebar(0, 134, 1) != 134 || previous != 0)
+        if (Motion.sidebar(halfway, 0, 0) != halfway || Motion.sidebar(0, 134, 1) != 134 || previous != 0) {
             throw new AssertionError("Sidebar jumped when reversed or settled at the wrong width");
+        }
     }
 
     private record Box(int x, int y, int right, int bottom) {
         void beside(Box next) {
-            if (next.x - right != 4 || y != next.y || bottom != next.bottom)
+            if (next.x - right != 4 || y != next.y || bottom != next.bottom) {
                 throw new AssertionError("Uneven horizontal alignment " + this + " " + next);
+            }
         }
+
         void above(Box next) {
-            if (next.y - bottom != 4 || bottom - y != next.bottom - next.y)
+            if (next.y - bottom != 4 || bottom - y != next.bottom - next.y) {
                 throw new AssertionError("Uneven vertical alignment " + this + " " + next);
+            }
         }
     }
 
@@ -115,20 +140,25 @@ public final class LayoutChecks {
                 .findFirst().orElseThrow(() -> new AssertionError("Missing widget " + key));
         int x = widget instanceof Panel.Field f ? f.fieldLeft() : widget.getX();
         int end = widget instanceof Panel.Field f ? f.fieldRight() : x + widget.getWidth();
-        int y = widget.getY(), bottom = y + widget.getHeight();
-        if (end <= x || x < 0 || end > c.screen.width || y < 0 || bottom > c.screen.height || bottom - y != 18)
+        int y = widget.getY();
+        int bottom = y + widget.getHeight();
+        if (end <= x || x < 0 || end > c.screen.width || y < 0 || bottom > c.screen.height || bottom - y != 18) {
             throw new AssertionError("Invalid widget dimensions " + key + " " + new Box(x, y, end, bottom));
+        }
         if (widget instanceof Panel.Field field && (!field.isMouseOver(x, y + 5)
-                || !field.isMouseOver(end - 1, y + 5) || field.isMouseOver(end, y + 5)))
+                || !field.isMouseOver(end - 1, y + 5) || field.isMouseOver(end, y + 5))) {
             throw new AssertionError("Input hit area differs from painted width " + key);
+        }
+
         return new Box(x, y, end, bottom);
     }
 
     public static void switchPage(Minecraft c, String action, String... fixed) {
-        var before = java.util.Arrays.stream(fixed).map(key -> box(c, key)).toList();
+        var before = Arrays.stream(fixed).map(key -> box(c, key)).toList();
         ConnectionScreenTest.press(c, action);
-        for (int i = 0; i < fixed.length; i++)
+        for (int i = 0; i < fixed.length; i++) {
             stable(before.get(i), box(c, fixed[i]), fixed[i]);
+        }
     }
 
     public static void replace(Minecraft c, String action, String replacement) {
@@ -138,8 +168,9 @@ public final class LayoutChecks {
     }
 
     private static void stable(Box before, Box after, String key) {
-        if (!before.equals(after))
+        if (!before.equals(after)) {
             throw new AssertionError("Moved control " + key + " " + before + " " + after);
+        }
     }
 
     public static void rename(Minecraft c, String secondary, boolean cancel) {
@@ -167,9 +198,13 @@ public final class LayoutChecks {
         second.above(field);
         field.beside(skip);
         skip.beside(reply);
-        for (var row : List.of(label, first, second))
-            if (row.x != field.x || row.right != reply.right || skip.right - skip.x != reply.right - reply.x)
+
+        for (var row : List.of(label, first, second)) {
+            if (row.x != field.x || row.right != reply.right || skip.right - skip.x != reply.right - reply.x) {
                 throw new AssertionError("Question edges " + row + " " + field + " " + skip + " " + reply);
+            }
+        }
+
         var sessions = box(c, "atelier.conversations");
         var settings = box(c, "atelier.conversation.settings");
         var agents = box(c, "atelier.agents");
@@ -178,8 +213,9 @@ public final class LayoutChecks {
         agents.beside(global);
         global.beside(close);
         if (sessions.y != settings.y || sessions.right >= settings.x || settings.y != agents.y
-                || agents.x - settings.right != 8 || sessions.x >= field.x)
+                || agents.x - settings.right != 8 || sessions.x >= field.x) {
             throw new AssertionError("Chat toolbar groups " + List.of(sessions, settings, agents, global, close));
+        }
     }
 
     public static void session(Minecraft c) {
@@ -192,8 +228,9 @@ public final class LayoutChecks {
         name.above(model);
         model.above(effort);
         if (back.y != done.y || done.right != name.right || name.right != model.right
-                || model.right != effort.right || name.x != model.x)
+                || model.right != effort.right || name.x != model.x) {
             throw new AssertionError("Session form edges " + List.of(back, done, name, model, effort));
+        }
     }
 
     static void models(Minecraft c) {
@@ -206,8 +243,9 @@ public final class LayoutChecks {
         effort.above(service);
         service.beside(box(c, "atelier.reload_tier"));
         if (model.x != effort.x || effort.x != service.x || model.right != effort.right
-                || effort.right != service.right)
+                || effort.right != service.right) {
             throw new AssertionError("Misaligned model controls");
+        }
     }
 
     static void controls(Minecraft c, String first, String second, String third) {
@@ -223,8 +261,10 @@ public final class LayoutChecks {
         before.get(0).above(before.get(2));
         ConnectionScreenTest.press(c, "atelier.mcp.transport");
         ConnectionScreenTest.press(c, "HTTP");
-        for (int i = 0; i < fixed.size(); i++)
+
+        for (int i = 0; i < fixed.size(); i++) {
             stable(before.get(i), box(c, fixed.get(i)), fixed.get(i));
+        }
         ConnectionScreenTest.press(c, "atelier.mcp.manage");
         controls(c, "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart");
         var address = box(c, "atelier.mcp.address");
@@ -237,11 +277,14 @@ public final class LayoutChecks {
         auth.above(token);
         if (address.y != port.y || port.x - address.right != 8 || address.x != auth.x || port.right != auth.right
                 || auth.x != token.x || auth.right != token.right || copy.x != token.x || restart.right != token.right
-                || copy.y - token.bottom != 10)
+                || copy.y - token.bottom != 10) {
             throw new AssertionError("Misaligned listener form " + List.of(address, port, auth, token, copy, restart));
-        for (int i = 0; i < 2; i++)
+        }
+
+        for (int i = 0; i < 2; i++) {
             switchPage(c, "atelier.mcp.auth", "atelier.http.copy", "atelier.mcp.stop", "atelier.mcp.restart",
                     "atelier.mcp.address", "atelier.mcp.port", "atelier.mcp.auth");
+        }
     }
 
     static void centeredService(Minecraft c, ConnectionScreen owner) {
@@ -250,31 +293,40 @@ public final class LayoutChecks {
         var restart = box(c, "atelier.mcp.restart");
         int top = box(c, "screen.atelier.close").y - Panel.HEADER_Y;
         if (Math.abs(copy.x + restart.right - (2 * frame.left() + frame.width())) > 1
-                || Math.abs(top + copy.bottom + Panel.INSET - (2 * frame.top() + frame.height())) > 1)
+                || Math.abs(top + copy.bottom + Panel.INSET - (2 * frame.top() + frame.height())) > 1) {
             throw new AssertionError("Service dialog detached from settings on resize");
+        }
     }
 
     public static void chatNotification(Minecraft c) {
         var chat = (AtelierScreen) c.screen;
         int top = chat.noticeTop(c.screen.width - 152, 36);
-        if (top >= 0)
-            for (int y = top; y < top + 36; y++)
-                if (chat.eventAt(y) != null)
+        if (top >= 0) {
+            for (int y = top; y < top + 36; y++) {
+                if (chat.eventAt(y) != null) {
                     throw new AssertionError("Notification covers an interactive message");
+                }
+            }
+        }
     }
 
     static void notification(Minecraft c) {
         int left = c.screen.width - 152;
         var window = (Window) c.screen;
-        if (window.noticeTop(0, c.screen.height) >= 0)
+        if (window.noticeTop(0, c.screen.height) >= 0) {
             throw new AssertionError("Full-height notification obscured the editor");
+        }
+
         int top = window.noticeTop(left, 36);
-        if (top < 0)
+        if (top < 0) {
             return;
-        for (var child : c.screen.children())
+        }
+        for (var child : c.screen.children()) {
             if (child instanceof AbstractWidget w && w.visible && w.getX() + w.getWidth() > left
-                    && w.getY() < top + 32 && w.getY() + w.getHeight() > top)
+                    && w.getY() < top + 32 && w.getY() + w.getHeight() > top) {
                 throw new AssertionError("Notification overlaps " + w.getMessage().getString());
+            }
+        }
     }
 
     static void search(Minecraft c) {
@@ -284,13 +336,16 @@ public final class LayoutChecks {
                 .map(ManagementSearch.Input.class::cast).findFirst().orElseThrow();
         search.setValue("missing:atelier-test");
         c.screen.setFocused(null);
-        if (!c.screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_F, 0, org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL)
-                || !search.getHighlighted().equals(search.getValue()))
+        if (!c.screen.keyPressed(GLFW.GLFW_KEY_F, 0, GLFW.GLFW_MOD_CONTROL)
+                || !search.getHighlighted().equals(search.getValue())) {
             throw new AssertionError("Search shortcut did not select the current query");
+        }
         if (!search.isFocused()
                 || !c.screen.mouseClicked(bounds.right - Panel.CONTROL / 2, bounds.y + Panel.CONTROL / 2, 0)
-                || !search.getValue().isEmpty() || !search.isFocused())
+                || !search.getValue().isEmpty() || !search.isFocused()) {
             throw new AssertionError("Clear search or focus restoration failed");
+        }
+
         stable(bounds, box(c, "atelier.search"), "atelier.search");
     }
 
@@ -299,20 +354,27 @@ public final class LayoutChecks {
             // Odd ink spans start half a cell to the right or below the button center.
             for (var icon : List.of(Panel.Icon.SUBMIT, Panel.Icon.LEFT, Panel.Icon.RIGHT, Panel.Icon.TREE,
                     Panel.Icon.CHECK)) {
-                if (Math.abs(scale + 2 * icon.offsetX(scale)) > 1)
+                if (Math.abs(scale + 2 * icon.offsetX(scale)) > 1) {
                     throw new AssertionError("Off-center " + icon + " at GUI " + scale);
+                }
             }
-            if (Panel.Icon.LEFT.offsetX(scale) + Panel.Icon.RIGHT.offsetX(scale) != -scale)
+
+            if (Panel.Icon.LEFT.offsetX(scale) + Panel.Icon.RIGHT.offsetX(scale) != -scale) {
                 throw new AssertionError("Sidebar buttons do not mirror at GUI " + scale);
-            for (var icon : List.of(Panel.Icon.SUBMIT, Panel.Icon.PLAY, Panel.Icon.WARNING)) {
-                if (Math.abs(scale + 2 * icon.offsetY(scale)) > 1)
-                    throw new AssertionError("Vertical drift of " + icon + " at GUI " + scale);
             }
-            if (Math.abs(scale - 2 * Panel.Icon.PLAY.offsetX(scale)) > 1)
+            for (var icon : List.of(Panel.Icon.SUBMIT, Panel.Icon.PLAY, Panel.Icon.WARNING)) {
+                if (Math.abs(scale + 2 * icon.offsetY(scale)) > 1) {
+                    throw new AssertionError("Vertical drift of " + icon + " at GUI " + scale);
+                }
+            }
+
+            if (Math.abs(scale - 2 * Panel.Icon.PLAY.offsetX(scale)) > 1) {
                 throw new AssertionError("Play triangle lost its optical inset at GUI " + scale);
+            }
             for (var icon : List.of(Panel.Icon.PAUSE, Panel.Icon.STOP, Panel.Icon.CLOSE)) {
-                if (icon.offsetX(scale) != 0 || icon.offsetY(scale) != 0)
+                if (icon.offsetX(scale) != 0 || icon.offsetY(scale) != 0) {
                     throw new AssertionError("Unexpected movement of " + icon + " at GUI " + scale);
+                }
             }
         }
     }

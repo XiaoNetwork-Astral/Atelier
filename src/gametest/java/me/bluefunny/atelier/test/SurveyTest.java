@@ -11,12 +11,15 @@ import com.moulberry.axiom.hooks.MinecraftServerExt;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.Survey;
+import me.bluefunny.atelier.survey.SurveyMap;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 public final class SurveyTest {
@@ -64,7 +67,7 @@ public final class SurveyTest {
         var map = Survey.measure(terrain, "map", 1, hill);
         require(map.get("relief").getAsInt() == 6 && map.get("unknown").getAsInt() == 7, "Terrain bands " + map);
         require(map.getAsJsonArray("rows").get(0).getAsString().equals("001?223"), "Contour directions");
-        require(me.bluefunny.atelier.survey.SurveyMap.image(map).get("data").getAsString().startsWith("iVBOR"),
+        require(SurveyMap.image(map).get("data").getAsString().startsWith("iVBOR"),
                 "Expected PNG");
         var plan = Survey.measure(BlockBox.of(low.above(2), new BlockPos(6, 2, 4)), "map", 1, hill);
         require(plan.getAsJsonArray("rows").get(0).getAsString().equals("..#?###"), "Floor plan " + plan);
@@ -74,6 +77,7 @@ public final class SurveyTest {
         require(section.getAsJsonArray("rows").get(0).getAsString().equals("...?###"), "Vertical slice");
         require(section.get("airHeight").getAsInt() * section.get("airWidth").getAsInt() == 6, "Slice height");
         require(Survey.measure(BlockBox.of(low, new BlockPos(99, 0, 99)), "map", 1, hill).has("error"), "Slice limits");
+
         var huge = Survey.measure(BlockBox.of(low, new BlockPos(186, 73, 147)), "map", 1,
                 p -> Blocks.AIR.defaultBlockState());
         require(huge.get("step").getAsInt() > 1 && huge.toString().length() < 2500, "Bounded overview");
@@ -117,6 +121,7 @@ public final class SurveyTest {
             require(visited.add(pos), "Summary read the same position twice: " + pos);
             return blocks.get(pos.getX() - from.getX()).defaultBlockState();
         });
+
         require(visited.size() == blocks.size(), "Summary did not read the entire requested region");
         var rare = summary.getAsJsonObject("rareMaterials");
         require(rare.get("count").getAsInt() == 2 && !rare.get("truncated").getAsBoolean(),
@@ -189,6 +194,7 @@ public final class SurveyTest {
                     && waterRows.get(row).getAsJsonArray().size() == xs.size(),
                     "Heightmap row does not match the x-axis: " + heightmap);
         }
+
         require(topRows.get(0).getAsJsonArray().get(0).getAsInt() == 79,
                 "First sampled bank height was unexpected: " + heightmap);
         require(topRows.get(zs.size() - 1).getAsJsonArray().get(xs.size() - 1).getAsInt() == 79,
@@ -285,6 +291,7 @@ public final class SurveyTest {
             int index = (pos.getY() - 60) * 64 + (pos.getZ() - 7) * 8 + pos.getX() + 4;
             return index % 7 == 0 ? null : index % 3 == 0 ? stairs : Blocks.AIR.defaultBlockState();
         });
+
         int index = 0;
         int unknown = 0;
         for (var value : result.getAsJsonArray("runs")) {
@@ -295,13 +302,16 @@ public final class SurveyTest {
                     "Section run start or shape does not match its traversal: " + run);
             int length = run.get(3).getAsInt();
             require(length > 0 && index + length <= 512, "Invalid section run length: " + run);
+
             for (int i = 0; i < length; i++, index++) {
                 String expected = index % 7 == 0 ? "?" : index % 3 == 0 ? stairState : "minecraft:air";
                 require(expected.equals(run.get(4).getAsString()), "Section did not round-trip cell " + index);
-                if (expected.equals("?"))
+                if (expected.equals("?")) {
                     unknown++;
+                }
             }
         }
+
         var volume = result.getAsJsonObject("volume");
         require(index == 512 && volume.get("requested").getAsInt() == 512
                 && volume.get("unknown").getAsInt() == unknown
@@ -334,8 +344,10 @@ public final class SurveyTest {
 
     private static void verifyLayeredSection(BlockBox bounds) {
         Function<BlockPos, BlockState> read = pos -> {
-            if (pos.getY() == bounds.min().getY() + 1 && pos.getZ() == bounds.min().getZ())
+            if (pos.getY() == bounds.min().getY() + 1 && pos.getZ() == bounds.min().getZ()) {
                 return null;
+            }
+
             return pos.getY() < bounds.min().getY() + 3
                     ? Blocks.STONE.defaultBlockState()
                     : Blocks.AIR.defaultBlockState();
@@ -347,6 +359,7 @@ public final class SurveyTest {
         int depth = bounds.max().getZ() - bounds.min().getZ() + 1;
         int height = bounds.max().getY() - bounds.min().getY() + 1;
         int index = 0;
+
         for (var item : result.getAsJsonArray("runs")) {
             var run = item.getAsJsonArray();
             require(run.get(0).getAsInt() == bounds.min().getX() + index % width
@@ -355,6 +368,7 @@ public final class SurveyTest {
                     "Incorrect run start: " + run);
             int length = run.get(3).getAsInt();
             require(length > 0 && index + length <= width * depth * height, "Invalid run: " + run);
+
             for (int i = 0; i < length; i++, index++) {
                 var pos = new BlockPos(bounds.min().getX() + index % width,
                         bounds.min().getY() + index / width / depth,
@@ -364,6 +378,7 @@ public final class SurveyTest {
                 require(run.get(4).getAsString().equals(expected), "Section mismatch at " + pos);
             }
         }
+
         require(index == width * depth * height && result.getAsJsonObject("volume").get("unknown").getAsInt() == width,
                 "Layered section lost cells or unknown count: " + result);
     }
@@ -411,17 +426,25 @@ public final class SurveyTest {
             int scenario = variant;
             Function<BlockPos, BlockState> read = pos -> {
                 int x = pos.getX();
-                if (scenario == 1 && x < -10 && pos.getY() == 3)
+                if (scenario == 1 && x < -10 && pos.getY() == 3) {
                     return null;
-                if (pos.getY() == 0)
+                }
+
+                if (pos.getY() == 0) {
                     return Blocks.STONE.defaultBlockState();
+                }
                 if (scenario == 2 && pos.getY() == 1 + Math.floorMod(
-                        Math.floorDiv(x + 20, 3) + Math.floorDiv(pos.getZ() + 20, 3), 3))
+                        Math.floorDiv(x + 20, 3) + Math.floorDiv(pos.getZ() + 20, 3), 3)) {
                     return Blocks.STONE.defaultBlockState();
-                if (x >= -5 && x <= 5 && pos.getY() == 1)
+                }
+
+                if (x >= -5 && x <= 5 && pos.getY() == 1) {
                     return Blocks.WATER.defaultBlockState();
-                if (x >= -5 && x <= 5 && pos.getY() == 2)
+                }
+                if (x >= -5 && x <= 5 && pos.getY() == 2) {
                     return Blocks.STONE.defaultBlockState();
+                }
+
                 return Blocks.AIR.defaultBlockState();
             };
             var full = Survey.measure(bounds, "heightmap", 3, read, heightmapDetail());
@@ -429,11 +452,13 @@ public final class SurveyTest {
             var axes = full.getAsJsonObject("axes");
             require(axes.equals(compact.getAsJsonObject("axes"))
                     && full.get("volume").equals(compact.get("volume")), "Heightmap coverage changed");
-            if (scenario < 2)
+            if (scenario < 2) {
                 require(compact.has("bands") && compact.toString().length() < full.toString().length(),
                         "Repetitive heightmap did not shrink: " + compact);
-            else
+            } else {
                 require(compact.has("topY"), "Complex heightmap should retain shorter grids: " + compact);
+            }
+
             compareHeightmap(compact, full);
         }
     }
@@ -445,13 +470,16 @@ public final class SurveyTest {
                     "Overview grids differ");
             return;
         }
+
         var axes = detail.getAsJsonObject("axes");
         var xs = axes.getAsJsonArray("x");
         var zs = axes.getAsJsonArray("z");
         for (int z = 0; z < zs.size(); z++) {
             for (int x = 0; x < xs.size(); x++) {
                 int matches = 0;
-                int xx = xs.get(x).getAsInt(), zz = zs.get(z).getAsInt();
+                int xx = xs.get(x).getAsInt();
+                int zz = zs.get(z).getAsInt();
+
                 for (var item : overview.getAsJsonArray("bands")) {
                     var band = item.getAsJsonArray();
                     if (xx >= band.get(0).getAsInt() && xx <= band.get(2).getAsInt()
@@ -463,6 +491,7 @@ public final class SurveyTest {
                                 "Overview band differs: " + band);
                     }
                 }
+
                 require(matches == 1, "Overview band coverage differs");
             }
         }
@@ -484,6 +513,7 @@ public final class SurveyTest {
                 if (heightmap && pos.equals(max)) {
                     return null;
                 }
+
                 if (pos.equals(min)) {
                     return Blocks.LANTERN.defaultBlockState();
                 }
@@ -522,6 +552,7 @@ public final class SurveyTest {
                         "Summary extrapolated sampled material counts or lost a rare sample: " + report);
             }
         }
+
         var explicit = Survey.measure(bounds, "heightmap", 16, pos -> Blocks.AIR.defaultBlockState());
         require(explicit.get("step").getAsInt() == 16 && explicit.get("sampledColumns").getAsInt() < sampledColumns,
                 "A coarser requested grid was made denser: " + explicit);
@@ -541,6 +572,7 @@ public final class SurveyTest {
         require(overLimit.getAsJsonArray("requestedSize").toString().equals("[32769,1,1]")
                 && overLimit.get("maximumVolume").getAsInt() == 32_768,
                 "Volume limit did not report the inclusive size and capacity: " + overLimit);
+
         try {
             WorldSurvey.validateVolume(tooLarge, 512);
             throw new AssertionError("Shared volume gate accepted an oversized request");
@@ -565,6 +597,7 @@ public final class SurveyTest {
             throw new AssertionError("Oversized survey registered new observations");
         }).join();
         require(wide.equals(serverReply), "Server preflight lost the detailed size error: " + serverReply);
+
         var first = Values.box(wide.getAsJsonObject("suggestedFirstPart"));
         require(first.min().equals(wideHeightmap.min()) && wideHeightmap.contains(first.max())
                 && first.max().getY() == wideHeightmap.max().getY()
@@ -604,6 +637,7 @@ public final class SurveyTest {
             chunks.add(pos.getX() >> 4);
             return Blocks.AIR.defaultBlockState();
         });
+
         require(sampled.get("ok").getAsBoolean() && sampled.get("step").getAsInt() > 1
                 && sampled.get("sampledColumns").getAsInt() <= 256 && chunks.size() <= 64
                 && chunks.contains(0) && chunks.contains(64), "Adaptive heightmap lost the chunk budget: " + sampled);
@@ -619,6 +653,7 @@ public final class SurveyTest {
             WorldSurvey.measure(player, request, (view, cells) -> {
                 throw new AssertionError("An unauthorized overview registered observations");
             });
+
             throw new AssertionError("An unauthorized overview was accepted");
         } catch (IllegalArgumentException denied) {
             require(denied.getMessage().contains("Axiom chunk access"), "Unexpected denial: " + denied.getMessage());
@@ -709,6 +744,7 @@ public final class SurveyTest {
             if ((pos.getX() == 0 || pos.getX() == 8) && pos.getY() == 4) {
                 return Blocks.STONE.defaultBlockState();
             }
+
             return Blocks.AIR.defaultBlockState();
         }, options);
         require(!passage.get("allPass").getAsBoolean() && passage.get("failedColumns").getAsInt() == 4,
@@ -762,13 +798,18 @@ public final class SurveyTest {
         terrainOptions.addProperty("detail", true);
         terrainOptions.addProperty("referenceY", 1);
         BlockBox ground = BlockBox.of(BlockPos.ZERO, new BlockPos(1, 4, 0));
-        java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> trees = pos -> {
-            if (pos.getY() == 0 || (pos.getX() == 1 && pos.getY() == 1))
+        Function<BlockPos, BlockState> trees = pos -> {
+            if (pos.getY() == 0 || (pos.getX() == 1 && pos.getY() == 1)) {
                 return Blocks.DIRT.defaultBlockState();
-            if (pos.getX() == 0 && pos.getY() == 1)
+            }
+
+            if (pos.getX() == 0 && pos.getY() == 1) {
                 return Blocks.WATER.defaultBlockState();
-            if (pos.getX() == 0 && pos.getY() == 3)
+            }
+            if (pos.getX() == 0 && pos.getY() == 3) {
                 return Blocks.OAK_LEAVES.defaultBlockState();
+            }
+
             return Blocks.AIR.defaultBlockState();
         };
         JsonObject terrain = Survey.measure(ground, "terrain", 1, trees, terrainOptions);
@@ -858,23 +899,26 @@ public final class SurveyTest {
                     : pos.getX() == 0 && pos.getY() == 1 ? partial.defaultBlockState() : air, options);
             require(!raised.get("connected").getAsBoolean(), "A partial collision shape became a full step: " + raised);
         }
+
         options.add("to", Values.point(end.above()));
-        for (var facing : List.of(net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.WEST)) {
+        for (var facing : List.of(Direction.EAST, Direction.WEST)) {
             var stair = Blocks.OAK_STAIRS.defaultBlockState()
-                    .setValue(net.minecraft.world.level.block.StairBlock.FACING, facing);
+                    .setValue(StairBlock.FACING, facing);
             for (boolean reverse : List.of(true, false)) {
                 var route = options.deepCopy();
                 if (reverse) {
                     route.add("from", Values.point(end.above()));
                     route.add("to", Values.point(start));
                 }
+
                 var crossing = Survey.measure(narrow, "walk", 1, pos -> pos.getY() == 0
                         ? stone
                         : pos.getY() != 1 || pos.getX() < 0 ? air : pos.getX() == 0 ? stair : stone, route);
-                require(crossing.get("connected").getAsBoolean() == (facing == net.minecraft.core.Direction.EAST),
+                require(crossing.get("connected").getAsBoolean() == (facing == Direction.EAST),
                         "Stair facing ignored " + crossing);
             }
         }
+
         var up = Survey.measure(narrow, "walk", 1,
                 pos -> (pos.getX() >= 0 ? pos.getY() <= 1 : pos.getY() == 0) ? stone : air, options);
         var ceiling = Survey.measure(narrow, "walk", 1, pos -> (pos.getX() >= 0

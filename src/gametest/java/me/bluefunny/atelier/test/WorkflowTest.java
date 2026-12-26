@@ -36,6 +36,7 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.client.ui.SelectionTool;
 import me.bluefunny.atelier.protocol.Values;
 
 final class WorkflowTest {
@@ -51,13 +52,14 @@ final class WorkflowTest {
             session.anchors().clear();
             client.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(RiverFixture.NORTH));
         });
-        context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
+        context.runOnClient(c -> new SelectionTool().leftClick(null));
         context.waitTicks(2);
         context.runOnClient(client -> {
             var selection = session.anchors().all();
             require(selection.size() == 1 && selection.getFirst().min().equals(RiverFixture.NORTH),
                     "Selection tool missed the north bank: " + selection + " at " + client.player.position());
         });
+
         var southPosition = Vec3.atBottomCenterOf(RiverFixture.SOUTH.above(3));
         world.getServer().runOnServer(server -> {
             var player = server.getPlayerList().getPlayers().getFirst();
@@ -68,12 +70,13 @@ final class WorkflowTest {
         context.waitFor(client -> client.player.position().distanceToSqr(southPosition) < .25, 40);
         context.runOnClient(client -> client.player.lookAt(EntityAnchorArgument.Anchor.EYES,
                 Vec3.atCenterOf(RiverFixture.SOUTH)));
-        context.runOnClient(c -> new me.bluefunny.atelier.client.ui.SelectionTool().leftClick(null));
+        context.runOnClient(c -> new SelectionTool().leftClick(null));
         context.waitFor(client -> session.anchors().all().size() == 2, 20);
         context.runOnClient(client -> require(session.anchors().all().getLast().min().equals(RiverFixture.SOUTH),
                 "Selection tool missed the south bank"));
         context.getInput().pressKey(GLFW.GLFW_KEY_Y);
         context.waitForScreen(AtelierScreen.class);
+
         var descriptor = context.computeOnClient(client -> {
             ConnectionScreenTest.connectOrdinary(client);
             client.screen.onClose();
@@ -89,6 +92,7 @@ final class WorkflowTest {
                     ? List.of("bridge", "first", "stop", "selective", "terrain", "steer", "preview", "structure",
                             "town", "skyline", "audit", "decorations", "supports")
                     : List.of(filter.split(","));
+
             for (String name : cases) {
                 LOGGER.info("Atelier river scenario {}", name);
                 if (!name.equals("bridge")) {
@@ -98,6 +102,7 @@ final class WorkflowTest {
                         require(session.anchors().all().isEmpty(), "Previous selection retained before " + name);
                     });
                 }
+
                 switch (name) {
                     case "bridge" -> bridge(context, world, mcp);
                     case "first" -> FirstBuildTest.run(context, world, mcp);
@@ -109,9 +114,11 @@ final class WorkflowTest {
                     case "dedicated" -> StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
                     case "structure" -> {
                         StructureWorkflowTest.exportArea(context, world.getServer(), mcp);
-                        if (!Boolean.getBoolean("atelier.test.dedicated") || !filter.isEmpty())
+                        if (!Boolean.getBoolean("atelier.test.dedicated") || !filter.isEmpty()) {
                             StructureWorkflowTest.importArea(context, world.getServer(), mcp);
+                        }
                     }
+
                     case "town" -> TownTest.run(context, world.getServer(), mcp);
                     case "skyline" -> SkylineTest.run(context, world.getServer(), mcp);
                     case "audit" -> SiteAuditTest.run(context, world.getServer(), mcp);
@@ -119,6 +126,7 @@ final class WorkflowTest {
                     case "supports" -> checkSupportLimits(context, world, mcp);
                     default -> throw new IllegalArgumentException("Unknown river scenario " + name);
                 }
+
                 context.waitFor(c -> session.link().idle(), 200);
                 context.runOnClient(c -> require(!session.design().hasDraft(), "Unfinished draft in " + name));
                 // Each case is its own conversation turn, including any observations after construction.
@@ -127,6 +135,7 @@ final class WorkflowTest {
         } finally {
             context.runOnClient(client -> session.disconnect());
         }
+
         require(Files.notExists(descriptor), "Channel descriptor retained after disconnect");
     }
 
@@ -150,6 +159,7 @@ final class WorkflowTest {
             session.anchors().clear();
             session.anchors().add(RiverFixture.PROTECTED);
         });
+
         var reply = mcp.raw("context", "{}");
         var live = StdioClient.read(reply, 0);
         require(live.getAsJsonArray("points").size() == 1 && !live.has("pointSpan"), "Live anchors differ");
@@ -175,6 +185,7 @@ final class WorkflowTest {
             require(session.queued().size() == 2 && session.lines().size() == base + 2,
                     "Queued text leaked into chat");
         });
+
         var delivered = mcp.raw("message", "{\"text\":\"Previous work complete\"}");
         require(StdioClient.read(delivered, 1).getAsJsonArray("playerMessages").size() == 2, "Missing queue");
         context.runOnClient(client -> {
@@ -233,6 +244,7 @@ final class WorkflowTest {
         world.getServer().runOnServer(server -> {
             int birch = 0;
             int dark = 0;
+
             for (var pos : BlockBox.of(new BlockPos(13, 80, 0), new BlockPos(17, 80, 16))) {
                 var state = server.overworld().getBlockState(pos);
                 if (pos.equals(RiverFixture.PROTECTED)) {
@@ -243,6 +255,7 @@ final class WorkflowTest {
                     dark++;
                 }
             }
+
             require(birch == first && dark == 84 - first,
                     "Approved deck differed from the revision: " + first + " vs " + birch + "/" + dark);
         });
@@ -262,6 +275,7 @@ final class WorkflowTest {
                 require(server.overworld().getBlockState(pos).isAir(), "Tunnel changed at " + pos);
             }
         });
+
         LOGGER.info("Atelier B deck {} birch, {} dark, clearance {}", first, 84 - first, clear);
         capture(mcp, id, world);
         require(mcp.rejectedAction("{\"op\":\"undo\",\"action\":\"" + id + "\"}").has("isError"),
@@ -287,6 +301,7 @@ final class WorkflowTest {
                 require(game.overworld().getBlockState(pos).isAir(), "Decoration fixture is occupied at " + pos);
             }
         });
+
         try {
             DesignTest.claimArea(context, mcp, area.min(), area.max());
             var preview = mcp.call("build", """
@@ -338,6 +353,7 @@ final class WorkflowTest {
                 level.setBlock(carpet.below(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
                 require(level.getBlockState(lamp).isAir() && level.getBlockState(carpet).isAir(),
                         "Vanilla neighbor updates did not remove the unsupported decorations");
+
                 var candle = new BlockPos(8, 284, 4);
                 level.setBlock(candle, Blocks.AIR.defaultBlockState(), flags);
                 level.setBlock(candle, Blocks.CANDLE.defaultBlockState(), flags);
@@ -384,6 +400,7 @@ final class WorkflowTest {
                 && check != null && check.has("unsupported") && check.get("unsupported").getAsInt() == 4
                 && !check.has("unknown") && check.has("samples") && check.getAsJsonArray("samples").size() == 4,
                 "Incorrect flower, petal, standing sign or azalea support: " + done);
+
         for (int x : new int[]{2, 6, 10, 14}) {
             var pos = new BlockPos(x, 284, 6);
             require(check.getAsJsonArray("samples").asList().stream().map(item -> item.getAsJsonObject())
@@ -391,6 +408,7 @@ final class WorkflowTest {
                             && sample.get("reason").getAsString().contains(pos.below().toShortString())),
                     "Expected a warning for the block directly below " + pos + ": " + check);
         }
+
         HistoryProbe.awaitVerified(context);
         world.getServer().runOnServer(game -> {
             var level = game.overworld();
@@ -408,6 +426,7 @@ final class WorkflowTest {
             require(state.is(Blocks.PINK_PETALS) && level.getBlockState(petals) == state
                     && !state.canSurvive(level, petals), "Expected independently replaced unsupported petals");
         });
+
         require(!action(mcp, "status", id).has("supportCheck"),
                 "The old action still reported repaired or independently replaced decorations");
         LOGGER.info("Atelier verified flower, petal, standing sign and azalea support: {}", check);
@@ -424,6 +443,7 @@ final class WorkflowTest {
             return new Loaded(cache.getChunkNow(remote.x, remote.z) != null,
                     cache.getChunkNow(remote.x + 1, remote.z) != null);
         });
+
         String regions = context.computeOnClient(c -> {
             var anchors = AtelierClient.session().anchors();
             anchors.add(new BlockPos(0, 286, 0));
@@ -459,6 +479,7 @@ final class WorkflowTest {
                 context.waitTick();
                 before = loaded.get();
             }
+
             require(expected.equals(before), "No unloaded support boundary for the remote torch: " + before);
             var status = action(mcp, "status", id);
             var after = loaded.get();
@@ -476,6 +497,7 @@ final class WorkflowTest {
         } finally {
             server.runOnServer(game -> game.overworld().getChunkSource().removeTicketWithRadius(ticket, remote, 0));
         }
+
         var undo = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
         var undone = action(mcp, "wait", undo.get("action").getAsString());
         require(undone.has("changed") && undone.get("changed").getAsInt() == 1026 && !undone.has("supportCheck"),
@@ -489,6 +511,7 @@ final class WorkflowTest {
             for (var pos : area) {
                 states.add(server.overworld().getBlockState(pos));
             }
+
             return states;
         });
         int actions = mcp.call("project", "{\"op\":\"resume\",\"region\":" + region + "}").get("actionCount")
@@ -504,6 +527,7 @@ final class WorkflowTest {
                         "Bridge site comparison mismatch: " + result);
             }
         }
+
         require(mcp.call("project", "{\"op\":\"resume\",\"region\":" + region + "}").get("actionCount")
                 .getAsInt() == actions,
                 "Bridge site comparison created an action");
@@ -514,6 +538,7 @@ final class WorkflowTest {
                         "Bridge site comparison changed the world at " + pos);
             }
         });
+
         LOGGER.info("Fixed-input bridge site comparison completed without world changes or new actions");
     }
 
@@ -530,6 +555,7 @@ final class WorkflowTest {
             return previous;
         });
         JsonObject automatic;
+
         try {
             automatic = mcp.raw("capture", "{\"action\":\"" + id + "\",\"save\":\"river\"}");
             save(automatic, "atelier-auto");
@@ -541,6 +567,7 @@ final class WorkflowTest {
             world.getServer().runOnServer(server -> server.overworld().getGameRules()
                     .getRule(GameRules.RULE_RANDOMTICKING).set(randomTicks, server));
         }
+
         var side = mcp.raw("capture", "{\"action\":\"" + id + "\",\"view\":\"side\"}");
         save(side, "atelier-side");
         var rotation = mcp.raw("capture", """
@@ -580,6 +607,7 @@ final class WorkflowTest {
             calls[i] = System.nanoTime() - start;
             require(original.equals(shot.getAsJsonArray("content").get(1)), "Stable camera changed without edits");
         }
+
         long start = System.nanoTime();
         world.getServer().runOnServer(server -> server.overworld().setBlock(RiverFixture.PROTECTED,
                 Blocks.RED_CONCRETE.defaultBlockState(), 2));
@@ -591,12 +619,14 @@ final class WorkflowTest {
             world.getServer().runOnServer(server -> server.overworld().setBlock(RiverFixture.PROTECTED,
                     Blocks.GOLD_BLOCK.defaultBlockState(), 2));
         }
+
         long refresh = System.nanoTime() - start;
         var reset = mcp.raw("capture", saved);
         if (!original.equals(reset.getAsJsonArray("content").get(1))) {
             save(reset, "atelier-after-reset");
             throw new AssertionError("Camera failed to show the restored marker");
         }
+
         Arrays.sort(calls);
         LOGGER.info("Atelier camera stdio median {} ms for 5 repeats, changed world {} ms including edit and restore",
                 calls[2] / 1_000_000.0, refresh / 1_000_000.0);
@@ -634,19 +664,23 @@ final class WorkflowTest {
             require(anchors.extend(new BlockPos(26, 80, 7)), "Could not join camera projects");
             return anchors.lastId();
         });
+
         var ambiguous = mcp.raw("capture", choose);
         require(ambiguous.has("isError") && ambiguous.toString().contains("cameraSource"), "Ambiguous camera selected");
         var merged = mcp.call("project", "{\"op\":\"list\",\"kind\":\"camera\",\"region\":" + first + "}");
         int count = 0;
         for (var item : merged.getAsJsonArray("entries")) {
             var entry = item.getAsJsonObject();
-            if (!entry.get("name").getAsString().equals("river"))
+            if (!entry.get("name").getAsString().equals("river")) {
                 continue;
+            }
+
             var shot = mcp.raw("capture", "{\"camera\":\"river\",\"cameraSource\":" + entry.get("source") + "}");
             require(!shot.has("isError") && StdioClient.read(shot, 0).get("from")
                     .equals(entry.getAsJsonObject("area").get("from")), "Camera source ignored");
             count++;
         }
+
         require(count == 2, "Missing camera records after merging");
         context.runOnClient(c -> anchors.remove(anchors.managed().indexOf(anchors.find(join))));
         require(!mcp.raw("capture", choose).has("isError"), "Camera not separated after splitting");
@@ -669,6 +703,7 @@ final class WorkflowTest {
         context.runOnClient(client -> session.draft(""));
         context.getInput().pressKey(GLFW.GLFW_KEY_Y);
         context.waitForScreen(AtelierScreen.class);
+
         try {
             for (int key : new int[]{GLFW.GLFW_KEY_Z, GLFW.GLFW_KEY_Y}) {
                 var input = context.getInput();
@@ -678,6 +713,7 @@ final class WorkflowTest {
                 } finally {
                     input.releaseControl();
                 }
+
                 context.waitTicks(6);
                 world.getServer().runOnServer(server -> require(
                         server.overworld().getBlockState(clear).is(Blocks.STONE_BRICKS)
@@ -687,6 +723,7 @@ final class WorkflowTest {
         } finally {
             context.runOnClient(client -> client.screen.onClose());
         }
+
         point.rejected(1);
         world.getServer().runOnServer(server -> {
             require(server.overworld().getBlockState(clear).is(Blocks.STONE_BRICKS)
@@ -720,6 +757,7 @@ final class WorkflowTest {
         context.waitTicks(8);
         require(action(mcp, "details", id).getAsJsonArray("changes").size() == count,
                 "Writes landed after stop");
+
         var receipt = mcp.call("context", "{}").getAsJsonObject("lastStop");
         require(receipt.get("state").getAsString().equals("confirmed"), "The completed stop was never confirmed");
         context.runOnClient(client -> require(session.status().contains(I18n.get("atelier.stopped", count, 0)),
@@ -735,6 +773,7 @@ final class WorkflowTest {
             require(mcp.rejectedAction("{\"op\":\"" + operation + "\",\"action\":\"" + id + "\"}").has("isError"),
                     "The interrupted agent could still submit " + operation);
         }
+
         context.runOnClient(client -> client.screen.onClose());
         resume(context, mcp);
         mcp.call("action", "{\"op\":\"claim\",\"regions\":[" + region + "]}");
@@ -746,6 +785,7 @@ final class WorkflowTest {
             require(session.lines().stream().anyMatch(line -> line.text().contains("First stop deck")),
                     "Resuming lost the historical stop message");
         });
+
         var replayed = mcp.call("build", plan);
         require(id.equals(replayed.get("action").getAsString())
                 && "stopped".equals(replayed.get("phase").getAsString()) && replayed.get("changed").getAsInt() == count,
@@ -794,6 +834,7 @@ final class WorkflowTest {
         previous.add(unresolved);
         context.runOnClient(client -> session.link().observeStop(previous, ignored -> {
         }));
+
         try {
             var start = mcp.call("build", """
                     {"label":"Second stop deck","options":{"pace":1},
@@ -824,6 +865,7 @@ final class WorkflowTest {
                 require(text.contains("Second stop deck") && !text.contains("First stop deck"),
                         "The second stop displayed the earlier confirmed position: " + text);
             });
+
             resume(context, mcp);
             int changed = second.get("changed").getAsInt();
             context.runOnClient(client -> require(session.status().contains(I18n.get("atelier.stopped", changed, 1)),
@@ -849,6 +891,7 @@ final class WorkflowTest {
                     && !status.get("phase").getAsString().equals("queued")) {
                 return status;
             }
+
             context.waitTicks(4);
         }
         throw new AssertionError("Action timed out: " + id);

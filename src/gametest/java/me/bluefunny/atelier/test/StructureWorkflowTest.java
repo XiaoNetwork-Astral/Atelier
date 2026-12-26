@@ -8,6 +8,11 @@ import java.util.Arrays;
 import java.util.UUID;
 
 import com.google.gson.JsonElement;
+import com.moulberry.axiom.Axiom;
+import com.moulberry.axiom.blueprint.BlueprintIo;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -24,7 +29,7 @@ import me.bluefunny.atelier.client.HistoryProbe;
 
 /** Exercises a local structure file across distinct singleplayer and dedicated worlds. */
 final class StructureWorkflowTest {
-    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(StructureWorkflowTest.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(StructureWorkflowTest.class);
     private static final String NAME = "workflow_" + UUID.randomUUID().toString().substring(0, 8);
     private static final String DISTRICT = "district_" + UUID.randomUUID().toString().substring(0, 8);
     private static final BlockPos SOURCE = new BlockPos(10, 116, 2);
@@ -57,6 +62,7 @@ final class StructureWorkflowTest {
             level.setBlock(SOURCE.east(), Blocks.CHEST.defaultBlockState(), 2);
             ((ChestBlockEntity) level.getBlockEntity(SOURCE.east())).setItem(0, new ItemStack(Items.DIAMOND, 3));
         });
+
         try {
             String args = """
                     {"op":"export","name":"%s","from":[10,116,2],"to":[11,116,2],
@@ -75,13 +81,14 @@ final class StructureWorkflowTest {
             byte[] original = read(path);
             context.runOnClient(game -> {
                 try (var in = Files.newInputStream(path);
-                        var bp = com.moulberry.axiom.blueprint.BlueprintIo.readBlueprint(in)) {
+                        var bp = BlueprintIo.readBlueprint(in)) {
                     require(bp.blockRegion().count() == 2 && bp.blockEntities().size() == 1,
                             "Axiom blueprint payload differs");
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
             });
+
             var duplicate = mcp.raw("structure", args);
             require(duplicate.has("isError") && duplicate.get("isError").getAsBoolean(),
                     "Export unexpectedly overwrote an existing file");
@@ -97,6 +104,7 @@ final class StructureWorkflowTest {
                 if (game.overworld().getBlockEntity(SOURCE.east()) instanceof ChestBlockEntity chest) {
                     chest.clearContent();
                 }
+
                 game.overworld().setBlock(SOURCE, Blocks.AIR.defaultBlockState(), 2);
                 game.overworld().setBlock(SOURCE.east(), Blocks.AIR.defaultBlockState(), 2);
             });
@@ -112,6 +120,7 @@ final class StructureWorkflowTest {
             require(level.getBlockState(TARGET).isAir() && level.getBlockState(TARGET.east()).isAir(),
                     "Structure destination must be empty");
         });
+
         try {
             DesignTest.claimArea(context, mcp, TARGET, TARGET.east());
             var result = mcp.call("structure", """
@@ -128,6 +137,7 @@ final class StructureWorkflowTest {
                 require(state.is(Blocks.OAK_STAIRS) && state.getValue(StairBlock.FACING) == Direction.EAST,
                         "Imported stair orientation differs");
                 require(level.getBlockState(TARGET.east()).is(Blocks.CHEST), "Imported chest is missing");
+
                 var entity = level.getBlockEntity(TARGET.east());
                 require(entity instanceof ChestBlockEntity, "Imported chest entity is missing");
                 var item = ((ChestBlockEntity) entity).getItem(0);
@@ -146,6 +156,7 @@ final class StructureWorkflowTest {
                 if (game.overworld().getBlockEntity(TARGET.east()) instanceof ChestBlockEntity chest) {
                     chest.clearContent();
                 }
+
                 game.overworld().setBlock(TARGET, Blocks.AIR.defaultBlockState(), 2);
                 game.overworld().setBlock(TARGET.east(), Blocks.AIR.defaultBlockState(), 2);
             });
@@ -155,6 +166,7 @@ final class StructureWorkflowTest {
                 throw new UncheckedIOException(e);
             }
         }
+
         importDistrict(context, server, mcp);
     }
 
@@ -171,6 +183,7 @@ final class StructureWorkflowTest {
                     }
                 }
             }
+
             require(level.getBlockState(new BlockPos(66, 140, 32)).isAir(), "Independent build must start empty");
             for (int x = 0; x < 32; x++) {
                 for (int y = 0; y < 16; y++) {
@@ -183,6 +196,7 @@ final class StructureWorkflowTest {
                 }
             }
         });
+
         try {
             String args = """
                     {"op":"export","name":"%s","from":[32,140,32],"to":[63,155,63]}
@@ -229,6 +243,7 @@ final class StructureWorkflowTest {
                     }
                 }
             }
+
             level.setBlock(AIR_MARKER, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
         });
         try {
@@ -249,6 +264,7 @@ final class StructureWorkflowTest {
                     }
                 }
             }
+
             require(expected > 0 && expected < 32 * 16 * 32, "District must contain both blocks and air");
             DesignTest.approve(context, mcp);
             await(context, mcp, id, expected);
@@ -257,6 +273,7 @@ final class StructureWorkflowTest {
             parameters(mcp, id);
             server.runOnServer(game -> {
                 var level = game.overworld();
+
                 for (int x = 0; x < 32; x++) {
                     for (int y = 0; y < 16; y++) {
                         for (int z = 0; z < 32; z++) {
@@ -269,6 +286,7 @@ final class StructureWorkflowTest {
                     }
                 }
             });
+
             LOGGER.info("Atelier F verified all 16384 district cells, {} writes, {} compressed bytes in {} ms",
                     expected, read(file).length, elapsed);
         } finally {
@@ -290,6 +308,7 @@ final class StructureWorkflowTest {
             int hash = x * 73856093 ^ y * 19349663 ^ z * 83492791;
             return MATERIALS[(hash ^ hash >>> 16) & 15];
         }
+
         if (footprint && y == 6) {
             return Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING,
                     dx <= 3 ? Direction.EAST : Direction.WEST);
@@ -331,6 +350,7 @@ final class StructureWorkflowTest {
                         && status.get("unconfirmed").getAsInt() == 0, "Structure action failed: " + status);
                 return;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Structure action timed out: " + id);
@@ -341,7 +361,7 @@ final class StructureWorkflowTest {
     }
 
     private static Path path(ClientGameTestContext context, String name) {
-        return context.computeOnClient(client -> com.moulberry.axiom.Axiom.getInstance().getBlueprintDirectory()
+        return context.computeOnClient(client -> Axiom.getInstance().getBlueprintDirectory()
                 .resolve(name + ".bp"));
     }
 

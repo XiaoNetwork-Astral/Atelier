@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
@@ -19,6 +20,7 @@ import me.bluefunny.atelier.AtelierPaths;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.AtelierSession.Mode;
 import me.bluefunny.atelier.protocol.ModelChoice;
+import me.bluefunny.atelier.protocol.ModelConnection;
 import me.bluefunny.atelier.subscription.PlanInference;
 import me.bluefunny.atelier.subscription.SignIn;
 
@@ -37,7 +39,8 @@ public final class SubscriptionScreen extends ConnectionForm {
     private String effort = "";
     private int modelIndex;
     private int offset;
-    private int panelTop, noticeY;
+    private int panelTop;
+    private int noticeY;
     private int panelHeight;
     private int contentHeight;
     private int contentWidth;
@@ -78,11 +81,13 @@ public final class SubscriptionScreen extends ConnectionForm {
         } else if (!authorizedSelection) {
             y = action(Component.translatable("atelier.subscription.signed_in_as", account.label()), y, false, () -> {
             });
+
             y = action(Component.translatable("atelier.subscription.sign_out"), y, !busy, () -> signOut(false));
         }
         if (consentAvailable) {
             y = primary("atelier.subscription.grant_access", y, !busy, () -> signIn(true));
         }
+
         if (authorizedSelection && signIn != null && signIn.hasPlanAccess()) {
             if (!loadingStarted) {
                 loadingStarted = true;
@@ -97,6 +102,7 @@ public final class SubscriptionScreen extends ConnectionForm {
                     effort = models.get(index).defaultEffort();
                     host.preferences().remember(Mode.SUBSCRIPTION, models.get(index).id(), effort);
                 });
+
                 var levels = selected.efforts();
                 y = option("atelier.effort", y, Panel.level(effort).getString(),
                         levels.stream().map(Panel::level).toList(), levels.indexOf(effort),
@@ -105,14 +111,18 @@ public final class SubscriptionScreen extends ConnectionForm {
                             host.preferences().remember(Mode.SUBSCRIPTION, selected.id(), effort);
                         });
             }
+
             y = action(Component.translatable("atelier.subscription.reload_models"), y, !busy, this::loadModels);
-            if (session.planProvider() == null)
+            if (session.planProvider() == null) {
                 y = primary("atelier.subscription.connect", y,
                         !busy && !models.isEmpty(), this::connect);
+            }
         }
-        if (account != null)
+
+        if (account != null) {
             y = action(Component.translatable("atelier.subscription.other_account"), y, !busy,
                     () -> host.guard(() -> signOut(true)));
+        }
         noticeY = y - panelTop;
         contentHeight = y + offset - panelTop + (notice.getString().isEmpty() ? 0 : textHeight(notice));
         int maxOffset = Math.max(0, contentHeight - Math.max(0, panelHeight - 4));
@@ -125,7 +135,7 @@ public final class SubscriptionScreen extends ConnectionForm {
     }
 
     private int option(String key, int y, String value, List<Component> labels, int selected,
-            java.util.function.IntConsumer change) {
+            IntConsumer change) {
         var button = addRenderableWidget(Panel.action(Component.translatable(key),
                 source -> host.choices(source, labels, selected, change))
                 .bounds(contentX, y, contentWidth, Panel.CONTROL)
@@ -166,13 +176,15 @@ public final class SubscriptionScreen extends ConnectionForm {
     }
 
     private void signOut(boolean switchAccount) {
-        if (closed || busy || signIn == null || signIn.activeAccount() == null)
+        if (closed || busy || signIn == null || signIn.activeAccount() == null) {
             return;
+        }
         if (transferred && session.stoppable()) {
             problem(Component.translatable("atelier.model.busy"));
             rebuildWidgets();
             return;
         }
+
         busy = true;
         authorizedSelection = false;
         consentAvailable = false;
@@ -181,45 +193,54 @@ public final class SubscriptionScreen extends ConnectionForm {
         status("atelier.subscription.signing_out");
         var logout = transferred ? session.signOutSubscription() : signIn.signOut();
         logout.whenComplete((confirmed, failure) -> minecraft.execute(() -> {
-            if (closed)
+            if (closed) {
                 return;
+            }
+
             busy = false;
             if (transferred) {
                 transferred = false;
                 signIn = null;
                 title = Component.translatable("atelier.subscription.title");
             }
+
             otherAccount = switchAccount;
-            if (failure != null)
+            if (failure != null) {
                 problem(Component.translatable("atelier.subscription.sign_out_error"));
-            else if (!Boolean.TRUE.equals(confirmed))
+            } else if (!Boolean.TRUE.equals(confirmed)) {
                 problem(Component.translatable("atelier.subscription.sign_out_unconfirmed"));
-            else if (switchAccount && present()) {
+            } else if (switchAccount && present()) {
                 signIn(false);
                 return;
-            } else
+            } else {
                 status("atelier.subscription.sign_out_done");
+            }
+
             rebuildWidgets();
         }));
         rebuildWidgets();
     }
 
     private void signIn(boolean requestConsent) {
-        if (busy || requestConsent && (!consentAvailable || signIn == null || !signIn.needsPlanConsent()))
+        if (busy || requestConsent && (!consentAvailable || signIn == null || !signIn.needsPlanConsent())) {
             return;
+        }
         if (!browserAvailable()) {
             problem(Component.translatable("atelier.subscription.browser_unavailable"));
             rebuildWidgets();
             return;
         }
+
         busy = true;
         authorizedSelection = false;
         consentAvailable = false;
         models = List.of();
         modelIndex = 0;
         status("atelier.subscription.opening");
-        if (signIn == null)
+        if (signIn == null) {
             signIn = new SignIn(registrationDirectory);
+        }
+
         String id = requestConsent ? signIn.activeAccount().id() : null;
         SignIn current = signIn;
         boolean fresh = requestConsent || otherAccount;
@@ -238,17 +259,20 @@ public final class SubscriptionScreen extends ConnectionForm {
                 if (attempt != null) {
                     attempt.completion().cancel(true);
                 }
+
                 return;
             }
             if (failure != null) {
                 loginFailed(failure);
                 return;
             }
+
             pending = attempt.completion();
             CompletableFuture.runAsync(() -> {
                 if (closed) {
                     return;
                 }
+
                 try {
                     openBrowser(attempt.uri());
                 } catch (Exception failureToOpen) {
@@ -268,12 +292,14 @@ public final class SubscriptionScreen extends ConnectionForm {
                 } else {
                     status("atelier.subscription.waiting");
                 }
+
                 rebuildWidgets();
             }));
             attempt.completion().whenComplete((account, authFailure) -> minecraft.execute(() -> {
                 if (closed || !present() || pending != attempt.completion()) {
                     return;
                 }
+
                 pending = null;
                 if (authFailure != null) {
                     loginFailed(authFailure);
@@ -317,12 +343,14 @@ public final class SubscriptionScreen extends ConnectionForm {
         if (os.startsWith("windows")) {
             return List.of("rundll32.exe", "url.dll,FileProtocolHandler");
         }
+
         if (os.startsWith("mac")) {
             return List.of("open");
         }
         if (os.startsWith("linux")) {
             return List.of("xdg-open");
         }
+
         return List.of();
     }
 
@@ -340,6 +368,7 @@ public final class SubscriptionScreen extends ConnectionForm {
             Desktop.getDesktop().browse(uri);
             return;
         }
+
         var command = new ArrayList<>(browserCommand());
         if (command.isEmpty()) {
             throw new IllegalStateException();
@@ -360,6 +389,7 @@ public final class SubscriptionScreen extends ConnectionForm {
         status("atelier.subscription.loading_models");
         rebuildWidgets();
         CompletableFuture<List<ModelChoice>> request;
+
         try {
             request = PlanInference.models(signIn.tokenSupplier());
         } catch (RuntimeException failure) {
@@ -368,11 +398,13 @@ public final class SubscriptionScreen extends ConnectionForm {
             rebuildWidgets();
             return;
         }
+
         pending = request;
         request.whenComplete((available, failure) -> minecraft.execute(() -> {
             if (closed || !present()) {
                 return;
             }
+
             busy = false;
             if (failure != null) {
                 models = List.of();
@@ -381,28 +413,37 @@ public final class SubscriptionScreen extends ConnectionForm {
                 String previous = !models.isEmpty()
                         ? models.get(modelIndex).id()
                         : session.planProvider() == null ? "" : session.planProvider().model();
-                if (models.isEmpty() && session.planProvider() != null)
+                if (models.isEmpty() && session.planProvider() != null) {
                     effort = session.planProvider().effort();
+                }
+
                 if (models.isEmpty()) {
                     var defaults = session.conversations().defaults(Mode.SUBSCRIPTION, previous, effort);
                     defaults = host.preferences().defaults(Mode.SUBSCRIPTION, defaults.model(), defaults.effort());
                     previous = defaults.model();
                     effort = defaults.effort();
                 }
+
                 models = List.copyOf(available);
                 session.planModels(models);
                 modelIndex = 0;
-                for (int i = 0; i < models.size(); i++)
-                    if (models.get(i).id().equals(previous))
+                for (int i = 0; i < models.size(); i++) {
+                    if (models.get(i).id().equals(previous)) {
                         modelIndex = i;
+                    }
+                }
+
                 if (!models.isEmpty() && (!models.get(modelIndex).id().equals(previous)
-                        || !models.get(modelIndex).efforts().contains(effort)))
+                        || !models.get(modelIndex).efforts().contains(effort))) {
                     effort = models.get(modelIndex).defaultEffort();
-                if (models.isEmpty())
+                }
+                if (models.isEmpty()) {
                     problem(Component.translatable("atelier.subscription.no_models"));
-                else
+                } else {
                     notice = Component.empty();
+                }
             }
+
             rebuildWidgets();
         }));
     }
@@ -412,32 +453,42 @@ public final class SubscriptionScreen extends ConnectionForm {
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
-        if (cause instanceof me.bluefunny.atelier.protocol.ModelConnection.Problem problem)
+
+        if (cause instanceof ModelConnection.Problem problem) {
             return Component.literal(problem.detail());
+        }
         return Component.translatable("atelier.subscription.models_failed")
                 .append(" (" + cause.getClass().getSimpleName() + ")");
     }
 
     private static Component error(Throwable failure) {
         Throwable cause = failure;
-        while (cause instanceof CompletionException && cause.getCause() != null)
+        while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
-        if (cause instanceof SignIn.Failure auth)
+        }
+
+        if (cause instanceof SignIn.Failure auth) {
             return Component.literal(auth.detail());
+        }
         return Component.translatable("atelier.subscription.error_generic")
                 .append(" (" + cause.getClass().getSimpleName() + ")");
     }
 
     void reset() {
-        if (models.isEmpty())
+        if (models.isEmpty()) {
             return;
+        }
         var active = session.planProvider();
         var saved = host.preferences().defaults(Mode.SUBSCRIPTION, active == null ? "" : active.model(),
                 active == null ? "" : active.effort());
         modelIndex = 0;
-        for (int i = 0; i < models.size(); i++)
-            if (models.get(i).id().equals(saved.model()))
+
+        for (int i = 0; i < models.size(); i++) {
+            if (models.get(i).id().equals(saved.model())) {
                 modelIndex = i;
+            }
+        }
+
         var selected = models.get(modelIndex);
         effort = selected.efforts().contains(saved.effort()) ? saved.effort() : selected.defaultEffort();
     }
@@ -452,13 +503,15 @@ public final class SubscriptionScreen extends ConnectionForm {
                 rebuildWidgets();
                 return;
             }
+
             var selected = models.get(modelIndex);
             session.connectSubscription(signIn, selected.id(), host.preferences().vision(Mode.SUBSCRIPTION, selected),
                     effort);
             host.preferences().remember(Mode.SUBSCRIPTION, selected.id(), effort);
             host.applySettings(false);
-            if (!host.preferences().modified())
+            if (!host.preferences().modified()) {
                 super.onClose();
+            }
         } catch (RuntimeException failure) {
             problem(Component.translatable("atelier.subscription.connect_failed"));
             rebuildWidgets();
@@ -493,8 +546,10 @@ public final class SubscriptionScreen extends ConnectionForm {
     @Override
     protected void dispose() {
         closed = true;
-        if (pending != null)
+        if (pending != null) {
             pending.cancel(true);
+        }
+
         if (!transferred) {
             SignIn current = signIn;
             signIn = null;

@@ -41,6 +41,7 @@ final class ApiRecoveryTest {
             for (int i = 0; i < PLANNED; i++) {
                 require(level.getBlockState(from.east(i)).isAir(), "API fixture cell occupied: " + from.east(i));
             }
+
             return from;
         });
         String id = UUID.randomUUID().toString();
@@ -63,6 +64,7 @@ final class ApiRecoveryTest {
         var model = new RecoveryModel(build, id, area);
         String status = actionArgs("status", id);
         String details = actionArgs("details", id);
+
         try {
             context.runOnClient(client -> session.connectApi(model));
             int previousCount = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
@@ -80,6 +82,7 @@ final class ApiRecoveryTest {
                 } catch (ReflectiveOperationException failure) {
                     throw new AssertionError("Could not simulate a long API turn", failure);
                 }
+
                 require(session.status().endsWith(I18n.get("atelier.api.elapsed", 38)), "API elapsed time missing");
                 return timestamp;
             });
@@ -89,6 +92,7 @@ final class ApiRecoveryTest {
             for (int attempt = 0; attempt < 8 && running.get("processed").getAsInt() == 0; attempt++) {
                 running = query(context, "action", status);
             }
+
             requireReceipt(running, id, "running");
             context.runOnClient(client -> {
                 long before = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - displayStart);
@@ -100,6 +104,7 @@ final class ApiRecoveryTest {
                         "The next model request reset the turn timer: " + label);
                 model.outage.completeExceptionally(new IOException("Fixture outage"));
             });
+
             context.waitFor(client -> !session.busy() && session.link().idle()
                     && session.status().contains(I18n.get("atelier.failed", "IOException")), 80);
             var stopped = query(context, "action", status);
@@ -122,6 +127,7 @@ final class ApiRecoveryTest {
                 require(recorded.equals(model.recovered) && stopped.equals(model.retry),
                         "Resumed API returned different details or receipt: " + model.recovered + " / " + model.retry);
             });
+
             require(recorded.equals(query(context, "action", details)), "Retry rewrote the stopped action");
             int afterRetry = query(context, "action", "{\"op\":\"list\"}").get("total").getAsInt();
             require(afterRetry == previousCount + 1, "Expected exactly one API action, got " + afterRetry);
@@ -139,6 +145,7 @@ final class ApiRecoveryTest {
                 session.anchors().clear();
             });
         }
+
         LOGGER.info("Atelier standard API outage stopped action {} after {}/{} real game writes."
                 + " The next player message read the saved details and replayed the same number after simulated"
                 + " inference failure. The server world and exactly one action matched.", id, FIRST_BATCH, PLANNED);
@@ -161,6 +168,7 @@ final class ApiRecoveryTest {
                 require(i < FIRST_BATCH ? state.is(Blocks.QUARTZ_BLOCK) : state.isAir(),
                         "API history does not match the world at " + pos + ": " + state);
             }
+
             for (int i = 0; i < FIRST_BATCH; i++) {
                 level.setBlock(start.east(i), Blocks.AIR.defaultBlockState(), 2);
             }
@@ -203,6 +211,7 @@ final class ApiRecoveryTest {
         private JsonObject retry;
 
         private final int area;
+
         RecoveryModel(String build, String id, int area) {
             this.area = area;
             this.build = build;
@@ -223,12 +232,14 @@ final class ApiRecoveryTest {
                     result(last, "reserve");
                     yield tool("build", "atelier_build", build);
                 }
+
                 case 2 -> {
                     var receipt = result(last, "build");
                     if (!id.equals(receipt.get("action").getAsString())
                             || receipt.get("planned").getAsInt() != PLANNED) {
                         throw new IllegalStateException("Wrong API build acceptance: " + receipt);
                     }
+
                     accepted = last;
                     yield tool("start", "atelier_action", "{\"op\":\"present\"}");
                 }
@@ -237,18 +248,21 @@ final class ApiRecoveryTest {
                     require(submitted.has("started"), "Automatic design was not started: " + submitted);
                     yield outage;
                 }
+
                 case 4 -> {
                     if (!"user".equals(last.get("role").getAsString())
                             || !RESUME.equals(content(last).get("text").getAsString())
                             || !history.contains(accepted)) {
                         throw new IllegalStateException("Resume input or original API receipt is missing");
                     }
+
                     yield tool("read", "atelier_action", actionArgs("details", id));
                 }
                 case 5 -> {
                     recovered = result(last, "read");
                     yield tool("reclaim", "atelier_action", "{\"op\":\"claim\",\"regions\":[" + area + "]}");
                 }
+
                 case 6 -> {
                     result(last, "reclaim");
                     yield tool("retry", "atelier_build", build);
@@ -257,6 +271,7 @@ final class ApiRecoveryTest {
                     retry = result(last, "retry");
                     yield reply("{\"role\":\"assistant\",\"content\":" + new JsonPrimitive(RECOVERED) + "}");
                 }
+
                 default -> throw new IllegalStateException("Unexpected model request");
             };
         }
@@ -282,6 +297,7 @@ final class ApiRecoveryTest {
                     || !call.equals(message.get("tool_call_id").getAsString())) {
                 throw new IllegalStateException("Expected tool result for " + call);
             }
+
             return content(message);
         }
 

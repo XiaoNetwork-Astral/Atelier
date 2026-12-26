@@ -29,6 +29,7 @@ final class WorldDataTest {
         try (var storage = open(folder)) {
             data.get(storage).select(new ProjectBook.Overview("bridge", "", null, 0, false));
         }
+
         assertTrue(Files.isRegularFile(current));
         Files.move(current, legacy);
         try (var storage = open(folder)) {
@@ -36,6 +37,7 @@ final class WorldDataTest {
             assertEquals("bridge", book.selected());
             book.select(new ProjectBook.Overview("market", "", null, 0, false));
         }
+
         assertFalse(Files.exists(current));
         try (var storage = open(folder)) {
             assertEquals("market", data.get(storage).selected());

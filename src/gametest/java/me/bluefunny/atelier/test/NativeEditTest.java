@@ -42,6 +42,7 @@ final class NativeEditTest {
                 Selection.setBufferWithHistory(new SelectionBuffer.AABB(RiverFixture.NORTH, RiverFixture.NORTH.east()));
                 return AxiomBaseline.SelectionSnapshot.capture();
             });
+
             if (selection.activeHistoryEntries() == 0) {
                 throw new AssertionError("Expected a manual selection edit");
             }
@@ -57,6 +58,7 @@ final class NativeEditTest {
                 action.start(level.getGameTime());
                 return action;
             });
+
             boolean finished = false;
             for (int i = 0; i < 200; i++) {
                 finished = world.getServer().computeOnServer(server -> {
@@ -66,6 +68,7 @@ final class NativeEditTest {
                 if (finished) {
                     break;
                 }
+
                 context.waitTick();
             }
             if (!finished) {
@@ -75,6 +78,7 @@ final class NativeEditTest {
                     || !applied.changes().getFirst().pos().equals(changed)) {
                 throw new AssertionError("Wrong actual change count: " + applied);
             }
+
             AxiomBaseline.awaitState(context, world, RiverFixture.TARGET, RiverFixture.TARGET, "Atelier commit");
 
             var delta = applied.changes().getFirst();
@@ -84,11 +88,13 @@ final class NativeEditTest {
             if (undone.changes().size() != 1) {
                 throw new AssertionError("Atelier failed to restore the original state: " + undone);
             }
+
             AxiomBaseline.awaitState(context, world, west, east, "Atelier undo");
             context.runOnClient(client -> {
                 if (!selection.equals(AxiomBaseline.SelectionSnapshot.capture())) {
                     throw new AssertionError("Atelier touched the manual selection or its history");
                 }
+
                 Dispatcher.setHistoryPosition(Dispatcher.getHistoryPosition(false) - 1);
                 if (Selection.selectedBlockCount() != 0) {
                     throw new AssertionError("Axiom undo no longer restores the player's selection");
@@ -96,6 +102,7 @@ final class NativeEditTest {
             });
             LOGGER.info("Atelier A4 proved selection undo and independent server readback, swapped={}", swap);
         }
+
         verifyConflicts(context, world);
     }
 
@@ -115,6 +122,7 @@ final class NativeEditTest {
             level.setBlock(stale, Blocks.AIR.defaultBlockState(), 2);
             return NativeBatch.submit(player, edits, () -> true);
         }));
+
         if (!result.skipped().containsKey(stale) || result.changes().size() != 1
                 || !result.changes().getFirst().pos().equals(fresh)) {
             throw new AssertionError("Mixed stale and fresh edit: " + result);
@@ -124,6 +132,7 @@ final class NativeEditTest {
                 throw new AssertionError("Player's restored air was overwritten");
             }
         });
+
         LOGGER.info("Atelier A5 preserved a manual edit restored to its initial state");
     }
 

@@ -11,6 +11,9 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
+
 /** A scripted bridge through the ordinary MCP connection, not a model or usability test. */
 final class FirstBuildTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(FirstBuildTest.class);
@@ -27,11 +30,12 @@ final class FirstBuildTest {
             for (var pos : AREA) {
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
             }
+
             level.setBlock(KEEP, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
             level.setBlock(OUTSIDE, Blocks.DIAMOND_BLOCK.defaultBlockState(), 2);
         });
         DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
-        var marker = new me.bluefunny.atelier.client.HistoryProbe(context);
+        var marker = new HistoryProbe(context);
         var outside = mcp.raw("build", """
                 {"inside":{"from":[30,117,0],"to":[34,120,10]},
                  "parts":[{"block":"birch_planks","from":[29,120,5]}]}
@@ -42,6 +46,7 @@ final class FirstBuildTest {
         long start = System.nanoTime();
         mcp.beginCounts();
         GameMeasurements.begin("bridge-preview-build-undo");
+
         try {
             var preview = mcp.call("build", """
                     {"label":"Five-wide bridge with approaches",
@@ -69,8 +74,9 @@ final class FirstBuildTest {
             LOGGER.info("Bridge: {} including checks, {} ms",
                     mcp.endCounts(), (System.nanoTime() - start) / 1_000_000);
         }
+
         mcp.call("action", "{\"op\":\"claim\",\"regions\":["
-                + context.computeOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().anchors().lastId())
+                + context.computeOnClient(c -> AtelierClient.session().anchors().lastId())
                 + "]}");
         serverBoundary(context, world, mcp);
         mcp.call("action", "{\"op\":\"finish\"}");
@@ -100,11 +106,12 @@ final class FirstBuildTest {
                         && !border.isWithinBounds(new BlockPos(34, 118, 5)),
                         "Test border did not isolate only the last column while containing the player");
             });
+
             var rejected = mcp.raw("action", "{\"op\":\"present\"}");
             require(rejected.has("isError") && rejected.toString().contains("Outside build limits"),
                     "Shrinking a world border should reject the entire unapproved stage: " + rejected);
-            context.runOnClient(c -> me.bluefunny.atelier.client.AtelierClient.session().design().discard());
-            context.waitFor(c -> me.bluefunny.atelier.client.AtelierClient.session().link().idle(), 120);
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> AtelierClient.session().link().idle(), 120);
             assertWorld(world, false);
         } finally {
             server.runOnServer(game -> game.overworld().getWorldBorder().applySettings(settings));
@@ -125,6 +132,7 @@ final class FirstBuildTest {
                         && ((pos.getX() == 30 && pos.getZ() == 3) || (pos.getX() == 34 && pos.getZ() == 7))) {
                     expected = Blocks.STONE_BRICKS;
                 }
+
                 require(level.getBlockState(pos).is(expected), "Unexpected bridge block at " + pos);
             }
             require(level.getBlockState(OUTSIDE).is(Blocks.DIAMOND_BLOCK), "Bridge changed the outside marker");
@@ -138,6 +146,7 @@ final class FirstBuildTest {
             if (!phase.equals("queued") && !phase.equals("running")) {
                 return status;
             }
+
             context.waitTicks(4);
         }
         throw new AssertionError("Timed out waiting for bridge action " + id);

@@ -73,6 +73,7 @@ public final class CameraProfile {
             mesh = context.computeOnClient(client -> WorldMesh.capture(client.level, city));
             captureTimes[i] = System.nanoTime() - start;
         }
+
         if (mesh == null || mesh.quadCount() == 0) {
             throw new AssertionError("Synthetic city did not produce a mesh");
         }
@@ -100,6 +101,7 @@ public final class CameraProfile {
                 throw new AssertionError("Automatic framing exceeded 168 sightline rays");
             }
         }
+
         if (autoShot == null) {
             throw new AssertionError("Automatic framing exceeded 168 sightline rays");
         }
@@ -110,6 +112,7 @@ public final class CameraProfile {
         for (int i = 0; i < WARMUP_CHOICES; i++) {
             chooseFixed(terrain, fixedOptions);
         }
+
         long[] fixedTimes = new long[CHOICES];
         Framing.Shot fixedShot = null;
         for (int i = 0; i < fixedTimes.length; i++) {
@@ -117,6 +120,7 @@ public final class CameraProfile {
             fixedShot = chooseFixed(terrain, fixedOptions);
             fixedTimes[i] = System.nanoTime() - start;
         }
+
         if (fixedShot == null || fixedShot.rays() != 0 || !view.equals(fixedShot.camera())) {
             throw new AssertionError("Fixed framing changed the camera or performed sightline rays");
         }
@@ -140,6 +144,7 @@ public final class CameraProfile {
             pngs[i] = PngImage.encode(images[i]);
             pngTimes[i] = System.nanoTime() - start;
         }
+
         Path output = Path.of("atelier-city.png").toAbsolutePath();
         try {
             Files.write(output, pngs[0]);
@@ -166,6 +171,7 @@ public final class CameraProfile {
                     throw new AssertionError("Camera profile fixture must be empty");
                 }
             }
+
             city.forEach((pos, state) -> level.setBlock(pos.above(PROFILE_HEIGHT_OFFSET), state, 2));
         });
         var session = AtelierClient.session();
@@ -175,6 +181,7 @@ public final class CameraProfile {
             if (activeProfile) {
                 context.runOnClient(client -> client.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED));
             }
+
             LOGGER.info("CameraProfile inactivity mode={} (previous={})", activeProfile ? "active" : "unchanged",
                     previousInactivityLimit);
             var descriptor = context.computeOnClient(client -> {
@@ -185,6 +192,7 @@ public final class CameraProfile {
                     throw new UncheckedIOException(e);
                 }
             });
+
             try (var mcp = new StdioClient(context, descriptor)) {
                 String automatic = """
                         {"from":[0,208,0],"to":[47,231,47],"view":"auto"}
@@ -199,6 +207,7 @@ public final class CameraProfile {
                 GameMeasurements.begin("CameraProfile changed scene");
                 try {
                     reportProgress(context, "changed scene", 0, repetitions);
+
                     for (int i = 0; i < repetitions; i++) {
                         var state = (i % 2 == 0 ? Blocks.GOLD_BLOCK : Blocks.LAPIS_BLOCK).defaultBlockState();
                         server.runOnServer(game -> game.overworld().setBlock(change, state, 2));
@@ -207,11 +216,14 @@ public final class CameraProfile {
                             reportProgress(context, "changed scene", i + 1, repetitions);
                         }
                     }
-                    if (repetitions % 250 != 0)
+
+                    if (repetitions % 250 != 0) {
                         reportProgress(context, "changed scene", repetitions, repetitions);
+                    }
                 } finally {
                     GameMeasurements.end();
                 }
+
                 cold.report("changed scene");
                 mcp.call("capture", fixed);
                 var repeat = new Captures(repetitions);
@@ -224,11 +236,14 @@ public final class CameraProfile {
                             reportProgress(context, "same camera", i + 1, repetitions);
                         }
                     }
-                    if (repetitions % 250 != 0)
+
+                    if (repetitions % 250 != 0) {
                         reportProgress(context, "same camera", repetitions, repetitions);
+                    }
                 } finally {
                     GameMeasurements.end();
                 }
+
                 repeat.report("same camera");
             }
         } finally {
@@ -236,10 +251,12 @@ public final class CameraProfile {
                 try {
                     session.disconnect();
                 } finally {
-                    if (activeProfile)
+                    if (activeProfile) {
                         client.options.inactivityFpsLimit().set(previousInactivityLimit);
+                    }
                 }
             });
+
             server.runOnServer(game -> {
                 var level = game.overworld();
                 city.keySet().forEach(
@@ -280,11 +297,13 @@ public final class CameraProfile {
                     times.get(name)[i] = data.get(name).getAsLong();
                 }
             }
+
             int sceneReads = data.get("sceneRequests").getAsInt();
             int hits = data.get("cachedImages").getAsInt();
             if (sceneReads < 1 || cached && hits < 1 || !cached && hits != 0) {
                 throw new AssertionError("Unexpected scene read or image cache during capture profile: " + data);
             }
+
             requests += sceneReads;
             cacheHits += hits;
         }
@@ -315,6 +334,7 @@ public final class CameraProfile {
                 addHouse(blocks, 2 + column * 14, 2 + row * 14, WALLS[house++]);
             }
         }
+
         return blocks;
     }
 
@@ -346,11 +366,13 @@ public final class CameraProfile {
                 if (!edge) {
                     continue;
                 }
+
                 for (int y = 66; y <= 72; y++) {
                     boolean doorway = dz == 0 && (dx == 4 || dx == 5) && y <= 67;
                     if (doorway) {
                         continue;
                     }
+
                     boolean window = (y == 69 || y == 70)
                             && ((dz == 0 || dz == 9) && dx >= 3 && dx <= 6
                                     || (dx == 0 || dx == 9) && dz >= 3 && dz <= 6);

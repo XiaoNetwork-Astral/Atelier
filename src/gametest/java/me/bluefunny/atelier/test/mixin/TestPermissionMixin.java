@@ -17,7 +17,8 @@ import me.bluefunny.atelier.test.TestAccess;
 abstract class TestPermissionMixin {
     @Inject(method = "hasPermission", at = @At("HEAD"), cancellable = true)
     private static void deny(ServerPlayer player, AxiomPermission permission, CallbackInfoReturnable<Boolean> result) {
-        if (TestAccess.denied(player, permission))
+        if (TestAccess.denied(player, permission)) {
             result.setReturnValue(false);
+        }
     }
 }

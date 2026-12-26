@@ -5,8 +5,11 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -24,6 +27,7 @@ import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.ConversationTest;
+import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.protocol.CodexSocket;
 import me.bluefunny.atelier.protocol.CodexThreads;
@@ -53,12 +57,14 @@ final class CodexGameTest {
                     require(session.badge().equals(I18n.get("atelier.online") + " / Codex"), "Missing Codex badge");
                     require(session.codexModels().model().equals("gpt-6.3-astra"), "Lost the attached thread model");
                 });
+
                 require(fixture.unrelated.get() == 0, "Inherited MCP contacted before the first turn");
                 if ("codex-child".equals(System.getProperty("atelier.test.workflow"))) {
                     CodexChildTest.run(context, fixture);
                     context.runOnClient(c -> session.disconnect());
                     return;
                 }
+
                 ConnectionScreenTest.checkCodexModels(context);
                 // App Server creates a persistent rollout when the first turn is sent.
                 context.runOnClient(client -> session.send("Start the local test"));
@@ -79,6 +85,7 @@ final class CodexGameTest {
                                 .equals(resumed.getAsJsonObject("thread").get("name").getAsString()),
                         "New thread was not named after the game conversation UUID");
                 context.runOnClient(c -> require(!session.title().startsWith("atelier_"), "Lost the in-game title"));
+
                 var rename = new JsonObject();
                 rename.addProperty("threadId", id);
                 rename.addProperty("name", "Fixture user title");
@@ -103,6 +110,7 @@ final class CodexGameTest {
                     session.send("换成深色木板");
                     session.anchors().clear();
                 });
+
                 context.waitFor(client -> session.lines().size() >= 6 && !session.busy(), 600);
                 require(fixture.lastUserText().equals("换成深色木板"), "The submitted user text was altered");
                 require(fixture.requests() == 3, "The test unexpectedly issued a duplicate turn");
@@ -130,6 +138,7 @@ final class CodexGameTest {
                             && lines.getLast().text().equals("Atelier fixture response"), "Duplicate or leaked item");
                     session.disconnect();
                 });
+
                 context.waitFor(client -> session.link().idle(), 60);
                 require(attach(context, fixture, id).equals(id), "Reconnected to a different thread");
                 context.waitTicks(5);
@@ -144,6 +153,7 @@ final class CodexGameTest {
                     require(codexScope.equals(ConversationTest.checkCodexScope(apiScope)), "Lost archived Codex scope");
                     require(session.lines().size() == 6, "Lost archived Codex history");
                 });
+
                 require(fixture.requests() == 3, "Reconnecting started another turn");
                 var inspect = new JsonObject();
                 inspect.addProperty("threadId", id);
@@ -154,7 +164,7 @@ final class CodexGameTest {
                 require(after.toString().contains("Codex"), "No working MCP bridge after reconnect");
                 consecutiveSelections(context, external, tool);
                 context.runOnClient(client -> client
-                        .setScreen(new me.bluefunny.atelier.client.ui.AtelierScreen(session, session.anchors())));
+                        .setScreen(new AtelierScreen(session, session.anchors())));
                 context.waitTicks(12);
                 context.takeScreenshot("atelier-chat-latest");
                 context.runOnClient(client -> require(client.screen.mouseScrolled(100, client.screen.height / 2, 0, 1),
@@ -170,6 +180,7 @@ final class CodexGameTest {
                 context.waitFor(client -> session.lines().stream()
                         .anyMatch(line -> line.text().equals("Revert only this test turn") && session.canRewind(line)),
                         600);
+
                 var rewind = context.computeOnClient(client -> session.rewind(session.lines().stream()
                         .filter(line -> line.text().equals("Revert only this test turn")).findFirst().orElseThrow(),
                         true, true));
@@ -182,7 +193,8 @@ final class CodexGameTest {
                 LOGGER.info("Atelier verified MCP after thread/revert");
                 edit(context, external, tool);
                 context.waitFor(client -> !session.codexModels().loading(), 600);
-                var mismatches = new java.util.ArrayList<String>();
+                var mismatches = new ArrayList<String>();
+
                 for (var level : List.of("low", "medium", "high", "xhigh", "max", "ultra", "persistent")) {
                     int count = fixture.requests();
                     context.runOnClient(client -> {
@@ -195,10 +207,12 @@ final class CodexGameTest {
                     LOGGER.info("Local test selected {}, attached {}, provider {}", level, attached,
                             fixture.lastEffort());
                     if (fixture.requests() != count + 1 || !fixture.lastModel().equals("gpt-6.3-astra")
-                            || !attached.equals(level) || !fixture.lastUserText().equals("What is 1 + 1?"))
+                            || !attached.equals(level) || !fixture.lastUserText().equals("What is 1 + 1?")) {
                         mismatches.add(
                                 level + " -> " + fixture.lastEffort() + " requests=" + (fixture.requests() - count));
+                    }
                 }
+
                 require(mismatches.isEmpty(), "Wrong provider requests " + mismatches);
                 LOGGER.info("All seven App Server selections completed against the local provider");
                 int beforeReopen = fixture.requests();
@@ -207,11 +221,13 @@ final class CodexGameTest {
                     session.draft("Do not send");
                     // Draft review notifications are transient and must not reappear as chat messages.
                     var lines = session.lines();
-                    for (String key : java.util.List.of("atelier.design.ready", "atelier.design.started"))
+                    for (String key : List.of("atelier.design.ready", "atelier.design.started")) {
                         require(lines.stream().anyMatch(line -> line.event() && line.text().equals(I18n.get(key))),
                                 "Missing design notification " + key);
+                    }
+
                     var total = lines.stream().filter(line -> !line.event()).toList();
-                    me.bluefunny.atelier.client.ConversationTest.rejoin(client.level);
+                    ConversationTest.rejoin(client.level);
                     return total;
                 });
                 context.waitTicks(10);
@@ -228,6 +244,7 @@ final class CodexGameTest {
                                 + session.codexModels().effort() + " draft " + session.draft().length() + " busy "
                                 + session.busy() + " requests " + (fixture.requests() - beforeReopen)));
                 LOGGER.info("Codex thread and MCP restored after clearing the client session");
+
                 var book = session.conversations();
                 context.runOnClient(client -> {
                     require(book.branch(session, session.lines().get(3)),
@@ -246,6 +263,7 @@ final class CodexGameTest {
                     require(beforeReopen == fixture.requests(), "Fork started another model turn");
                     return branch.connectedThread();
                 });
+
                 var check = new JsonObject();
                 check.addProperty("threadId", forkId);
                 check.addProperty("includeTurns", true);
@@ -256,6 +274,7 @@ final class CodexGameTest {
                 context.runOnClient(client -> {
                     require(book.remove(book.active()) && book.active() == session, "Could not close branch");
                 });
+
                 LOGGER.info("Codex branch copied exactly two turns into an independent verified thread");
                 boolean strict = Boolean.getBoolean("atelier.test.promptRead");
                 for (String action : strict
@@ -273,23 +292,26 @@ final class CodexGameTest {
                     require(fixture.roleReceived, "Missing developer instructions for Atelier");
                     require(prompt == (write || strict && operation.equals("context")),
                             "Unexpected prompt policy for " + action);
-                    if (prompt)
+                    if (prompt) {
                         context.runOnClient(c -> {
                             var q = session.team().question();
                             require(q.nativeRequest(), "Expected Codex prompt");
+
                             if (action.equals("allow") || action.equals("context")) {
                                 q.answer(0);
                                 return;
                             }
                             for (int i = 0; i < q.choices().size(); i++) {
-                                String label = q.choices().get(i).toLowerCase(java.util.Locale.ROOT);
+                                String label = q.choices().get(i).toLowerCase(Locale.ROOT);
                                 if (label.contains("decline") || label.contains("deny") || label.contains("拒绝")) {
                                     q.answer(i);
                                     return;
                                 }
                             }
+
                             throw new AssertionError("Missing refusal action " + q.choices());
                         });
+                    }
                     context.waitFor(c -> !session.busy(), 600);
                     String expected = switch (action) {
                         case "context" -> "points";
@@ -297,6 +319,7 @@ final class CodexGameTest {
                         case "allow" -> "Local probe";
                         default -> "user rejected";
                     };
+
                     require(fixture.probeOutput.contains(expected),
                             "Unexpected " + action + " result " + fixture.probeOutput);
                     LOGGER.info("Synthetic {} prompt={} verified {}", action, prompt, expected);
@@ -313,13 +336,15 @@ final class CodexGameTest {
                 context.waitFor(client -> events.stream().anyMatch(event -> event.has("method")
                         && event.get("method").getAsString().equals("turn/completed")
                         && event.toString().contains(second)), 600);
+
                 try {
                     attach(context, fixture, second);
                     throw new AssertionError("A tool-less thread was reported as ready");
-                } catch (java.util.concurrent.CompletionException e) {
+                } catch (CompletionException e) {
                     require(CodexThreads.failureKey(e).equals("atelier.codex.failure.mcp"),
                             "Unexpected attach failure");
                 }
+
                 context.runOnClient(client -> {
                     require(!session.connected(), "The failed connection was retained");
                     try {
@@ -344,6 +369,7 @@ final class CodexGameTest {
                 require(await(context, external.request("mcpServer/tool/call", tool)).toString().contains("Codex"),
                         "External thread did not get an MCP server");
                 tool.addProperty("tool", "atelier_message");
+
                 var staleArguments = new JsonObject();
                 staleArguments.addProperty("text", "Do not display a duplicate");
                 tool.add("arguments", staleArguments);
@@ -351,10 +377,11 @@ final class CodexGameTest {
                     var cached = await(context, external.request("mcpServer/tool/call", tool));
                     require(cached.toString().contains("Reply directly in the connected Codex thread"),
                             "The shared bridge did not handle the previously discovered message tool");
-                } catch (java.util.concurrent.CompletionException e) {
+                } catch (CompletionException e) {
                     require(e.getCause() instanceof CodexSocket.RpcException
                             && e.getCause().getMessage().contains("atelier_message"), "Unexpected cached tool error");
                 }
+
                 context.runOnClient(client -> require(session.lines().size() == 2, "Cached tool displayed a reply"));
                 LOGGER.info("Atelier E attached to an externally created thread");
                 // The external fixture was launched without --resume. Reopening a cached view
@@ -379,6 +406,7 @@ final class CodexGameTest {
             session.send("Inspect the south endpoint");
             session.anchors().clear();
         });
+
         context.waitFor(client -> session.lines().size() > initial + 2 && !session.busy(), 600);
         var current = StdioClient.read(await(context, external.request("mcpServer/tool/call", tool)), 0);
         var previous = current.getAsJsonArray("submittedMessages").asList().stream()
@@ -423,11 +451,13 @@ final class CodexGameTest {
                     && line.status().equals(I18n.get("atelier.undelivered"))),
                     "The queued message was not marked on disconnect "
                             + session.lines().stream().map(ln -> ln.status()).toList());
+
             try {
                 session.connectMcp();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+
             require(session.lines().stream()
                     .noneMatch(line -> line.text().equals("Only for the attached Codex thread")),
                     "The next session displayed a cancelled Codex message");
@@ -436,6 +466,7 @@ final class CodexGameTest {
             require(successor.raw("context", "{}").getAsJsonArray("content").size() == 1,
                     "The new client received text for the previous thread");
         }
+
         context.runOnClient(c -> session.disconnect());
         require(thread.equals(attach(context, fixture, thread)), "Could not reopen original Codex thread");
         context.runOnClient(c -> require(
@@ -472,6 +503,7 @@ final class CodexGameTest {
             require(game.level.getBlockState(pos).isAir(), "Codex wrote before approval");
             session.design().approve();
         });
+
         context.waitFor(game -> game.level.getBlockState(pos).is(Blocks.POLISHED_ANDESITE)
                 && !session.design().hasDraft(), 200);
         context.runOnClient(game -> session.history(false));
@@ -500,11 +532,13 @@ final class CodexGameTest {
                 context.waitTicks(2);
                 continue;
             }
+
             var socket = await(context, CodexSocket.connect(fixture.endpoint(), events::add, () -> {
             }));
             await(context, CodexThreads.initialize(socket));
             return socket;
         }
+
         throw new AssertionError("Local fixture did not bind");
     }
 

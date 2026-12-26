@@ -9,6 +9,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -30,8 +31,9 @@ final class ApiSwitchChecks {
     }
 
     private static void check(boolean condition, String message) {
-        if (!condition)
+        if (!condition) {
             throw new AssertionError(message);
+        }
     }
 
     static void run(ClientGameTestContext context) {
@@ -52,6 +54,7 @@ final class ApiSwitchChecks {
                     var calls = request.getAsJsonArray("messages").toString();
                     var auth = exchange.getRequestHeaders().getFirst("Authorization");
                     requests.add(new Request(path, model, ("Bearer fixture-" + model).equals(auth), calls));
+
                     var answer = new JsonObject();
                     answer.addProperty("role", "assistant");
                     if (model.equals("first") && !calls.contains("fixtureTitle")) {
@@ -63,12 +66,14 @@ final class ApiSwitchChecks {
                         tool.addProperty("id", "fixtureTitle");
                         tool.addProperty("type", "function");
                         tool.add("function", function);
-                        var tools = new com.google.gson.JsonArray();
+                        var tools = new JsonArray();
                         tools.add(tool);
                         answer.add("tool_calls", tools);
                     } else {
-                        if (model.equals("blocked"))
+                        if (model.equals("blocked")) {
                             interrupted.join();
+                        }
+
                         answer.addProperty("content", "received-" + model);
                     }
                     byte[] body = ("{\"choices\":[{\"message\":" + answer + "}]}").getBytes(StandardCharsets.UTF_8);
@@ -78,6 +83,7 @@ final class ApiSwitchChecks {
                 }
             });
             server.start();
+
             try {
                 context.runOnClient(c -> {
                     root.anchors().add(new BlockPos(23, 90, 1));
@@ -97,6 +103,7 @@ final class ApiSwitchChecks {
                     check(created.send("second-conversation"), "Parallel request refused");
                     return created;
                 });
+
                 context.waitFor(c -> requests.size() >= 2 && !other.busy(), 200);
                 release.complete(null);
                 context.waitFor(c -> requests.size() >= 3 && !root.busy()
@@ -112,6 +119,7 @@ final class ApiSwitchChecks {
                     check(root.send("pause-at-alpha"), "Interrupt fixture refused");
                     return root.scope;
                 });
+
                 context.waitFor(c -> requests.size() == 5, 200);
                 context.runOnClient(c -> {
                     root.applyApi(profile(server, "beta", "third"));
@@ -149,6 +157,7 @@ final class ApiSwitchChecks {
         } catch (IOException failure) {
             throw new AssertionError("Local API fixture failed", failure);
         }
+
         context.waitFor(c -> root.link().idle(), 100);
         System.out.println("Atelier API hot switch: parallel, multi-call, stop, endpoint isolation and restore passed");
     }

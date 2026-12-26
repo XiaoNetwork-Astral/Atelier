@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.camera;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import net.minecraft.core.BlockBox;
@@ -38,6 +39,7 @@ public final class ScenePlan {
                 break;
             }
         }
+
         while (whole.size() <= MAX_TILES) {
             int oversized = -1;
             for (int i = 0; i < whole.size(); i++) {
@@ -47,11 +49,13 @@ public final class ScenePlan {
                     break;
                 }
             }
+
             if (oversized < 0) {
                 if (whole.stream().mapToLong(ScenePlan::volume).sum() <= MAX_VOLUME
                         && whole.stream().mapToLong(ScenePlan::chunks).sum() <= MAX_STITCHED_CHUNKS) {
                     return List.copyOf(whole);
                 }
+
                 break;
             }
             var halves = split(whole.remove(oversized));
@@ -68,6 +72,7 @@ public final class ScenePlan {
             if (samples.size() >= Math.min(MAX_TILES - 2, regions.size() + 4)) {
                 break;
             }
+
             for (var region : regions) {
                 if (region.contains(anchor)) {
                     addSample(samples, region, anchor);
@@ -75,13 +80,15 @@ public final class ScenePlan {
                 }
             }
         }
+
         var strata = new ArrayList<>(regions);
         while (strata.size() < MAX_TILES) {
             var largest = strata.stream().filter(box -> volume(box) > TILE_VOLUME || chunks(box) > TILE_CHUNKS)
-                    .max(java.util.Comparator.comparingLong(ScenePlan::volume)).orElse(null);
+                    .max(Comparator.comparingLong(ScenePlan::volume)).orElse(null);
             if (largest == null) {
                 break;
             }
+
             int index = strata.indexOf(largest);
             strata.remove(index);
             strata.addAll(index, split(largest));
@@ -101,6 +108,7 @@ public final class ScenePlan {
             for (var area : areas) {
                 subtract(area, tile, remaining);
             }
+
             areas = remaining;
         }
         return areas;
@@ -116,6 +124,7 @@ public final class ScenePlan {
                             Math.max(bounds.max().getY(), region.max().getY()),
                             Math.max(bounds.max().getZ(), region.max().getZ())));
         }
+
         return bounds;
     }
 
@@ -136,22 +145,26 @@ public final class ScenePlan {
             if (!blank.contains(center)) {
                 continue;
             }
+
             var tile = blank;
             while (volume(tile) > TILE_VOLUME || chunks(tile) > TILE_CHUNKS) {
                 var axis = longest(tile);
                 if (chunks(tile) > TILE_CHUNKS) {
                     axis = length(tile, Axis.X) >= length(tile, Axis.Z) ? Axis.X : Axis.Z;
                 }
+
                 int size = (int) (length(tile, axis) / 2);
                 int lower = Math.clamp(coordinate(center, axis) - size / 2, coordinate(tile.min(), axis),
                         coordinate(tile.max(), axis) - size + 1);
                 tile = slice(tile, axis, lower, lower + size - 1);
             }
+
             if (samples.size() < MAX_TILES
                     && samples.stream().mapToLong(ScenePlan::volume).sum() + volume(tile) <= MAX_VOLUME
                     && samples.stream().mapToLong(ScenePlan::chunks).sum() + chunks(tile) <= MAX_STITCHED_CHUNKS) {
                 samples.add(tile);
             }
+
             return;
         }
     }
@@ -161,6 +174,7 @@ public final class ScenePlan {
         if (chunks(box) > TILE_CHUNKS) {
             axis = length(box, Axis.X) >= length(box, Axis.Z) ? Axis.X : Axis.Z;
         }
+
         int low = coordinate(box.min(), axis);
         int high = coordinate(box.max(), axis);
         int middle = low + (high - low) / 2;
@@ -188,6 +202,7 @@ public final class ScenePlan {
             remaining.add(area);
             return;
         }
+
         var middle = area;
         for (var axis : Axis.values()) {
             int low = coordinate(middle.min(), axis);
@@ -197,6 +212,7 @@ public final class ScenePlan {
             if (low < from) {
                 remaining.add(slice(middle, axis, low, from - 1));
             }
+
             if (to < high) {
                 remaining.add(slice(middle, axis, to + 1, high));
             }

@@ -24,17 +24,21 @@ final class LanguageTest {
     @Test
     void playerLabelsNeverUseDotSeparators() throws IOException {
         var dots = Pattern.compile("[\\u00b7\\u2022\\u2027\\u2219\\u22c5\\u30fb]");
-        for (String language : new String[]{"zh_cn", "en_us"})
-            for (var entry : read(language).entrySet())
+        for (String language : new String[]{"zh_cn", "en_us"}) {
+            for (var entry : read(language).entrySet()) {
                 assertFalse(dots.matcher(entry.getValue().getAsString()).find(), language + " " + entry.getKey());
+            }
+        }
     }
 
     @Test
     void interfaceTextKeepsOnlyNonSentenceDots() throws IOException {
         var stop = Pattern.compile("[。．]|\\.(?=\\s|$|[)\"）])");
-        for (String language : new String[]{"zh_cn", "en_us"})
-            for (var entry : read(language).entrySet())
+        for (String language : new String[]{"zh_cn", "en_us"}) {
+            for (var entry : read(language).entrySet()) {
                 assertFalse(stop.matcher(entry.getValue().getAsString()).find(), language + " " + entry.getKey());
+            }
+        }
     }
 
     @Test
@@ -43,7 +47,8 @@ final class LanguageTest {
         var zh = read("zh_cn");
         assertEquals(en.keySet(), zh.keySet());
         for (String key : en.keySet()) {
-            String source = en.get(key).getAsString(), translation = zh.get(key).getAsString();
+            String source = en.get(key).getAsString();
+            String translation = zh.get(key).getAsString();
             assertFalse(source.isBlank() || translation.isBlank(), key);
             assertEquals(PLACEHOLDER.matcher(source).results().count(),
                     PLACEHOLDER.matcher(translation).results().count(), key);

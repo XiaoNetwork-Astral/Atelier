@@ -160,6 +160,7 @@ public final class NativeBrush {
                 }
             });
         }
+
         return List.copyOf(path);
     }
 

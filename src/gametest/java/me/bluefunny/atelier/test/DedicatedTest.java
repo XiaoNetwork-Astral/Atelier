@@ -37,6 +37,7 @@ final class DedicatedTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+
         properties.setProperty("level-name", "atelier-dedicated");
         properties.setProperty("gamemode", "creative");
         properties.setProperty("force-gamemode", "true");
@@ -55,6 +56,7 @@ final class DedicatedTest {
                     if (players.size() != 1) {
                         throw new AssertionError("Dedicated test must connect exactly one client");
                     }
+
                     return players.getFirst().getGameProfile().getName();
                 });
                 dedicated.runCommand("op " + playerName);
@@ -64,6 +66,7 @@ final class DedicatedTest {
                     if (!server.getPlayerList().isOp(player.getGameProfile()) || !player.isCreative()) {
                         throw new AssertionError("Dedicated test player must be op and in creative mode");
                     }
+
                     RiverFixture.reset(server.overworld(), false);
                     player.teleportTo(15.5, 80, -1.5);
                 });
@@ -74,6 +77,7 @@ final class DedicatedTest {
                         tutorial.onClose();
                     }
                 });
+
                 context.waitFor(client -> !client.isPaused(), 20);
 
                 var session = AtelierClient.session();
@@ -83,11 +87,13 @@ final class DedicatedTest {
                         if (client.level == null || session.connected()) {
                             throw new AssertionError("Dedicated client session was not ready for MCP");
                         }
+
                         try {
                             session.connectMcp();
                         } catch (IOException failure) {
                             throw new UncheckedIOException(failure);
                         }
+
                         return session.descriptor().toAbsolutePath();
                     });
                     try (var mcp = new StdioClient(context, descriptor)) {
@@ -128,6 +134,7 @@ final class DedicatedTest {
                             session.title("Server chat");
                             session.draft("Server draft");
                         }
+
                         session.disconnect();
                     });
                     context.waitFor(client -> session.link().idle(), 60);
@@ -136,6 +143,7 @@ final class DedicatedTest {
                     }
                 }
             }
+
             context.runOnClient(client -> {
                 if (client.level != null || AtelierClient.session().connected()) {
                     throw new AssertionError("Dedicated client remained connected after test teardown");
@@ -149,6 +157,7 @@ final class DedicatedTest {
                         require(!restored.connected() && restored.title().equals("Server chat")
                                 && restored.draft().equals("Server draft"), "Lost chat on server reconnect");
                     });
+
                     LOGGER.info("Dedicated server conversation restored offline");
                 }
             }
@@ -202,6 +211,7 @@ final class DedicatedTest {
                 HistoryProbe.awaitVerified(context);
                 return id;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Dedicated action timed out: " + id);

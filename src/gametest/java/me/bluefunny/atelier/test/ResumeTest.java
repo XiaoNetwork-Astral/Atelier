@@ -3,6 +3,7 @@ package me.bluefunny.atelier.test;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,7 +101,8 @@ final class ResumeTest {
                         "Resume test area is not clear at " + position);
             }
         });
-        java.nio.file.Path descriptor = connect(context, session);
+
+        Path descriptor = connect(context, session);
         try (var mcp = new StdioClient(context, descriptor)) {
             mcp.call("context", "{}");
             context.waitFor(c -> !session.anchors().hasLocks(), 240);
@@ -154,6 +156,7 @@ final class ResumeTest {
                     require(server.overworld().getBlockState(position).is(Blocks.STONE_BRICKS),
                             "Saved action missed " + position);
                 }
+
                 require(server.getPlayerList().getPlayers().getFirst().gameMode.destroyBlock(MANUAL_POSITION.east()),
                         "Player could not remove scaffolding");
             });
@@ -196,7 +199,7 @@ final class ResumeTest {
         SiteAuditTest.manualEdit(context, PROTECTED_MANUAL, Blocks.GOLD_BLOCK);
         changeReviewContents(server, false);
         AtelierSession session = AtelierClient.session();
-        java.nio.file.Path descriptor = connect(context, session);
+        Path descriptor = connect(context, session);
         try (var mcp = new StdioClient(context, descriptor)) {
             mcp.call("context", "{}");
             context.waitFor(c -> session.anchors().all().size() == 2, 240);
@@ -238,13 +241,14 @@ final class ResumeTest {
                     """);
             require(actionList.get("total").getAsInt() == 0,
                     "In-memory undo history unexpectedly survived reopening: " + actionList);
-            for (String operation : java.util.List.of("undo", "redo")) {
+            for (String operation : List.of("undo", "redo")) {
                 String args = "{\"op\":\"" + operation + "\"}";
                 require(mcp.rejectedAction(args).has("isError"), "Model can use " + operation);
                 var empty = HistoryProbe.playerAction(context, args);
                 require(Values.text(empty, "error", "").contains("Nothing to " + operation + " in this project"),
                         "Implicit " + operation + " did not report empty live history: " + empty);
             }
+
             JsonObject archived = actionStatus(mcp);
             require(archived.get("archived").getAsBoolean()
                     && !archived.get("undoAvailable").getAsBoolean()
@@ -317,6 +321,7 @@ final class ResumeTest {
                 session.anchors().remove(regions
                         .indexOf(regions.stream().filter(a -> a.bounds().equals(SITE)).findFirst().orElseThrow()));
             });
+
             CityTest.resume(context, server, mcp);
         } finally {
             context.runOnClient(client -> session.disconnect());
@@ -351,6 +356,7 @@ final class ResumeTest {
         require(protection.getAsJsonObject("area").equals(Values.box(BlockBox.of(PROTECTED_MARKER)))
                 && recent.get("total").getAsInt() > 0 && projects.getAsJsonArray("projects").size() == 1,
                 "The source project needs its live history and named marker protection");
+
         for (var refused : List.of(
                 mcp.rejectedOperation("project", "{\"op\":\"select\",\"project\":\"invalid-selection\"}"),
                 mcp.raw("project",
@@ -363,6 +369,7 @@ final class ResumeTest {
                     && protection.equals(getProjectEntry(mcp, "protect", "marker")),
                     "Invalid selection changed the current project, history or protection: " + refused);
         }
+
         claimMain(context, mcp);
         var attempt = mcp.call("build", """
                 {"parts":[{"block":"stone","from":%s}]}
@@ -385,6 +392,7 @@ final class ResumeTest {
             for (var pos : List.of(PENDING_VIEW_EDIT, REOPENED_VIEW_EDIT, OUTSIDE_VIEW_EDIT, MOVED_VIEW_EDIT)) {
                 require(game.overworld().getBlockState(pos).isAir(), "Review fixture is occupied: " + pos);
             }
+
             require(game.overworld().getBlockState(REVIEW_CHEST).isAir()
                     && game.overworld().setBlock(REVIEW_CHEST, Blocks.CHEST.defaultBlockState(), Block.UPDATE_CLIENTS),
                     "Could not place the camera fixture chest");
@@ -437,6 +445,7 @@ final class ResumeTest {
                         "Saved or new edit is missing: " + pos);
             }
         });
+
         for (String camera : List.of("pending-view", "reopened-view", "remote-view")) {
             var entry = getProjectEntry(mcp, "camera", camera);
             require(entry.has("review"), "A changed view did not request a review: " + entry);
@@ -445,11 +454,13 @@ final class ResumeTest {
             var entry = getProjectEntry(mcp, "component", component);
             require(entry.has("review"), "A changed component did not request a review: " + entry);
         }
+
         for (String component : List.of("higher-range", "outside-world")) {
             var entry = getProjectEntry(mcp, "component", component);
             require(entry.has("area") && !entry.has("review"),
                     "Recording an out-of-world area should retain the note without a review: " + entry);
         }
+
         var adjacent = getProjectEntry(mcp, "camera", "adjacent-view");
         require(!adjacent.has("review"), "An edit outside the sightline flagged the camera: " + adjacent);
         var local = mcp.call("project", """
@@ -479,6 +490,7 @@ final class ResumeTest {
             long previousRevision = BlockRevisions.at(chunk, REVIEW_CHEST);
             var chest = (ChestBlockEntity) level.getBlockEntity(REVIEW_CHEST);
             require(chest != null, "The camera fixture chest is missing");
+
             if (manual) {
                 var owner = game.getPlayerList().getPlayers().getFirst().getUUID();
                 PlayerEdit.by(owner, () -> {
@@ -490,6 +502,7 @@ final class ResumeTest {
                 chest.setItem(0, new ItemStack(Items.IRON_INGOT));
                 chest.setChanged();
             }
+
             require(chunk.getBlockState(REVIEW_CHEST) == previousState
                     && BlockRevisions.at(chunk, REVIEW_CHEST) != previousRevision,
                     "Changing chest contents must advance the revision without changing block state");
@@ -511,6 +524,7 @@ final class ResumeTest {
             var entry = getProjectEntry(mcp, "camera", camera);
             require(!entry.has("review"), "Changing only chest contents flagged a camera: " + entry);
         }
+
         SiteAuditTest.manualEdit(context, REVIEW_CHEST.east(), Blocks.GOLD_BLOCK);
         for (String camera : List.of("chest-view", "chest-ortho")) {
             var entry = getProjectEntry(mcp, "camera", camera);
@@ -544,11 +558,13 @@ final class ResumeTest {
                 "Reopened protection zone did not exclude the proposed writes: " + blocked);
         requireZeroWritable(blocked, "project protection");
         var namedAreas = new HashMap<String, JsonObject>();
+
         for (var value : blocked.getAsJsonObject("feedback").getAsJsonObject("projectProtection")
                 .getAsJsonArray("entries")) {
             var entry = value.getAsJsonObject();
             namedAreas.put(entry.get("name").getAsString(), entry.getAsJsonObject("area"));
         }
+
         require(namedAreas.equals(Map.of("marker-zone", Values.box(PROTECTED_AREA),
                 "marker", Values.box(BlockBox.of(PROTECTED_MARKER)))),
                 "Overlapping project records were missing from the immediate feedback: " + blocked);
@@ -692,6 +708,7 @@ final class ResumeTest {
                     require(level.getBlockState(pos).isAir(), "Unbuilt plot fixture is occupied at " + pos);
                 }
             }
+
             level.setBlock(TASK_PLOT.min(), Blocks.COBBLESTONE.defaultBlockState(), 2);
         });
         requirePlotSurvey(mcp, SURVEYED_PLOT, "minecraft:air");
@@ -717,6 +734,7 @@ final class ResumeTest {
             require(level.setBlock(TASK_PLOT.min().east(), Blocks.STONE.defaultBlockState(), 2),
                     "Could not simulate a non-player world change in the unsurveyed task plot");
         });
+
         SiteAuditTest.manualEdit(context, SURVEYED_PLOT.min(), Blocks.GOLD_BLOCK);
 
         server.runOnServer(game -> {
@@ -727,6 +745,7 @@ final class ResumeTest {
             require(RemoteChunkProbe.loaded
                     && level.getChunkSource().getChunkNow(REMOTE_CHUNK.x, REMOTE_CHUNK.z) != null,
                     "The on-demand load did not expose the remote task chunk");
+
             for (var cell : REMOTE_PLOT) {
                 require(level.getBlockState(cell).isAir(), "Remote unbuilt plot fixture is occupied at " + cell);
             }
@@ -753,6 +772,7 @@ final class ResumeTest {
         require(survey.getAsJsonObject("volume").get("known").getAsInt() == area.sizeX()
                 && runs.size() == expectedStates.length,
                 "Unbuilt plot survey did not cover its expected states: " + survey);
+
         for (int i = 0; i < expectedStates.length; i++) {
             require(expectedStates[i].equals(runs.get(i).getAsJsonArray().get(4).getAsString()),
                     "Unbuilt plot survey saw an unexpected block: " + survey);
@@ -769,6 +789,7 @@ final class ResumeTest {
             part.addProperty("block", "smooth_stone");
             parts.add(part);
         }
+
         var build = new JsonObject();
         build.add("parts", parts);
         var request = build.toString();
@@ -786,9 +807,11 @@ final class ResumeTest {
                 complete(context, mcp, accepted.get("action").getAsString()).get("changed").getAsInt() == 6,
                 "Fresh reads did not allow both plots");
         server.runOnServer(game -> {
-            for (var area : List.of(SURVEYED_PLOT, TASK_PLOT))
-                for (var pos : area)
+            for (var area : List.of(SURVEYED_PLOT, TASK_PLOT)) {
+                for (var pos : area) {
                     require(game.overworld().getBlockState(pos).is(Blocks.SMOOTH_STONE), "Missing edit at " + pos);
+                }
+            }
         });
     }
 
@@ -798,6 +821,7 @@ final class ResumeTest {
             var cell = value.getAsJsonObject();
             reasons.put(Values.point(cell, "at"), cell.get("reason").getAsString());
         }
+
         return reasons;
     }
 
@@ -872,6 +896,7 @@ final class ResumeTest {
             require(level.getBlockState(position).is(Blocks.SMOOTH_STONE),
                     "Player could not restore the remote ABA block");
         });
+
         eviction = awaitRemoteUnload(context, server);
         var rejected = mcp.raw("action", "{\"op\":\"present\"}");
         require(rejected.has("isError") && rejected.toString().contains("1538"),
@@ -892,6 +917,7 @@ final class ResumeTest {
                 if (!RemoteChunkProbe.loaded && eviction != null) {
                     return eviction;
                 }
+
                 if (ticks >= nextFlush && flushes < 2) {
                     // Flush the normal unload queue once the remote chunk has lost its FULL ticket.
                     server.runOnServer(game -> game.overworld().getChunkSource().save(true));
@@ -899,6 +925,7 @@ final class ResumeTest {
                     nextFlush = ticks + 5;
                 }
             }
+
             context.waitTick();
         }
         throw new AssertionError(
@@ -913,11 +940,13 @@ final class ResumeTest {
             if (chunk == null) {
                 return tick + " unloaded";
             }
+
             var section = chunk.getSection(chunk.getSectionIndex(REMOTE_PLOT.min().getY()));
             var states = new JsonArray();
             for (var pos : REMOTE_PLOT) {
                 states.add(BlockStateParser.serialize(chunk.getBlockState(pos)));
             }
+
             return tick + " chunk=" + System.identityHashCode(chunk) + " section=" + System.identityHashCode(section)
                     + " states=" + states;
         });
@@ -953,6 +982,7 @@ final class ResumeTest {
             } else if (eviction != null) {
                 eviction.reloaded(chunk);
             }
+
             loaded = present;
         }
     }
@@ -1025,19 +1055,25 @@ final class ResumeTest {
         for (;;) {
             for (var value : first.getAsJsonArray("entries")) {
                 var entry = value.getAsJsonObject();
-                if (entry.get("name").getAsString().startsWith("00-"))
+                if (entry.get("name").getAsString().startsWith("00-")) {
                     page.add(entry);
+                }
             }
-            if (!first.has("nextOffset"))
+
+            if (!first.has("nextOffset")) {
                 break;
+            }
             int offset = first.get("nextOffset").getAsInt();
             require(offset % 16 == 0, "Incomplete project page: " + first);
             first = mcp.call("project", "{\"op\":\"list\",\"kind\":\"goal\",\"offset\":" + offset + "}");
         }
+
         require(page.size() == 17, "Missing project entries across pages: " + page);
-        for (int i = 0; i < page.size(); i++)
+        for (int i = 0; i < page.size(); i++) {
             require(page.get(i).getAsJsonObject().get("name").getAsString().equals("00-" + (char) ('a' + i)),
                     "Project page did not follow stable name order: " + page);
+        }
+
         return page;
     }
 
@@ -1052,6 +1088,7 @@ final class ResumeTest {
         for (int i = 0; i < positions.size(); i++) {
             changes.put(Values.point(positions.get(i), "changedPositions"), states.get(i).getAsString());
         }
+
         var expected = Map.of(MANUAL_POSITION, "minecraft:gold_block", MANUAL_POSITION.east(), "minecraft:air",
                 MANUAL_POSITION.west(), "minecraft:stone_bricks");
         for (var entry : expected.entrySet()) {
@@ -1086,6 +1123,7 @@ final class ResumeTest {
             for (var pos : OWNERSHIP_PLOT) {
                 require(level.getBlockState(pos).isAir(), "Named protection fixture is occupied at " + pos);
             }
+
             require(level.setBlock(OWNERSHIP_PLOT.min().east(), Blocks.COBBLESTONE.defaultBlockState(),
                     Block.UPDATE_CLIENTS),
                     "Could not seed the block the player will remove");
@@ -1116,6 +1154,7 @@ final class ResumeTest {
                     Block.UPDATE_CLIENTS),
                     "Could not simulate a non-player change inside the protection");
         });
+
         SiteAuditTest.manualEdit(context, OWNERSHIP_PLOT.min(), Blocks.GOLD_BLOCK);
     }
 
@@ -1151,14 +1190,17 @@ final class ResumeTest {
                 "Unprotected targets were not built");
         mcp.changeProtection("{\"op\":\"remove\",\"kind\":\"protect\",\"name\":\"" + OWNERSHIP_PROTECTION + "\"}");
         claimMain(context, mcp);
+
         var afterRemoval = mcp.call("build", build.toString());
         require(afterRemoval.get("planned").getAsInt() == 1 &&
                 complete(context, mcp, afterRemoval.get("action").getAsString()).get("changed").getAsInt() == 1,
                 "Removing the explicit protection did not allow construction");
         server.runOnServer(game -> {
-            for (var pos : OWNERSHIP_PLOT)
+            for (var pos : OWNERSHIP_PLOT) {
                 require(game.overworld().getBlockState(pos).is(Blocks.DIAMOND_BLOCK), "Missing edit at " + pos);
+            }
         });
+
         require(!namedProtectionChunkLoaded(server), "Local work loaded the untouched remote protection");
 
     }
@@ -1173,7 +1215,7 @@ final class ResumeTest {
         });
     }
 
-    private static java.nio.file.Path connect(ClientGameTestContext context, AtelierSession session) {
+    private static Path connect(ClientGameTestContext context, AtelierSession session) {
         try {
             return context.computeOnClient(client -> {
                 session.join(client.level);
@@ -1183,6 +1225,7 @@ final class ResumeTest {
                 } catch (IOException failure) {
                     throw new UncheckedIOException(failure);
                 }
+
                 return session.descriptor().toAbsolutePath();
             });
         } catch (UncheckedIOException failure) {
@@ -1207,6 +1250,7 @@ final class ResumeTest {
         if (area != null) {
             args.add("area", Values.box(area));
         }
+
         args.add("data", JsonParser.parseString(data));
         return mcp.call("project", args.toString());
     }
@@ -1232,6 +1276,7 @@ final class ResumeTest {
             if (!phase.equals("queued") && !phase.equals("running")) {
                 return status;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Saved test action did not finish: " + action);

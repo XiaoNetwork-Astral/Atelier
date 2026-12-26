@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.test;
 
+import java.util.List;
+
 import com.google.gson.JsonObject;
 
 import org.slf4j.Logger;
@@ -59,9 +61,11 @@ final class SelectiveTest {
         DesignTest.approve(context, mcp);
         check(context, mcp, otherId, 1, 0);
         HistoryProbe.awaitVerified(context);
-        for (String op : java.util.List.of("undo", "redo", "replace_remaining"))
-            if (!mcp.rejectedAction("{\"op\":\"" + op + "\",\"action\":\"" + id + "\"}").has("isError"))
+        for (String op : List.of("undo", "redo", "replace_remaining")) {
+            if (!mcp.rejectedAction("{\"op\":\"" + op + "\",\"action\":\"" + id + "\"}").has("isError")) {
                 throw new AssertionError("Model gained access to player history");
+            }
+        }
 
         String firstUndo = undo(context, mcp, id, "undo", "[13,111,5]", 1, 0);
         requireError(context, """
@@ -116,6 +120,7 @@ final class SelectiveTest {
             expectBlock(level, OLDER_BLOCK, Blocks.AIR.defaultBlockState(), "After advancing to older history");
             level.setBlock(MANUAL_BLOCK, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         });
+
         LOGGER.info("Atelier D selective history kept both door halves and reversed individual areas independently");
     }
 
@@ -146,6 +151,7 @@ final class SelectiveTest {
                 return;
             }
         }
+
         throw new AssertionError("Expected " + reason + " at " + pos.toShortString() + ": " + details);
     }
 
@@ -198,6 +204,7 @@ final class SelectiveTest {
                 if (current.get("changed").getAsInt() != changed || current.get("skipped").getAsInt() != skipped) {
                     throw new AssertionError("Incorrect selective undo: " + current);
                 }
+
                 return;
             }
             context.waitTicks(2);

@@ -19,6 +19,7 @@ final class CodexRecoveryTest {
             assertTrue(retry.take(time));
             assertFalse(retry.take(time));
         }
+
         retry.failed("failure.missing", time, true);
         assertFalse(retry.pending());
         assertEquals("failure.missing", retry.failure());

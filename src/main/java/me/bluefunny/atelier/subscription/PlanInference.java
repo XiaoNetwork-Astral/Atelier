@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -55,9 +56,11 @@ public final class PlanInference implements ModelConnection {
     private String effort;
     private boolean vision;
     private volatile LiveReply live;
+
     public void configure(String model, String effort, boolean vision) {
-        if (!pending.isEmpty() || closed)
+        if (!pending.isEmpty() || closed) {
             throw new IllegalStateException("Model is busy");
+        }
         this.model = model;
         this.effort = effort;
         this.vision = vision;
@@ -67,21 +70,26 @@ public final class PlanInference implements ModelConnection {
     public String model() {
         return model;
     }
+
     @Override
     public PlanInference fork() {
         return new PlanInference(token, model, vision, effort);
     }
+
     public String effort() {
         return effort;
     }
+
     @Override
     public boolean vision() {
         return vision;
     }
+
     @Override
     public LiveReply live() {
         return live;
     }
+
     private ResponsesJson json;
     private ToolRole role = ToolRole.LEAD;
 
@@ -94,6 +102,7 @@ public final class PlanInference implements ModelConnection {
     private ResponsesJson definitions() {
         return new ResponsesJson(vision, true, role.scope(ToolCatalog.direct(null, vision)));
     }
+
     private final HttpClient http;
     private final Set<CompletableFuture<JsonObject>> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -110,6 +119,7 @@ public final class PlanInference implements ModelConnection {
         if (this.model.isEmpty()) {
             throw new IllegalArgumentException("Select a ChatGPT model");
         }
+
         json = definitions();
         http = SubscriptionTls.client();
     }
@@ -127,9 +137,11 @@ public final class PlanInference implements ModelConnection {
         pending.add(result);
         result.whenComplete((reply, failure) -> {
             pending.remove(result);
-            if (live == progress)
+            if (live == progress) {
                 live = null;
+            }
         });
+
         if (closed) {
             result.cancel(false);
             return result;
@@ -143,6 +155,7 @@ public final class PlanInference implements ModelConnection {
             result.completeExceptionally(new Failure("Invalid conversation history"));
             return result;
         }
+
         start(result, token, credential -> {
             var request = request(RESPONSES, credential, "text/event-stream")
                     .header("Content-Type", "application/json")
@@ -156,6 +169,7 @@ public final class PlanInference implements ModelConnection {
                 if (!"text/event-stream".equalsIgnoreCase(contentType.split(";", 2)[0].strip())) {
                     throw responseFailure("Unexpected Responses content type", 200, id);
                 }
+
                 try {
                     return ResponsesEvents.read(body, json, id, progress, credential);
                 } catch (IOException interrupted) {
@@ -180,6 +194,7 @@ public final class PlanInference implements ModelConnection {
                 if (data.length > MAX_CATALOG_BYTES) {
                     throw responseFailure("ChatGPT model catalog is too large", 200, id);
                 }
+
                 try {
                     return ResponsesJson.catalog(new String(data, StandardCharsets.UTF_8));
                 } catch (RuntimeException malformed) {
@@ -218,8 +233,10 @@ public final class PlanInference implements ModelConnection {
                     if (error != null) {
                         shape = "error";
                     } else {
-                        if (document.has("detail"))
+                        if (document.has("detail")) {
                             shape = "detail";
+                        }
+
                         error = document;
                     }
                 }
@@ -253,7 +270,7 @@ public final class PlanInference implements ModelConnection {
                     return;
                 }
                 if (unavailable != null || credential == null || credential.isBlank()) {
-                    var cause = unavailable instanceof java.util.concurrent.CompletionException
+                    var cause = unavailable instanceof CompletionException
                             ? unavailable.getCause()
                             : unavailable;
                     result.completeExceptionally(cause instanceof SignIn.Failure
@@ -261,6 +278,7 @@ public final class PlanInference implements ModelConnection {
                             : new Failure("ChatGPT plan authorization is unavailable"));
                     return;
                 }
+
                 var worker = Thread.ofVirtual().unstarted(() -> {
                     if (result.isDone()) {
                         return;
@@ -285,6 +303,7 @@ public final class PlanInference implements ModelConnection {
                         worker.interrupt();
                     }
                 });
+
                 worker.start();
             });
         } catch (RuntimeException unavailable) {

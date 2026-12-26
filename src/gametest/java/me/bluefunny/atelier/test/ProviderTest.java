@@ -38,6 +38,7 @@ final class ProviderTest {
         if (keyFile == null || keyFile.isBlank()) {
             return;
         }
+
         var session = AtelierClient.session();
         world.getServer().runOnServer(server -> RiverFixture.reset(server.overworld(), false));
         var provider = provider(Path.of(keyFile));
@@ -52,16 +53,20 @@ final class ProviderTest {
                 list.addProperty("op", "list");
                 return session.link().call("atelier_action", list);
             });
+
             context.waitFor(client -> existing.isDone(), 40);
             int priorActions = existing.join().get("total").getAsInt();
-            if (!context.computeOnClient(client -> session.send(PROMPT)))
+            if (!context.computeOnClient(client -> session.send(PROMPT))) {
                 throw new AssertionError("Live provider rejected the bridge request");
+            }
+
             long start = System.nanoTime();
             for (int i = 0; i < 16_000 && context.computeOnClient(client -> session.stoppable()
                     || session.design().hasDraft() || !session.link().idle()); i++) {
                 if (provider.calls() > 14 || System.nanoTime() - start > TimeUnit.MINUTES.toNanos(3)) {
                     throw new AssertionError("Live provider exceeded this test's request or time budget");
                 }
+
                 context.waitTick();
             }
             context.waitTicks(16);
@@ -73,6 +78,7 @@ final class ProviderTest {
                         || session.status().contains("failed")) {
                     throw new AssertionError("Incomplete provider turn: " + session.status());
                 }
+
                 var list = new JsonObject();
                 list.addProperty("op", "list");
                 return session.link().call("atelier_action", list);
@@ -80,14 +86,17 @@ final class ProviderTest {
             context.waitFor(client -> receipts.isDone(), 30);
             var actions = receipts.join().getAsJsonArray("actions");
             int count = receipts.join().get("total").getAsInt() - priorActions;
-            if (count <= 0)
+            if (count <= 0) {
                 throw new AssertionError("Live provider recorded no new bridge actions");
+            }
+
             for (int i = Math.max(0, actions.size() - count); i < actions.size(); i++) {
                 var action = actions.get(i).getAsJsonObject();
                 LOGGER.info("Live action {} {} planned, {} processed, {} changed, {} conflicts in {}",
                         action.get("phase"), action.get("planned"), action.get("processed"),
                         action.get("changed"), action.get("skipped"), action.get("bounds"));
             }
+
             world.getServer().runOnServer(server -> {
                 int deck = 0;
                 for (var pos : BlockBox.of(new BlockPos(13, 80, 0), new BlockPos(17, 80, 16))) {
@@ -102,6 +111,7 @@ final class ProviderTest {
                         LOGGER.info("Missing deck cell at {} had {}", pos, state);
                     }
                 }
+
                 if (deck != 84) {
                     throw new AssertionError("Provider deck had " + deck + " of 84 required planks");
                 }
@@ -112,6 +122,7 @@ final class ProviderTest {
                         }
                     }
                 }
+
                 for (var pos : BlockBox.of(new BlockPos(11, 73, 3), new BlockPos(19, 78, 13))) {
                     if (!server.overworld().getBlockState(pos).isAir()) {
                         throw new AssertionError("Provider obstructed navigation at " + pos);
@@ -135,6 +146,7 @@ final class ProviderTest {
         if (endpoint == null && model == null && key == null && deepSeek != null && !deepSeek.isBlank()) {
             return provider(Path.of(deepSeek));
         }
+
         if (deepSeek != null || endpoint == null || model == null || key == null) {
             throw new IllegalStateException("Choose one provider and supply its own test credentials");
         }

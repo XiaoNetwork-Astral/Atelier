@@ -49,6 +49,7 @@ final class CameraTest {
                     blocks.put(pos.immutable(), state);
                 }
             }
+
             return blocks;
         });
         context.runOnClient(client -> {
@@ -65,6 +66,7 @@ final class CameraTest {
             ToolManager.setCurrentToolIndex((ToolManager.getCurrentToolIndex() + 1) % ToolManager.getTools().size());
             Selection.addAABB(RiverFixture.SOUTH, RiverFixture.SOUTH);
         });
+
         var again = context.computeOnClient(client -> captureWithoutSideEffects(client, states)).render(view);
         var first = image.getRGB(0, 0, 640, 432, null, 0, 640);
         if (!Arrays.equals(first, again.getRGB(0, 0, 640, 432, null, 0, 640))) {
@@ -73,6 +75,7 @@ final class CameraTest {
         if (mesh.quadCount() < 100 || Arrays.stream(first).distinct().count() < 100) {
             throw new AssertionError("Missing scene geometry or texture");
         }
+
         long grassPixels = Arrays.stream(first).filter(pixel -> {
             int red = (pixel >>> 16) & 255;
             int green = (pixel >>> 8) & 255;
@@ -82,11 +85,13 @@ final class CameraTest {
         if (grassPixels < 500) {
             throw new AssertionError("River banks are not recognizable: " + grassPixels + " lit grass pixels");
         }
+
         try {
             ImageIO.write(image, "png", Path.of("atelier-river.png").toFile());
         } catch (IOException e) {
             throw new AssertionError(e);
         }
+
         LOGGER.info("Atelier A6 rendered {} quads from the same viewpoint twice", mesh.quadCount());
     }
 
@@ -106,6 +111,7 @@ final class CameraTest {
                 || mask != MaskManager.getDestMask().getClass() || tool != ToolManager.getCurrentToolIndex()) {
             throw new AssertionError("Camera capture replaced client state");
         }
+
         return mesh;
     }
 }

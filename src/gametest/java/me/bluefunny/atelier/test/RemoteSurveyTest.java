@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -60,6 +61,7 @@ final class RemoteSurveyTest {
             if (!activePlayers.remove(player.getUUID())) {
                 throw new AssertionError("Missing Axiom test player");
             }
+
             try {
                 WorldSurvey.read(player, region, false);
                 throw new AssertionError("Inactive Axiom player received chunk data");
@@ -74,11 +76,13 @@ final class RemoteSurveyTest {
                     || missing.getAsJsonObject("volume").get("unknown").getAsLong() != 1) {
                 throw new AssertionError("An unloaded position must be unknown: " + missing);
             }
+
             return WorldSurvey.read(player, region, true).thenApply(view -> {
                 var actual = view.state(REMOTE);
                 if (actual == null || actual != server.overworld().getBlockState(REMOTE)) {
                     throw new AssertionError("Remote chunk state differs from the server");
                 }
+
                 return actual;
             });
         });
@@ -86,6 +90,7 @@ final class RemoteSurveyTest {
         var state = result.join();
         context.runOnClient(client -> {
             assertRemoteNotCached(client.level);
+
             if (!client.player.position().equals(position)) {
                 throw new AssertionError(
                         "Remote sampling moved the player from " + position + " to " + client.player.position());
@@ -110,8 +115,10 @@ final class RemoteSurveyTest {
                 var far = new BlockPos(-4096, REMOTE.getY(), -4096);
                 var queued = WorldSurvey.read(player, BlockBox.of(far, far.offset(127, 0, 127)), true);
                 return WorldSurvey.read(player, BlockBox.of(REMOTE, cold), true).thenAccept(mixed -> {
-                    if (!queued.isDone())
+                    if (!queued.isDone()) {
                         throw new AssertionError("Mixed survey bypassed the pending load");
+                    }
+
                     queued.join();
                     if (mixed.state(cold) == null || mixed.state(REMOTE) == null
                             || mixed.chunk(REMOTE) != first.chunk(REMOTE)
@@ -122,15 +129,19 @@ final class RemoteSurveyTest {
                 });
             });
         });
+
         context.waitFor(client -> result.isDone(), 600);
         result.join();
         context.waitTicks(30);
         world.getServer().runOnServer(game -> {
             var cache = game.overworld().getChunkSource();
-            int x = REMOTE.getX() >> 4, z = REMOTE.getZ() >> 4;
-            if (cache.getChunkNow(x, z) != null || cache.getChunkNow(x + 1, z) != null)
+            int x = REMOTE.getX() >> 4;
+            int z = REMOTE.getZ() >> 4;
+            if (cache.getChunkNow(x, z) != null || cache.getChunkNow(x + 1, z) != null) {
                 throw new AssertionError("Completed survey kept its remote chunks loaded");
+            }
         });
+
         LOGGER.info("Atelier retained and released early and late chunks in a mixed survey");
     }
 
@@ -145,6 +156,7 @@ final class RemoteSurveyTest {
                     if (view.state(TARGET) != Blocks.AIR.defaultBlockState()) {
                         throw new AssertionError("The expired survey fixture must start empty");
                     }
+
                     level.setBlock(TARGET, Blocks.STONE.defaultBlockState(), 2);
                     var order = JsonParser.parseString("""
                             {"parts":[{"from":[%d,%d,%d],"block":"stone"}]}
@@ -154,6 +166,7 @@ final class RemoteSurveyTest {
                         if (sample.state(TARGET) != Blocks.STONE.defaultBlockState()) {
                             throw new AssertionError("The original build survey missed the already-matching target");
                         }
+
                         SAMPLED_CHUNK.set(sample.chunk(TARGET));
                         return new SampledBuild(plan, sample);
                     });
@@ -172,11 +185,13 @@ final class RemoteSurveyTest {
                         throw new AssertionError("The target was not reloaded from the original terrain: "
                                 + retirementState(fixture.view().chunk(TARGET)));
                     }
+
                     level.setBlock(TARGET, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
                     if (fixture.view().state(TARGET) != Blocks.STONE.defaultBlockState()
                             || reloaded.state(TARGET) != Blocks.GOLD_BLOCK.defaultBlockState()) {
                         throw new AssertionError("Expected different materials in the detached and current chunks");
                     }
+
                     try {
                         fixture.plan().prepare(player, fixture.view());
                         throw new AssertionError("Preparation accepted a detached chunk as an already-matching target");
@@ -185,6 +200,7 @@ final class RemoteSurveyTest {
                             throw expired;
                         }
                     }
+
                     return fixture.plan().survey(player).thenAccept(current -> {
                         var edits = fixture.plan().prepare(player, current).edits();
                         if (edits.size() != 1 || !edits.getFirst().pos().equals(TARGET)
@@ -195,6 +211,7 @@ final class RemoteSurveyTest {
                     });
                 });
             });
+
             context.waitFor(client -> verified.isDone(), 600);
             verified.join();
             LOGGER.info(
@@ -214,6 +231,7 @@ final class RemoteSurveyTest {
                 var pos = sampled.getPos();
                 return cache.getChunkNow(pos.x, pos.z) == null;
             });
+
             if (inaccessible && RETIREMENT.get() != null) {
                 return;
             }
@@ -224,6 +242,7 @@ final class RemoteSurveyTest {
             }
             context.waitTick();
         }
+
         var observed = server.computeOnServer(game -> retirementState(sampled));
         throw new AssertionError("The sampled build chunk did not retire, flushed=" + flushed + ": " + observed);
     }
@@ -257,6 +276,7 @@ final class RemoteSurveyTest {
             if (!beforeFirst.image().state().is(Blocks.AIR) || !beforeSecond.image().state().is(Blocks.AIR)) {
                 throw new AssertionError("Remote reference fixture is not empty");
             }
+
             var stone = BlockImage.of(Blocks.STONE.defaultBlockState());
             var edits = List.of(new NativeBatch.Edit(first, beforeFirst, stone),
                     new NativeBatch.Edit(second, beforeSecond, stone));
@@ -276,6 +296,7 @@ final class RemoteSurveyTest {
         context.waitFor(client -> planned.isDone(), 600);
         var fixture = planned.join();
         var action = fixture.action();
+
         try {
             for (int i = 0; i < 600; i++) {
                 if (server.computeOnServer(game -> {
@@ -284,6 +305,7 @@ final class RemoteSurveyTest {
                 })) {
                     break;
                 }
+
                 context.waitTick();
             }
             server.runOnServer(game -> {
@@ -298,6 +320,7 @@ final class RemoteSurveyTest {
                             + action.phase() + ", " + action.changes().size() + " writes, " + action.reason());
                 }
             });
+
             LOGGER.info("Atelier retained the first batch and stopped at an unloaded reference: {}", action.reason());
         } finally {
             server.runOnServer(game -> {
@@ -309,7 +332,7 @@ final class RemoteSurveyTest {
         }
     }
 
-    private static void assertRemoteNotCached(net.minecraft.client.multiplayer.ClientLevel level) {
+    private static void assertRemoteNotCached(ClientLevel level) {
         // ClientLevel.hasChunk always answers true. Ask for the real cached chunk without a fallback.
         if (level.getChunkSource().getChunk(REMOTE.getX() >> 4, REMOTE.getZ() >> 4, ChunkStatus.FULL, false) != null) {
             throw new AssertionError("Remote test chunk is in the player's view");

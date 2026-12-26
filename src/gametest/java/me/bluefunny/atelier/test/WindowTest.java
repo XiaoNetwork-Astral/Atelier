@@ -16,10 +16,13 @@ final class WindowTest {
             throw new AssertionError(error);
         }
     }
+
     private static void require(boolean ok, String why) {
-        if (!ok)
+        if (!ok) {
             throw new AssertionError(why);
+        }
     }
+
     // Fill the 32K detail budget, then cover two independent selections in one distant section.
     private static void adjacentOverviews(ClientGameTestContext ctx, TestSingleplayerContext world, StdioClient mcp,
             WindowProbe probe, PreviewRenderer display) {
@@ -30,6 +33,7 @@ final class WindowTest {
             anchors.clear();
             anchors.add(new BlockPos(0, 96, 0));
             anchors.extend(new BlockPos(31, 127, 31));
+
             for (int x : new int[]{32, 40}) {
                 anchors.add(new BlockPos(x, 83, 0));
                 anchors.extend(new BlockPos(x + 7, 207, 15));
@@ -58,6 +62,7 @@ final class WindowTest {
             require(Double.isFinite(probe.overviewCeiling(left)), "Layer did not react at " + c.player.getEyePosition()
                     + " near " + anchors.entries());
         });
+
         ctx.waitFor(c -> Math.abs(probe.overviewCeiling(left) - 207) < .02, 60);
         ctx.runOnClient(c -> {
             require(probe.overviewCeiling(right) == Double.POSITIVE_INFINITY,
@@ -67,6 +72,7 @@ final class WindowTest {
         ctx.waitFor(c -> probe.resident() == 0 && probe.overview() == 0 && session.link().idle()
                 && !anchors.hasLocks(), 80);
     }
+
     static void run(ClientGameTestContext ctx, TestSingleplayerContext world) {
         var session = AtelierClient.session();
         var plan = session.design();
@@ -87,6 +93,7 @@ final class WindowTest {
             anchors.extend(new BlockPos(175, 213, 15));
             plan.automatic(false);
             plan.projectionVisible(true);
+
             try {
                 session.connectMcp();
                 return session.descriptor();
@@ -115,6 +122,7 @@ final class WindowTest {
                 c.options.renderDistance().set(5);
                 c.options.broadcastOptions();
             });
+
             ctx.waitFor(c -> probe.resident() == 13313 && !probe.loaded(far), 200);
             ctx.runOnClient(c -> {
                 display.layer(-2, plan);
@@ -124,6 +132,7 @@ final class WindowTest {
                 plan.projectionVisible(false);
                 display.layer(-90, plan);
             });
+
             ctx.waitFor(c -> probe.resident() == 0, 60);
             ctx.runOnClient(c -> plan.projectionVisible(true));
             ctx.waitFor(c -> Math.abs(probe.ceiling(near) - 199) < .02, 80);
@@ -143,6 +152,7 @@ final class WindowTest {
                         "Layer leaked to far region");
                 display.layer(-1, plan);
             });
+
             ctx.waitFor(c -> Math.abs(probe.ceiling(far) - 110) < .02, 60);
             world.getServer()
                     .runOnServer(server -> server.getPlayerList().getPlayers().getFirst().teleportTo(15.5, 81, -1.5));

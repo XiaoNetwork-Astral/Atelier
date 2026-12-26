@@ -46,6 +46,7 @@ public abstract class SectionRevisionMixin implements BlockRevisions {
             atelier$revisions = previous;
             return;
         }
+
         for (var entry : previous.short2LongEntrySet()) {
             short key = entry.getShortKey();
             long revision = entry.getLongValue();
@@ -61,11 +62,13 @@ public abstract class SectionRevisionMixin implements BlockRevisions {
         if (atelier$revisions == null) {
             atelier$revisions = new Short2LongOpenHashMap();
         }
+
         long revision = atelier$revisions.get(key);
         if (revision == 0L) {
             revision = ATELIER$NEXT_REVISION.incrementAndGet();
             atelier$revisions.put(key, revision);
         }
+
         return revision;
     }
 
@@ -76,6 +79,7 @@ public abstract class SectionRevisionMixin implements BlockRevisions {
         if (listener != null) {
             listener.changed(key, stateChanged);
         }
+
         if (atelier$revisions != null && atelier$revisions.containsKey(key)) {
             atelier$revisions.put(key, ATELIER$NEXT_REVISION.incrementAndGet());
         }

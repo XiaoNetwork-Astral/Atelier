@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.BitSet;
 import java.util.UUID;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.serialization.JsonOps;
 
@@ -25,8 +26,10 @@ final class SiteMarksTest {
         result.addProperty("section", SectionPos.asLong(cells[0]));
         result.add("player", UUIDUtil.CODEC.encodeStart(JsonOps.INSTANCE, owner).getOrThrow());
         var mask = new BitSet();
-        for (var pos : cells)
+
+        for (var pos : cells) {
             mask.set(SectionPos.sectionRelativePos(pos));
+        }
         var bits = ExtraCodecs.BIT_SET.encodeStart(JsonOps.INSTANCE, mask).getOrThrow();
         result.add("watched", bits);
         result.add("changed", bits);
@@ -43,9 +46,10 @@ final class SiteMarksTest {
         var cell = new BlockPos(0, 68, 1);
         var original = layer(one, "default", one, cell, cell.east());
         var task = layer(one, "city", two, cell.east(), cell.east(2));
+
         for (boolean reverse : new boolean[]{false, true}) {
             var data = new JsonObject();
-            var layers = new com.google.gson.JsonArray();
+            var layers = new JsonArray();
             layers.add(reverse ? task : original);
             layers.add(reverse ? original : task);
             layers.add(layer(one, "town", two, cell.east(2)));
@@ -54,6 +58,7 @@ final class SiteMarksTest {
             var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
             var saved = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
             assertEquals(2, saved.getAsJsonObject().getAsJsonArray("layers").size());
+
             var restored = SiteMarks.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow();
             var scope = new SiteMarks.Scope(one, "new");
             assertEquals(3, restored.visitChanges(scope, null, pos -> true));

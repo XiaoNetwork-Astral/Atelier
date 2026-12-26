@@ -3,7 +3,9 @@ package me.bluefunny.atelier.server;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -23,6 +25,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
@@ -39,10 +42,13 @@ final class ScratchLevel extends ServerLevel {
     private static final ChunkProgressListener SILENT = new ChunkProgressListener() {
         public void updateSpawnPos(ChunkPos pos) {
         }
+
         public void onStatusChange(ChunkPos pos, ChunkStatus status) {
         }
+
         public void start() {
         }
+
         public void stop() {
         }
     };
@@ -53,7 +59,7 @@ final class ScratchLevel extends ServerLevel {
     private boolean disposed;
     private String failure;
     final UUID owner;
-    final java.util.Map<UUID, ScratchVisits.Origin> origins = new java.util.HashMap<>();
+    final Map<UUID, ScratchVisits.Origin> origins = new HashMap<>();
     int idleSince = -1;
 
     static ScratchLevel create(MinecraftServer server, UUID owner) {
@@ -91,10 +97,13 @@ final class ScratchLevel extends ServerLevel {
 
     // Mutate the vanilla collection only at server tick boundaries.
     void register() {
-        if (registered || disposed || failed())
+        if (registered || disposed || failed()) {
             return;
-        if (((ScratchServerAccess) getServer()).atelier$levels().putIfAbsent(dimension(), this) != null)
+        }
+        if (((ScratchServerAccess) getServer()).atelier$levels().putIfAbsent(dimension(), this) != null) {
             throw new IllegalStateException("Scratch dimension collision");
+        }
+
         registered = true;
     }
 
@@ -103,54 +112,67 @@ final class ScratchLevel extends ServerLevel {
             super("Scratch level reset after " + phase);
         }
     }
+
     void fault(String phase, Throwable cause) {
-        if (failure == null)
+        if (failure == null) {
             failure = phase + " (" + cause.getClass().getSimpleName() + ")";
+        }
     }
+
     boolean failed() {
         return failure != null;
     }
+
     String failure() {
         return failure;
     }
 
     @Override
     public void tick(BooleanSupplier hasTime) {
-        if (failed() || disposed)
+        if (failed() || disposed) {
             return;
+        }
+
         try {
-            if (players().isEmpty())
+            if (players().isEmpty()) {
                 getChunkSource().tick(hasTime, false);
-            else
+            } else {
                 super.tick(hasTime);
+            }
         } catch (RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
             fault("scratch level tick", ex);
         }
     }
 
     @Override
-    public net.minecraft.world.level.chunk.ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
+    public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
         NbtTrial.checkChunk(this, x, z);
         return super.getChunk(x, z, status, create);
     }
+
     @Override
     public void addBlockEntityTicker(TickingBlockEntity ticker) {
         // The sandbox drives only its own authorized samples, once per server tick.
     }
+
     @Override
     public void save(ProgressListener listener, boolean flush, boolean skip) {
     }
+
     @Override
     public boolean noSave() {
         return true;
     }
 
     void dispose() {
-        if (disposed)
+        if (disposed) {
             return;
+        }
         disposed = true;
-        if (registered)
+        if (registered) {
             ((ScratchServerAccess) getServer()).atelier$levels().remove(dimension(), this);
+        }
+
         try {
             super.close();
         } catch (IOException | RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
@@ -170,8 +192,10 @@ final class ScratchLevel extends ServerLevel {
                     storage.close();
                 }
             }
-            if (directory != null)
+
+            if (directory != null) {
                 Files.deleteIfExists(directory);
+            }
         } catch (IOException | RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
             LoggerFactory.getLogger("Atelier").warn("Unused temporary scratch files left for OS cleanup ({})",
                     ex.getClass().getSimpleName());

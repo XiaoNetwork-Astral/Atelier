@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -8,6 +9,7 @@ import com.moulberry.axiom.clipboard.Clipboard;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -22,6 +24,7 @@ import me.bluefunny.atelier.protocol.Values;
 /** Exercise each editor operation through the model and the real player-approval and undo paths. */
 public final class EditorWriteTest {
     private static final BlockPos CENTER = new BlockPos(0, 120, 0);
+
     private EditorWriteTest() {
     }
 
@@ -37,21 +40,24 @@ public final class EditorWriteTest {
         });
         var selected = workflow.equals("editor")
                 ? List.<AxiomTool>of()
-                : java.util.Arrays.stream(workflow.substring("editor:".length()).split(",")).map(AxiomTool::find)
+                : Arrays.stream(workflow.substring("editor:".length()).split(",")).map(AxiomTool::find)
                         .toList();
         int tested = 0;
+
         try {
             for (var tool : AxiomTool.values()) {
                 // The biome pair needs aligned bounds and is covered by NativeToolTest.
                 if (!tool.edit() || tool == AxiomTool.SET_BIOME || tool == AxiomTool.BIOME_PAINTER
-                        || !selected.isEmpty() && !selected.contains(tool))
+                        || !selected.isEmpty() && !selected.contains(tool)) {
                     continue;
+                }
                 System.out.println("Live editor starting " + tool);
                 check(ctx, server, session, model, tool);
                 require(ctx.computeOnClient(c -> Clipboard.INSTANCE.getClipboard() == original),
                         "Clipboard changed " + tool);
                 tested++;
             }
+
             require(tested > 0, "No live editor case selected");
             System.out.println("Live editor approval, application and rewind passed for " + tested + " tools");
         } finally {
@@ -70,14 +76,17 @@ public final class EditorWriteTest {
                 var inside = Math.abs(p.getX()) <= 5 && Math.abs(p.getZ()) <= 5 && p.getY() >= 117 && p.getY() <= 120;
                 level.setBlock(p, (inside ? block : Blocks.AIR).defaultBlockState(), 18);
             }
+
             level.setBlock(CENTER.north(), Blocks.AIR.defaultBlockState(), 18);
             level.setBlock(CENTER.above().east(), Blocks.STONE.defaultBlockState(), 18);
             level.setBlock(CENTER.above(4).west(), Blocks.STONE.defaultBlockState(), 18);
             var special = CENTER.east(4).above();
             switch (tool) {
                 case DRAIN, WATERLOG -> {
-                    for (var side : Direction.Plane.HORIZONTAL)
+                    for (var side : Direction.Plane.HORIZONTAL) {
                         level.setBlock(special.relative(side), Blocks.GLASS.defaultBlockState(), 18);
+                    }
+
                     level.setBlock(special,
                             (tool == AxiomTool.DRAIN ? Blocks.WATER : Blocks.OAK_SLAB).defaultBlockState(), 18);
                 }
@@ -87,6 +96,7 @@ public final class EditorWriteTest {
                     level.setBlock(special, Blocks.OAK_FENCE.defaultBlockState(), 18);
                     level.setBlock(special.west(), Blocks.STONE.defaultBlockState(), 18);
                 }
+
                 default -> {
                 }
             }
@@ -114,6 +124,7 @@ public final class EditorWriteTest {
         server.runOnServer(game -> require(before.equals(snapshot(game.overworld(), area)), "Premature write " + tool));
         ctx.runOnClient(c -> session.design().approve());
         ctx.waitFor(c -> !session.design().hasDraft() && !session.anchors().hasLocks(), 1200);
+
         var actual = server.computeOnServer(game -> snapshot(game.overworld(), area));
         var after = new HashMap<>(before);
         expected.forEach((pos, image) -> after.put(pos, image.state()));
@@ -123,22 +134,26 @@ public final class EditorWriteTest {
         System.out.println("Live editor verified " + tool + " blocks=" + expected.size());
     }
 
-    private static Map<BlockPos, BlockState> snapshot(ServerLevel level, net.minecraft.core.BlockBox area) {
+    private static Map<BlockPos, BlockState> snapshot(ServerLevel level, BlockBox area) {
         var result = new HashMap<BlockPos, BlockState>();
-        for (var p : area)
+        for (var p : area) {
             result.put(p.immutable(), level.getBlockState(p));
+        }
+
         return result;
     }
 
     private static void verify(Map<BlockPos, BlockState> expected, Map<BlockPos, BlockState> actual, String task) {
         expected.forEach((pos, state) -> {
-            if (state != actual.get(pos))
+            if (state != actual.get(pos)) {
                 throw new AssertionError(task + " at " + pos + " expected " + state + " found " + actual.get(pos));
+            }
         });
     }
 
     private static void require(boolean value, Object message) {
-        if (!value)
+        if (!value) {
             throw new AssertionError(message);
+        }
     }
 }

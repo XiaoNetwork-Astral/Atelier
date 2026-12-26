@@ -27,6 +27,7 @@ public final class NativeShapeTest {
                 args.addProperty("ringH", 3);
                 args.addProperty("ringV", 3);
             }
+
             var points = NativeShape.calculate(args);
             require(!points.isEmpty() && points.size() == new HashSet<>(points).size(),
                     type + " is empty or duplicated");
@@ -36,6 +37,7 @@ public final class NativeShapeTest {
                 require(!points.contains(new BlockPos(0, 80, 0)), "Torus should have an open center");
             }
         }
+
         JsonObject box = shape("cuboid", 9, 3, 3);
         var unrotated = NativeShape.calculate(box);
         box.addProperty("yaw", 90);
@@ -89,6 +91,7 @@ public final class NativeShapeTest {
             require(expected.getMessage().contains(expectedMessage), "Unexpected shape rejection: " + expected);
             return;
         }
+
         throw new AssertionError("Expected shape rejection");
     }
 

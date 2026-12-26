@@ -2,13 +2,17 @@ package me.bluefunny.atelier.test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.server.level.ServerPlayer;
@@ -35,6 +39,7 @@ public final class StructuresTest {
         var oldStair = level.getBlockState(stair);
         var oldChest = level.getBlockState(chest);
         require(oldStair.isAir() && oldChest.isAir(), "Structure fixture must start empty");
+
         try {
             level.setBlock(stair, Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.EAST), 2);
             level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
@@ -52,6 +57,7 @@ public final class StructuresTest {
             var without = completed(Structures.export(player, args));
             require(preview.get("compressedBytes").getAsLong() == Base64.getDecoder().decode(
                     without.get("data").getAsString()).length, "Preview size differs from export");
+
             var large = new JsonObject();
             large.add("from", Values.point(stair));
             large.add("to", Values.point(stair.offset(32768, 0, 0)));
@@ -65,6 +71,7 @@ public final class StructuresTest {
             require(first.min().equals(stair) && second.max().equals(stair.offset(32768, 0, 0))
                     && first.max().east().equals(second.min()), "Suggested slices must cover the requested range once");
             require(without.get("blockEntityContentsOmitted").getAsInt() == 1, "Omission must be reported");
+
             var importArgs = new JsonObject();
             importArgs.add("data", without.get("data"));
             importArgs.add("at", Values.point(target));
@@ -81,6 +88,7 @@ public final class StructuresTest {
             template.load(level.registryAccess().lookupOrThrow(Registries.BLOCK), nbt);
             require(template.getSize().getX() == 2, "Vanilla template must load");
             args.addProperty("contents", true);
+
             var with = completed(Structures.export(player, args));
             importArgs.add("data", with.get("data"));
             importArgs.addProperty("contents", true);
@@ -95,10 +103,10 @@ public final class StructuresTest {
             importArgs.addProperty("data", encode(malicious));
             rejects(() -> Structures.importPlan(player, importArgs));
             malicious = nbt.copy();
-            malicious.getListOrEmpty("size").set(0, net.minecraft.nbt.IntTag.valueOf(Integer.MAX_VALUE));
+            malicious.getListOrEmpty("size").set(0, IntTag.valueOf(Integer.MAX_VALUE));
             importArgs.addProperty("data", encode(malicious));
             rejects(() -> Structures.importPlan(player, importArgs));
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             throw new AssertionError(e);
         } finally {
             level.setBlock(stair, oldStair, 2);
@@ -106,13 +114,13 @@ public final class StructuresTest {
         }
     }
 
-    private static String encode(net.minecraft.nbt.CompoundTag tag) throws java.io.IOException {
+    private static String encode(CompoundTag tag) throws IOException {
         var bytes = new ByteArrayOutputStream();
         NbtIo.writeCompressed(tag, bytes);
         return Base64.getEncoder().encodeToString(bytes.toByteArray());
     }
 
-    private static <T> T completed(java.util.concurrent.CompletableFuture<T> future) {
+    private static <T> T completed(CompletableFuture<T> future) {
         require(future.isDone(), "Fixture chunks must be loaded");
         return future.join();
     }
@@ -123,6 +131,7 @@ public final class StructuresTest {
         } catch (IllegalArgumentException expected) {
             return;
         }
+
         throw new AssertionError("Expected structure rejection");
     }
 

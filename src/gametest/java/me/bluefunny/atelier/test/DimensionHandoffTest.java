@@ -50,6 +50,7 @@ final class DimensionHandoffTest {
                     "Dimension test row must start empty in both worlds");
             return new ReturnPoint(player.position(), player.getYRot(), player.getXRot());
         });
+
         var part = Values.box(ROW);
         part.addProperty("block", "sea_lantern");
         DesignTest.claimArea(context, overworldMcp, ROW.min(), ROW.max());
@@ -90,6 +91,7 @@ final class DimensionHandoffTest {
                             "The old action added blocks after leaving the Overworld");
                     require(written(game.getLevel(Level.NETHER)).isEmpty(), "Old action changed the Nether row");
                 });
+
                 returnHome(server, home);
                 awaitWorld(context, connection, Level.OVERWORLD);
             }
@@ -100,6 +102,7 @@ final class DimensionHandoffTest {
                 server.runOnServer(game -> require(written(game.overworld()).equals(beforeSwitch),
                         "Returning to the Overworld resumed the old action"));
             }
+
             LOGGER.info("Dedicated dimension handoff kept {} of {} cells and wrote none in the Nether (action {})",
                     beforeSwitch.size(), ROW.sizeX(), id);
         } finally {
@@ -119,6 +122,7 @@ final class DimensionHandoffTest {
                         "No clean partial receipt before changing dimensions: " + status);
                 return status;
             }
+
             context.waitTick();
         }
         throw new AssertionError("Dimension test did not obtain confirmed changes before switching: " + id);
@@ -144,12 +148,14 @@ final class DimensionHandoffTest {
                 "Overworld progress was not verified after returning: " + status);
         var details = mcp.call("action", actionArgs("details", id));
         var locations = new HashSet<BlockPos>();
+
         for (var item : details.getAsJsonArray("changes")) {
             var cell = item.getAsJsonObject();
             require(locations.add(Values.point(cell, "at")) && "minecraft:air".equals(cell.get("from").getAsString())
                     && "minecraft:sea_lantern".equals(cell.get("to").getAsString()),
                     "Unexpected or duplicate block in the returned action detail: " + cell);
         }
+
         require(locations.equals(beforeSwitch) && !details.has("nextOffset"),
                 "Returned action detail did not match the switch-time blocks: " + details);
     }
@@ -163,6 +169,7 @@ final class DimensionHandoffTest {
                 locations.add(pos.immutable());
             }
         }
+
         return locations;
     }
 
@@ -196,6 +203,7 @@ final class DimensionHandoffTest {
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
+
             return session.descriptor().toAbsolutePath();
         });
         return new StdioClient(context, descriptor);

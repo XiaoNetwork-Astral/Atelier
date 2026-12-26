@@ -1,19 +1,35 @@
 package me.bluefunny.atelier.test;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.stream.StreamSupport;
 
 import com.google.gson.JsonObject;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.util.TriState;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
+import net.minecraft.world.level.storage.ValueOutput;
+
+import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.ui.ConnectionScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.server.ScratchLeaseTest;
 import me.bluefunny.atelier.server.ScratchSpace;
 
 final class NbtTest {
@@ -27,9 +43,11 @@ final class NbtTest {
     private static final String READ = "{\"op\":\"read\",\"at\":[3,170,2]}";
     private static final BlockPos START = new BlockPos(3, 170, 2);
     private static final BlockPos END = new BlockPos(11, 170, 2);
+
     private static void require(boolean ok, Object message) {
-        if (!ok)
+        if (!ok) {
             throw new AssertionError(message);
+        }
     }
 
     private static JsonObject settings(ClientGameTestContext ctx, boolean enable, boolean acknowledge) {
@@ -37,8 +55,10 @@ final class NbtTest {
         var next = config.getAsJsonObject("limits").deepCopy();
         next.add("revision", config.get("revision"));
         next.addProperty("nbtEdit", enable);
-        if (acknowledge)
+        if (acknowledge) {
             next.addProperty("acceptNbtRisk", true);
+        }
+
         return ScratchTest.admin(ctx, "save", null, next);
     }
 
@@ -51,11 +71,12 @@ final class NbtTest {
                     require(level.getBlockState(pos).isAir(), "Leaked proposal at " + pos);
                     continue;
                 }
+
                 var entity = level.getBlockEntity(pos);
-                require(entity instanceof net.minecraft.world.Container, "Barrel missing at " + pos);
-                var item = ((net.minecraft.world.Container) entity).getItem(0);
+                require(entity instanceof Container, "Barrel missing at " + pos);
+                var item = ((Container) entity).getItem(0);
                 require(changed
-                        ? item.is(net.minecraft.world.item.Items.STONE) && item.getCount() == 3
+                        ? item.is(Items.STONE) && item.getCount() == 3
                         : item.isEmpty(), "Unexpected inventory at " + pos + " " + item);
             }
         });
@@ -65,8 +86,8 @@ final class NbtTest {
         HistoryProbe.awaitVerified(ctx);
         DesignTest.release(ctx, mcp);
         world.getServer().runOnServer(server -> {
-            var barrel = (net.minecraft.world.Container) server.overworld().getBlockEntity(START);
-            barrel.setItem(7, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 5));
+            var barrel = (Container) server.overworld().getBlockEntity(START);
+            barrel.setItem(7, new ItemStack(Items.DIAMOND, 5));
         });
         DesignTest.reclaim(ctx, mcp);
         var marker = new HistoryProbe(ctx);
@@ -94,10 +115,11 @@ final class NbtTest {
         DesignTest.approve(ctx, mcp);
         complete(mcp, edit);
         world.getServer().runOnServer(server -> {
-            var barrel = (net.minecraft.world.Container) server.overworld().getBlockEntity(START);
+            var barrel = (Container) server.overworld().getBlockEntity(START);
             var item = barrel.getItem(7);
-            require(item.is(net.minecraft.world.item.Items.DIAMOND) && item.getCount() == 5, item);
+            require(item.is(Items.DIAMOND) && item.getCount() == 5, item);
         });
+
         var placed = mcp.call("nbt", live);
         require(placed.get("snbt").equals(staged.get("snbt")) && placed.get("block").equals(turned.get("block")),
                 placed);
@@ -122,7 +144,7 @@ final class NbtTest {
         DesignTest.claimArea(ctx, mcp, from, to);
         var server = world.getServer();
         var initial = server.computeOnServer(s -> s.overworld().getNoiseBiome(3, 42, 1).unwrapKey().orElseThrow());
-        String biome = initial == net.minecraft.world.level.biome.Biomes.DESERT ? "forest" : "desert";
+        String biome = initial == Biomes.DESERT ? "forest" : "desert";
         String change = """
                 {"op":"set_biome","from":[12,168,4],"to":[15,171,7],"config":{"biome":"%s"}}
                 """.formatted(biome);
@@ -148,6 +170,7 @@ final class NbtTest {
             require(level.getNoiseBiome(3, 42, 1).unwrapKey().orElseThrow().location().getPath().equals(biome),
                     "Biome did not change");
         });
+
         String action = ",\"action\":" + merged.get("action") + "}";
         String undo = "{\"op\":\"undo\"" + action;
         String redo = "{\"op\":\"redo\"" + action;
@@ -163,6 +186,7 @@ final class NbtTest {
         } finally {
             permission.set(TriState.DEFAULT);
         }
+
         complete(mcp, HistoryProbe.playerAction(ctx, redo));
         HistoryProbe.awaitVerified(ctx);
         complete(mcp, HistoryProbe.playerAction(ctx, undo));
@@ -182,6 +206,7 @@ final class NbtTest {
         } finally {
             permission.set(TriState.DEFAULT);
         }
+
         System.out.println(
                 "Atelier NBT: rotated staged data resampled, biome merge retained redo permission, plain biome unaffected");
     }
@@ -198,38 +223,46 @@ final class NbtTest {
         contextWait(ctx);
         var run = mcp.call("scratch", "{" + key + ",\"op\":\"run\",\"ticks\":2}");
         require(run.get("resultReady").getAsBoolean(), run);
+
         var blocks = mcp.call("scratch", "{" + key + ",\"op\":\"read\"}").getAsJsonArray("blocks");
         require(blocks.size() == 1 && blocks.toString().contains("63, 63, 63"), blocks);
         world.getServer().runOnServer(server -> {
-            long count = java.util.stream.StreamSupport.stream(server.getAllLevels().spliterator(), false)
+            long count = StreamSupport.stream(server.getAllLevels().spliterator(), false)
                     .filter(ScratchSpace::temporary).count();
             require(count == 1, "Expected one private level: " + count);
         });
         mcp.call("scratch", "{" + key + ",\"op\":\"release\"}");
         System.out.println("Atelier NBT: private sparse 64 cubed scratch, exact bounds and distant corner passed");
     }
+
     private static void contextWait(ClientGameTestContext ctx) {
         ctx.waitTicks(3);
     }
 
     private static void failureCases(ClientGameTestContext ctx, StdioClient mcp, TestSingleplayerContext world,
             AtomicReference<TriState> edit) {
-        var hook = new AtomicReference<java.util.function.Consumer<net.minecraft.server.level.ServerLevel>>();
+        var hook = new AtomicReference<Consumer<ServerLevel>>();
         var location = new BlockPos(2, 64, 2);
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (hook.get() == null)
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (hook.get() == null) {
                 return;
+            }
+
             for (var level : server.getAllLevels()) {
                 if (!ScratchSpace.temporary(level) || level.getChunkSource().getChunkNow(0, 0) == null ||
-                        !level.getBlockState(location).is(Blocks.BARREL))
+                        !level.getBlockState(location).is(Blocks.BARREL)) {
                     continue;
+                }
+
                 var test = hook.getAndSet(null);
-                if (test != null)
+                if (test != null) {
                     test.accept(level);
+                }
                 break;
             }
         });
         hook.set(level -> edit.set(TriState.FALSE));
+
         try {
             var revoked = mcp.raw("nbt", SIMULATE);
             require(hook.get() == null && revoked.has("isError") && !revoked.toString().contains("decoded")
@@ -238,16 +271,18 @@ final class NbtTest {
         } finally {
             edit.set(TriState.DEFAULT);
         }
-        var key = new AtomicReference<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>>();
+
+        var key = new AtomicReference<ResourceKey<Level>>();
         hook.set(level -> {
             key.set(level.dimension());
-            var bad = new net.minecraft.world.level.block.entity.BarrelBlockEntity(location,
+            var bad = new BarrelBlockEntity(location,
                     level.getBlockState(location)) {
                 @Override
-                protected void saveAdditional(net.minecraft.world.level.storage.ValueOutput output) {
+                protected void saveAdditional(ValueOutput output) {
                     throw new IllegalStateException("fixture-secret-not-for-the-user");
                 }
             };
+
             level.setBlockEntity(bad);
         });
         var failure = mcp.raw("nbt", SIMULATE);
@@ -299,7 +334,7 @@ final class NbtTest {
     static void run(ClientGameTestContext ctx, TestSingleplayerContext world) {
         var edit = new AtomicReference<>(TriState.DEFAULT);
         var config = new AtomicReference<>(TriState.DEFAULT);
-        me.lucko.fabric.api.permissions.v0.PermissionCheckEvent.EVENT.register((source, node) -> switch (node) {
+        PermissionCheckEvent.EVENT.register((source, node) -> switch (node) {
             case "atelier.nbt.edit" -> edit.get();
             case "atelier.nbt.configure" -> config.get();
             default -> TriState.DEFAULT;
@@ -307,7 +342,7 @@ final class NbtTest {
         world.getServer()
                 .runOnServer(server -> server.overworld().setBlockAndUpdate(START, Blocks.BARREL.defaultBlockState()));
         ctx.waitFor(c -> c.level.getBlockState(START).is(Blocks.BARREL), 100);
-        world.getServer().runOnServer(server -> me.bluefunny.atelier.server.ScratchLeaseTest
+        world.getServer().runOnServer(server -> ScratchLeaseTest
                 .owners(server.getPlayerList().getPlayers().getFirst()));
         var session = AtelierClient.session();
         var path = ctx.computeOnClient(c -> {
@@ -318,6 +353,7 @@ final class NbtTest {
                 throw new IllegalStateException(ex);
             }
         });
+
         try (var mcp = new StdioClient(ctx, path)) {
             mcp.call("context", "{}");
             require(mcp.published("nbt"), "NBT tool missing");
@@ -329,13 +365,16 @@ final class NbtTest {
             require(info.getAsJsonObject("observedFields").has("Items") && !info.get("canEdit").getAsBoolean(), info);
             require(mcp.raw("nbt", SIMULATE).has("isError"), "Unprivileged simulation");
             require(mcp.raw("build", BUILD).has("isError"), "Disabled NBT via build");
+
             var original = ScratchTest.admin(ctx, "get", null, null);
-            if (!original.get("nbtAcknowledged").getAsBoolean())
+            if (!original.get("nbtAcknowledged").getAsBoolean()) {
                 require(settings(ctx, true, false).has("error"), "Missing consent");
+            }
             config.set(TriState.FALSE);
             require(settings(ctx, true, true).has("error"), "Permission override ignored");
             config.set(TriState.DEFAULT);
             enable(ctx);
+
             try {
                 require(settings(ctx, false, false).get("nbtAcknowledged").getAsBoolean(), "Consent forgotten");
                 require(settings(ctx, true, false).getAsJsonObject("limits").get("nbtEdit").getAsBoolean(),
@@ -355,6 +394,7 @@ final class NbtTest {
                                 "id:'minecraft:iron_ore',count:3},{Slot:1b,id:'minecraft:coal',count:2}"));
                 require(hot.get("accepted").getAsBoolean() && hot.get("tickerCalls").getAsInt() == 100, hot);
                 System.out.println("Atelier NBT: a live furnace processed 100 server ticks through reload");
+
                 var bad = mcp.call("nbt", SIMULATE.replace("Items", "NotAField"));
                 require(!bad.get("accepted").getAsBoolean(), bad);
                 System.out.println(
@@ -366,6 +406,7 @@ final class NbtTest {
                         "Unvalidated patch previewed");
                 verify(world, false);
                 require(!before.get("snbt").getAsString().contains("stone"), before);
+
                 var first = mcp.call("nbt", PATCH);
                 require("preview".equals(first.get("phase").getAsString()), first);
                 var staged = mcp.call("nbt", READ);
@@ -380,12 +421,14 @@ final class NbtTest {
                 require(diff.getAsJsonArray("changedPaths").isEmpty(), diff);
                 verify(world, false);
                 DesignTest.approve(ctx, mcp);
-                for (var result : java.util.List.of(first, many)) {
+
+                for (var result : List.of(first, many)) {
                     var done = mcp.call("action",
                             "{\"op\":\"wait\",\"action\":\"" + result.get("action").getAsString() + "\"}");
                     require("complete".equals(done.get("phase").getAsString()) && done.get("skipped").getAsInt() == 0,
                             done);
                 }
+
                 verify(world, true);
                 marker.rewind(9);
                 verify(world, false);

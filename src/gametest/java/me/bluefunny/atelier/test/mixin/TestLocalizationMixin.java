@@ -12,7 +12,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class TestLocalizationMixin {
     @Inject(method = "languageChanged", at = @At("HEAD"), cancellable = true)
     private static void skipRemoteTranslations(String language, CallbackInfo callback) {
-        if (Boolean.getBoolean("atelier.test.offline"))
+        if (Boolean.getBoolean("atelier.test.offline")) {
             callback.cancel();
+        }
     }
 }

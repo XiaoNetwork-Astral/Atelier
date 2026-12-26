@@ -24,11 +24,13 @@ public final class RevisionTest {
             if (!author.equals(PlayerEdit.author(pos)) || PlayerEdit.author(neighbor) != null) {
                 throw new AssertionError("Player edit attribution escaped its target");
             }
+
             try {
                 PlayerEdit.by(author, Set.of(neighbor), () -> {
                     if (PlayerEdit.author(pos) != null || !author.equals(PlayerEdit.author(neighbor))) {
                         throw new AssertionError("Nested player edit did not replace its target");
                     }
+
                     throw new IllegalStateException("scope test");
                 });
             } catch (IllegalStateException expected) {
@@ -36,6 +38,7 @@ public final class RevisionTest {
                     throw new AssertionError("Player edit scope was not restored after an exception");
                 }
             }
+
             PlayerEdit.allow(neighbor);
             if (!author.equals(PlayerEdit.author(neighbor))) {
                 throw new AssertionError("Actual placement target was not added to the player scope");
@@ -45,6 +48,7 @@ public final class RevisionTest {
         if (PlayerEdit.author(pos) != null) {
             throw new AssertionError("Player edit attribution leaked beyond its scope");
         }
+
         PlayerEdit.by(author, () -> {
             if (!author.equals(PlayerEdit.author(pos)) || !author.equals(PlayerEdit.author(neighbor))) {
                 throw new AssertionError("Native batch attribution lost a direct write");
@@ -83,6 +87,7 @@ public final class RevisionTest {
             level.setBlock(pos, original, 3);
             level.setBlock(neighbor, neighborOriginal, 3);
         }
+
         StopReceiptTest.run(level.players().getFirst());
     }
 }

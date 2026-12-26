@@ -57,11 +57,13 @@ public final class BrushTest {
             }
         });
         StampTest.paced(context, world);
+
         try {
             var patch = world.getServer().computeOnServer(server -> {
                 for (BlockPos pos : PALETTE_AREA) {
                     server.overworld().setBlock(pos, source(pos), 2);
                 }
+
                 return prepareTiles(server.getPlayerList().getPlayers().getFirst());
             });
             apply(context, world, patch.right);
@@ -79,6 +81,7 @@ public final class BrushTest {
                         "Repair chose a different coordinate or material");
                 return edits;
             });
+
             apply(context, world, repair);
             world.getServer().runOnServer(server -> checkPatch(server.getPlayerList().getPlayers().getFirst(),
                     patch.expected));
@@ -86,6 +89,7 @@ public final class BrushTest {
             world.getServer().runOnServer(server -> PALETTE_AREA.forEach(
                     pos -> server.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2)));
         }
+
         checkLeaves(context, world);
     }
 
@@ -98,6 +102,7 @@ public final class BrushTest {
         var build = server.computeOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
             var level = player.level();
+
             for (var pos : BlockBox.of(DECORATIVE_LEAF, old.east().above())) {
                 require(level.getBlockState(pos).isAir(), "Leaf fixture occupied at " + pos);
             }
@@ -114,6 +119,7 @@ public final class BrushTest {
             parts.add(replace);
             var recipe = new JsonObject();
             recipe.add("parts", parts);
+
             var draft = draft(player, recipe);
             return history.add(new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "leaf placement", 32,
                     draft.edits(), draft.dependencies()));
@@ -126,6 +132,7 @@ public final class BrushTest {
                     && game.overworld().getBlockState(old) == attached, "Undo changed the original natural leaves");
             return history.inverse(UUID.randomUUID(), build.id(), true, null, "test");
         });
+
         HistoryTest.finish(context, world, history, redo, 2, 0);
         server.runOnServer(game -> {
             var level = game.overworld();
@@ -168,6 +175,7 @@ public final class BrushTest {
                 old, existing.setValue(LeavesBlock.PERSISTENT, true))),
                 "An explicit change reset other leaf properties");
         part.remove("block");
+
         var palette = new JsonArray();
         palette.add(material(leaves + "[distance=3]", 1));
         part.add("palette", palette);
@@ -197,6 +205,7 @@ public final class BrushTest {
             require(targets(prepare(player, plan).edits()).equals(Map.of(DECORATIVE_LEAF, existing)),
                     "Copy or structure import changed the original leaf state");
         }
+
         var terrain = Values.box(BlockBox.of(DECORATIVE_LEAF, DECORATIVE_LEAF.above()));
         terrain.addProperty("block", leaves);
         terrain.addProperty("surface", leaves + "[persistent=false]");
@@ -246,6 +255,7 @@ public final class BrushTest {
         Set<BlockPos> stroke = new LinkedHashSet<>();
         NativeBrush.emit(path, stroke::add);
         require(stroke.size() == 5, "Brush stroke should connect all five path samples without duplicates");
+
         for (int x = 0; x <= 4; x++) {
             require(stroke.contains(new BlockPos(x, 10, 0)), "Brush stroke omitted x=" + x);
         }
@@ -308,6 +318,7 @@ public final class BrushTest {
                 require(!expected.containsKey(pos), "Patch bypassed material or spatial masks " + pos);
             }
         }
+
         require(expected.size() == expectedCount, "Patch target count differs from independently checked selection");
         require("protected".equals(whole.excluded().get(new BlockPos(8, BUILD_Y, 6)))
                 && "protected".equals(whole.excluded().get(new BlockPos(3, BUILD_Y, 1)))
@@ -353,6 +364,7 @@ public final class BrushTest {
         var cells = new LinkedHashSet<>(targets);
         cells.add(floor);
         targets.forEach(pos -> cells.add(pos.offset(0, 0, 3)));
+
         for (var pos : cells) {
             require(level.getBlockState(pos).isAir(), "Automatic stamp safety fixture must start empty");
         }
@@ -361,6 +373,7 @@ public final class BrushTest {
             var automatic = new JsonObject();
             automatic.add("source", Values.box(BlockBox.of(source)));
             var path = new JsonArray();
+
             for (var pos : targets) {
                 path.add(Values.point(pos));
             }
@@ -379,6 +392,7 @@ public final class BrushTest {
             var lower = Blocks.OAK_DOOR.defaultBlockState().setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER);
             level.setBlock(door, lower, 18);
             level.setBlock(door.above(), lower.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 18);
+
             try {
                 prepare(player, routed);
                 throw new AssertionError("Path stamp allowed an unprotected block entity");
@@ -386,6 +400,7 @@ public final class BrushTest {
                 require(expected.getMessage().startsWith("Placement would replace a sensitive block at "),
                         "The stamp failed for a reason other than a sensitive target");
             }
+
             var filtered = prepare(player, protectedPath);
             require(filtered.edits().size() == 1 && filtered.edits().getFirst().pos().equals(clear)
                     && filtered.excluded().keySet().equals(Set.of(chest, door, door.above())),
@@ -413,6 +428,7 @@ public final class BrushTest {
         for (var edit : edits) {
             require(targets.put(edit.pos(), edit.target().state()) == null, "Duplicate target " + edit.pos());
         }
+
         return targets;
     }
 
@@ -453,6 +469,7 @@ public final class BrushTest {
         for (var position : positions) {
             array.add(Values.point(position));
         }
+
         result.add("positions", array);
         return result;
     }
@@ -493,6 +510,7 @@ public final class BrushTest {
         } catch (IllegalArgumentException expected) {
             return;
         }
+
         throw new AssertionError("Expected brush request rejection");
     }
 

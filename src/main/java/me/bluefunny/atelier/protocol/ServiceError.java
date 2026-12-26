@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletionException;
 import java.util.regex.Pattern;
 
@@ -40,8 +42,10 @@ public final class ServiceError extends IllegalStateException implements ModelCo
 
     public static String http(int status, JsonObject object, String... secrets) {
         String header = "HTTP " + status;
-        if (object == null)
+        if (object == null) {
             return header;
+        }
+
         var error = object.has("error") && object.get("error").isJsonObject()
                 ? object.getAsJsonObject("error")
                 : object;
@@ -60,34 +64,41 @@ public final class ServiceError extends IllegalStateException implements ModelCo
         for (var name : names) {
             var value = object.get(name);
             if (value != null && value.isJsonPrimitive()
-                    && (value.getAsJsonPrimitive().isString() || value.getAsJsonPrimitive().isNumber()))
+                    && (value.getAsJsonPrimitive().isString() || value.getAsJsonPrimitive().isNumber())) {
                 return value.getAsString();
+            }
         }
+
         return "";
     }
 
     public static String local(Throwable error, String... secrets) {
-        while (error instanceof CompletionException && error.getCause() != null)
+        while (error instanceof CompletionException && error.getCause() != null) {
             error = error.getCause();
+        }
         String type = error.getClass().getSimpleName();
         return error.getMessage() == null ? type : type + fields("", error.getMessage(), secrets);
     }
 
     public static String clean(String value, String... secrets) {
-        if (value == null || value.length() > 8192)
+        if (value == null || value.length() > 8192) {
             return "";
+        }
         for (String secret : secrets) {
             if (secret != null && !secret.isBlank()) {
                 value = value.replace(secret, "[redacted]");
-                value = value.replace(java.net.URLEncoder.encode(secret, java.nio.charset.StandardCharsets.UTF_8),
+                value = value.replace(URLEncoder.encode(secret, StandardCharsets.UTF_8),
                         "[redacted]");
             }
         }
+
         value = PRIVATE.matcher(value.replaceAll("[\\p{Cc}\\p{Cf}§]", " ")).replaceAll("[redacted]")
                 .strip().replaceAll("\\s+", " ");
         int block = value.indexOf('{');
-        if (block >= 0)
+        if (block >= 0) {
             value = value.substring(0, block).strip();
+        }
+
         return value.length() > 360 ? value.substring(0, 357) + "..." : value;
     }
 }

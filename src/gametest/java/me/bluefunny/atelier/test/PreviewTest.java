@@ -19,6 +19,7 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
@@ -28,6 +29,7 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.preview.PreviewMotionChecks;
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
+import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
@@ -59,6 +61,7 @@ final class PreviewTest {
             player.teleportTo(.5, 156, -5.5);
             player.setDeltaMovement(Vec3.ZERO);
         });
+
         context.waitFor(mc -> mc.player.getY() > 155, 100);
         var session = AtelierClient.session();
         var renderer = context.computeOnClient(client -> WindowTest.renderer());
@@ -68,6 +71,7 @@ final class PreviewTest {
             look(context, Vec3.atCenterOf(pos));
             context.waitTicks(10);
             DesignTest.claimArea(context, mcp, new BlockPos(-6, 154, 0), new BlockPos(6, 160, 4));
+
             for (var state : List.of(Blocks.SPRUCE_PLANKS, Blocks.STONE_BRICKS, Blocks.AIR)) {
                 String block = BuiltInRegistries.BLOCK.getKey(state).getPath();
                 boolean replacing = state == Blocks.STONE_BRICKS;
@@ -92,6 +96,7 @@ final class PreviewTest {
                                 "Reclaiming the same selection left its previous completion on screen"));
                 mcp.reread(pos, pos);
             }
+
             look(context, new Vec3(.5, 157, 4.5));
             var wall = mcp.call("build", """
                     {"parts":[{"from":[-6,154,4],"to":[6,159,4],"block":"spruce_planks"},
@@ -102,6 +107,7 @@ final class PreviewTest {
                 context.waitTicks(3);
                 context.takeScreenshot("atelier-materialize-" + i);
             }
+
             await(context, mcp, wall.get("action").getAsString(), 91);
             HistoryProbe.awaitVerified(context);
             DesignTest.release(context, mcp);
@@ -116,6 +122,7 @@ final class PreviewTest {
             for (var pos : AREA) {
                 require(game.overworld().getBlockState(pos).isAir(), "Preview fixture must be empty: " + pos);
             }
+
             var player = game.getPlayerList().getPlayers().getFirst();
             var saved = new PlayerState(player.position(), player.getDeltaMovement(), player.getYRot(),
                     player.getXRot(), player.getAbilities().flying);
@@ -125,6 +132,7 @@ final class PreviewTest {
             player.setDeltaMovement(Vec3.ZERO);
             return saved;
         });
+
         DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
         var anchors = context.computeOnClient(client -> List.copyOf(AtelierClient.session().anchors().all()));
         var actions = new ArrayList<String>();
@@ -159,6 +167,7 @@ final class PreviewTest {
                     require(game.overworld().getBlockState(new BlockPos(0, y, 4)).is(Blocks.QUARTZ_BLOCK),
                             "Column material or boundary mismatch at " + y);
                 }
+
                 require(game.overworld().getBlockState(new BlockPos(0, 152, 4)).isAir()
                         && game.overworld().getBlockState(new BlockPos(0, 167, 4)).isAir(),
                         "Column exceeded its boundary");
@@ -179,11 +188,13 @@ final class PreviewTest {
                 String phase = current.get("phase").getAsString();
                 if (phase.equals("running") || phase.equals("queued") || phase.equals("preview")) {
                     action(mcp, "stop", id);
+
                     for (int i = 0; i < 100; i++) {
                         String stopped = action(mcp, "status", id).get("phase").getAsString();
                         if (stopped.equals("stopped") || stopped.equals("complete") || stopped.equals("conflict")) {
                             break;
                         }
+
                         context.waitTicks(2);
                     }
                 }
@@ -195,6 +206,7 @@ final class PreviewTest {
                         level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
                     }
                 }
+
                 var player = game.getPlayerList().getPlayers().getFirst();
                 player.teleportTo(original.pos().x, original.pos().y, original.pos().z);
                 player.setYRot(original.yaw());
@@ -239,6 +251,7 @@ final class PreviewTest {
             require(selected.rename(selected.size() - 1, "Pavilion"), "Cannot name pavilion selection");
             return selected.lastId();
         });
+
         context.waitTicks(10);
         context.takeScreenshot("atelier-hover");
         DesignTest.reclaim(context, mcp);
@@ -268,6 +281,7 @@ final class PreviewTest {
         DesignTest.present(context, mcp);
         context.waitTicks(10);
         DesignTest.approvePresented(context);
+
         for (int i = 0; i < 32; i++) {
             context.waitTick();
             context.takeScreenshot("atelier-assembly-" + i);
@@ -306,9 +320,11 @@ final class PreviewTest {
         context.takeScreenshot("atelier-column-default-moving");
         await(context, mcp, id, 14);
         server.runOnServer(game -> {
-            for (var pos : column)
+            for (var pos : column) {
                 require(game.overworld().getBlockState(pos).is(Blocks.QUARTZ_BLOCK), "Column missing at " + pos);
+            }
         });
+
         undo(context, mcp, actions, id, 14);
         assertAir(server, BlockBox.of(new BlockPos(-2, 153, 4), new BlockPos(-2, 166, 4)));
     }
@@ -321,6 +337,7 @@ final class PreviewTest {
                     game.overworld().setBlock(new BlockPos(x, y, 4), Blocks.STONE_BRICKS.defaultBlockState(), 2);
                 }
             }
+
             game.overworld().setBlock(KEEP, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
         });
         look(context, new Vec3(2.5, 157.5, 4.5));
@@ -340,6 +357,7 @@ final class PreviewTest {
         await(context, mcp, id, 20);
         server.runOnServer(game -> {
             var level = game.overworld();
+
             for (int y = 154; y <= 160; y++) {
                 for (int x = 2; x <= 4; x++) {
                     var pos = new BlockPos(x, y, 4);
@@ -349,6 +367,7 @@ final class PreviewTest {
                 }
             }
         });
+
         undo(context, mcp, actions, id, 20);
         server.runOnServer(game -> {
             for (int y = 154; y <= 160; y++) {
@@ -383,6 +402,7 @@ final class PreviewTest {
         context.waitTicks(8);
         context.takeScreenshot("atelier-paving-preview");
         GameMeasurements.begin("preview paving 336 cells");
+
         try {
             long start = System.nanoTime();
             DesignTest.approvePresented(context);
@@ -392,11 +412,13 @@ final class PreviewTest {
         } finally {
             GameMeasurements.end();
         }
+
         server.runOnServer(game -> {
             var level = game.overworld();
             for (var pos : BlockBox.of(new BlockPos(-10, 152, 8), new BlockPos(10, 152, 23))) {
                 require(level.getBlockState(pos).is(Blocks.STONE_BRICKS), "Paving missing at " + pos);
             }
+
             require(level.getBlockState(new BlockPos(11, 152, 23)).isAir(), "Paving exceeded its boundary");
         });
         undo(context, mcp, actions, pavingId, 336);
@@ -412,6 +434,7 @@ final class PreviewTest {
         try {
             long start = System.nanoTime();
             long first = 0;
+
             for (var columns : groups) {
                 DesignTest.reclaim(context, mcp);
                 String id = previewLamps(mcp, actions, "Street lights " + mode, columns, 4, 3);
@@ -421,6 +444,7 @@ final class PreviewTest {
                     first = firstLampBlock(context, server);
                     context.takeScreenshot(merged ? "atelier-lights-moving" : "atelier-light-default-moving");
                 }
+
                 await(context, mcp, id, expected);
             }
             long complete = System.nanoTime();
@@ -430,6 +454,7 @@ final class PreviewTest {
         } finally {
             GameMeasurements.end();
         }
+
         requireLampCells(context, server, LAMP_CELLS);
         HistoryProbe.awaitVerified(context);
         marker.rewind(LAMP_CELLS);
@@ -458,6 +483,7 @@ final class PreviewTest {
             firstLampBlock(context, server);
             int beforeStop = server.computeOnServer(game -> lampCells(game.overworld(), false));
             var status = action(mcp, "stop", id);
+
             for (int i = 0; i < 100 && status.get("phase").getAsString().equals("stopping"); i++) {
                 context.waitTicks(2);
                 status = action(mcp, "status", id);
@@ -475,6 +501,7 @@ final class PreviewTest {
         } finally {
             GameMeasurements.end();
         }
+
         undo(context, mcp, actions, id, confirmed);
         requireLampCells(context, server, 0);
     }
@@ -490,6 +517,7 @@ final class PreviewTest {
             lantern.addProperty("block", "sea_lantern");
             parts.add(lantern);
         }
+
         var args = new JsonObject();
         args.add("parts", parts);
         args.addProperty("label", label);
@@ -511,6 +539,7 @@ final class PreviewTest {
             if (observed != 0) {
                 return observed;
             }
+
             context.waitTick();
         }
         throw new AssertionError("No lamp block appeared on the server");
@@ -537,11 +566,13 @@ final class PreviewTest {
                             "Lamp collision did not match the block at " + pos);
                     require(level.getBlockState(pos.east()).isAir(), "Lamp exceeded its footprint at " + pos.east());
                 }
+
                 if (!state.isAir()) {
                     count++;
                 }
             }
         }
+
         return count;
     }
 
@@ -557,6 +588,7 @@ final class PreviewTest {
             edge.setAccessible(true);
             title.setAccessible(true);
             lines.setAccessible(true);
+
             for (int i = 0; i < LAMP_COLUMNS.size(); i++) {
                 int number = i + 1;
                 look(context, new Vec3(LAMP_COLUMNS.get(i) + 0.5, 155.5, 14.5));
@@ -564,8 +596,8 @@ final class PreviewTest {
                     var pos = new BlockPos(LAMP_COLUMNS.get(number - 1), 155, 14);
                     return (int) read(edge, card) >= 0
                             && Blocks.IRON_BLOCK.getName().getString().equals(read(title, card))
-                            && List.of(net.minecraft.network.chat.Component.translatable("atelier.preview.coords")
-                                    .append(me.bluefunny.atelier.client.ui.RegionCoordinates.point(pos)))
+                            && List.of(Component.translatable("atelier.preview.coords")
+                                    .append(RegionCoordinates.point(pos)))
                                     .equals(read(lines, card));
                 }, 30);
                 context.takeScreenshot("atelier-lights-hover-" + number);
@@ -588,6 +620,7 @@ final class PreviewTest {
                 }
             }
         }
+
         throw new AssertionError("No live preview renderer is registered");
     }
 
@@ -623,8 +656,10 @@ final class PreviewTest {
         assertAir(server, BlockBox.of(new BlockPos(-10, 160, 8), new BlockPos(10, 169, 21)));
         context.runOnClient(c -> AtelierClient.session().design().discard());
         context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 100);
-        for (String id : List.of(largeId, parallelId))
+
+        for (String id : List.of(largeId, parallelId)) {
             require(action(mcp, "status", id).get("changed").getAsInt() == 0, "Discard wrote changes");
+        }
     }
 
     private static void assertAir(TestServerContext server, BlockBox bounds) {
@@ -667,6 +702,7 @@ final class PreviewTest {
                         && state.get("unconfirmed").getAsInt() == 0, "Preview action failed: " + state);
                 return;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Preview action timed out: " + id);

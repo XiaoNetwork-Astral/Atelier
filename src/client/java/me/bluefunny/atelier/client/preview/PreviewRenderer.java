@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client.preview;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Map;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -23,6 +25,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShapeRenderer;
+import net.minecraft.client.renderer.Sheets;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.BlockModelPart;
 import net.minecraft.client.renderer.block.model.BlockStateModel;
@@ -32,16 +35,24 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.BedGeometry;
 import me.bluefunny.atelier.client.BlockNames;
+import me.bluefunny.atelier.client.Design;
 import me.bluefunny.atelier.client.ui.Panel;
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.client.ui.Workspace;
 import me.bluefunny.atelier.network.ProjectionRange;
+import me.bluefunny.atelier.server.ScratchSpace;
 
 public final class PreviewRenderer {
     private static final ResourceLocation HOVER_HUD = ResourceLocation.fromNamespaceAndPath(
@@ -106,18 +117,23 @@ public final class PreviewRenderer {
 
     private final ProjectionLayers layers = new ProjectionLayers();
     private AABB focus;
+
     private float thickness(Preview p, Preview.Cell c) {
         return p.projection ? (float) Math.clamp(c.layer.ceiling - c.pos.getY(), 0d, 1d) : 1f;
     }
-    public void layer(int direction, me.bluefunny.atelier.client.Design design) {
+
+    public void layer(int direction, Design design) {
         var player = Minecraft.getInstance().player;
-        if (player == null)
+        if (player == null) {
             return;
+        }
+
         layers.update(anchors, previews.values(), System.nanoTime());
         layers.step(direction, player.getEyePosition());
         focus = null;
         hoverTitle = null;
     }
+
     public void scratch(JsonObject layout) {
         overlay.scratch(layout);
         focus = null;
@@ -133,7 +149,7 @@ public final class PreviewRenderer {
         WorldRenderEvents.AFTER_ENTITIES.register(this::renderWorld);
         // LAST is still inside the main pass on 1.21.8. Clouds run after it.
         WorldRenderEvents.END.register(context -> {
-            var stack = com.mojang.blaze3d.systems.RenderSystem.getModelViewStack();
+            var stack = RenderSystem.getModelViewStack();
             stack.pushMatrix();
             try {
                 stack.mul(context.positionMatrix());
@@ -142,12 +158,15 @@ public final class PreviewRenderer {
                 stack.popMatrix();
             }
         });
+
         Workspace.hud(VanillaHudElements.SUBTITLES, HOVER_HUD,
                 (graphics, tick) -> {
-                    if (Minecraft.getInstance().screen != null || !workspace.showCards())
+                    if (Minecraft.getInstance().screen != null || !workspace.showCards()) {
                         return;
+                    }
+
                     var level = Minecraft.getInstance().level;
-                    if (level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(level.dimension())) {
+                    if (level != null && ScratchSpace.isScratch(level.dimension())) {
                         overlay.hud(graphics, 0, 0);
                         return;
                     }
@@ -156,11 +175,14 @@ public final class PreviewRenderer {
                         overlay.projection(graphics, projectionCard, renderedAt);
                         return;
                     }
+
                     float opacity = (float) Math.max(0, 1 - (System.nanoTime() - hoverTime) / 500_000_000.0);
                     if (projectedCell || hoverTitle == null || opacity <= 0.02f
                             || hoverSource != null && !hoverSource.projectionVisible()) {
-                        if (workspace.showCards())
+                        if (workspace.showCards()) {
                             overlay.hud(graphics, 0, 0);
+                        }
+
                         return;
                     }
                     Minecraft client = Minecraft.getInstance();
@@ -168,9 +190,11 @@ public final class PreviewRenderer {
                     if (hoverPart != null) {
                         textWidth = Math.max(textWidth, client.font.width(hoverPart));
                     }
+
                     int width = Math.min(Math.min(248, graphics.guiWidth() - 12), textWidth + 20);
                     int height = hoverPart == null ? 31 : 43;
-                    int cx = graphics.guiWidth() / 2, cy = graphics.guiHeight() / 2;
+                    int cx = graphics.guiWidth() / 2;
+                    int cy = graphics.guiHeight() / 2;
                     var chat = workspace.chatBounds(graphics.guiWidth(),
                             graphics.guiHeight());
                     boolean left = chat != null && chat.left() < cx + width + 44 && chat.left() + chat.width() > cx;
@@ -181,6 +205,7 @@ public final class PreviewRenderer {
                         x = (graphics.guiWidth() - width) / 2;
                         y = 8;
                     }
+
                     int accent = Panel.alpha(hoverRemoval ? 0xffff9097 : hoverRetained ? 0xff78e7b0 : Panel.AQUA,
                             opacity);
                     int detailColor = Panel.alpha(Panel.MUTED, opacity);
@@ -194,6 +219,7 @@ public final class PreviewRenderer {
                         graphics.drawString(client.font, Panel.fit(client.font, hoverPart, width - 16), x + 8, y + 30,
                                 detailColor, false);
                     }
+
                     graphics.disableScissor();
                 });
     }
@@ -201,7 +227,8 @@ public final class PreviewRenderer {
     public void receive(JsonObject event) {
         receive(event, null);
     }
-    public void receive(JsonObject event, me.bluefunny.atelier.client.Design design) {
+
+    public void receive(JsonObject event, Design design) {
         JsonObject copy = event.deepCopy();
         Minecraft.getInstance().execute(() -> apply(copy, design));
     }
@@ -220,9 +247,10 @@ public final class PreviewRenderer {
         });
     }
 
-    private void apply(JsonObject event, me.bluefunny.atelier.client.Design design) {
-        if (event.has("effects"))
+    private void apply(JsonObject event, Design design) {
+        if (event.has("effects")) {
             effects.receive(event.getAsJsonArray("effects"), System.nanoTime());
+        }
         if (event.has("dismissWindow")) {
             String root = event.get("dismissWindow").getAsString();
             removeWindow(root);
@@ -236,24 +264,31 @@ public final class PreviewRenderer {
                 hoverTitle = null;
                 hoverSource = null;
             }
+
             return;
         }
         if (!event.has("action")) {
             return;
         }
+
         String id = event.get("action").getAsString();
         Preview preview = previews.get(id);
-        if (event.has("stream") && design == null)
+        if (event.has("stream") && design == null) {
             return;
+        }
         if (event.has("stream") && event.has("section")) {
             long revision = event.get("stream").getAsLong();
-            if (preview == null || preview.revision != revision || design != preview.design)
+            if (preview == null || preview.revision != revision || design != preview.design) {
                 return;
+            }
+
             String key = id + "/" + event.get("section").getAsLong();
             layers.dirty = true;
             var old = previews.remove(key);
-            if (old != null && old == hoverSource)
+            if (old != null && old == hoverSource) {
                 clearHover();
+            }
+
             if (event.has("runs") || event.has("coverage")) {
                 var section = new Preview();
                 section.streamRoot = id;
@@ -263,8 +298,10 @@ public final class PreviewRenderer {
                 section.bounds = preview.bounds;
                 event.addProperty("phase", "preview");
                 section.apply(event, System.nanoTime());
-                if (event.has("coverage"))
+                if (event.has("coverage")) {
                     section.coverage = new ProjectionCoverage(event);
+                }
+
                 previews.put(key, section);
             }
             return;
@@ -275,30 +312,37 @@ public final class PreviewRenderer {
             previews.remove(id);
             preview = null;
         }
+
         if (preview == null) {
-            if (event.has("personal") && !event.has("cells") && !event.has("stream"))
+            if (event.has("personal") && !event.has("cells") && !event.has("stream")) {
                 return;
+            }
             if (Preview.terminal(event.get("phase").getAsString())) {
                 return;
             }
             if (!event.has("design") && previews.size() >= MAX_TRANSIENT_ACTIONS
                     && previews.values().stream().filter(p -> !p.projection).count() >= MAX_TRANSIENT_ACTIONS) {
                 var victim = previews.entrySet().stream().filter(e -> !e.getValue().projection).findFirst();
-                if (victim.isEmpty())
+                if (victim.isEmpty()) {
                     return;
+                }
+
                 previews.remove(victim.get().getKey());
             }
             preview = new Preview();
             previews.put(id, preview);
         }
-        if (design != null)
+
+        if (design != null) {
             preview.design = design;
+        }
         layers.dirty |= preview.projection || event.has("design");
         preview.apply(event, System.nanoTime());
         if (hoverSource == preview && !preview.showsSelection()) {
             hoverTitle = null;
             hoverSource = null;
         }
+
         if (hoverSource == preview) {
             hoverDetail = progress(preview);
             if (event.has("cells")) {
@@ -311,12 +355,16 @@ public final class PreviewRenderer {
         hoverTitle = null;
         hoverSource = null;
     }
+
     private void removeWindow(String root) {
         layers.dirty |= previews.values().removeIf(p -> {
-            if (!root.equals(p.streamRoot))
+            if (!root.equals(p.streamRoot)) {
                 return false;
-            if (p == hoverSource)
+            }
+            if (p == hoverSource) {
                 clearHover();
+            }
+
             return true;
         });
     }
@@ -331,9 +379,10 @@ public final class PreviewRenderer {
         }
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.level == null
-                || me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
+                || ScratchSpace.isScratch(client.level.dimension())) {
             return;
         }
+
         long now = System.nanoTime();
         layers.dirty |= previews.values().removeIf(preview -> preview.expired(now));
         layers.update(anchors, previews.values(), now);
@@ -346,9 +395,11 @@ public final class PreviewRenderer {
         PoseStack poses = context.matrixStack();
         poses.pushPose();
         poses.translate(-camera.x, -camera.y, -camera.z);
-        if (!client.options.hideGui)
-            me.bluefunny.atelier.client.AtelierClient.session().conversations().active().editorOverlays()
+        if (!client.options.hideGui) {
+            AtelierClient.session().conversations().active().editorOverlays()
                     .render(context, now);
+        }
+
         VertexConsumer lines = context.consumers().getBuffer(RenderType.secondaryBlockOutline());
         int range = ProjectionRange.blocks(client.options.renderDistance().get());
         rangeSquared = range * range;
@@ -359,11 +410,13 @@ public final class PreviewRenderer {
                 visible++;
             }
         }
+
         int allowance = FRAME_CELLS / Math.max(1, visible);
         for (Preview preview : previews.values()) {
             if (preview.coverage != null || !preview.showsSelection() || !preview.projectionVisible()) {
                 continue;
             }
+
             double reveal = preview.reveal(now);
             boolean limited = drawSelection(context, poses, lines, preview, camera, reveal,
                     preview.projection ? Integer.MAX_VALUE : allowance, precise);
@@ -371,6 +424,7 @@ public final class PreviewRenderer {
                 drawEstimate(poses, lines, preview, camera, estimate);
             }
         }
+
         renderedAt = now;
         showHover(context, client, precise.preview == null ? estimate : precise, now);
 
@@ -382,17 +436,18 @@ public final class PreviewRenderer {
                 boolean cut = preview.projection && cell.pos.getY() + 1 >= cell.layer.ceiling;
                 if (!cell.biomeOnly() && !cell.removal() && (cell.hiddenFaces != 63 || cut)
                         && cell.distance + 1 <= reveal) {
-                    if (cell.state.getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
+                    if (cell.state.getBlock() instanceof BedBlock) {
                         poses.pushPose();
                         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
                         poses.scale(1, height, 1);
-                        me.bluefunny.atelier.client.BedGeometry.draw(cell.state, cell.pos, poses,
+                        BedGeometry.draw(cell.state, cell.pos, poses,
                                 new TintConsumer(context.consumers().getBuffer(
-                                        RenderType.entityTranslucent(net.minecraft.client.renderer.Sheets.BED_SHEET))));
+                                        RenderType.entityTranslucent(Sheets.BED_SHEET))));
                         poses.popPose();
                         tint = new TintConsumer(context.consumers().getBuffer(MODEL_TYPE));
-                    } else
+                    } else {
                         drawModel(client, poses, tint, cell, height, cut);
+                    }
                 }
             }
         }
@@ -402,8 +457,10 @@ public final class PreviewRenderer {
         float strength = (float) Math.clamp(Math.sqrt(16d / Math.max(1, effects.size())), .46, 1);
         VertexConsumer color = context.consumers().getBuffer(COLOR_TYPE);
         for (Preview preview : previews.values()) {
-            if (preview.coverage != null && preview.projectionVisible())
+            if (preview.coverage != null && preview.projectionVisible()) {
                 drawCoverage(context, poses, color, preview.coverage, camera);
+            }
+
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 double fraction = Math.min(1, reveal - cell.distance);
@@ -414,39 +471,50 @@ public final class PreviewRenderer {
                         poses.translate(0, cell.pos.getY() * (1 - height), 0);
                         poses.scale(1, height, 1);
                     }
+
                     drawFill(poses, color, cell, fraction);
-                    if (height < 1)
+                    if (height < 1) {
                         poses.popPose();
+                    }
                 }
             }
         }
+
         effects.visit((cell, time) -> {
-            if (shell(cell) && inView(context, cell, camera) && client.level.getBlockState(cell.pos) == cell.state)
+            if (shell(cell) && inView(context, cell, camera) && client.level.getBlockState(cell.pos) == cell.state) {
                 drawShell(poses, color, cell, time, strength, context.camera());
+            }
         });
         VertexConsumer veil = context.consumers().getBuffer(DISSOLVE_TYPE);
         effects.visit((cell, time) -> {
-            if (!shell(cell) && inView(context, cell, camera))
+            if (!shell(cell) && inView(context, cell, camera)) {
                 drawDissolve(client, poses, veil, cell, time, strength);
+            }
         });
+
         poses.popPose();
     }
 
     private void drawCoverage(WorldRenderContext context, PoseStack poses, VertexConsumer out,
             ProjectionCoverage coverage, Vec3 camera) {
         if (ProjectionRange.horizontalSquared(coverage.bounds, camera) > rangeSquared
-                || context.frustum() != null && !context.frustum().isVisible(coverage.bounds))
+                || context.frustum() != null && !context.frustum().isVisible(coverage.bounds)) {
             return;
+        }
+
         for (var span : coverage.spans) {
             var box = span.box;
             if (span.layer != null && span.layer.ceiling < box.maxY) {
-                if (span.layer.ceiling <= box.minY)
+                if (span.layer.ceiling <= box.minY) {
                     continue;
+                }
+
                 box = box.setMaxY(span.layer.ceiling);
             }
-            if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared)
+            if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared) {
                 PreviewGeometry.boxFaces(poses, out, box, span.removal ? 1 : .46f, span.removal ? .36f : .76f,
                         span.removal ? .31f : .96f, .25f);
+            }
         }
     }
 
@@ -457,16 +525,20 @@ public final class PreviewRenderer {
             if (context.frustum() != null && !context.frustum().isVisible(section.bounds)) {
                 continue;
             }
+
             boolean tryHover = hover.near(section.bounds);
             for (Preview.Cell cell : section.cells) {
                 float height = thickness(preview, cell);
-                if (height <= 0)
+                if (height <= 0) {
                     continue;
+                }
+
                 double fraction = reveal - cell.distance;
                 if (fraction <= 0 || !preview.pending(cell)
                         || ProjectionRange.horizontalSquared(cell.box, camera) > rangeSquared) {
                     continue;
                 }
+
                 AABB first = cell.box;
                 AABB second = null;
                 if (fraction < 1) {
@@ -476,14 +548,17 @@ public final class PreviewRenderer {
                         second = PreviewGeometry.slice(cell.box, cell.exit, 0.5, fraction);
                     }
                 }
-                if (height < 1)
+
+                if (height < 1) {
                     first = first.setMaxY(first.minY + height);
+                }
                 if (tryHover) {
                     hover.test(preview, first, cell, false, cell.removal());
                     if (second != null) {
                         hover.test(preview, second, cell, false, cell.removal());
                     }
                 }
+
                 if (preview.drawn.size() >= allowance) {
                     limited = true;
                     continue;
@@ -502,15 +577,18 @@ public final class PreviewRenderer {
                 }
             }
         }
+
         if (preview.projection && !preview.retained.isEmpty()
-                && preview.cells.stream().anyMatch(cell -> cell.layer.partial()))
+                && preview.cells.stream().anyMatch(cell -> cell.layer.partial())) {
             return limited;
+        }
         for (AABB box : preview.retained) {
             if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared) {
                 ShapeRenderer.renderLineBox(poses, lines, box, 0.52f, 0.9f, 0.62f, 0.88f);
                 hover.test(preview, box, null, true, false);
             }
         }
+
         return limited;
     }
 
@@ -522,6 +600,7 @@ public final class PreviewRenderer {
         if (preview.regions.isEmpty()) {
             hover.test(preview, preview.bounds, null, false, removal);
         }
+
         PreviewGeometry.dashedBox(poses, lines, preview.bounds.inflate(0.023), removal ? 1f : 0.53f,
                 removal ? 0.46f : 0.78f, removal ? 0.46f : 0.95f, 0.61f);
         for (Preview.Region region : preview.regions) {
@@ -531,6 +610,7 @@ public final class PreviewRenderer {
                             region.removal() ? 1f : 0.53f,
                             region.removal() ? 0.46f : 0.78f, region.removal() ? 0.46f : 0.95f, 0.15f);
                 }
+
                 hover.test(preview, region.box(), null, false, region.removal());
             }
         }
@@ -543,26 +623,32 @@ public final class PreviewRenderer {
             overlay.clear();
             return;
         }
-        if (me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
+        if (ScratchSpace.isScratch(client.level.dimension())) {
             overlay.prepareScratch(context, System.nanoTime());
             overlay.render(context, COLOR_TYPE);
             return;
         }
+
         var entries = anchors.entries();
         Vec3 eye = client.player.getEyePosition();
         var hits = anchors.pointedRegions(eye, eye.add(client.player.getViewVector(1).scale(Anchors.HOVER_DISTANCE)));
         overlay.prepare(context, entries, hits, System.nanoTime());
         overlay.render(context, COLOR_TYPE);
-        if (!client.options.hideGui)
-            for (var session : me.bluefunny.atelier.client.AtelierClient.session().conversations().all())
+        if (!client.options.hideGui) {
+            for (var session : AtelierClient.session().conversations().all()) {
                 for (var pos : session.results().residuals()) {
                     var box = new AABB(pos);
-                    if (box.distanceToSqr(eye) < 4096)
+                    if (box.distanceToSqr(eye) < 4096) {
                         overlay.focus(box, context.camera().getPosition());
+                    }
                 }
+            }
+        }
+
         if (focus != null && projectedCell && hoverSource != null && hoverTitle != null
-                && hoverSource.projectionVisible() && !projectionCard.expired(renderedAt) && !client.options.hideGui)
+                && hoverSource.projectionVisible() && !projectionCard.expired(renderedAt) && !client.options.hideGui) {
             overlay.focus(focus, context.camera().getPosition());
+        }
     }
 
     private void showHover(WorldRenderContext context, Minecraft client, Hover hit, long now) {
@@ -583,6 +669,7 @@ public final class PreviewRenderer {
         hoverPart = null;
         if (hit.cell != null) {
             BlockState material = hit.removal ? client.level.getBlockState(hit.cell.pos) : hit.cell.state;
+
             String name = BlockNames.display(material.getBlock()).getString();
             if (preview.approximate()) {
                 hoverPart = I18n.get("atelier.preview.local", name);
@@ -590,42 +677,51 @@ public final class PreviewRenderer {
                 hoverPart = preview.parts > 1 ? I18n.get("atelier.preview.part", hit.cell.part, name) : name;
             }
         }
+
         projectedCell = preview.projection && hit.cell != null && hit.cell.before != null;
         if (projectedCell) {
             focus = hit.cell.box.setMaxY(hit.cell.box.minY + thickness(preview, hit.cell));
             projectionCard.projection(context, hit.cell, now);
         }
+
         hoverTime = now;
     }
 
     private static <T extends Comparable<T>> String serialized(
-            net.minecraft.world.level.block.state.properties.Property<T> property,
-            net.minecraft.world.level.block.state.BlockState state) {
+            Property<T> property,
+            BlockState state) {
         return property.getName(state.getValue(property));
     }
+
     static List<Component> projectionLines(Preview.Cell cell) {
-        var lines = new java.util.ArrayList<Component>();
+        var lines = new ArrayList<Component>();
         lines.add(Component.translatable("atelier.preview.coords").append(RegionCoordinates.point(cell.pos)));
         if (cell.biome != null) {
-            var id = net.minecraft.resources.ResourceLocation.parse(cell.biome);
+            var id = ResourceLocation.parse(cell.biome);
             var key = id.toLanguageKey("biome");
             lines.add(Component.translatableWithFallback(key, cell.biome).withColor(0x86edae));
         }
+
         var state = cell.state;
-        if (state.isAir())
+        if (state.isAir()) {
             return lines;
+        }
         var baseline = cell.before.is(state.getBlock()) ? cell.before : state.getBlock().defaultBlockState();
         for (var entry : state.getValues().entrySet()) {
             var property = entry.getKey();
-            if (entry.getValue().equals(baseline.getValue(property)))
+            if (entry.getValue().equals(baseline.getValue(property))) {
                 continue;
+            }
+
             String key = property.getName();
-            if (lines.size() == 1)
+            if (lines.size() == 1) {
                 lines.add(Component.translatable("atelier.preview.states"));
+            }
             var line = Component.translatable("atelier.preview.field", key);
             line.append(Component.literal(serialized(property, state)).withColor(0x86edae));
             lines.add(line);
         }
+
         return List.copyOf(lines);
     }
 
@@ -637,10 +733,13 @@ public final class PreviewRenderer {
             cached = new ModelParts(model, model.collectParts(RandomSource.create(42)));
             models.put(cell.state, cached);
         }
+
         poses.pushPose();
         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());
-        if (height < 1)
+        if (height < 1) {
             poses.scale(1, height, 1);
+        }
+
         if (cell.before != null && !cell.before.isAir()) {
             poses.translate(-.005, -.005, -.005);
             poses.scale(1.01f, 1.01f, 1.01f);
@@ -648,9 +747,11 @@ public final class PreviewRenderer {
         for (BlockModelPart part : cached.parts) {
             for (Direction direction : DIRECTIONS) {
                 if ((cell.hiddenFaces & (1 << direction.ordinal())) == 0
-                        || direction == Direction.UP && cut)
+                        || direction == Direction.UP && cut) {
                     putQuads(cell, poses, tint, part.getQuads(direction));
+                }
             }
+
             putQuads(cell, poses, tint, part.getQuads(null));
         }
         poses.popPose();
@@ -679,7 +780,7 @@ public final class PreviewRenderer {
     }
 
     private static boolean shell(Preview.Cell cell) {
-        return cell.removal() || cell.state.getRenderShape() != net.minecraft.world.level.block.RenderShape.MODEL;
+        return cell.removal() || cell.state.getRenderShape() != RenderShape.MODEL;
     }
 
     private static void drawShell(PoseStack poses, VertexConsumer buffer, Preview.Cell cell, double time,
@@ -700,7 +801,8 @@ public final class PreviewRenderer {
             float red, float green, float blue, float alpha) {
         float inner = r - width;
         for (int sign = -1; sign <= 1; sign += 2) {
-            float a = sign * inner, b = sign * r;
+            float a = sign * inner;
+            float b = sign * r;
             PreviewGeometry.face(poses, out, -r, a, 0, r, a, 0, r, b, 0, -r, b, 0, red, green, blue, alpha);
             PreviewGeometry.face(poses, out, a, -inner, 0, b, -inner, 0, b, inner, 0, a, inner, 0, red, green, blue,
                     alpha);
@@ -711,21 +813,28 @@ public final class PreviewRenderer {
             double time, float strength) {
         var level = client.level;
         BlockState block = level.getBlockState(cell.pos);
-        if (block != cell.state)
+        if (block != cell.state) {
             return;
+        }
+
         var offset = block.getOffset(cell.pos);
         poses.pushPose();
         poses.translate(cell.pos.getX() + offset.x, cell.pos.getY() + offset.y, cell.pos.getZ() + offset.z);
         var parts = client.getBlockRenderer().getBlockModel(block)
                 .collectParts(RandomSource.create(block.getSeed(cell.pos)));
         for (var part : parts) {
-            for (var dir : DIRECTIONS)
-                if (net.minecraft.world.level.block.Block.shouldRenderFace(block,
-                        level.getBlockState(cell.pos.relative(dir)), dir))
-                    for (var q : part.getQuads(dir))
+            for (var dir : DIRECTIONS) {
+                if (Block.shouldRenderFace(block,
+                        level.getBlockState(cell.pos.relative(dir)), dir)) {
+                    for (var q : part.getQuads(dir)) {
                         cell.wave.emit(poses, buffer, cell.pos, q, time, strength);
-            for (var q : part.getQuads(null))
+                    }
+                }
+            }
+
+            for (var q : part.getQuads(null)) {
                 cell.wave.emit(poses, buffer, cell.pos, q, time, strength);
+            }
         }
         poses.popPose();
     }
@@ -782,12 +891,14 @@ public final class PreviewRenderer {
         float r = cell.biomeOnly() ? .32f : cell.removal() ? .97f : 0.46f;
         float g = cell.biomeOnly() ? .93f : cell.removal() ? .51f : 0.76f;
         float blue = cell.biomeOnly() ? .68f : cell.removal() ? .44f : 0.96f;
+
         for (int axis = 0; axis < 3; axis++) {
             for (int sideA = 0; sideA < 2; sideA++) {
                 for (int sideB = 0; sideB < 2; sideB++) {
                     if ((cell.edges & (1 << (axis * 4 + sideA * 2 + sideB))) == 0) {
                         continue;
                     }
+
                     float px = x + (axis == 1 ? sideB : axis == 2 ? sideA : 0);
                     float py = y + (axis == 0 ? sideA : axis == 2 ? sideB : 0);
                     float pz = z + (axis == 0 ? sideB : axis == 1 ? sideA : 0);

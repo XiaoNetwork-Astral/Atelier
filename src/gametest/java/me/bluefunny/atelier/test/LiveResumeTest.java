@@ -36,6 +36,7 @@ final class LiveResumeTest {
                 throw new UncheckedIOException(e);
             }
         });
+
         try (var mcp = new StdioClient(context, path)) {
             mcp.call("project", """
                     {"op":"put","kind":"goal","name":"河岸步道","state":"active",
@@ -73,12 +74,14 @@ final class LiveResumeTest {
                 session.connectApi(provider);
                 session.send("接着当前工程把桥面铺完，保留我改的地方和金块。只补缺口，最后检查一遍。");
             });
+
             long start = System.nanoTime();
             while (context.computeOnClient(client -> session.busy())) {
                 require(provider.calls() <= 14 && System.nanoTime() - start < TimeUnit.MINUTES.toNanos(3),
                         "Handoff exceeded the test budget");
                 context.waitTick();
             }
+
             context.waitTicks(10);
             var result = context.computeOnClient(client -> {
                 var args = new JsonObject();
@@ -87,6 +90,7 @@ final class LiveResumeTest {
             });
             context.waitFor(client -> result.isDone(), 60);
             int changed = 0;
+
             for (var item : result.join().getAsJsonArray("actions")) {
                 changed += item.getAsJsonObject().get("changed").getAsInt();
             }
@@ -103,6 +107,7 @@ final class LiveResumeTest {
                     require(server.overworld().getBlockState(pos).is(expected), "Unexpected result at " + pos);
                 }
             });
+
             LOGGER.info("Fresh text-only provider connected both banks and kept both markers");
         } finally {
             context.runOnClient(client -> session.disconnect());

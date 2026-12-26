@@ -18,15 +18,18 @@ public final class StructureUploads {
         final BuildPlan.Import draft = new BuildPlan.Import();
         long expires;
         int next;
+
         Upload(JsonObject parameters) {
             this.parameters = parameters;
         }
     }
+
     private final Map<UUID, Upload> incoming = new HashMap<>();
 
     public void expire(long now) {
         incoming.values().removeIf(x -> now >= x.expires);
     }
+
     public void stop(String conversation) {
         incoming.values().removeIf(x -> conversation.isEmpty()
                 || conversation.equals(Values.required(x.parameters, "conversation")));
@@ -40,18 +43,25 @@ public final class StructureUploads {
         parameters.remove("partAt");
         parameters.remove("partIndex");
         parameters.remove("lastPart");
-        if (parameters.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH)
+        if (parameters.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
             throw new IllegalArgumentException("Too many structure options");
+        }
+
         Values.id(parameters, "conversation");
-        if (pending == null && part == 0 && incoming.size() < 4)
+        if (pending == null && part == 0 && incoming.size() < 4) {
             pending = new Upload(parameters);
-        if (pending == null || part != pending.next || !pending.parameters.equals(parameters))
+        }
+        if (pending == null || part != pending.next || !pending.parameters.equals(parameters)) {
             throw new IllegalArgumentException("Invalid or expired structure transfer. Retry the import.");
+        }
+
         var page = args.deepCopy();
         page.add("at", Values.point(Values.point(args, "partAt")));
         pending.draft.append(Structures.decode(player, page));
-        if (Values.flag(args, "lastPart", false))
+        if (Values.flag(args, "lastPart", false)) {
             return pending.draft.finish(parameters);
+        }
+
         pending.expires = player.level().getGameTime() + 1200;
         pending.next++;
         incoming.put(request, pending);

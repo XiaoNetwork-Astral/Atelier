@@ -5,6 +5,7 @@ import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import org.slf4j.LoggerFactory;
 
@@ -36,6 +37,7 @@ public final class StopReceiptTest {
         try {
             select(book, "stop-receipt-test-" + UUID.randomUUID());
             var site = new Worksite(player);
+
             try {
                 verify(site, player, target);
                 verifyPendingRevocation(new Worksite(player), player, target);
@@ -45,6 +47,7 @@ public final class StopReceiptTest {
         } finally {
             select(book, originalProject);
         }
+
         require(before.equals(book.overview(overview, emptyHistory)), "The original project changed");
         require(level.getBlockState(target).isAir() && level.getBlockState(target.above()).isAir(),
                 "The test must stop its actions before any dispatch");
@@ -59,13 +62,14 @@ public final class StopReceiptTest {
         var submitted = site.submit(player, args, () -> delayed);
         try {
             require(!submitted.isDone(), "Test requires a pending plan");
-            TestAccess.deny(player, com.moulberry.axiom.restrictions.AxiomPermission.BUILD_SECTION);
+            TestAccess.deny(player, AxiomPermission.BUILD_SECTION);
             site.tick();
             require(submitted.isDone(), "Revocation left a plan awaiting survey");
         } finally {
             TestAccess.restore();
             delayed.complete(BuildPlan.parse(player.level(), args));
         }
+
         requireReceipt(submitted.join(), args.get("request").getAsString(), "stopped", 0);
         site.tick();
     }
@@ -166,6 +170,7 @@ public final class StopReceiptTest {
             require(expected.isInstance(failure), "Unexpected selection failure: " + failure);
             return;
         }
+
         throw new AssertionError("Selection should have failed: " + selection);
     }
 
@@ -195,6 +200,7 @@ public final class StopReceiptTest {
         if (id != null) {
             args.addProperty("action", id);
         }
+
         return args;
     }
 

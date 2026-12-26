@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import com.google.gson.JsonObject;
@@ -29,7 +30,7 @@ public final class Mailbox {
             return context.deepCopy();
         }
 
-        void redact(java.util.function.Consumer<JsonObject> filter) {
+        void redact(Consumer<JsonObject> filter) {
             filter.accept(context);
         }
 
@@ -48,6 +49,7 @@ public final class Mailbox {
                 held.add(entry.message.id());
             }
         }
+
         return held;
     }
 
@@ -106,6 +108,7 @@ public final class Mailbox {
                 iterator.remove();
             }
         }
+
         return List.copyOf(discarded);
     }
 
@@ -119,6 +122,7 @@ public final class Mailbox {
                 iterator.remove();
             }
         }
+
         return List.copyOf(discarded);
     }
 
@@ -142,12 +146,14 @@ public final class Mailbox {
         Iterator<QueuedMessage> iterator = messages.iterator();
         while (iterator.hasNext()) {
             QueuedMessage queued = iterator.next();
-            if (queued.held)
+            if (queued.held) {
                 break;
+            }
             if (queued.waitingFor.isEmpty()) {
                 if (!accept.test(queued.message)) {
                     break;
                 }
+
                 ready.add(queued.message);
                 iterator.remove();
             }
@@ -160,9 +166,10 @@ public final class Mailbox {
     }
 
     /** Redact unpublished snapshots when the player hides a region. */
-    public synchronized void redact(java.util.function.Consumer<JsonObject> filter) {
-        for (var queued : messages)
+    public synchronized void redact(Consumer<JsonObject> filter) {
+        for (var queued : messages) {
             queued.message.redact(filter);
+        }
     }
 
     public synchronized boolean executing() {

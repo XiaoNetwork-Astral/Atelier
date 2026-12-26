@@ -16,6 +16,7 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -132,6 +133,7 @@ final class LocalBridgeTest {
             assertNull(input.readLine());
             assertEquals(0, calls.get());
         }
+
         assertFalse(Files.exists(descriptor));
     }
 
@@ -157,6 +159,7 @@ final class LocalBridgeTest {
         try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             closedPort = socket.getLocalPort();
         }
+
         String staleContents = "{\"port\":" + closedPort + ",\"token\":\"" + "b".repeat(64) + "\"}\n";
         Path temporary = Files.createTempFile(temporaryDirectory, ".stale-", ".tmp");
         LocalBridge.restrictToOwner(temporary);
@@ -197,6 +200,7 @@ final class LocalBridgeTest {
             BufferedReader input = reader(socket);
             BufferedWriter output = writer(socket);
             authenticate(descriptor, output);
+
             for (int index = 0; index < 200; index++) {
                 output.write("request-" + index);
                 output.newLine();
@@ -224,6 +228,7 @@ final class LocalBridgeTest {
             } else {
                 overflowAccepted.countDown();
             }
+
             return reply;
         }); Socket socket = connect(descriptor)) {
             BufferedWriter output = writer(socket);
@@ -232,6 +237,7 @@ final class LocalBridgeTest {
                 output.write("request-" + index);
                 output.newLine();
             }
+
             output.flush();
             assertTrue(firstLimitAccepted.await(2, TimeUnit.SECONDS));
             assertFalse(overflowAccepted.await(150, TimeUnit.MILLISECONDS));
@@ -242,6 +248,7 @@ final class LocalBridgeTest {
                 for (CompletableFuture<String> reply : replies) {
                     reply.complete(largeReply);
                 }
+
                 completed.countDown();
             });
             assertTrue(completed.await(3, TimeUnit.SECONDS), "Future completion must not perform socket writes");
@@ -291,6 +298,7 @@ final class LocalBridgeTest {
             called.countDown();
             return delayed;
         });
+
         try (Socket socket = connect(descriptor)) {
             BufferedWriter output = writer(socket);
             authenticate(descriptor, output);
@@ -343,6 +351,7 @@ final class LocalBridgeTest {
                     throw new CompletionException(failure);
                 }
             });
+
             Path java = Path.of(System.getProperty("java.home"), "bin",
                     System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
             Path classes = Path.of(StdioBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -459,6 +468,7 @@ final class LocalBridgeTest {
             assertTrue(bridge.offerNotification("event"));
             assertEquals("event", input.readLine());
         }
+
         assertTrue(Files.notExists(descriptor, LinkOption.NOFOLLOW_LINKS), "Bridge descriptor remained after close");
     }
 
@@ -470,6 +480,7 @@ final class LocalBridgeTest {
                 return CompletableFuture.completedFuture(
                         "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"invalid\"}}");
             }
+
             return channelHandler(line);
         }, true); Socket socket = connect(descriptor)) {
             BufferedWriter output = writer(socket);
@@ -521,6 +532,7 @@ final class LocalBridgeTest {
                     second.shutdownOutput();
                     assertNull(secondInput.readLine());
                 }
+
                 assertTrue(bridge.offerNotification("remaining"));
                 assertEquals("remaining", firstInput.readLine());
                 first.shutdownOutput();
@@ -556,6 +568,7 @@ final class LocalBridgeTest {
         if (line.contains("notifications/initialized")) {
             return CompletableFuture.completedFuture(null);
         }
+
         return CompletableFuture.completedFuture("ready");
     }
 
@@ -571,7 +584,7 @@ final class LocalBridgeTest {
 
     private static Socket connect(Path descriptor) throws Exception {
         Socket socket = new Socket();
-        socket.connect(new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), port(descriptor)), 2000);
+        socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port(descriptor)), 2000);
         socket.setSoTimeout(2000);
         return socket;
     }
@@ -597,6 +610,7 @@ final class LocalBridgeTest {
             if (sockets.size() == expected) {
                 return;
             }
+
             Thread.sleep(10);
         }
         assertEquals(expected, sockets.size());

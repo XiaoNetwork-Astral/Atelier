@@ -7,10 +7,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -31,6 +33,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.protocol.Values;
 
 /** A second, isolated test client. Its stdin lifetime is owned by the first client. */
 final class PeerClient implements AutoCloseable {
@@ -80,6 +83,7 @@ final class PeerClient implements AutoCloseable {
                     safeConfig.add("\t" + source.get(++i).trim());
                 }
             }
+
             Files.write(config, safeConfig, StandardCharsets.UTF_8);
             args.add("-Dfabric.dli.config=" + config);
             for (String key : List.of("fabric.development", "fabric.defaultModDistributionNamespace",
@@ -90,13 +94,14 @@ final class PeerClient implements AutoCloseable {
                     args.add("-D" + key + "=" + value);
                 }
             }
+
             args.add("-Djava.awt.headless=true");
             args.add("-Datelier.test.peerPort=" + port);
             args.add("-Datelier.test.peerLostLabel=" + PeerTest.LOST_LABEL);
             args.add("-Dfabric.client.gametest=true");
             args.add("-Dfabric.client.gametest.disableNetworkSynchronizer=true");
             args.add("-cp");
-            String classPath = java.util.Arrays.stream(System.getProperty("java.class.path")
+            String classPath = Arrays.stream(System.getProperty("java.class.path")
                     .split(Pattern.quote(File.pathSeparator), -1))
                     .map(entry -> Path.of(entry.isEmpty() ? "." : entry).toAbsolutePath().normalize().toString())
                     .collect(Collectors.joining(File.pathSeparator));
@@ -112,6 +117,7 @@ final class PeerClient implements AutoCloseable {
                     Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "@" + argfile).directory(directory.toFile()).redirectErrorStream(true)
                     .redirectOutput(directory.resolve("peer.log").toFile());
+
             var environment = builder.environment();
             environment.keySet().removeIf(key -> !List.of("SystemRoot", "WINDIR", "TEMP", "TMP", "DISPLAY",
                     "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR").stream().anyMatch(key::equalsIgnoreCase));
@@ -144,11 +150,14 @@ final class PeerClient implements AutoCloseable {
         for (int i = 0; i < 40; i++) {
             var result = mcp.raw("action", "{\"op\":\"status\",\"action\":\"" + id + "\"}");
             var status = StdioClient.read(result, 0);
-            if (result.has("isError") && status.toString().contains("No action with that id"))
+            if (result.has("isError") && status.toString().contains("No action with that id")) {
                 return;
-            if ("stopped".equals(me.bluefunny.atelier.protocol.Values.text(status, "phase", ""))
-                    && status.get("changed").getAsInt() == 0)
+            }
+            if ("stopped".equals(Values.text(status, "phase", ""))
+                    && status.get("changed").getAsInt() == 0) {
                 return;
+            }
+
             context.waitTicks(2);
         }
         throw new AssertionError("Peer did not discard the rejected draft");
@@ -176,12 +185,15 @@ final class PeerClient implements AutoCloseable {
             if (client.screen instanceof AxiomIntroductionScreen tutorial) {
                 tutorial.onClose();
             }
+
             var session = AtelierClient.session();
             for (var bounds : AREAS) {
                 session.anchors().add(bounds.min());
-                if (!bounds.min().equals(bounds.max()) && !session.anchors().extend(bounds.max()))
+                if (!bounds.min().equals(bounds.max()) && !session.anchors().extend(bounds.max())) {
                     throw new AssertionError("Could not add a peer selection " + bounds);
+                }
             }
+
             Selection.setBufferWithHistory(new SelectionBuffer.AABB(ANCHOR, SELECTION_END));
             try {
                 session.connectMcp();
@@ -190,13 +202,14 @@ final class PeerClient implements AutoCloseable {
                 throw new UncheckedIOException(e);
             }
         });
-        var commandPending = new java.util.concurrent.atomic.AtomicInteger();
+        var commandPending = new AtomicInteger();
         var closed = CompletableFuture.runAsync(() -> {
             try {
                 // The parent authorizes a single prompt. EOF terminates this client.
                 for (int command; (command = System.in.read()) != -1;) {
-                    if ((command != 'P' && command != 'D') || !commandPending.compareAndSet(0, command))
+                    if ((command != 'P' && command != 'D') || !commandPending.compareAndSet(0, command)) {
                         throw new AssertionError("Unexpected peer command");
+                    }
                 }
             } catch (IOException ignored) {
                 // A broken pipe is also a shutdown signal.
@@ -207,28 +220,36 @@ final class PeerClient implements AutoCloseable {
             while (!closed.isDone() && System.nanoTime() < deadline
                     && context.computeOnClient(client -> client.level != null)) {
                 context.waitTick();
-                if (commandPending.get() != 0)
+                if (commandPending.get() != 0) {
                     context.runOnClient(c -> {
                         if (commandPending.compareAndSet('D', 0)) {
                             AtelierClient.session().design().discard();
                             return;
                         }
+
                         var prompt = AtelierClient.session().team().question();
                         if (prompt != null) {
-                            if (!prompt.approval() || prompt.nativeRequest())
+                            if (!prompt.approval() || prompt.nativeRequest()) {
                                 throw new AssertionError("Expected a protection decision");
-                            if (commandPending.compareAndSet('P', 0))
+                            }
+                            if (commandPending.compareAndSet('P', 0)) {
                                 prompt.answer(0);
+                            }
                         }
                     });
+                }
             }
-            if (closed.isDone())
+
+            if (closed.isDone()) {
                 closed.join();
-            if (commandPending.get() != 0)
+            }
+            if (commandPending.get() != 0) {
                 throw new AssertionError("Peer did not process a pending command");
+            }
             if (!closed.isDone() && System.nanoTime() >= deadline) {
                 throw new AssertionError("Peer client timed out waiting for parent");
             }
+
             context.runOnClient(client -> {
                 var selection = Selection.getSelectionBuffer();
                 if (!selection.min().equals(ANCHOR) || !selection.max().equals(SELECTION_END)
@@ -247,6 +268,7 @@ final class PeerClient implements AutoCloseable {
                         client.disconnectWithProgressScreen();
                     }
                 });
+
                 context.waitFor(client -> client.level == null);
                 context.setScreen(TitleScreen::new);
             }

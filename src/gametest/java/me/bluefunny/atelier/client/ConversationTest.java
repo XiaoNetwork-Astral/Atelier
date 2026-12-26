@@ -1,9 +1,13 @@
 package me.bluefunny.atelier.client;
 
+import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -16,8 +20,12 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.resources.language.ClientLanguage;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RedStoneWireBlock;
@@ -25,11 +33,17 @@ import net.minecraft.world.level.block.RedStoneWireBlock;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.client.ui.LayoutChecks;
+import me.bluefunny.atelier.client.ui.SelectionScreen;
+import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.protocol.ApiOptions;
+import me.bluefunny.atelier.protocol.ChatApi;
+import me.bluefunny.atelier.protocol.CodexRequests;
+import me.bluefunny.atelier.protocol.ConversationStore;
 import me.bluefunny.atelier.protocol.ModelConnection;
 
 public final class ConversationTest {
     // A simulated client reconnect keeps the server and its original access epoch alive.
-    public static void rejoin(net.minecraft.client.multiplayer.ClientLevel level) {
+    public static void rejoin(ClientLevel level) {
         var s = AtelierClient.session();
         long serial = s.accessGeneration();
         s.leave();
@@ -58,6 +72,7 @@ public final class ConversationTest {
         ctx.waitFor(c -> future.isDone(), 100);
         return future.join();
     }
+
     public static void conflicts(ClientGameTestContext ctx, TestServerContext server) {
         var s = AtelierClient.session();
         var model = new Local();
@@ -69,6 +84,7 @@ public final class ConversationTest {
             s.anchors().extend(pos.east(2));
             s.conversations().create();
         });
+
         ctx.waitFor(c -> s.link().idle(), 80);
         claim(ctx, s, s.anchors().lastId());
         String query = "{'from':[7,167,4],'to':[7,167,4],'source':'world'}";
@@ -101,6 +117,7 @@ public final class ConversationTest {
             s.anchors().add(pos);
             s.anchors().extend(pos.south());
         });
+
         ctx.waitTicks(5);
         ctx.runOnClient(c -> require(
                 s.anchors().activity(s.anchors().find(s.anchors().lastId()), System.nanoTime()).equals("idle"),
@@ -143,6 +160,7 @@ public final class ConversationTest {
                 "Confirmed overwrite missing");
         ctx.runOnClient(c -> s.disconnect());
     }
+
     public static String leaveAutomaticApi() {
         var session = AtelierClient.session();
         session.connectApi(new Local());
@@ -164,38 +182,48 @@ public final class ConversationTest {
         private JsonArray history;
         private Local child;
         private final CompletableFuture<JsonObject> turn = new CompletableFuture<>();
+
         public String provider() {
             return "Local";
         }
+
         public ModelConnection fork() {
             return child = new Local();
         }
+
         public CompletableFuture<JsonObject> complete(JsonArray history) {
             this.history = history;
             return turn;
         }
+
         public void close() {
             turn.cancel(false);
         }
     }
+
     private static void require(boolean ok, String reason) {
-        if (!ok)
+        if (!ok) {
             throw new AssertionError(reason);
+        }
     }
+
     private static JsonObject data(String json) {
         return JsonParser.parseString(json).getAsJsonObject();
     }
+
     private static Button button(Minecraft c, String key) {
         String label = Component.translatable(key).getString();
         return c.screen.children().stream()
                 .filter(b -> b instanceof Button a && a.getMessage().getString().equals(label))
                 .map(Button.class::cast).findFirst().orElse(null);
     }
+
     private static void snap(ClientGameTestContext context, String id) {
         context.waitTicks(9);
         context.waitFor(c -> c.getOverlay() == null, 200);
         context.takeScreenshot("atelier-session-" + id);
     }
+
     public static void claim(ClientGameTestContext context, AtelierSession s, int region) {
         var claim = context
                 .computeOnClient(c -> s.invoke("atelier_action", data("{'op':'claim','regions':[" + region + "]}")));
@@ -203,10 +231,12 @@ public final class ConversationTest {
         require(!claim.join().has("isError") && context.computeOnClient(c -> s.results().owns(region)),
                 "Missing session lock " + claim.join());
     }
+
     private static CompletableFuture<JsonObject> build(AtelierSession s, int x) {
         return s.invoke("atelier_build", data("{'parts':[{'from':[" + x + ",100,2],'to':[" + x
                 + ",100,10],'block':'stone'}],'options':{'pace':1,'interval':6}}"));
     }
+
     private static void verifyUpdates(ClientGameTestContext context, TestServerContext server, AtelierSession session,
             int first) {
         BlockPos wire = new BlockPos(12, 100, 4);
@@ -218,6 +248,7 @@ public final class ConversationTest {
             require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 0,
                     "Fixture updated before notification");
         });
+
         var outline = context.computeOnClient(c -> {
             try {
                 session.team().call(null, data("{'op':'update','region':" + first + "}"));
@@ -225,6 +256,7 @@ public final class ConversationTest {
             } catch (IllegalArgumentException expected) {
                 require(expected.getMessage().contains("child"), "Wrong update error");
             }
+
             return session.team().call(null, data(
                     "{'op':'outline','region':" + first + ",'name':'电路','area':{'from':[12,100,4],'to':[12,100,4]}}"));
         });
@@ -237,6 +269,7 @@ public final class ConversationTest {
             require(!refused.isDone(), "Live update skipped confirmation");
             session.team().question().answer(1);
             require(!refused.join().get("allowed").getAsBoolean(), "Ignored declined update");
+
             var approved = session.team().call(null, update);
             session.team().question().answer(0);
             return approved;
@@ -247,29 +280,34 @@ public final class ConversationTest {
         server.runOnServer(game -> {
             var level = game.overworld();
             require(level.getBlockState(wire).getValue(RedStoneWireBlock.POWER) == 15, "Wire stayed unpowered");
-            for (var pos : List.of(wire, wire.north(), wire.below()))
+
+            for (var pos : List.of(wire, wire.north(), wire.below())) {
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+            }
         });
         context.runOnClient(c -> session.results().discardChild(child));
     }
+
     private static void language(ClientGameTestContext context, String language, String expected) {
         context.runOnClient(c -> {
             // Reload only the translations. A full resource reload also rebuilds Axiom's native font atlas.
-            var original = net.minecraft.locale.Language.getInstance();
-            var translations = net.minecraft.client.resources.language.ClientLanguage.loadFrom(c.getResourceManager(),
+            var original = Language.getInstance();
+            var translations = ClientLanguage.loadFrom(c.getResourceManager(),
                     List.of("en_us", language), false);
             try {
-                net.minecraft.locale.Language.inject(translations);
+                Language.inject(translations);
                 require(Component.translatable("atelier.waiting_send", 2).getString().equals(expected),
                         "Queue translation or fallback failed for " + language);
             } finally {
-                net.minecraft.locale.Language.inject(original);
+                Language.inject(original);
             }
         });
     }
+
     private static void selectNode(Minecraft c, int dx, int dy) {
         var graph = button(c, "atelier.region.tree");
-        int px = graph.getX() + graph.getWidth() / 2 + dx, py = graph.getY() + dy;
+        int px = graph.getX() + graph.getWidth() / 2 + dx;
+        int py = graph.getY() + dy;
         require(c.screen.mouseClicked(px, py, 0), "Tree did not receive click");
         c.screen.mouseReleased(px, py, 0);
     }
@@ -293,6 +331,7 @@ public final class ConversationTest {
             tree.release(task);
         };
     }
+
     private static void deepTree(ClientGameTestContext context) {
         context.runOnClient(c -> {
             var tree = new Anchors();
@@ -300,6 +339,7 @@ public final class ConversationTest {
             tree.rename(0, "主灯塔");
             var first = tree.find(tree.lastId());
             var parent = first;
+
             for (int i = 1; i <= 8; i++) {
                 tree.lock(new Anchors.Task(1, i), parent.id(), "survey");
                 parent = tree.child(parent, parent.bounds(), "灯室 " + i, true);
@@ -309,13 +349,15 @@ public final class ConversationTest {
             var snapshot = tree.snapshot(c);
             require(snapshot.get("aiParentLimit").getAsInt() == 47 && snapshot.getAsJsonArray("points").size() == 10,
                     "Missing configured limit or descendants");
-            for (var item : snapshot.getAsJsonArray("points"))
+
+            for (var item : snapshot.getAsJsonArray("points")) {
                 require(item.getAsJsonObject().get("projectRegion").getAsInt() == first.id(),
                         "Child lost the project leader");
+            }
             require(SelectionPanelData.groups(tree, "灯室 8").getFirst().descendants() == 9, "Incomplete root count");
             c.options.guiScale().set(2);
             c.resizeDisplay();
-            c.setScreen(new me.bluefunny.atelier.client.ui.SelectionScreen(null, tree, null));
+            c.setScreen(new SelectionScreen(null, tree, null));
             c.screen.resize(c, 320, 180);
             require(button(c, "灯室 8") == null && button(c, "主灯塔").getWidth() >= 260, "A child occupied its own row");
             button(c, "主灯塔").onPress();
@@ -323,6 +365,7 @@ public final class ConversationTest {
             require(button(c, "atelier.visit").getWidth() == 284, "Detail width lost to tree");
             button(c, "atelier.region.tree_open").onPress();
             require(button(c, "atelier.visit") == null, "Narrow view drew details under graph");
+
             var graph = button(c, "atelier.region.tree");
             require(c.screen.mouseScrolled(graph.getX() + 10, graph.getY() + 10, 0, -12),
                     "Scroll did not reach diagram");
@@ -333,8 +376,10 @@ public final class ConversationTest {
             require(detailName(c).equals("灯室 8"), "Wrong deep selection");
             c.options.guiScale().set(1);
             c.resizeDisplay();
-            if (button(c, "atelier.region.tree_open") != null)
+            if (button(c, "atelier.region.tree_open") != null) {
                 button(c, "atelier.region.tree_open").onPress();
+            }
+
             var graph = button(c, "atelier.region.tree");
             var visit = button(c, "atelier.visit");
             int formWidth = visit.getWidth();
@@ -350,6 +395,7 @@ public final class ConversationTest {
                     && button(c, "atelier.visit").getWidth() == formWidth, "Collapsing changed details");
             button(c, "atelier.region.tree_open").onPress();
         });
+
         snap(context, "tree-deep");
         context.runOnClient(c -> {
             var graph = button(c, "atelier.region.tree");
@@ -361,18 +407,20 @@ public final class ConversationTest {
             c.resizeDisplay();
         });
     }
+
     public static void run(ClientGameTestContext context, TestServerContext server) {
         ApiSwitchChecks.run(context);
         deepTree(context);
         language(context, "fr_fr", "Waiting to send (2)");
         language(context, "zh_cn", "等待发送（2）");
         var bulk = data("{'parts':[{'shape':'box','from':[0,80,0],'to':[7,87,7],'block':'air'}]}");
-        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 4096,
+        require(BuildPlan.pace(bulk) == 4096,
                 "Default cap did not use the adaptive construction budget");
         bulk.addProperty("interval", 2);
-        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 32, "Explicit timing ignored");
+        require(BuildPlan.pace(bulk) == 32, "Explicit timing ignored");
         bulk.addProperty("pace", 7);
-        require(me.bluefunny.atelier.edit.BuildPlan.pace(bulk) == 7, "Explicit pace ignored");
+        require(BuildPlan.pace(bulk) == 7, "Explicit pace ignored");
+
         var root = AtelierClient.session();
         var anchors = root.anchors();
         var book = root.conversations();
@@ -387,6 +435,7 @@ public final class ConversationTest {
             require(book.all().isEmpty() && button(c, "atelier.create_selection") == null
                     && !button(c, "atelier.need_selection").active, "Created a session with no selection");
         });
+
         snap(context, "no-selection");
         context.runOnClient(c -> {
             var results = root.results();
@@ -397,10 +446,12 @@ public final class ConversationTest {
             } catch (IllegalArgumentException expected) {
                 require(anchors.dragging(), "Claim interrupted a drag");
             }
+
             anchors.finishDrag();
             anchors.clear();
-            for (int i = 1; i <= 4; i++)
+            for (int i = 1; i <= 4; i++) {
                 results.notify("complete", "测试 " + i);
+            }
         });
         snap(context, "toasts");
         context.runOnClient(c -> {
@@ -414,6 +465,7 @@ public final class ConversationTest {
             require(!notices.click(width, 0, 0) && notices.click(width, width - 14, stack.top() + 47),
                     "Toast hit boxes");
         });
+
         context.waitTicks(6);
         context.runOnClient(
                 c -> require(root.workspace().notices().bounds(c.screen.width).height() == 3 * 36,
@@ -438,9 +490,10 @@ public final class ConversationTest {
             anchors.extend(new BlockPos(12, 100, 10));
             anchors.rename(0, "旧塔与礁岸");
             c.screen.tick();
-            Button pending = button(c, "atelier.conversation.pending"),
-                    manage = button(c, "atelier.conversation.manage");
+            Button pending = button(c, "atelier.conversation.pending");
+            Button manage = button(c, "atelier.conversation.manage");
             pending.onPress();
+
             for (var target : List.of(manage, pending)) {
                 require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0)
                         && c.screen.getTitle().getString().equals(target.getMessage().getString()),
@@ -449,6 +502,7 @@ public final class ConversationTest {
                 require(c.screen.mouseClicked(target.getX() + 4, target.getY() + 4, 0) && c.screen == before,
                         "Sidebar reopened the active page");
             }
+
             require(button(c, "北岬灯塔") == null && button(c, "gui.back") != null, "Missing pending empty page");
         });
         snap(context, "pending-empty");
@@ -478,9 +532,10 @@ public final class ConversationTest {
             require(!book.remove(second), "Deleted pending conversation");
             ConnectionScreenTest.press(c, "atelier.conversation.pending");
             require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Pending filter");
+
             var field = c.screen.children().stream()
-                    .filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
-                    .map(net.minecraft.client.gui.components.EditBox.class::cast).findFirst().orElseThrow();
+                    .filter(EditBox.class::isInstance)
+                    .map(EditBox.class::cast).findFirst().orElseThrow();
             field.setValue("日轮神殿");
             require(button(c, "东港栈桥") != null && button(c, "东港栈桥").getHeight() == 26,
                     "Pending search lost the second line");
@@ -491,6 +546,7 @@ public final class ConversationTest {
         snap(context, "permission");
         context.runOnClient(c -> {
             require(book.linked(other) == second, "Pending session not linked");
+
             var pending = anchors.find(other);
             require(anchors.activity(pending, 0).equals("inspect") && anchors.readOnly(pending)
                     && !anchors.locked(pending) && !anchors.editable(pending),
@@ -508,6 +564,7 @@ public final class ConversationTest {
             LayoutChecks.rename(c, "atelier.visit", true);
             LayoutChecks.rename(c, "atelier.visit", false);
         });
+
         snap(context, "rename");
         context.runOnClient(c -> {
             button(c, "gui.cancel").onPress();
@@ -521,6 +578,7 @@ public final class ConversationTest {
             require(book.linked(other) == null && !anchors.locked(anchors.find(other))
                     && anchors.activity(anchors.find(other), 0).equals("idle"), "Approval was treated as a claim");
         });
+
         claim(context, root, first);
         claim(context, second, other);
         var resizeReply = context.computeOnClient(c -> {
@@ -535,12 +593,14 @@ public final class ConversationTest {
             require(denied.isDone() && !denied.join().get("allowed").getAsBoolean()
                     && previous.equals(anchors.find(first)),
                     "Declining changed the selection");
+
             try {
                 second.team().call(null, expand);
                 throw new AssertionError("Foreign resize");
             } catch (IllegalArgumentException expected) {
                 require(second.team().question() == null, "Foreign resize prompted");
             }
+
             root.results().phase("building");
             book.select(root);
             return team.call(null, expand);
@@ -558,6 +618,7 @@ public final class ConversationTest {
             root.team().question().answer(0);
             return response;
         });
+
         context.waitFor(c -> shrink.isDone(), 100);
         verifyUpdates(context, server, root, first);
         context.runOnClient(c -> {
@@ -572,6 +633,7 @@ public final class ConversationTest {
                     "{'op':'delegate','region':" + first + ",'name':'塔顶设计','selection':'灯室','task':'沿用旧塔身，保留入口。'}"));
             var agent = root.team().agent(1);
             require(agent.active() && agent.started(), "Assignment did not start");
+
             int region = agent.info().get("region").getAsInt();
             require(anchors.parent(anchors.find(region)) == first, "Wrong parent");
             root.team().call(agent,
@@ -580,11 +642,13 @@ public final class ConversationTest {
             require(nested.active() && nested.depth() == 2 && nested.info().get("readOnly").getAsBoolean(),
                     "Nested permissions");
             boolean denied = false;
+
             try {
                 nested.invoke("atelier_build", new JsonObject());
             } catch (IllegalArgumentException expected) {
                 denied = "Read-only assignment".equals(expected.getMessage());
             }
+
             require(denied, "Read-only assignment allowed write");
             try {
                 root.team().call(nested, data("{'op':'delegate','region':" + nested.info().get("region")
@@ -593,6 +657,7 @@ public final class ConversationTest {
             } catch (IllegalStateException expected) {
                 require(expected.getMessage().contains("limit"), "Unexpected rejection");
             }
+
             root.team().call(agent, data("{'op':'ask','question':'屋顶用哪种做法？','choices':['氧化铜尖顶','石砖平顶']}"));
         });
         context.runOnClient(c -> require(root.runState() == AtelierSession.RunState.QUESTION
@@ -605,6 +670,7 @@ public final class ConversationTest {
             LayoutChecks.question(c);
             c.screen.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
         });
+
         context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.agents"));
         snap(context, "agents");
         context.runOnClient(c -> {
@@ -617,6 +683,7 @@ public final class ConversationTest {
             require(button(c, "atelier.rename") != null && button(c, "atelier.remove") == null,
                     "Linked child not opened");
         });
+
         snap(context, "child");
         context.runOnClient(c -> c.screen.onClose());
         context.waitTicks(6);
@@ -629,9 +696,11 @@ public final class ConversationTest {
             c.setScreen(new AtelierScreen(root, anchors));
             require((button(c, "atelier.conversation.new") != null) == leftShown && button(c, "塔顶设计") != null,
                     "Sidebar preference lost");
-            if (!leftShown)
+            if (!leftShown) {
                 ConnectionScreenTest.press(c, "atelier.conversations");
+            }
         });
+
         context.waitTicks(8);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
@@ -645,8 +714,9 @@ public final class ConversationTest {
             require(button(c, "北岬灯塔") == null && button(c, "东港栈桥") != null, "Conversation filter");
             require(button(c, "atelier.manage") == null, "Redundant region shortcut");
             ConnectionScreenTest.press(c, "gui.back");
-            c.setScreen(new me.bluefunny.atelier.client.ui.SelectionScreen(c.screen, anchors, null));
+            c.setScreen(new SelectionScreen(c.screen, anchors, null));
         });
+
         snap(context, "tree");
         context.runOnClient(c -> {
             var tower = button(c, "旧塔与礁岸");
@@ -668,6 +738,7 @@ public final class ConversationTest {
             c.options.guiScale().set(1);
             c.resizeDisplay();
         });
+
         snap(context, "management");
         context.runOnClient(c -> root.title("北岬灯塔的海岸线、引桥、灯室与夜间通行复查记录"));
         context.waitFor(c -> {
@@ -688,9 +759,11 @@ public final class ConversationTest {
             return root.team().call(null, data("{'op':'delegate','region':" + first
                     + ",'name':'核对岸线','selection':'外侧','area':{'from':[20,100,3],'to':[21,101,4]},'task':'检查外侧'}"));
         });
+
         context.waitFor(c -> root.team().agent(3) != null || delegated.isDone(), 100);
-        if (delegated.isDone())
+        if (delegated.isDone()) {
             delegated.join();
+        }
         context.runOnClient(c -> {
             var external = anchors.find(root.team().agent(3).info().get("region").getAsInt());
             var parent = anchors.find(anchors.parent(external));
@@ -698,6 +771,7 @@ public final class ConversationTest {
                     && parent.bounds().equals(external.bounds()), "Outside assignment bypassed parent permissions");
             root.team().call(null, data("{'op':'delegate','region':" + first
                     + ",'name':'核对朝向','readOnly':true,'task':'检查朝向'}"));
+
             try {
                 root.team().call(null, data("{'op':'delegate','region':" + first
                         + ",'name':'多余任务','readOnly':true,'task':'检查朝向'}"));
@@ -716,6 +790,7 @@ public final class ConversationTest {
                     && root.team().agents().contains(root.team().agent(1)), "No green completion interval");
             c.setScreen(null);
         });
+
         context.waitFor(c -> root.team().agents().isEmpty(), 100);
         context.runOnClient(c -> require(root.team().agent(1) != null, "Worker report was lost"));
         var forbidden = context.computeOnClient(c -> build(root, 17));
@@ -737,6 +812,7 @@ public final class ConversationTest {
             root.design().approve();
             second.design().approve();
         });
+
         context.waitFor(c -> root.results().building() && second.results().building(), 40);
         context.waitFor(c -> c.level.getBlockState(new BlockPos(12, 100, 2)).is(Blocks.STONE), 40);
         var liveResize = context.computeOnClient(c -> {
@@ -746,6 +822,7 @@ public final class ConversationTest {
             root.team().question().answer(0);
             return reply;
         });
+
         context.waitFor(c -> liveResize.isDone(), 40);
         require(!liveResize.join().has("isError"), "Live resize failed " + liveResize.join());
         context.runOnClient(c -> {
@@ -755,6 +832,7 @@ public final class ConversationTest {
                     "Testing stop too late");
             root.interrupt();
         });
+
         context.waitFor(c -> c.level.getBlockState(new BlockPos(17, 100, 10)).is(Blocks.STONE), 160);
         context.waitFor(c -> !root.results().building() && !second.results().building(), 80);
         context.runOnClient(c -> {
@@ -767,6 +845,7 @@ public final class ConversationTest {
             require(c.level.getBlockState(new BlockPos(17, 100, 2)).is(Blocks.STONE), "Undo crossed sessions");
             root.history(true);
         });
+
         context.waitFor(c -> c.level.getBlockState(new BlockPos(12, 100, 2)).is(Blocks.STONE), 80);
         context.waitFor(c -> !root.results().building(), 80);
         context.runOnClient(c -> {
@@ -780,15 +859,17 @@ public final class ConversationTest {
             require(root.send("继续下一阶段"), "Could not send a new instruction");
             restart.turn.complete(data("{'role':'assistant','content':'继续'}"));
         });
+
         context.waitFor(c -> !root.constructionPaused() && !root.busy(), 100);
         context.runOnClient(c -> {
             root.disconnect();
-            root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
-                    java.net.URI.create("http://127.0.0.1:1/v1/chat/completions"), "local-model", "", false));
+            root.connectApi(new ChatApi(
+                    URI.create("http://127.0.0.1:1/v1/chat/completions"), "local-model", "", false));
             book.create();
             c.setScreen(new AtelierScreen(root, anchors));
             ConnectionScreenTest.press(c, "atelier.conversation.settings");
         });
+
         snap(context, "settings");
         context.runOnClient(c -> {
             LayoutChecks.session(c);
@@ -833,6 +914,7 @@ public final class ConversationTest {
             root.design().approve();
             otherPlan.design().discard();
         });
+
         context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 100, 10)).is(Blocks.STONE), 160);
         context.runOnClient(c -> {
             require(c.level.getBlockState(new BlockPos(18, 100, 10)).isAir(), "Approval crossed sessions");
@@ -855,6 +937,7 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "atelier.conversation.new");
             require(book.all().size() == 1 && book.active() != root && book.active().ready(),
                     "Could not create after deleting all sessions");
+
             var firstNew = book.active();
             require(firstNew.number == 1, "Deleted sessions held numbers");
             firstNew.title("Custom");
@@ -864,8 +947,10 @@ public final class ConversationTest {
             firstNew.title("");
             require(firstNew.number == 2 && nextNew.number == 1, "Cleared title changed existing numbers");
             require(book.remove(nextNew), "Could not remove test session");
-            for (int i = 0; i < 10; i++)
+
+            for (int i = 0; i < 10; i++) {
                 book.create();
+            }
             c.screen.tick();
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
             var next = button(c, "atelier.next");
@@ -873,19 +958,23 @@ public final class ConversationTest {
             next.onPress();
             require(button(c, "atelier.previous").active, "Manager did not advance");
             ConnectionScreenTest.press(c, "gui.back");
-            if (button(c, "atelier.agent.main") != null)
+            if (button(c, "atelier.agent.main") != null) {
                 ConnectionScreenTest.press(c, "atelier.agents");
+            }
         });
+
         context.waitTicks(7);
         context.runOnClient(c -> {
-            if (button(c, "atelier.conversation.new") != null)
+            if (button(c, "atelier.conversation.new") != null) {
                 ConnectionScreenTest.press(c, "atelier.conversations");
+            }
         });
         context.waitTicks(7);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.manage");
             LayoutChecks.switchPage(c, "atelier.conversation.pending", "gui.back", "atelier.search");
         });
+
         snap(context, "pending-compact");
         context.runOnClient(c -> {
             c.setScreen(null);
@@ -895,8 +984,10 @@ public final class ConversationTest {
         var local = new Local();
         context.runOnClient(c -> {
             root.connectApi(local);
-            if (!anchors.hasSelection())
+            if (!anchors.hasSelection()) {
                 anchors.add(new BlockPos(12, 100, 2));
+            }
+
             require(root.lines().stream().filter(l -> !l.event()).map(AtelierScreen.Line::text).toList()
                     .equals(List.of("继续下一阶段", "继续")),
                     "Earlier instruction and reply were not restored: " + root.lines());
@@ -909,6 +1000,7 @@ public final class ConversationTest {
                     "Expected one delivered message and two queued, got " + root.lines().size() + " / "
                             + root.queued().size() + " in " + root.runState());
         });
+
         snap(context, "queue");
         editQueue(context, root, local);
         context.runOnClient(c -> {
@@ -924,6 +1016,7 @@ public final class ConversationTest {
             require(local.history.toString().contains("第二条已改"), "Model did not receive the edit");
             require(root.results().phase().equals("idle"), "Unexpected workspace activity");
         });
+
         snap(context, "completed-passive");
         context.runOnClient(
                 c -> require(root.runState() == AtelierSession.RunState.COMPLETE, "Passive chat consumed a result"));
@@ -932,14 +1025,18 @@ public final class ConversationTest {
         snap(context, "completed");
         context.runOnClient(c -> {
             require(root.runState() == AtelierSession.RunState.COMPLETE, "Scrolled-away result marked read");
-            for (int i = 0; i < 32; i++)
+
+            for (int i = 0; i < 32; i++) {
                 c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, -1);
+            }
         });
         context.waitFor(c -> root.runState() == AtelierSession.RunState.IDLE, 40);
         context.runOnClient(c -> {
-            if (button(c, "消息顺序") == null)
+            if (button(c, "消息顺序") == null) {
                 ConnectionScreenTest.press(c, "atelier.conversations");
+            }
         });
+
         snap(context, "completed-sidebar");
         branchChoices(context, root, local);
         context.runOnClient(c -> {
@@ -958,6 +1055,7 @@ public final class ConversationTest {
             secondChat.draft("未发送");
             book.select(root);
         });
+
         context.waitFor(c -> root.link().idle(), 80);
         var receipt = context.computeOnClient(c -> {
             anchors.clear();
@@ -972,6 +1070,7 @@ public final class ConversationTest {
             anchors.rename(1, "已修改");
             team.question().answer(0);
             require(obsolete.join().has("error"), "An outdated stash request was accepted");
+
             var declined = team.call(null, data("{'op':'stash','region':" + anchors.lastId() + "}"));
             team.question().answer(1);
             require(!declined.join().get("saved").getAsBoolean(), "Declined stash was saved");
@@ -1004,6 +1103,7 @@ public final class ConversationTest {
                     && branch.lines().stream().filter(l -> !l.event()).count() == 7 && local.child.history == null,
                     "Branch copied live state or started work");
         });
+
         context.waitTicks(7);
         context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.conversation.manage"));
         context.waitTicks(7);
@@ -1019,6 +1119,7 @@ public final class ConversationTest {
             require(book.active().title().equals("西侧分支") && root.title().equals("消息顺序"),
                     "Rename targeted the wrong session");
         });
+
         snap(context, "renamed");
         context.runOnClient(c -> {
             var branch = book.active();
@@ -1034,6 +1135,7 @@ public final class ConversationTest {
             require(button(c, "atelier.conversation.confirm_delete") != null && book.active() == branch,
                     "Delete bypassed confirmation");
         });
+
         context.waitTicks(9);
         context.runOnClient(c -> {
             ConnectionScreenTest.press(c, "atelier.conversation.confirm_delete");
@@ -1046,6 +1148,7 @@ public final class ConversationTest {
                     !local.child.history.toString().contains("第二条"), "Earlier branch included subsequent input");
             local.child.turn.complete(data("{'role':'assistant','content':'新分支回答'}"));
         });
+
         context.waitFor(c -> !book.active().busy(), 80);
         context.runOnClient(c -> {
             var branch = book.active();
@@ -1055,16 +1158,20 @@ public final class ConversationTest {
         });
         context.waitTicks(8);
         context.runOnClient(c -> {
-            for (int i = 0; i < 50; i++)
+            for (int i = 0; i < 50; i++) {
                 c.screen.mouseScrolled(c.screen.width / 2, c.screen.height / 2, 0, -1);
+            }
         });
+
         context.waitTicks(8);
         context.runOnClient(c -> {
             for (int y = c.screen.height - 4; y >= 60; y -= 6) {
                 c.screen.mouseClicked(c.screen.width / 2, y, 1);
-                if (button(c, "atelier.conversation.copy") != null)
+                if (button(c, "atelier.conversation.copy") != null) {
                     break;
+                }
             }
+
             require(button(c, "atelier.conversation.copy") != null && button(c, "atelier.conversation.branch") != null,
                     "Message has no menu");
         });
@@ -1085,6 +1192,7 @@ public final class ConversationTest {
             root.results().notify("complete", "桥墩施工完成");
             notices.clearCompletion(82);
         });
+
         context.waitTicks(9);
         snap(context, "other-toast");
         context.runOnClient(c -> {
@@ -1094,6 +1202,7 @@ public final class ConversationTest {
             c.options.hideGui = true;
             require(!notices.click(width, width - 36, clickY), "Hidden card accepted a click");
         });
+
         context.waitTicks(106);
         context.runOnClient(c -> c.options.hideGui = false);
         context.waitTicks(4);
@@ -1108,6 +1217,7 @@ public final class ConversationTest {
             require(!notices.click(width, width - 14, stack.top() + 13),
                     "Dismiss accepted a card that has not moved yet");
         });
+
         context.waitTicks(4);
         context.runOnClient(c -> {
             int width = c.screen.width;
@@ -1138,6 +1248,7 @@ public final class ConversationTest {
                     && root.draft().equals(draft) && root.queued().getLast().text().equals("第三条"),
                     "Cancel changed chat, draft or queued text");
             screen.keyPressed(GLFW.GLFW_KEY_DOWN, 0, 0);
+
             var first = (EditBox) screen.getFocused();
             require(first.getValue().equals("第二条"), "Down did not choose the oldest queued message");
             first.setValue("");
@@ -1152,9 +1263,11 @@ public final class ConversationTest {
             require(first.getValue().equals("第二条已改") && root.draft().equals(draft), "Queue changed ordinary draft");
             first.setCursorPosition(1);
             first.setHighlightPos(3);
-            int w = screen.width, h = screen.height;
+            int w = screen.width;
+            int h = screen.height;
             screen.resize(c, w + 32, h + 12);
             screen.resize(c, w, h);
+
             var resized = (EditBox) screen.getFocused();
             require(resized.getCursorPosition() == 1 && resized.getHighlighted().equals("二条"),
                     "Resizing lost the selection inside a queued message");
@@ -1174,6 +1287,7 @@ public final class ConversationTest {
                     && root.queued().size() == 2, "Answer committed queued text");
             require(((EditBox) c.screen.getFocused()).getValue().equals("第二条已改"), "Answer erased queued draft");
         });
+
         context.runOnClient(c -> local.turn.complete(data("{'role':'assistant','content':'已收到'}")));
         context.waitFor(c -> !root.busy(), 40);
         context.waitTicks(4);
@@ -1187,7 +1301,7 @@ public final class ConversationTest {
         });
     }
 
-    private static void editDraft(net.minecraft.client.Minecraft c, java.util.function.Supplier<String> draft) {
+    private static void editDraft(Minecraft c, Supplier<String> draft) {
         var box = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).findFirst()
                 .orElseThrow();
         c.screen.setFocused(box);
@@ -1202,8 +1316,10 @@ public final class ConversationTest {
                 "Text redo");
         box.deleteChars(-1);
         require(draft.get().equals(text + "石"), "Delete did not update draft");
-        for (int i = 0; i < 4; i++)
+
+        for (int i = 0; i < 4; i++) {
             require(c.screen.keyPressed(GLFW.GLFW_KEY_Z, 0, GLFW.GLFW_MOD_CONTROL), "Lost undo shortcut");
+        }
         require(draft.get().equals(text), "Undo crossed draft boundary");
     }
 
@@ -1216,6 +1332,7 @@ public final class ConversationTest {
             require(root.lines().getLast().status().equals("question"), "Missing live question");
             return result;
         });
+
         snap(context, "optional-question");
         context.runOnClient(c -> {
             editDraft(c, team.question()::draft);
@@ -1225,7 +1342,7 @@ public final class ConversationTest {
                     "Skip conferred a permission");
             team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
             team.question().answer(1);
-            var permissions = team.codexPrompt(new me.bluefunny.atelier.protocol.CodexRequests.Prompt("command",
+            var permissions = team.codexPrompt(new CodexRequests.Prompt("command",
                     "sensitive-sample-command", List.of(), false), null);
             team.question().skip();
             require(root.runState() == AtelierSession.RunState.APPROVAL, "Approval indistinguishable from a question");
@@ -1235,16 +1352,17 @@ public final class ConversationTest {
                     "Native payload in the saved conversation");
             require(!root.lines().toString().contains("sensitive-sample-command"), "Command leaked to display history");
         });
+
         snap(context, "question-receipts");
         context.runOnClient(c -> c.setScreen(null));
     }
 
     private static void failedDeletion(Minecraft client, AtelierSession root) {
-        var files = Path.of("archive-failure-" + java.util.UUID.randomUUID());
+        var files = Path.of("archive-failure-" + UUID.randomUUID());
         var folder = files.resolve("conversations");
         var backup = files.resolve("backup");
         var archive = new ConversationArchive();
-        String key = "API:" + me.bluefunny.atelier.protocol.ConversationStore.key("test");
+        String key = "API:" + ConversationStore.key("test");
         try {
             archive.open(files, client);
             require(archive.available() && archive.save(key, List.of(root), root, false), "Save fixture");
@@ -1260,12 +1378,14 @@ public final class ConversationTest {
             archive.close();
             require(archive.open(files, client) == null && archive.available(), "Deleted chat returned");
             try (var entries = Files.list(folder)) {
-                for (var path : entries.toList())
+                for (var path : entries.toList()) {
                     Files.delete(path);
+                }
             }
+
             Files.delete(folder);
             Files.delete(files);
-        } catch (java.io.IOException failure) {
+        } catch (IOException failure) {
             throw new AssertionError(failure);
         } finally {
             archive.close();
@@ -1273,7 +1393,7 @@ public final class ConversationTest {
     }
 
     private static void failedSave(ClientGameTestContext context) {
-        var files = Path.of("save-failure-" + java.util.UUID.randomUUID());
+        var files = Path.of("save-failure-" + UUID.randomUUID());
         var folder = files.resolve("conversations");
         var root = AtelierClient.session();
         var book = root.conversations();
@@ -1294,16 +1414,17 @@ public final class ConversationTest {
                 root.connectApi(new Local());
                 require(root.draft().equals("Kept after switch"), "Lost unsaved draft on reconnect");
             });
+
             context.waitTicks(2);
             context.runOnClient(c -> {
-                require(c.getToastManager().getToast(net.minecraft.client.gui.components.toasts.SystemToast.class,
+                require(c.getToastManager().getToast(SystemToast.class,
                         ConversationArchive.SAVE_FAILED) != null, "Save warning cleared by session reset");
                 root.draft("Kept after exit");
                 root.leave();
             });
             context.waitTicks(2);
             context.runOnClient(c -> require(c.getToastManager().getToast(
-                    net.minecraft.client.gui.components.toasts.SystemToast.class,
+                    SystemToast.class,
                     ConversationArchive.SAVE_FAILED) != null, "Save warning cleared on exit"));
             Files.delete(folder);
             context.runOnClient(c -> {
@@ -1315,13 +1436,16 @@ public final class ConversationTest {
                         "Did not retry unsaved history on re-entry");
                 archive.close();
             });
+
             try (var entries = Files.list(folder)) {
-                for (var path : entries.toList())
+                for (var path : entries.toList()) {
                     Files.delete(path);
+                }
             }
+
             Files.delete(folder);
             Files.delete(files);
-        } catch (java.io.IOException failure) {
+        } catch (IOException failure) {
             throw new AssertionError(failure);
         }
     }
@@ -1340,6 +1464,7 @@ public final class ConversationTest {
                     "Did not restore primary chat: " + book.all().size() + "/" + root.title() + "/"
                             + root.lines().size());
             require(book.all().getLast().draft().equals("未发送"), "Did not restore secondary chat");
+
             var cards = root.lines().stream().filter(AtelierScreen.Line::event).toList();
             require(root.team().question() == null && cards.stream().filter(l -> l.text().equals("桥面材质？")).count() == 2
                     && cards.stream().anyMatch(l -> l.status().equals("answered") && l.author().equals("石砖"))
@@ -1366,6 +1491,7 @@ public final class ConversationTest {
                     && !local.history.toString().contains("在本机执行命令"), "Wrong provider context");
             local.turn.complete(data("{'role':'assistant','content':'继续'}"));
         });
+
         var check = context.computeOnClient(c -> {
             var anchors = root.anchors();
             require(anchors.managed().size() == 1, "Restored the wrong selections");
@@ -1375,6 +1501,7 @@ public final class ConversationTest {
                     && !root.results().owns(a.id()), "Selection data or lock changed on reopen");
             return root.link().call("selection_masks", data("{'restore':true}"));
         });
+
         context.waitFor(c -> check.isDone(), 80);
         require(check.join().size() == 0, "Stashed selections were not consumed");
         context.runOnClient(c -> {
@@ -1382,11 +1509,12 @@ public final class ConversationTest {
             String first = root.scope;
             root.design().automatic(true);
             root.tasks().update(data("{'op':'set','steps':[{'id':'a','title':'A-private'}]}"));
-            root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
-                    java.net.URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
-                    me.bluefunny.atelier.protocol.ApiOptions.defaults("saved-model", false).withModel("saved-model",
+            root.connectApi(new ChatApi(
+                    URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
+                    ApiOptions.defaults("saved-model", false).withModel("saved-model",
                             "high")));
             require(root.lines().isEmpty() && root.draft().isEmpty(), "History leaked to a different API endpoint");
+
             String second = root.scope;
             require(!first.equals(second) && !root.design().automatic() && root.tasks().steps().isEmpty()
                     && !root.constructionPaused(), "New endpoint inherited permissions, stop or plan");
@@ -1398,14 +1526,15 @@ public final class ConversationTest {
                     "Did not restore A in manual mode");
             require(root.send("恢复") && !returned.history.toString().contains("B-private"), "B plan reached A");
             returned.turn.complete(data("{'role':'assistant','content':'完成'}"));
-            root.connectApi(new me.bluefunny.atelier.protocol.ChatApi(
-                    java.net.URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
-                    me.bluefunny.atelier.protocol.ApiOptions.defaults("saved-model", false).withModel("saved-model",
+            root.connectApi(new ChatApi(
+                    URI.create("http://127.0.0.1:2/v1/chat/completions"), "fixture-secret",
+                    ApiOptions.defaults("saved-model", false).withModel("saved-model",
                             "high")));
             require(root.scope.equals(second) && root.tasks().active().equals("b") && !root.design().automatic()
                     && root.lines().isEmpty(), "B history mixed with A");
             book.syncInitial();
             book.create();
+
             var selected = book.active();
             require(selected != root, "No secondary model");
             selected.title("Model test");
@@ -1420,6 +1549,7 @@ public final class ConversationTest {
                     && defaults.model().equals("other-model") && defaults.effort().equals("medium"),
                     "Selected conversation or model settings changed");
         });
+
         failedSave(context);
     }
 }

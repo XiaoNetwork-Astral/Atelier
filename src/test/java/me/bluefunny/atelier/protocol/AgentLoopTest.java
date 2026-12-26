@@ -37,6 +37,7 @@ final class AgentLoopTest {
             }, failure -> {
                 throw new AssertionError(failure);
             }, accepted -> accepted.forEach(entry -> delivered.add(entry.id())));
+
             var selection = new JsonObject();
             selection.addProperty("private", "hidden");
             loop.submit(List.of(message(1, "sent")));
@@ -52,6 +53,7 @@ final class AgentLoopTest {
             loop.resumeQueued();
             assertEquals(List.of(1L, 2L, 3L), delivered);
             assertEquals(2, requests.size());
+
             var last = requests.getLast();
             assertUserText(last.get(1).getAsJsonObject(), "sent");
             assertUserText(last.get(last.size() - 2).getAsJsonObject(), "new");
@@ -75,6 +77,7 @@ final class AgentLoopTest {
             if (completions.getAndIncrement() == 0) {
                 return initial;
             }
+
             return CompletableFuture.completedFuture(reply("Finished the survey."));
         }, (name, arguments) -> {
             assertEquals("survey", name);
@@ -131,6 +134,7 @@ final class AgentLoopTest {
             if (completions.getAndIncrement() == 0) {
                 return CompletableFuture.completedFuture(replyWithTools());
             }
+
             return CompletableFuture.completedFuture(reply("Queued requests handled."));
         }, (name, arguments) -> name.equals("first") ? firstTool : secondTool,
                 visible::add, ignored -> {
@@ -173,6 +177,7 @@ final class AgentLoopTest {
                 return CompletableFuture.completedFuture(replyWithTool(
                         "Old turn started.", "old-call", "old-tool", "{}"));
             }
+
             return CompletableFuture.completedFuture(reply("New turn finished."));
         }, (name, arguments) -> {
             invocations.incrementAndGet();
@@ -212,6 +217,7 @@ final class AgentLoopTest {
         }, ignored -> {
         }, ignored -> {
         });
+
         loop.submit(List.of(message(1, "Build")));
         loop.interrupt();
         loop.submit(List.of(message(2, "Stop")));
@@ -238,6 +244,7 @@ final class AgentLoopTest {
                 ignored -> {
                 }, ignored -> {
                 });
+
         loop.submit(List.of(message(1, "Build")));
         loop.interrupt();
         loop.submit(List.of(message(2, "Stop")));
@@ -269,6 +276,7 @@ final class AgentLoopTest {
         }, ignored -> {
         }, ignored -> {
         });
+
         loop.submit(List.of(message(1, "Capture")));
         String finalHistory = requests.getLast().toString();
         assertFalse(finalHistory.contains("base64,image1"));
@@ -294,6 +302,7 @@ final class AgentLoopTest {
             if (completions.getAndIncrement() == 0) {
                 return staleReply;
             }
+
             return CompletableFuture.completedFuture(reply("Current turn finished."));
         }, (name, arguments) -> {
             invocations.incrementAndGet();
@@ -323,6 +332,7 @@ final class AgentLoopTest {
                 return CompletableFuture.failedFuture(
                         new IllegalStateException("bearer secret-must-not-escape"));
             }
+
             return CompletableFuture.completedFuture(reply("Recovered."));
         }, (name, arguments) -> CompletableFuture.completedFuture(toolResult("unused")),
                 visible::add, failures::add);
@@ -348,6 +358,7 @@ final class AgentLoopTest {
             assertDoesNotThrow(() -> ChatApi.validate(endpoint, "model"));
             assertNull(ChatApi.remoteHttpDestination(endpoint), url);
         }
+
         URI remote = URI.create("HTTP://API.Example.invalid/v1/chat/completions");
         assertDoesNotThrow(() -> ChatApi.validate(remote, "model"));
         assertEquals("api.example.invalid:80", ChatApi.remoteHttpDestination(remote));
@@ -367,6 +378,7 @@ final class AgentLoopTest {
             URI endpoint = URI.create(url);
             assertThrows(IllegalArgumentException.class, () -> ChatApi.validate(endpoint, "model"), url);
         }
+
         assertThrows(IllegalArgumentException.class,
                 () -> ChatApi.validate(URI.create("http://api.example.invalid/chat"), "  "));
     }
@@ -385,6 +397,7 @@ final class AgentLoopTest {
             return CompletableFuture.completedFuture(toolResult("unexpected"));
         }, visible::add, ignored -> {
         });
+
         loop.submit(List.of(message(1, "Build")));
         loop.submit(List.of(message(2, "Preserve the gate")));
         assertFalse(pending.isCancelled());
@@ -409,6 +422,7 @@ final class AgentLoopTest {
                     throw new AssertionError("Neither reply requires tools");
                 }, visible::add, ignored -> {
                 });
+
         loop.submit(List.of(message(1, "What did you find?")));
         loop.submit(List.of(message(2, "What should we inspect next?")));
         first.complete(reply("First reply"));
@@ -498,8 +512,10 @@ final class AgentLoopTest {
         assertTrue(AgentLoop.retainedReceipt("{\"conflict\":1}"));
         assertFalse(AgentLoop.retainedReceipt("{\"actions\":[{\"phase\":\"complete\",\"skipped\":0}]}"));
         assertFalse(AgentLoop.retainedReceipt("{\"conflicts\":[],\"unconfirmedActions\":[],\"unconfirmed\":0}"));
-        for (String key : java.util.List.of("unconfirmedActions", "conflicts", "unresolved"))
+
+        for (String key : List.of("unconfirmedActions", "conflicts", "unresolved")) {
             assertTrue(AgentLoop.retainedReceipt("{\"" + key + "\":[1]}"));
+        }
         assertTrue(AgentLoop.retainedReceipt("{\"ok\":false}"));
         assertTrue(AgentLoop.retainedReceipt("{\"awaitingPlayer\":true}"));
     }
@@ -526,8 +542,10 @@ final class AgentLoopTest {
             if (firstUnconfirmed && reading == 0) {
                 return CompletableFuture.failedFuture(new IllegalStateException("The tool reply was lost"));
             }
-            if (!padding.isEmpty() && !firstUnconfirmed && reading < 2)
+
+            if (!padding.isEmpty() && !firstUnconfirmed && reading < 2) {
                 return CompletableFuture.completedFuture(toolResult(ToolCatalog.help("shape").toString()));
+            }
             return CompletableFuture.completedFuture(toolResult("survey-reading-" + reading + padding));
         },
                 ignored -> {

@@ -2,6 +2,7 @@ package me.bluefunny.atelier.test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
 import java.util.List;
@@ -44,6 +45,7 @@ final class CityTest {
                     for (int y = 220; y <= 222; y++) {
                         level.setBlock(new BlockPos(x, y, z), Blocks.STONE.defaultBlockState(), 2);
                     }
+
                     if (Math.abs(x) <= 5 && Math.abs(z) < 12) {
                         level.setBlock(new BlockPos(x, 223, z), Blocks.WATER.defaultBlockState(), 2);
                     } else {
@@ -55,6 +57,7 @@ final class CityTest {
                     }
                 }
             }
+
             for (var pos : BlockBox.of(new BlockPos(7, 224, -9), new BlockPos(10, 224, -6))) {
                 level.setBlock(pos, Blocks.OAK_PLANKS.defaultBlockState(), 2);
             }
@@ -63,6 +66,7 @@ final class CityTest {
         long start = System.nanoTime();
         mcp.beginCounts();
         GameMeasurements.begin("city-prepare-test");
+
         try {
             DesignTest.claimArea(context, mcp, CITY.min(), CITY.max());
             put(mcp, "goal", "crossing", "Connect both banks and districts", "active",
@@ -81,7 +85,7 @@ final class CityTest {
             JsonObject cityPlan = new JsonObject();
             cityPlan.addProperty("endX", 18);
             cityPlan.add("districts", districtPlan());
-            require(cityPlan.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 10_000,
+            require(cityPlan.toString().getBytes(StandardCharsets.UTF_8).length < 10_000,
                     "City plan exceeds the test request budget");
             put(mcp, "task", "finish-city", "Check the river and finish the crossing and districts", "pending",
                     cityPlan.toString());
@@ -113,6 +117,7 @@ final class CityTest {
             DesignTest.reclaim(context, mcp);
             JsonObject overview = mcp.call("project", "{\"op\":\"resume\"}");
             require(overview.get("actionCount").getAsInt() == 1, "Wrong saved project progress: " + overview);
+
             var goal = get(mcp, "goal", "crossing").getAsJsonObject("data");
             var joint = get(mcp, "joint", "midspan").getAsJsonObject("data");
             var component = get(mcp, "component", "west-half").getAsJsonObject("data");
@@ -141,11 +146,13 @@ final class CityTest {
             if (parameters.has("label")) {
                 retryArguments.add("label", parameters.get("label").deepCopy());
             }
+
             JsonObject retryOptions = new JsonObject();
             retryOptions.add("request", parameters.get("request").deepCopy());
             if (parameters.has("pace")) {
                 retryOptions.add("pace", parameters.get("pace").deepCopy());
             }
+
             retryArguments.add("options", retryOptions);
             JsonObject retry = mcp.call("build", retryArguments.toString());
             require(retry.get("action").getAsString().equals(action) && retry.get("archived").getAsBoolean(),
@@ -187,11 +194,13 @@ final class CityTest {
                     require(game.overworld().getBlockState(new BlockPos(x, 225, 0)).is(Blocks.STONE_BRICKS),
                             "Centerline is disconnected at x=" + x);
                 }
+
                 for (int side : new int[]{-15, 15}) {
                     for (int pathZ = 1; pathZ <= 3; pathZ++) {
                         require(game.overworld().getBlockState(new BlockPos(side, 225, pathZ)).is(Blocks.STONE_BRICKS),
                                 "District path is disconnected at " + side + "," + pathZ);
                     }
+
                     require(game.overworld().getBlockState(new BlockPos(side, 225, 4)).is(Blocks.OAK_PLANKS),
                             "District floor does not connect to its path");
                     require(game.overworld().getBlockState(new BlockPos(side, 226, 4)).is(Blocks.OAK_DOOR)
@@ -200,6 +209,7 @@ final class CityTest {
                             && game.overworld().getBlockState(new BlockPos(side - 2, 227, -4)).is(Blocks.GLASS),
                             "District doors or windows are missing");
                 }
+
                 require(game.overworld().getBlockState(new BlockPos(8, 224, -5)).is(Blocks.OAK_STAIRS)
                         && game.overworld().getBlockState(new BlockPos(8, 225, -4)).is(Blocks.STONE_BRICKS)
                         && game.overworld().getBlockState(new BlockPos(8, 224, -6)).is(Blocks.GOLD_BLOCK),
@@ -258,6 +268,7 @@ final class CityTest {
                 part(parts, "glowstone", x, 228, z, x, 228, z);
             }
         }
+
         part(parts, "stone_bricks", 8, 225, -4, 8, 225, -2);
         part(parts, "oak_stairs[facing=south]", 8, 224, -5, 8, 224, -5);
         require(parts.size() <= 128, "City plan has too many parts");
@@ -274,6 +285,7 @@ final class CityTest {
         part(parts, wall, left, 226, maxZ, right, 229, maxZ);
         part(parts, wall, left, 226, minZ + 1, left, 229, maxZ - 1);
         part(parts, wall, right, 226, minZ + 1, right, 229, maxZ - 1);
+
         for (int offset : new int[]{-2, 2}) {
             part(parts, "glass", center + offset, 227, front, center + offset, 228, front);
         }
@@ -289,6 +301,7 @@ final class CityTest {
                     : roof + "[facing=" + (offset < 0 ? "east" : "west") + "]";
             part(parts, material, center + offset, y, minZ - 1, center + offset, y, maxZ + 1);
         }
+
         for (int z : new int[]{minZ, maxZ}) {
             part(parts, wall, center - 2, 230, z, center + 2, 230, z);
             part(parts, wall, center - 1, 231, z, center + 1, 231, z);
@@ -339,6 +352,7 @@ final class CityTest {
             expected = planned;
             require(expected > 0, "City plan contains no edits");
         }
+
         for (int i = 0; i < 4; i++) {
             var status = mcp.call("action", "{\"op\":\"wait\",\"action\":\"" + id + "\"}");
             String phase = status.get("phase").getAsString();
@@ -349,6 +363,7 @@ final class CityTest {
                 HistoryProbe.awaitVerified(context);
                 return id;
             }
+
             context.waitTicks(2);
         }
         throw new AssertionError("City build timed out: " + id);

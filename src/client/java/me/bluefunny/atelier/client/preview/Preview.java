@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -14,18 +15,25 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.client.Design;
+import me.bluefunny.atelier.edit.BiomePatch;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.network.ProjectionRange;
+import me.bluefunny.atelier.network.ProjectionWire;
 
 final class Preview {
-    me.bluefunny.atelier.client.Design design;
+    Design design;
+
     boolean projectionVisible() {
         return !projection || design == null || design.projectionVisible();
     }
+
     private static final int MAX_CELLS = 2048;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final Direction.Axis[] AXES = Direction.Axis.values();
@@ -56,6 +64,7 @@ final class Preview {
     private long revealStart;
     private double sweepDistance;
     private long frame;
+
     void apply(JsonObject event, long now) {
         label = event.has("label") ? event.get("label").getAsString() : label;
         phase = event.get("phase").getAsString();
@@ -66,6 +75,7 @@ final class Preview {
             JsonObject area = event.getAsJsonObject("bounds");
             bounds = BlockBox.of(position(area.getAsJsonArray("from")), position(area.getAsJsonArray("to"))).aabb();
         }
+
         int progress = integer(event, "processed", processed);
         int confirmed = integer(event, "changed", progress);
         if (event.has("missed")) {
@@ -76,6 +86,7 @@ final class Preview {
                 }
             }
         }
+
         changed = confirmed;
         processed = progress;
 
@@ -86,6 +97,7 @@ final class Preview {
             cells = List.of();
             sections = List.of();
         }
+
         if (event.has("cells") || event.has("runs")) {
             readWindow(event, now);
         }
@@ -101,17 +113,19 @@ final class Preview {
         Map<BlockPos, Cell> positions = new HashMap<>();
         if (event.has("runs")) {
             var section = SectionPos.of(event.get("section").getAsLong());
-            me.bluefunny.atelier.network.ProjectionWire.decode(event.get("runs").getAsString(),
+            ProjectionWire.decode(event.get("runs").getAsString(),
                     (local, target, prior) -> {
                         Cell cell = new Cell(section.relativeToBlockPos(local), Block.stateById(target), window.size());
                         cell.before = Block.stateById(prior);
                         if (event.has("biomes")) {
-                            var origin = me.bluefunny.atelier.edit.BiomePatch.origin(cell.pos);
+                            var origin = BiomePatch.origin(cell.pos);
                             var key = Long.toString(origin.asLong());
                             var biomes = event.getAsJsonObject("biomes");
-                            if (biomes.has(key))
+                            if (biomes.has(key)) {
                                 cell.biome = biomes.get(key).getAsString();
+                            }
                         }
+
                         window.add(cell);
                         positions.put(cell.pos, cell);
                     });
@@ -119,24 +133,30 @@ final class Preview {
         } else {
             JsonArray data = event.getAsJsonArray("cells");
             for (int i = 0; i < Math.min(data.size(),
-                    projection ? me.bluefunny.atelier.edit.EditPages.THRESHOLD : MAX_CELLS); i++) {
+                    projection ? EditPages.THRESHOLD : MAX_CELLS); i++) {
                 JsonArray entry = data.get(i).getAsJsonArray();
                 Cell cell = new Cell(position(entry), Block.stateById(entry.get(3).getAsInt()), start + i);
-                if (entry.size() > 4)
+                if (entry.size() > 4) {
                     cell.before = Block.stateById(entry.get(4).getAsInt());
-                if (entry.size() > 5)
+                }
+
+                if (entry.size() > 5) {
                     cell.biome = entry.get(5).getAsString();
+                }
                 window.add(cell);
                 positions.put(cell.pos, cell);
             }
         }
+
         if (event.has("adjusted")) {
             for (var index : event.getAsJsonArray("adjusted")) {
                 int i = index.getAsInt() - start;
-                if (i >= 0 && i < window.size())
+                if (i >= 0 && i < window.size()) {
                     window.get(i).replacing = true;
+                }
             }
         }
+
         if (cells.isEmpty() && start == 0) {
             revealStart = now;
         }
@@ -144,6 +164,7 @@ final class Preview {
         offset = start;
         sweepDistance = 0;
         var buckets = new HashMap<Long, Section>();
+
         for (int i = 0; i < window.size(); i++) {
             Cell cell = window.get(i);
             Cell before = i == 0 ? preceding : window.get(i - 1);
@@ -155,18 +176,22 @@ final class Preview {
             if (i > 0) {
                 sweepDistance += Math.clamp(Math.sqrt(before.pos.distSqr(cell.pos)) - 1, 0, 12);
             }
+
             cell.distance = sweepDistance++;
             cell.edges = edgeMask(cell, positions);
-            if (projection)
+            if (projection) {
                 for (var direction : DIRECTIONS) {
                     var neighbor = positions.get(cell.pos.relative(direction));
                     if (neighbor != null && neighbor.state.canOcclude() && cell.state.canOcclude()
                             && neighbor.state.isCollisionShapeFullBlock(
-                                    net.minecraft.world.level.EmptyBlockGetter.INSTANCE, neighbor.pos)
-                            && cell.state.isCollisionShapeFullBlock(net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
-                                    cell.pos))
+                                    EmptyBlockGetter.INSTANCE, neighbor.pos)
+                            && cell.state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE,
+                                    cell.pos)) {
                         cell.hiddenFaces |= 1 << direction.ordinal();
+                    }
                 }
+            }
+
             buckets.computeIfAbsent(SectionPos.asLong(cell.pos), ignored -> new Section()).add(cell);
         }
         sections = List.copyOf(buckets.values());
@@ -182,6 +207,7 @@ final class Preview {
                 retained.add(new AABB(position(item.getAsJsonArray())).inflate(0.012));
             }
         }
+
         regions.clear();
         if (event.has("regions")) {
             for (var item : event.getAsJsonArray("regions")) {
@@ -227,6 +253,7 @@ final class Preview {
                     nearby.add(section);
                 }
             }
+
             nearby.sort(Comparator.comparingDouble(section -> section.distance));
         }
     }
@@ -243,6 +270,7 @@ final class Preview {
             if (start.part != 0) {
                 continue;
             }
+
             start.part = ++number;
             queue.add(start);
             while (!queue.isEmpty()) {
@@ -256,6 +284,7 @@ final class Preview {
                 }
             }
         }
+
         return number;
     }
 
@@ -269,14 +298,15 @@ final class Preview {
                     Cell neighborA = positions.get(cell.pos.relative(a, sideA == 0 ? -1 : 1));
                     Cell neighborB = positions.get(cell.pos.relative(b, sideB == 0 ? -1 : 1));
                     if ((neighborA == null || neighborA.removal() != cell.removal()
-                            || !java.util.Objects.equals(neighborA.biome, cell.biome))
+                            || !Objects.equals(neighborA.biome, cell.biome))
                             && (neighborB == null || neighborB.removal() != cell.removal()
-                                    || !java.util.Objects.equals(neighborB.biome, cell.biome))) {
+                                    || !Objects.equals(neighborB.biome, cell.biome))) {
                         mask |= 1 << (axis * 4 + sideA * 2 + sideB);
                     }
                 }
             }
         }
+
         return mask;
     }
 
@@ -287,12 +317,14 @@ final class Preview {
         if (Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) != 1) {
             return null;
         }
+
         if (y != 0) {
             return y > 0 ? Direction.UP : Direction.DOWN;
         }
         if (x != 0) {
             return x > 0 ? Direction.EAST : Direction.WEST;
         }
+
         return z > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 

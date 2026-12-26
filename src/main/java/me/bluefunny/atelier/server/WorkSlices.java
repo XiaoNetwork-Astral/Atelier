@@ -13,15 +13,17 @@ final class WorkSlices {
         class Task implements Runnable {
             @Override
             public void run() {
-                if (result.isDone())
+                if (result.isDone()) {
                     return;
+                }
+
                 try {
                     step.get().whenComplete((more, error) -> {
-                        if (error != null)
+                        if (error != null) {
                             result.completeExceptionally(error);
-                        else if (more)
+                        } else if (more) {
                             work.add(this);
-                        else {
+                        } else {
                             try {
                                 result.complete(finish.get());
                             } catch (RuntimeException failure) {
@@ -34,6 +36,7 @@ final class WorkSlices {
                 }
             }
         }
+
         work.add(new Task());
         return result;
     }
@@ -43,7 +46,8 @@ final class WorkSlices {
     }
 
     void tick(long end) {
-        while (!work.isEmpty() && System.nanoTime() < end)
+        while (!work.isEmpty() && System.nanoTime() < end) {
             work.remove().run();
+        }
     }
 }

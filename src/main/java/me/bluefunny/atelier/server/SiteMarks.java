@@ -3,6 +3,8 @@ package me.bluefunny.atelier.server;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +33,7 @@ import it.unimi.dsi.fastutil.shorts.Short2LongOpenHashMap;
 import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.PlayerEdit;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Compact ownership masks survive world reloads without persisting undo images or container contents. */
@@ -120,8 +123,10 @@ final class SiteMarks extends SavedData {
             for (var entry : authors.entrySet()) {
                 var ambiguous = (BitSet) overlap.clone();
                 var same = other.authors.get(entry.getKey());
-                if (same != null)
+                if (same != null) {
                     ambiguous.andNot(same);
+                }
+
                 entry.getValue().andNot(ambiguous);
             }
             other.authors.forEach((name, bits) -> {
@@ -179,6 +184,7 @@ final class SiteMarks extends SavedData {
             sections.computeIfAbsent(layer.section(), key -> new HashMap<>())
                     .merge(layer.player(), layer, Layer::merge);
         }
+
         for (var area : savedAreas) {
             ownershipAreas.put(area.key(), area);
         }
@@ -206,6 +212,7 @@ final class SiteMarks extends SavedData {
             var section = (BlockRevisions) chunk.getSection(saved.index());
             section.atelier$restoreRevisions(saved.revisions());
         }
+
         if (!marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()) {
             marks.listen(chunk);
         }
@@ -223,6 +230,7 @@ final class SiteMarks extends SavedData {
                 saved = new UnloadedSection(i, revisions, saved);
             }
         }
+
         if (saved != null) {
             marks.unloadedRevisions.put(key, saved);
         }
@@ -271,16 +279,19 @@ final class SiteMarks extends SavedData {
         if (!valid) {
             area = null;
         }
+
         var previous = reviews.get(key);
         if (Objects.equals(previous == null ? null : previous.area, area)) {
             ackReview(key);
             return valid;
         }
+
         if (area == null) {
             reviews.remove(key);
         } else {
             reviews.put(key, new ReviewWatch(key, area, false));
         }
+
         refresh(previous == null ? null : previous.area.bounds(), area == null ? null : area.bounds());
         return valid;
     }
@@ -344,6 +355,7 @@ final class SiteMarks extends SavedData {
                 areasByOwner.computeIfAbsent(area.key().owner().player(), key -> new ArrayList<>()).add(bounds);
             }
         }
+
         var sectionReviews = nearbyReviews.isEmpty()
                 ? List.<ReviewWatch>of()
                 : nearbyReviews.stream().filter(watch -> inSection(watch.area.bounds(), y)).toList();
@@ -352,12 +364,17 @@ final class SiteMarks extends SavedData {
             section.atelier$observe(null);
             return;
         }
+
         section.atelier$observe((cell, stateChanged) -> {
             var at = sectionPos.relativeToBlockPos((short) cell);
-            if (!inspections.isEmpty())
-                for (var observation : inspections)
-                    if (observation.read.contains(at))
+            if (!inspections.isEmpty()) {
+                for (var observation : inspections) {
+                    if (observation.read.contains(at)) {
                         observation.changed.add(at);
+                    }
+                }
+            }
+
             for (var watch : sectionReviews) {
                 // Camera snapshots contain block states only.
                 if (!watch.pending && (stateChanged || !watch.key.camera()) && watch.area.contains(at)) {
@@ -365,6 +382,7 @@ final class SiteMarks extends SavedData {
                     setDirty();
                 }
             }
+
             var author = PlayerEdit.author(at);
             var owners = sections.get(key);
             if (owners != null) {
@@ -373,6 +391,7 @@ final class SiteMarks extends SavedData {
                     recordChange(entry.getValue(), cell, author, inOwnershipArea);
                 }
             }
+
             if (author != null) {
                 for (var entry : areasByOwner.entrySet()) {
                     if ((owners == null || !owners.containsKey(entry.getKey())) && contains(entry.getValue(), at)) {
@@ -387,12 +406,12 @@ final class SiteMarks extends SavedData {
         return boxes != null && boxes.stream().anyMatch(box -> box.contains(at));
     }
 
-    private final java.util.List<Inspection> inspections = new java.util.ArrayList<>();
+    private final List<Inspection> inspections = new ArrayList<>();
 
     /** Changes made between two pages invalidate the earlier observation, including ABA changes. */
     final class Inspection implements AutoCloseable {
-        final me.bluefunny.atelier.edit.SectionCells read = new me.bluefunny.atelier.edit.SectionCells();
-        final me.bluefunny.atelier.edit.SectionCells changed = new me.bluefunny.atelier.edit.SectionCells();
+        final SectionCells read = new SectionCells();
+        final SectionCells changed = new SectionCells();
 
         Inspection() {
             inspections.add(this);
@@ -405,16 +424,20 @@ final class SiteMarks extends SavedData {
     }
 
     // A real read acknowledges only the observing conversation, until the next change.
-    private final Map<Layer, Map<String, BitSet>> readers = new java.util.IdentityHashMap<>();
+    private final Map<Layer, Map<String, BitSet>> readers = new IdentityHashMap<>();
+
     private void recordChange(Layer layer, int cell, UUID author, boolean inOwnershipArea) {
         var seen = readers.get(layer);
-        if (seen != null)
+        if (seen != null) {
             seen.values().forEach(bits -> bits.clear(cell));
+        }
+
         boolean hasBaseline = layer.watched().get(cell) || layer.surveyed().get(cell);
         if (hasBaseline && !layer.unread().get(cell)) {
             layer.unread().set(cell);
             setDirty();
         }
+
         if (author != null && (hasBaseline || inOwnershipArea || layer.changed().get(cell))) {
             layer.edited(cell, author);
             setDirty();
@@ -429,6 +452,7 @@ final class SiteMarks extends SavedData {
             var chunkPos = chunk.getPos();
             listen(chunk, chunk.getSectionIndex(pos.getY()), ownershipAreasIn(chunkPos), reviewsIn(chunkPos));
         }
+
         return layer;
     }
 
@@ -452,26 +476,32 @@ final class SiteMarks extends SavedData {
         var watched = layer(owner, chunk, pos).watched();
         int previous = watched.cardinality();
         watched.or(cells);
-        if (watched.cardinality() != previous)
+        if (watched.cardinality() != previous) {
             setDirty();
+        }
     }
 
-    me.bluefunny.atelier.edit.SectionCells stale(Scope owner, String reader,
-            me.bluefunny.atelier.edit.SectionCells cells) {
-        var changed = new me.bluefunny.atelier.edit.SectionCells();
+    SectionCells stale(Scope owner, String reader,
+            SectionCells cells) {
+        var changed = new SectionCells();
         cells.sections((id, mask) -> {
             var owners = sections.get(id.longValue());
             var layer = owners == null ? null : owners.get(owner.player());
-            if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask))
+            if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask)) {
                 return;
+            }
+
             var dirty = (BitSet) layer.unread().clone();
             dirty.or(layer.changed());
             dirty.and(mask);
             var byReader = readers.get(layer);
-            if (byReader != null && byReader.containsKey(reader))
+            if (byReader != null && byReader.containsKey(reader)) {
                 dirty.andNot(byReader.get(reader));
-            if (!dirty.isEmpty())
+            }
+
+            if (!dirty.isEmpty()) {
                 changed.add(id, dirty);
+            }
         });
         return changed;
     }
@@ -488,6 +518,7 @@ final class SiteMarks extends SavedData {
             if (layer.surveyed().cardinality() != prior) {
                 setDirty();
             }
+
             var dirty = (BitSet) layer.unread().clone();
             dirty.or(layer.changed());
             dirty.and(known);
@@ -503,10 +534,12 @@ final class SiteMarks extends SavedData {
         if (layer != null) {
             int index = SectionPos.sectionRelativePos(pos);
             for (var entry : layer.authors().entrySet()) {
-                if (entry.getValue().get(index))
+                if (entry.getValue().get(index)) {
                     return entry.getKey();
+                }
             }
         }
+
         return null;
     }
 
@@ -522,19 +555,24 @@ final class SiteMarks extends SavedData {
     boolean stale(Scope owner, String reader, BlockPos pos) {
         var owners = sections.get(SectionPos.asLong(pos));
         var layer = owners == null ? null : owners.get(owner.player());
-        if (layer == null)
+        if (layer == null) {
             return false;
+        }
+
         int cell = SectionPos.sectionRelativePos(pos);
-        if (!layer.unread().get(cell) && !layer.changed().get(cell))
+        if (!layer.unread().get(cell) && !layer.changed().get(cell)) {
             return false;
+        }
         var byReader = readers.get(layer);
         return byReader == null || !byReader.containsKey(reader) || !byReader.get(reader).get(cell);
     }
 
     private BitSet acknowledged(Layer layer, String reader) {
-        var byReader = readers.computeIfAbsent(layer, k -> new java.util.LinkedHashMap<>());
-        if (byReader.size() >= 128 && !byReader.containsKey(reader))
+        var byReader = readers.computeIfAbsent(layer, k -> new LinkedHashMap<>());
+        if (byReader.size() >= 128 && !byReader.containsKey(reader)) {
             byReader.remove(byReader.keySet().iterator().next());
+        }
+
         return byReader.computeIfAbsent(reader, k -> new BitSet());
     }
 
@@ -562,11 +600,13 @@ final class SiteMarks extends SavedData {
             if (layer == null || layer.changed().isEmpty()) {
                 continue;
             }
+
             var section = SectionPos.of(entry.getLongKey());
             if (area != null && !area.aabb().intersects(BlockBox.of(section.origin(),
                     section.origin().offset(15, 15, 15)).aabb())) {
                 continue;
             }
+
             var changed = layer.changed();
             for (int i = changed.nextSetBit(0); i >= 0; i = changed.nextSetBit(i + 1)) {
                 var pos = section.relativeToBlockPos((short) i);
@@ -575,6 +615,7 @@ final class SiteMarks extends SavedData {
                 }
             }
         }
+
         return count;
     }
 }

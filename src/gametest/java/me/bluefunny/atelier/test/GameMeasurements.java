@@ -1,10 +1,13 @@
 package me.bluefunny.atelier.test;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryMXBean;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.LongAdder;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,10 +18,10 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 
 /** Shared, non-overlapping measurement windows for client game tests. */
 public final class GameMeasurements {
-    private static final java.util.concurrent.atomic.LongAdder BYTES = new java.util.concurrent.atomic.LongAdder();
+    private static final LongAdder BYTES = new LongAdder();
 
     public static void display(String payload) {
-        BYTES.add(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        BYTES.add(payload.getBytes(StandardCharsets.UTF_8).length);
     }
 
     private static final Logger LOGGER = LoggerFactory.getLogger(GameMeasurements.class);
@@ -27,7 +30,7 @@ public final class GameMeasurements {
 
     private final List<Long> frames = new ArrayList<>();
     private final List<Long> ticks = new ArrayList<>();
-    private final java.lang.management.MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
+    private final MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
     private String label;
     private long lastFrame;
     private long tickStart;
@@ -59,10 +62,13 @@ public final class GameMeasurements {
     }
 
     private synchronized void start(String nextLabel) {
-        if (label != null)
+        if (label != null) {
             throw new IllegalStateException("A measurement window is already active: " + label);
-        if (nextLabel == null)
+        }
+        if (nextLabel == null) {
             throw new IllegalArgumentException("Measurement label must not be null");
+        }
+
         frames.clear();
         ticks.clear();
         lastFrame = 0;
@@ -75,8 +81,9 @@ public final class GameMeasurements {
     }
 
     private synchronized void finish() {
-        if (label == null)
+        if (label == null) {
             throw new IllegalStateException("No measurement window is active");
+        }
         String finishedLabel = label;
         label = null;
         LOGGER.info(
@@ -86,11 +93,14 @@ public final class GameMeasurements {
     }
 
     private synchronized void frame() {
-        if (label == null)
+        if (label == null) {
             return;
+        }
         long now = System.nanoTime();
-        if (lastFrame != 0 && frames.size() < SAMPLE_LIMIT)
+        if (lastFrame != 0 && frames.size() < SAMPLE_LIMIT) {
             frames.add(now - lastFrame);
+        }
+
         lastFrame = now;
         peakHeap = Math.max(peakHeap, memory.getHeapMemoryUsage().getUsed());
         heapSamples++;
@@ -101,14 +111,16 @@ public final class GameMeasurements {
     }
 
     private synchronized void tickEnd() {
-        if (label != null && tickStart != 0 && ticks.size() < SAMPLE_LIMIT)
+        if (label != null && tickStart != 0 && ticks.size() < SAMPLE_LIMIT) {
             ticks.add(System.nanoTime() - tickStart);
+        }
         tickStart = 0;
     }
 
     private static String summary(List<Long> samples) {
-        if (samples.isEmpty())
+        if (samples.isEmpty()) {
             return "unavailable";
+        }
         long[] sorted = samples.stream().mapToLong(Long::longValue).toArray();
         Arrays.sort(sorted);
         return String.format(Locale.ROOT, "p50=%.3fms/p95=%.3fms/max=%.3fms",

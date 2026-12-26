@@ -119,6 +119,7 @@ final class AxiomBaseline {
                     activeHistoryEntries++;
                 }
             }
+
             return new SelectionSnapshot(buffer.min(), buffer.max(), buffer.size(), activeHistoryEntries);
         }
 

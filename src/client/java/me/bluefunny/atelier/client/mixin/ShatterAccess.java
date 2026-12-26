@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface ShatterAccess {
     @Invoker("createToolPather")
     AsyncToolPather atelier$pather(BrushShape shape);
+
     @Accessor("chunkedBlockRegion")
     ChunkedBlockRegion atelier$output();
 }

@@ -51,6 +51,7 @@ final class HistoryTest {
             if (action != retry || history.pending().size() != 1) {
                 throw new AssertionError("Lost receipt created a second job");
             }
+
             return action;
         });
         finish(context, world, history, build, 100, 0);
@@ -62,6 +63,7 @@ final class HistoryTest {
             level.setBlock(origin.east(2), RiverFixture.TARGET, 2);
             return history.inverse(UUID.randomUUID(), build.id(), false, null, "test");
         });
+
         finish(context, world, history, undo, 97, 3);
         var redo = server.computeOnServer(s -> {
             s.overworld().setBlock(origin.east(3), Blocks.GLASS.defaultBlockState(), 2);
@@ -75,6 +77,7 @@ final class HistoryTest {
                 throw new AssertionError("Undo or redo touched the player's edits or original receipt");
             }
         });
+
         LOGGER.info("Atelier validated replay and selective history: 100 changes, 97 restored, 96 redone");
         stopBeforeWrite(context, world);
     }
@@ -86,6 +89,7 @@ final class HistoryTest {
             var before = ObservedBlock.read(level.getChunkAt(pos), pos);
             edits.add(new NativeBatch.Edit(pos, before, BlockImage.of(RiverFixture.TARGET)));
         }
+
         return edits;
     }
 
@@ -103,6 +107,7 @@ final class HistoryTest {
                     throw new AssertionError("Unexpected result for " + action.label() + ": "
                             + action.changes().size() + " changed, " + action.skipped().size() + " skipped");
                 }
+
                 return;
             }
             context.waitTick();
@@ -143,11 +148,13 @@ final class HistoryTest {
             if (!queue.request(id, true, distant, waiting)) {
                 throw new AssertionError("Could not arrange queued write");
             }
+
             action.start(level.getGameTime());
             jobs.tick(level, player);
             if (action.unconfirmed() != 1 || drained.get()) {
                 throw new AssertionError("Test did not exercise a delayed native dispatch");
             }
+
             jobs.stopAll("test stop");
             return jobs;
         });
@@ -160,6 +167,7 @@ final class HistoryTest {
                 throw new AssertionError("Stopped job wrote after cancellation");
             }
         });
+
         LOGGER.info("Atelier A5 stopped a native batch already queued without touching the world");
     }
 }

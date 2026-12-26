@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.geometry;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -72,11 +73,13 @@ public final class Shapes {
         int y = (int) (start.getY() + Math.round(dy * fraction));
         int z = (int) (start.getZ() + Math.round(dz * fraction));
         emitSection(x, y, z, firstOffset, lastOffset, perpendicularX, perpendicularZ, height, out);
+
         for (long index = 0; index <= steps; index++) {
             long nextSample = reverse ? steps - index - 1 : index + 1;
             if (nextSample < 0 || nextSample > steps) {
                 continue;
             }
+
             fraction = steps == 0 ? 0 : nextSample / (double) steps;
             int nextX = (int) (start.getX() + Math.round(dx * fraction));
             int nextY = (int) (start.getY() + Math.round(dy * fraction));
@@ -92,6 +95,7 @@ public final class Shapes {
                 } else {
                     continue;
                 }
+
                 emitSection(x, y, z, firstOffset, lastOffset, perpendicularX, perpendicularZ, height, out);
             }
         }
@@ -103,6 +107,7 @@ public final class Shapes {
         if (points.size() != 3 && points.size() != 4) {
             throw new IllegalArgumentException("A quadratic or cubic curve needs three or four control points");
         }
+
         for (BlockPos point : points) {
             Objects.requireNonNull(point, "control point");
         }
@@ -137,6 +142,7 @@ public final class Shapes {
                     Math.max(Math.abs((long) current.getY() - previous.getY()),
                             Math.abs((long) current.getZ() - previous.getZ())));
         }
+
         ensureBudget(1 + 8 * segments, width, height);
 
         BlockPos previous = evaluate(controls, reverse ? 1 : 0);
@@ -159,6 +165,7 @@ public final class Shapes {
         if (section.isEmpty() || section.size() > 256) {
             throw new IllegalArgumentException("A sweep section needs between 1 and 256 offsets");
         }
+
         Set<BlockPos> offsets = new LinkedHashSet<>(section);
         Set<BlockPos> centers = new LinkedHashSet<>();
         long[] visits = {0};
@@ -168,6 +175,7 @@ public final class Shapes {
                 ensureBudget(centers.size(), offsets.size(), 1);
             }
         };
+
         if (bezier) {
             bezier(points, 1, 1, collect);
         } else {
@@ -188,6 +196,7 @@ public final class Shapes {
                 result.add(new BlockPos((int) x, (int) y, (int) z));
             }
         }
+
         result.forEach(sink);
     }
 
@@ -227,6 +236,7 @@ public final class Shapes {
                 if (outerSpan < 0) {
                     continue;
                 }
+
                 int innerSpan = hasInterior
                         ? xSpan(innerX, y - center.getY(), innerY, z - center.getZ(), innerZ)
                         : -1;
@@ -256,11 +266,13 @@ public final class Shapes {
                     leftEnd = outerRight;
                     rightStart = outerRight + 1;
                 }
+
                 for (long x = outerLeft; x <= Math.min(outerRight, leftEnd); x++) {
                     if (inside(x - center.getX(), dy, dz, rx, ry, rz)) {
                         out.accept(new BlockPos((int) x, (int) y, (int) z));
                     }
                 }
+
                 for (long x = Math.max(outerLeft, rightStart); x <= outerRight; x++) {
                     if (inside(x - center.getX(), dy, dz, rx, ry, rz)) {
                         out.accept(new BlockPos((int) x, (int) y, (int) z));
@@ -302,6 +314,7 @@ public final class Shapes {
                 throw new IllegalArgumentException("Box exceeds the geometry work limit; use a smaller tile");
             }
         }
+
         for (long y = minY; y <= maxY; y++) {
             boolean cap = shell == 0 || y - minY < shell || maxY - y < shell;
             if (cap) {
@@ -310,6 +323,7 @@ public final class Shapes {
                         out.accept(new BlockPos((int) x, (int) y, (int) z));
                     }
                 }
+
                 continue;
             }
 
@@ -319,6 +333,7 @@ public final class Shapes {
                 for (long x = minX; x <= leftEnd; x++) {
                     out.accept(new BlockPos((int) x, (int) y, (int) z));
                 }
+
                 if (rightStart > leftEnd) {
                     for (long x = rightStart; x <= maxX; x++) {
                         out.accept(new BlockPos((int) x, (int) y, (int) z));
@@ -335,6 +350,7 @@ public final class Shapes {
                     for (long z = minZ; z <= frontEnd; z++) {
                         out.accept(new BlockPos((int) x, (int) y, (int) z));
                     }
+
                     if (backStart > frontEnd) {
                         for (long z = backStart; z <= maxZ; z++) {
                             out.accept(new BlockPos((int) x, (int) y, (int) z));
@@ -369,6 +385,7 @@ public final class Shapes {
             } else {
                 emitBoxRegions(regions, out);
             }
+
             return;
         }
 
@@ -383,12 +400,14 @@ public final class Shapes {
             int minZ = region.min().getZ() >> CHUNK_SHIFT;
             int maxX = region.max().getX() >> CHUNK_SHIFT;
             int maxZ = region.max().getZ() >> CHUNK_SHIFT;
+
             for (int z = minZ; z <= maxZ; z++) {
                 for (int x = minX; x <= maxX; x++) {
                     chunks.add(new ChunkColumn(x, z));
                 }
             }
         }
+
         var order = Comparator.<BlockBox>comparingInt(region -> ordered(
                 reverseY ? region.max().getY() : region.min().getY(), reverseY))
                 .thenComparingInt(region -> ordered(reverseZ ? region.max().getZ() : region.min().getZ(), reverseZ))
@@ -399,12 +418,14 @@ public final class Shapes {
             var chunkBounds = BlockBox.of(new BlockPos(minX, Integer.MIN_VALUE, minZ),
                     new BlockPos(minX + CHUNK_LAST_OFFSET, Integer.MAX_VALUE, minZ + CHUNK_LAST_OFFSET));
             var local = new ArrayList<BlockBox>(regions.size());
+
             for (var region : regions) {
                 var clipped = intersect(region, chunkBounds);
                 if (clipped != null) {
                     local.add(clipped);
                 }
             }
+
             local.sort(order);
             for (var region : local) {
                 emitOrientedBox(region, reverseX, reverseY, reverseZ, out);
@@ -436,6 +457,7 @@ public final class Shapes {
         int stepX = reverseX ? -1 : 1;
         int stepY = reverseY ? -1 : 1;
         int stepZ = reverseZ ? -1 : 1;
+
         for (long y = startY; y >= min.getY() && y <= max.getY(); y += stepY) {
             for (long z = startZ; z >= min.getZ() && z <= max.getZ(); z += stepZ) {
                 for (long x = startX; x >= min.getX() && x <= max.getX(); x += stepX) {
@@ -475,12 +497,14 @@ public final class Shapes {
                 BlockBox.of(new BlockPos(innerMax.getX() + 1, innerMin.getY(), innerMin.getZ()),
                         new BlockPos(max.getX(), innerMax.getY(), innerMax.getZ())));
         var clipped = new ArrayList<BlockBox>(6);
+
         for (var slab : slabs) {
             var region = tile == null ? slab : intersect(slab, tile);
             if (region != null) {
                 clipped.add(region);
             }
         }
+
         return clipped;
     }
 
@@ -492,6 +516,7 @@ public final class Shapes {
             cells = cappedAdd(cells, cappedProduct((long) high.getX() - low.getX() + 1,
                     (long) high.getY() - low.getY() + 1, (long) high.getZ() - low.getZ() + 1));
         }
+
         if (cells > MAX_GEOMETRY_CELLS) {
             throw new IllegalArgumentException("Box exceeds the geometry work limit; use a smaller tile");
         }
@@ -556,6 +581,7 @@ public final class Shapes {
         boolean increasingY = true;
         boolean decreasingY = true;
         double polygonLength = 0;
+
         for (int i = 0; i < points.size(); i++) {
             BlockPos point = Objects.requireNonNull(points.get(i), "control point");
             radii[i] = Math.hypot((double) point.getX() - axis.getX(), (double) point.getZ() - axis.getZ());
@@ -569,6 +595,7 @@ public final class Shapes {
                 polygonLength += Math.hypot(radii[i] - radii[i - 1], (double) point.getY() - previousY);
             }
         }
+
         if (!increasingY && !decreasingY) {
             throw new IllegalArgumentException("Profile control point Y coordinates must be monotone");
         }
@@ -579,6 +606,7 @@ public final class Shapes {
                 || polygonLength > (MAX_PROFILE_SAMPLES - 1.0) / 4.0) {
             throw new IllegalArgumentException("Profile exceeds the geometry work limit");
         }
+
         long radiusMargin = (long) Math.ceil(maxRadius);
         ensureInt((long) axis.getX() - radiusMargin);
         ensureInt((long) axis.getX() + radiusMargin);
@@ -587,7 +615,7 @@ public final class Shapes {
 
         int sampleCount = Math.max(1, (int) Math.ceil(polygonLength * 4));
         double[] outerRadii = new double[(int) height];
-        java.util.Arrays.fill(outerRadii, -1);
+        Arrays.fill(outerRadii, -1);
         for (int sample = 0; sample <= sampleCount; sample++) {
             double t = sample / (double) sampleCount;
             double radius = evaluateProfile(radii, t);
@@ -595,6 +623,7 @@ public final class Shapes {
             int row = (int) Math.round(y) - minY;
             outerRadii[row] = Math.max(outerRadii[row], radius);
         }
+
         for (double radius : outerRadii) {
             if (radius < 0) {
                 throw new IllegalArgumentException("Profile sampling left an uncovered Y slice");
@@ -612,6 +641,7 @@ public final class Shapes {
                     innerRadii[row] = -1;
                     continue;
                 }
+
                 double innerRadius = Double.POSITIVE_INFINITY;
                 int first = (int) Math.max(0, row - (long) shell);
                 int last = (int) Math.min(outerRadii.length - 1L, row + (long) shell);
@@ -620,10 +650,11 @@ public final class Shapes {
                     double remaining = (double) shell * shell - (double) deltaY * deltaY;
                     innerRadius = Math.min(innerRadius, outerRadii[neighbor] - Math.sqrt(remaining));
                 }
+
                 innerRadii[row] = innerRadius;
             }
         } else {
-            java.util.Arrays.fill(innerRadii, -1);
+            Arrays.fill(innerRadii, -1);
         }
 
         long estimatedCells = 0;
@@ -648,6 +679,7 @@ public final class Shapes {
                     for (long dz = firstZ; dz < -innerZSpan; dz++) {
                         sink.accept(new BlockPos((int) (axis.getX() + dx), (int) y, (int) (axis.getZ() + dz)));
                     }
+
                     for (long dz = innerZSpan + 1; dz <= lastZ; dz++) {
                         sink.accept(new BlockPos((int) (axis.getX() + dx), (int) y, (int) (axis.getZ() + dz)));
                     }
@@ -669,6 +701,7 @@ public final class Shapes {
             ys[i] = points.get(i).getY();
             zs[i] = points.get(i).getZ();
         }
+
         for (int level = points.size() - 1; level > 0; level--) {
             for (int i = 0; i < level; i++) {
                 xs[i] += (xs[i + 1] - xs[i]) * t;
@@ -676,6 +709,7 @@ public final class Shapes {
                 zs[i] += (zs[i + 1] - zs[i]) * t;
             }
         }
+
         return new BlockPos((int) Math.round(xs[0]), (int) Math.round(ys[0]), (int) Math.round(zs[0]));
     }
 
@@ -696,6 +730,7 @@ public final class Shapes {
         if (remaining < -1.0e-12) {
             return -1;
         }
+
         if (rx == 0) {
             return 0;
         }
@@ -707,6 +742,7 @@ public final class Shapes {
         if (radii.length == 3) {
             return u * u * radii[0] + 2 * u * t * radii[1] + t * t * radii[2];
         }
+
         return u * u * u * radii[0] + 3 * u * u * t * radii[1]
                 + 3 * u * t * t * radii[2] + t * t * t * radii[3];
     }
@@ -717,6 +753,7 @@ public final class Shapes {
             return u * u * points.get(0).getY() + 2 * u * t * points.get(1).getY()
                     + t * t * points.get(2).getY();
         }
+
         return u * u * u * points.get(0).getY() + 3 * u * u * t * points.get(1).getY()
                 + 3 * u * t * t * points.get(2).getY() + t * t * t * points.get(3).getY();
     }
@@ -728,6 +765,7 @@ public final class Shapes {
             if (outerZSpan < 0) {
                 continue;
             }
+
             long innerZSpan = innerRadius < 0 ? -1 : strictCircleSpan(innerRadius, dx);
             long sliceCells = innerZSpan < 0 ? 2 * outerZSpan + 1 : 2 * Math.max(0, outerZSpan - innerZSpan);
             total += sliceCells;
@@ -735,6 +773,7 @@ public final class Shapes {
                 return total;
             }
         }
+
         return total;
     }
 
@@ -743,6 +782,7 @@ public final class Shapes {
         if (remaining < -1.0e-9) {
             return -1;
         }
+
         return (long) Math.floor(Math.sqrt(Math.max(0, remaining) + 1.0e-9));
     }
 
@@ -751,6 +791,7 @@ public final class Shapes {
         if (remaining <= 0) {
             return -1;
         }
+
         return (long) Math.ceil(Math.sqrt(remaining)) - 1;
     }
 
@@ -759,6 +800,7 @@ public final class Shapes {
         if (x != 0) {
             return x;
         }
+
         int y = Integer.compare(a.getY(), b.getY());
         return y != 0 ? y : Integer.compare(a.getZ(), b.getZ());
     }
@@ -781,6 +823,7 @@ public final class Shapes {
                 return comparison > 0;
             }
         }
+
         return false;
     }
 
@@ -798,6 +841,7 @@ public final class Shapes {
         if (a > MAX_GEOMETRY_CELLS / b || a * b > MAX_GEOMETRY_CELLS / c) {
             return MAX_GEOMETRY_CELLS + 1;
         }
+
         return a * b * c;
     }
 

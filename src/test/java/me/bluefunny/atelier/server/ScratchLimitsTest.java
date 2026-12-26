@@ -1,11 +1,16 @@
 package me.bluefunny.atelier.server;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
 final class ScratchLimitsTest {
     @Test
     void scalesWithPlayersAndNeverRaisesTheSimulationBudget(@TempDir Path dir) throws Exception {
@@ -24,10 +29,11 @@ final class ScratchLimitsTest {
         limits.store(file);
         assertEquals(limits, ScratchLimits.read(file));
         assertEquals(custom, ScratchLimits.parse(custom.data()));
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> new ScratchLimits(9, 0));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new ScratchLimits(9, 0));
         Files.writeString(file, "maxAreas=0\n");
         assertEquals(0, ScratchLimits.read(file).capacity(7));
     }
+
     @Test
     void needsConsentAndPrivilegeAndPreservesAcknowledgement(@TempDir Path dir) throws Exception {
         var file = dir.resolve("scratch.properties");
@@ -37,11 +43,12 @@ final class ScratchLimitsTest {
         var args = initial.data();
         args.addProperty("nbtEdit", true);
         args.addProperty("nbtRiskAcknowledged", true);
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, true));
+        Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, true));
         args.addProperty("acceptNbtRisk", true);
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, false));
+        Assertions.assertThrows(IllegalStateException.class, () -> initial.update(args, false));
         var active = initial.update(args, true);
         assertEquals(true, active.nbtEdit());
+
         var disabled = active.update(initial.data(), true);
         disabled.store(file);
         var restored = ScratchLimits.read(file);
@@ -49,11 +56,12 @@ final class ScratchLimitsTest {
         assertEquals(active, restored.update(active.data(), true));
         assertEquals("atelier.nbt.edit", AtelierPermission.NBT_EDIT.node);
     }
+
     @Test
     void advertisedPresetsRespectBothCaps() {
         var limits = new ScratchLimits(1, 3, 32, 4096, false, false);
         var presets = limits.options().getAsJsonObject("presets");
-        assertEquals(java.util.Set.of("small", "medium"), presets.keySet());
+        assertEquals(Set.of("small", "medium"), presets.keySet());
         var tiny = new ScratchLimits(1, 3, 7, 262144, false, false);
         assertEquals(true, tiny.options().getAsJsonObject("presets").isEmpty());
         assertEquals(false, new ScratchLimits(1, 0).options().get("enabled").getAsBoolean());
@@ -65,16 +73,18 @@ final class ScratchLimitsTest {
         limits.check(8, 8, 8);
         limits.check(20, 1, 10);
         for (var size : new int[][]{{0, 1, 1}, {1, 1, -1}, {1, 21, 1}, {8, 8, 9}, {Integer.MAX_VALUE, 10, 10}}) {
-            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+            Assertions.assertThrows(IllegalArgumentException.class,
                     () -> limits.check(size[0], size[1], size[2]));
         }
+
         var args = limits.data();
         args.addProperty("maxVolume", ScratchLimits.HARD_VOLUME + 1);
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> limits.update(args, true));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> limits.update(args, true));
     }
+
     @Test
     void cpuOverrunsMustBeSustainedAndLocal() {
-        var cpu = new java.util.concurrent.atomic.AtomicLong();
+        var cpu = new AtomicLong();
         var budget = new ScratchBudget(cpu::get);
         for (int i = 0; i < 5; i++) {
             cpu.addAndGet(200_000_000L);
@@ -83,6 +93,7 @@ final class ScratchLimitsTest {
             assertEquals(i == 4, budget.exceeded(128, false));
             assertEquals(i == 4, budget.exceeded(160, false));
         }
+
         budget.begin(true);
         cpu.addAndGet(7_000_000);
         assertEquals(false, budget.exceeded(128, false));
@@ -93,6 +104,7 @@ final class ScratchLimitsTest {
         assertEquals(false, fallback.exceeded(2048, false));
         assertEquals(true, fallback.exceeded(2049, true));
     }
+
     @Test
     void sleepingServerThreadDoesNotUseUpTheDraftBudget() throws InterruptedException {
         var budget = new ScratchBudget();

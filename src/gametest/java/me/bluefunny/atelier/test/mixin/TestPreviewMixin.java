@@ -11,6 +11,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import me.bluefunny.atelier.client.Design;
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
 import me.bluefunny.atelier.test.PeerTest;
 
@@ -21,10 +22,11 @@ abstract class TestPreviewMixin {
     private Map<String, ?> previews;
 
     @Inject(method = "apply", at = @At("RETURN"))
-    private void recordPreview(JsonObject event, me.bluefunny.atelier.client.Design design, CallbackInfo ci) {
+    private void recordPreview(JsonObject event, Design design, CallbackInfo ci) {
         if (event.has("dismiss") && previews.containsKey(event.get("dismiss").getAsString())) {
             throw new AssertionError("Dismissed preview remained in the client renderer");
         }
+
         PeerTest.observe(event);
     }
 }

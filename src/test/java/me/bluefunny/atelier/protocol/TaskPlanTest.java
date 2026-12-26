@@ -13,10 +13,12 @@ class TaskPlanTest {
     private static void set(TaskPlan plan, String steps) {
         plan.update(JsonParser.parseString("{'op':'set','steps':[" + steps + "]}").getAsJsonObject());
     }
+
     @Test
     void onlyLiveReceiptCanAdvanceTheBoundStepOnce() {
         var plan = new TaskPlan();
-        String a = "{'id':'a','title':'外墙'}", b = "{'id':'b','title':'入口'}";
+        String a = "{'id':'a','title':'外墙'}";
+        String b = "{'id':'b','title':'入口'}";
         set(plan, a + "," + b);
         plan.begin("stage");
         plan.begin("stage");
@@ -32,6 +34,7 @@ class TaskPlanTest {
         assertEquals("b", plan.active());
         assertEquals(1, plan.completed());
         assertTrue(plan.describe(true).toString().contains("stage"));
+
         var copy = new TaskPlan();
         copy.restore(plan.steps());
         assertFalse(copy.running());

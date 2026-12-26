@@ -3,6 +3,7 @@ package me.bluefunny.atelier.server;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -43,6 +44,7 @@ public final class AccessTest {
         var second = UUID.randomUUID();
         var task = UUID.randomUUID();
         var target = new BlockPos(12, player.level().getMaxY() - 8, 4);
+
         try {
             read(site, player, first, target);
             denied("claim", () -> build(site, player, first, target, target, null));
@@ -69,6 +71,7 @@ public final class AccessTest {
             foreign.addProperty("review", version.toString());
             denied("conversation", () -> site.action(player, foreign));
             denied("conversation", () -> site.projection(foreign));
+
             var protect = new JsonObject();
             protect.addProperty("op", "put");
             protect.addProperty("name", "foreign");
@@ -86,6 +89,7 @@ public final class AccessTest {
             claim(site, player, first, task, target, target.east());
             require(site.design(player, "design_approve", review).has("started"), "Valid approval");
             claim(site, player, first, task);
+
             var status = new JsonObject();
             status.addProperty("conversation", first.toString());
             status.add("action", draft.get("action"));
@@ -128,16 +132,20 @@ public final class AccessTest {
         var air = new ObservedBlock(BlockImage.of(Blocks.AIR.defaultBlockState()), 0);
         var stone = BlockImage.of(Blocks.STONE.defaultBlockState());
         var edits = new ArrayList<NativeBatch.Edit>();
-        for (var pos : BlockPos.betweenClosed(0, 100, 0, 31, 115, 15))
+        for (var pos : BlockPos.betweenClosed(0, 100, 0, 31, 115, 15)) {
             edits.add(new NativeBatch.Edit(pos.immutable(), air, stone));
+        }
+
         var door = new BlockPos(32, 100, 0);
-        for (var half : DoubleBlockHalf.values())
+        for (var half : DoubleBlockHalf.values()) {
             edits.add(new NativeBatch.Edit(
                     half == DoubleBlockHalf.LOWER
                             ? door
                             : door.above(),
                     air, BlockImage.of(Blocks.OAK_DOOR.defaultBlockState()
                             .setValue(DoorBlock.HALF, half))));
+        }
+
         var goal = history.add(new BuildAction(UUID.randomUUID(), owner, "test", "door", 1,
                 edits, Map.of()));
         goal.stage(UUID.randomUUID());
@@ -155,6 +163,7 @@ public final class AccessTest {
                 && new SelectionAccess(masked, far).privateAction(goal)
                 && new SelectionAccess(far, masked).restricted(goal),
                 "Wrong access for a paged action");
+
         var cycle = new RepairCycle(history, List.of(goal), Map.of(), occupied);
         var changed = new SectionCells();
         changed.add(door);
@@ -176,12 +185,14 @@ public final class AccessTest {
         args.add("parts", parts);
         var plan = BuildPlan.request(player.level(), args);
         require(plan.paged(), "Need multiple pages");
+
         var protectedAreas = Map.of("A", BlockBox.of(start), "B", BlockBox.of(next), "C", BlockBox.of(next));
         while (plan.nextPage()) {
             var draft = plan.prepare(player, plan.survey(player).join(), protectedAreas);
             require(draft.edits().stream().noneMatch(e -> e.pos().equals(start) || e.pos().equals(next)),
                     "Protected target not excluded");
         }
+
         require(plan.feedback().getAsJsonObject("projectProtection").getAsJsonArray("entries").size() == 3,
                 "Cross-page overlapping protection missing");
     }
@@ -200,6 +211,7 @@ public final class AccessTest {
         review.addProperty("automaticApproval", UUID.randomUUID().toString());
         var pending = site.prepareDesign(player, "design_approve", review);
         require(!pending.isDone(), "Expected deferred approval");
+
         var stale = review.deepCopy();
         stale.addProperty("automaticApproval", UUID.randomUUID().toString());
         require(!site.prepareDesign(player, "design_cancel_approval", stale).join().has("cancelled"), "Stale cancel");
@@ -232,6 +244,7 @@ public final class AccessTest {
         require(result.toString().contains(sparse.toString()) && !result.toString().contains("agent"),
                 "Missing shared receipt or leaked agent");
         roots.add(new ProjectRegions.Root(13, UUID.randomUUID(), BlockBox.of(target.west(), target)).encode());
+
         var merged = site.project(player, args);
         require(merged.getAsJsonObject("project").get("region").getAsInt() == 42, "Wrong project leader");
         args.addProperty("op", "put");
@@ -261,6 +274,7 @@ public final class AccessTest {
                 stop.remove("action");
                 stop.addProperty("stopSource", source);
             }
+
             site.action(player, stop);
             var receipt = site.action(player, status);
             require(("Stopped by " + source).equals(Values.text(receipt, "reason", "")), receipt.toString());
@@ -298,6 +312,7 @@ public final class AccessTest {
             region.addProperty("id", regions.size() + 1);
             regions.add(region);
         }
+
         args.add("regions", regions);
         site.selection(player, "selection_claim", args);
     }
@@ -326,12 +341,15 @@ public final class AccessTest {
             part.addProperty("block", "stone");
             parts.add(part);
         }
+
         args.add("parts", parts);
         args.addProperty("agent", "Codex@" + conversation);
         args.addProperty("conversation", conversation.toString());
         args.addProperty("request", UUID.randomUUID().toString());
-        if (version != null)
+        if (version != null) {
             args.addProperty("review", version.toString());
+        }
+
         return site.submit(player, args, () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)))
                 .join();
     }
@@ -341,15 +359,18 @@ public final class AccessTest {
             request.run();
         } catch (RuntimeException failure) {
             var cause = failure instanceof CompletionException ? failure.getCause() : failure;
-            if (cause.getMessage().toLowerCase(java.util.Locale.ROOT).contains(reason))
+            if (cause.getMessage().toLowerCase(Locale.ROOT).contains(reason)) {
                 return;
+            }
+
             throw failure;
         }
         throw new AssertionError("Expected rejection for " + reason);
     }
 
     private static void require(boolean value, String message) {
-        if (!value)
+        if (!value) {
             throw new AssertionError(message);
+        }
     }
 }

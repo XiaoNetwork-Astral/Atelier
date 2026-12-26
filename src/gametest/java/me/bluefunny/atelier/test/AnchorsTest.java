@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.test;
 
+import java.util.List;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.moulberry.axiom.UserAction;
@@ -9,6 +11,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
@@ -32,6 +36,7 @@ public final class AnchorsTest {
         require(single.entries().getLast().to().equals(new BlockPos(5, 6, 7)), "Drag endpoint");
         single.undo();
         require(single.size() == 1, "Drag must be a single undo");
+
         var snapshot = single.snapshot(client);
         single.rename(0, "Garden");
         single.add(BlockPos.ZERO.north());
@@ -53,7 +58,7 @@ public final class AnchorsTest {
         a.add(new BlockPos(5, 70, 6));
         require(a.extend(new BlockPos(1, 70, 1)) && a.rename(0, "Glass"), "Selection setup");
         var box = a.entries().getFirst();
-        var up = net.minecraft.core.Direction.UP;
+        var up = Direction.UP;
         require(a.beginEdit(box, box.to(), false), "Resize grip");
         a.scroll(up, -1);
         require(a.find(box.id()).to().equals(box.to().below()), "Backwards from one layer");
@@ -67,9 +72,10 @@ public final class AnchorsTest {
                 "Thickness or identity");
         require(a.beginEdit(current, current.from(), false) && a.movingCorner(current, true)
                 && !a.movingCorner(current, false), "First grip");
-        a.scroll(net.minecraft.core.Direction.WEST, 2);
+        a.scroll(Direction.WEST, 2);
         a.scroll(up, 1);
-        a.scroll(net.minecraft.core.Direction.SOUTH, -20);
+        a.scroll(Direction.SOUTH, -20);
+
         var changed = a.find(current.id());
         require(changed.to().equals(current.to()) && changed.from().equals(new BlockPos(3, 71, -14)),
                 "Old grip, reversed look, axis change and thin layer " + changed);
@@ -93,6 +99,7 @@ public final class AnchorsTest {
         a.drag(box.from().above());
         a.cancelDrag();
         require(a.find(box.id()).equals(box) && !a.dragging(), "Cancel moved a previous region");
+
         int size = a.size();
         a.begin(box.from());
         a.holdAir();
@@ -102,7 +109,7 @@ public final class AnchorsTest {
         a.begin(box.from());
         a.drag(box.to());
         a.scroll(up, 4);
-        a.scroll(net.minecraft.core.Direction.SOUTH, 1);
+        a.scroll(Direction.SOUTH, 1);
         a.scroll(up, -6);
         a.scroll(up, -1);
         a.drag(box.to());
@@ -111,9 +118,10 @@ public final class AnchorsTest {
                 "Wheel changed the fixed endpoint");
         a.finishDrag();
     }
+
     private static void checkViewRelativeWheel(Minecraft client) {
         var center = new BlockPos(4, 77, 3);
-        for (var dir : net.minecraft.core.Direction.values()) {
+        for (var dir : Direction.values()) {
             for (boolean first : new boolean[]{true, false}) {
                 var a = new Anchors();
                 var behind = center.relative(dir, -2);
@@ -122,6 +130,7 @@ public final class AnchorsTest {
                 var original = a.entries().getFirst();
                 require(a.beginEdit(original, behind, false), "Grab corner " + dir);
                 int position = -2;
+
                 for (int steps : new int[]{1, 1, 1, -1, -1, 3, -4}) {
                     a.scroll(dir, steps);
                     a.drag(behind);
@@ -131,6 +140,7 @@ public final class AnchorsTest {
                             && (first ? current.from() : current.to()).equals(center.relative(dir, position)),
                             "Reversed endpoint at " + dir + " first=" + first + " step=" + steps);
                 }
+
                 a.cancelDrag();
                 require(a.find(original.id()).equals(original), "Cancel lost original corner");
             }
@@ -146,11 +156,12 @@ public final class AnchorsTest {
         require(a.size() == 0 && !a.undo(), "Released invalid region created an undo entry");
         a.add(low);
         require(!a.extend(low.below()) && a.extend(top), "Invalid extension");
+
         var box = a.entries().getFirst();
         require(a.beginEdit(box, top, false), "Top grip");
-        a.scroll(net.minecraft.core.Direction.UP, 2);
+        a.scroll(Direction.UP, 2);
         require(a.rejectedDrag().to().equals(top.above(2)), "Red preview did not follow scroll");
-        a.scroll(net.minecraft.core.Direction.UP, -3);
+        a.scroll(Direction.UP, -3);
         require(a.rejectedDrag() == null && a.find(box.id()).to().equals(top.below()), "Drag did not recover");
         a.drag(top.above(2));
         a.finishDrag();
@@ -167,14 +178,16 @@ public final class AnchorsTest {
         var anchors = AtelierClient.session().anchors();
         int slot = BuilderToolManager.getToolCount() - 1;
         boolean previous = BuilderToolManager.isToolSlotActive();
-        float yaw = player.getYRot(), pitch = player.getXRot();
+        float yaw = player.getYRot();
+        float pitch = player.getXRot();
         var keys = player.input.keyPresses;
+
         try {
             BuilderToolManager.setToolSlotSelected(slot);
             BuilderToolManager.setToolSlotActive(true, false);
             require(BuilderToolManager.selectedToolIs(SelectionTool.class) && BuilderToolManager.isToolSlotActive(),
                     "Axiom did not activate Atelier");
-            player.input.keyPresses = net.minecraft.world.entity.player.Input.EMPTY;
+            player.input.keyPresses = Input.EMPTY;
             player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(RiverFixture.NORTH));
             BuilderToolManager.callAction(UserAction.LEFT_MOUSE, null);
             BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
@@ -188,7 +201,7 @@ public final class AnchorsTest {
                     snapshot.getAsJsonArray("points").get(1).getAsJsonObject().get("name").getAsString()
                             .equals("Garden"),
                     "Editing selections changed an older reference");
-            player.input.keyPresses = new net.minecraft.world.entity.player.Input(false, false, false, false, false,
+            player.input.keyPresses = new Input(false, false, false, false, false,
                     true, false);
             BuilderToolManager.callAction(UserAction.RIGHT_MOUSE, null);
             require(client.screen == null, "Sneak and right click opened selection manager");
@@ -219,18 +232,18 @@ public final class AnchorsTest {
         BlockPos first = new BlockPos(8, 64, 3);
         BlockPos opposite = new BlockPos(2, 70, 9);
         anchors.add(first);
-        require(anchors.all().equals(java.util.List.of(BlockBox.of(first))), "Added point was not a single-cell box.");
+        require(anchors.all().equals(List.of(BlockBox.of(first))), "Added point was not a single-cell box.");
         require(anchors.extend(opposite), "Last single point could not be extended.");
         BlockBox expected = BlockBox.of(first, opposite);
-        require(anchors.all().equals(java.util.List.of(expected)), "Extended anchor did not cover both corners.");
+        require(anchors.all().equals(List.of(expected)), "Extended anchor did not cover both corners.");
         require(!anchors.extend(BlockPos.ZERO), "An already extended box was extended again.");
 
         anchors.add(new BlockPos(-4, 80, 12));
         require(anchors.all().size() == 2, "Multiple references were not kept in insertion order.");
         require(anchors.undo(), "Adding a point should be undoable.");
-        require(anchors.all().equals(java.util.List.of(expected)), "Undo did not remove the latest appended point.");
+        require(anchors.all().equals(List.of(expected)), "Undo did not remove the latest appended point.");
         anchors.undo();
-        require(anchors.all().equals(java.util.List.of(BlockBox.of(first))),
+        require(anchors.all().equals(List.of(BlockBox.of(first))),
                 "Undo did not restore the prior single point.");
         anchors.undo();
         require(anchors.all().isEmpty(), "Undo did not remove the original point.");

@@ -21,8 +21,10 @@ final class SecretEditBox extends Panel.Field {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (isFocused() && isActive() && (Screen.isCopy(keyCode) || Screen.isCut(keyCode)))
+        if (isFocused() && isActive() && (Screen.isCopy(keyCode) || Screen.isCut(keyCode))) {
             return true;
+        }
+
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 }

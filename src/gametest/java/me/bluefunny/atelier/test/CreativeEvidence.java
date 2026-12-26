@@ -92,8 +92,10 @@ public final class CreativeEvidence implements AutoCloseable {
         budget.addProperty("seconds", seconds);
         budget.addProperty("provider", provider.provider());
         budget.addProperty("reasoningEffort", effort.label());
-        if (tokenBudget.limit > 0)
+        if (tokenBudget.limit > 0) {
             budget.addProperty("trialReportedTokenBudget", tokenBudget.limit);
+        }
+
         budget.addProperty("trialPreviouslyReportedTokens", tokenBudget.previous);
         event("session", budget);
         ACTIVE.put(provider, this);
@@ -101,25 +103,33 @@ public final class CreativeEvidence implements AutoCloseable {
 
     public static String request(ChatApi provider, String body) {
         var evidence = ACTIVE.get(provider);
-        if (evidence == null)
+        if (evidence == null) {
             return body;
+        }
+
         return evidence.recordRequest(body);
     }
 
     public static void observeCompletion(ChatApi provider, CompletableFuture<?> request) {
         var evidence = ACTIVE.get(provider);
-        if (evidence == null)
+        if (evidence == null) {
             return;
+        }
+
         request.whenComplete((ignored, failure) -> {
-            if (failure == null)
+            if (failure == null) {
                 return;
+            }
             // Response bodies and exception messages can include credentials or private endpoint details.
-            while (failure instanceof CompletionException && failure.getCause() != null)
+            while (failure instanceof CompletionException && failure.getCause() != null) {
                 failure = failure.getCause();
+            }
             var data = new JsonObject();
             data.addProperty("type", failure.getClass().getSimpleName());
-            if (failure.getCause() != null)
+            if (failure.getCause() != null) {
                 data.addProperty("cause", failure.getCause().getClass().getSimpleName());
+            }
+
             evidence.event("request_failed", data);
         });
     }
@@ -135,8 +145,9 @@ public final class CreativeEvidence implements AutoCloseable {
 
     public static void responseUsage(ChatApi provider, JsonObject body) {
         var evidence = ACTIVE.get(provider);
-        if (evidence != null)
+        if (evidence != null) {
             evidence.recordUsage(body);
+        }
     }
 
     private synchronized void recordUsage(JsonObject body) {
@@ -144,22 +155,26 @@ public final class CreativeEvidence implements AutoCloseable {
         var usage = body.has("usage") && body.get("usage").isJsonObject() ? body.getAsJsonObject("usage") : null;
         Long input = nonnegativeCount(usage, "prompt_tokens");
         Long output = nonnegativeCount(usage, "completion_tokens");
-        if (input == null)
+        if (input == null) {
             missingInputUsage++;
-        else {
+        } else {
             inputTokenTotal += input;
             maxInputTokens = Math.max(maxInputTokens, input);
         }
-        if (output == null)
+
+        if (output == null) {
             missingOutputUsage++;
-        else
+        } else {
             outputTokenTotal += output;
+        }
     }
 
     private static Long nonnegativeCount(JsonObject usage, String field) {
         if (usage == null || !usage.has(field) || !usage.get(field).isJsonPrimitive()
-                || !usage.get(field).getAsJsonPrimitive().isNumber())
+                || !usage.get(field).getAsJsonPrimitive().isNumber()) {
             return null;
+        }
+
         try {
             long value = usage.get(field).getAsBigDecimal().longValueExact();
             return value >= 0 ? value : null;
@@ -170,8 +185,9 @@ public final class CreativeEvidence implements AutoCloseable {
 
     public static void reply(ChatApi provider, JsonObject message) {
         var evidence = ACTIVE.get(provider);
-        if (evidence != null)
+        if (evidence != null) {
             evidence.recordReply(message);
+        }
     }
 
     private synchronized String recordRequest(String body) {
@@ -180,6 +196,7 @@ public final class CreativeEvidence implements AutoCloseable {
         switch (effort) {
             case UNSET -> {
             }
+
             case LOW -> request.addProperty("reasoning_effort", "low");
             case NONE -> {
                 var thinking = new JsonObject();
@@ -188,6 +205,7 @@ public final class CreativeEvidence implements AutoCloseable {
                 request.remove("reasoning_effort");
             }
         }
+
         JsonObject summary;
         try {
             summary = summarizeRequest(request);
@@ -195,6 +213,7 @@ public final class CreativeEvidence implements AutoCloseable {
             event("fixture_context_rejected", new JsonObject());
             throw new IllegalStateException("The request did not match the synthetic fixture");
         }
+
         summary.addProperty("number", ++requests);
         long recordedAt = System.nanoTime();
         messages.forEach((prompt, copies) -> deliveries.compute(prompt, (key, previous) -> previous == null
@@ -216,12 +235,15 @@ public final class CreativeEvidence implements AutoCloseable {
         } else {
             return;
         }
+
         var data = new JsonObject();
         data.addProperty("reason", budgetFailure);
         data.addProperty("requests", requests);
         data.addProperty("trialReportedTokens", tokens);
-        if (tokenBudget.limit > 0)
+        if (tokenBudget.limit > 0) {
             data.addProperty("trialReportedTokenBudget", tokenBudget.limit);
+        }
+
         event("budget_exhausted", data);
         throw new IllegalStateException("Creative model budget exhausted: " + budgetFailure);
     }
@@ -234,6 +256,7 @@ public final class CreativeEvidence implements AutoCloseable {
                 || !"user".equals(string(conversation.get(1).getAsJsonObject(), "role")))) {
             throw new IllegalArgumentException();
         }
+
         var counts = new JsonObject();
         var inputs = new JsonArray();
         var toolResults = new JsonArray();
@@ -243,38 +266,50 @@ public final class CreativeEvidence implements AutoCloseable {
         var roleChars = new HashMap<String, Long>();
         var toolHistoryChars = new HashMap<String, Long>();
         int withReasoning = 0;
+
         for (var value : conversation) {
             var message = value.getAsJsonObject();
             String role = string(message, "role");
-            if (!ROLES.contains(role))
+            if (!ROLES.contains(role)) {
                 throw new IllegalArgumentException();
+            }
+
             roleCounts.merge(role, 1, Integer::sum);
             var measured = new JsonObject();
             for (String field : List.of("role", "content", "tool_calls", "tool_call_id")) {
-                if (message.has(field))
+                if (message.has(field)) {
                     measured.add(field, message.get(field));
+                }
             }
+
             roleChars.merge(role, (long) measured.toString().length(), Long::sum);
-            if (message.has("reasoning_content") && !message.get("reasoning_content").isJsonNull())
+            if (message.has("reasoning_content") && !message.get("reasoning_content").isJsonNull()) {
                 withReasoning++;
+            }
             switch (role) {
                 case "assistant" -> rememberCalls(message, proposed);
                 case "user" -> {
                     var input = fixtureInput(message);
-                    if (requests == 0)
+                    if (requests == 0) {
                         firstInput = input;
+                    }
+
                     sent.merge(input.text(), 1, Integer::sum);
                     var previous = messages.getOrDefault(input.text(), 0);
-                    if (sent.get(input.text()) > previous)
+                    if (sent.get(input.text()) > previous) {
                         inputs.add(input.evidence());
+                    }
                 }
+
                 case "tool" -> {
                     String id = string(message, "tool_call_id");
                     var call = proposed.get(id);
                     String content = string(message, "content");
                     int contentChars = content.length();
-                    if (call != null)
+                    if (call != null) {
                         toolHistoryChars.merge(call.name(), (long) contentChars, Long::sum);
+                    }
+
                     if (call != null && seenResults.add(id)) {
                         var result = call.evidence();
                         boolean ok = successfulResult(content, call.name(), result);
@@ -282,16 +317,20 @@ public final class CreativeEvidence implements AutoCloseable {
                             result.addProperty("notExecuted", "player_update");
                         } else {
                             result.addProperty("ok", ok);
-                            if (!ok && call.name().equals("atelier_survey"))
+                            if (!ok && call.name().equals("atelier_survey")) {
                                 result.addProperty("errorClass", surveyError(content));
+                            }
                         }
+
                         result.addProperty("contentCharsUtf16", contentChars);
                         toolResults.add(result);
                         observedResults++;
-                        if (ok)
+                        if (ok) {
                             successful.add(call);
+                        }
                     }
                 }
+
                 default -> {
                 }
             }
@@ -327,31 +366,39 @@ public final class CreativeEvidence implements AutoCloseable {
                 || !CreativeScene.AREA.contains(Values.point(selected, "position"))) {
             throw new IllegalArgumentException();
         }
+
         var points = selected.getAsJsonArray("points").asList().stream().map(value -> {
             var point = value.getAsJsonObject();
             var box = Values.box(point);
             if (!point.keySet().equals(Set.of("id", "from", "to")) || !CreativeScene.AREA.contains(box.min())
-                    || !CreativeScene.AREA.contains(box.max()))
+                    || !CreativeScene.AREA.contains(box.max())) {
                 throw new IllegalArgumentException();
+            }
+
             return box;
         }).toList();
         var span = hasSpan ? expectedSpan(points) : null;
-        if (hasSpan && (span == null || !span.equals(selected.get("pointSpan"))))
+        if (hasSpan && (span == null || !span.equals(selected.get("pointSpan")))) {
             throw new IllegalArgumentException();
+        }
+
         return new FixtureInput(text, points, span);
     }
 
     private static JsonObject expectedSpan(List<BlockBox> points) {
-        if (points.size() != 2 || points.stream().anyMatch(point -> !point.min().equals(point.max())))
+        if (points.size() != 2 || points.stream().anyMatch(point -> !point.min().equals(point.max()))) {
             return null;
+        }
         return Anchors.pointSpan(points.getFirst().min(), points.getLast().min());
     }
 
     private synchronized void recordReply(JsonObject message) {
         var calls = new HashMap<String, FunctionCall>();
         boolean usesLocalStructures = rememberCalls(message, calls);
-        if (message.has("tool_calls") && message.get("tool_calls").isJsonArray())
+        if (message.has("tool_calls") && message.get("tool_calls").isJsonArray()) {
             proposedCalls += message.getAsJsonArray("tool_calls").size();
+        }
+
         recognizedCalls += calls.size();
         var data = new JsonObject();
         var operations = new JsonArray();
@@ -361,6 +408,7 @@ public final class CreativeEvidence implements AutoCloseable {
             data.addProperty("cumulativeInputTokens", inputTokenTotal);
             data.addProperty("cumulativeOutputTokens", outputTokenTotal);
         }
+
         data.addProperty("visibleTextPresent", !string(message, "content").isBlank());
         data.addProperty("reasoningPresent",
                 message.has("reasoning_content") && !message.get("reasoning_content").isJsonNull());
@@ -369,6 +417,7 @@ public final class CreativeEvidence implements AutoCloseable {
             event("local_structure_access_rejected", new JsonObject());
             throw new IllegalStateException("The synthetic fixture cannot access the local structure library");
         }
+
         long recordedAt = System.nanoTime();
         deliveries.replaceAll((prompt, delivery) -> delivery.request() == requests && delivery.replyNanos() == null
                 ? new PromptDelivery(requests, delivery.requestNanos(), recordedAt, delivery.copies())
@@ -376,15 +425,19 @@ public final class CreativeEvidence implements AutoCloseable {
     }
 
     private static boolean rememberCalls(JsonObject message, Map<String, FunctionCall> calls) {
-        if (!message.has("tool_calls") || !message.get("tool_calls").isJsonArray())
+        if (!message.has("tool_calls") || !message.get("tool_calls").isJsonArray()) {
             return false;
+        }
         boolean usesLocalStructures = false;
         for (var value : message.getAsJsonArray("tool_calls")) {
-            if (!value.isJsonObject())
+            if (!value.isJsonObject()) {
                 continue;
+            }
+
             var call = value.getAsJsonObject();
-            if (!call.has("function") || !call.get("function").isJsonObject())
+            if (!call.has("function") || !call.get("function").isJsonObject()) {
                 continue;
+            }
             var function = call.getAsJsonObject("function");
             String name = string(function, "name");
             usesLocalStructures |= name.equals("atelier_structure");
@@ -393,6 +446,7 @@ public final class CreativeEvidence implements AutoCloseable {
                 calls.put(id, describeCall(name, string(function, "arguments")));
             }
         }
+
         return usesLocalStructures;
     }
 
@@ -437,8 +491,9 @@ public final class CreativeEvidence implements AutoCloseable {
     }
 
     private static boolean successfulResult(String content, String tool, JsonObject evidence) {
-        if (!content.stripLeading().startsWith("{"))
+        if (!content.stripLeading().startsWith("{")) {
             return false;
+        }
         JsonObject result;
         boolean ok;
         try {
@@ -447,42 +502,56 @@ public final class CreativeEvidence implements AutoCloseable {
         } catch (RuntimeException invalid) {
             return false;
         }
-        if (!ok && tool.equals("atelier_build") && string(result, "error").contains("only 需要实际数组"))
+        if (!ok && tool.equals("atelier_build") && string(result, "error").contains("only 需要实际数组")) {
             evidence.addProperty("errorClass", "encoded_filter_array");
+        }
+
         if (ok && Set.of("atelier_build", "atelier_shape", "atelier_terrain", "atelier_stamp",
-                "atelier_action").contains(tool))
+                "atelier_action").contains(tool)) {
             addActionEvidence(evidence, result);
+        }
         if (ok && tool.equals("atelier_survey") && string(result, "mode").equals("walk")) {
             String status = string(result, "status");
-            if (Set.of("connected", "disconnected", "unknown").contains(status))
+            if (Set.of("connected", "disconnected", "unknown").contains(status)) {
                 evidence.addProperty("walkStatus", status);
+            }
         }
+
         return ok;
     }
 
     private static void addActionEvidence(JsonObject target, JsonObject source) {
         String phase = string(source, "phase");
         boolean known = false;
-        for (var value : BuildAction.Phase.values())
+        for (var value : BuildAction.Phase.values()) {
             known |= value.name().toLowerCase(Locale.ROOT).equals(phase);
-        if (!known)
+        }
+
+        if (!known) {
             return;
+        }
         var safe = new JsonObject();
         safe.addProperty("phase", phase);
-        if (source.get("feedback") instanceof JsonObject feedback && feedback.has("alreadyMatched"))
+        if (source.get("feedback") instanceof JsonObject feedback && feedback.has("alreadyMatched")) {
             safe.addProperty("alreadyMatched", true);
+        }
+
         for (String field : List.of("planned", "processed", "changed", "unconfirmed", "skipped", "excludedTotal")) {
             Long count = nonnegativeCount(source, field);
-            if (count != null)
+            if (count != null) {
                 safe.addProperty(field, count);
+            }
         }
+
         if (source.has("supportCheck") && source.get("supportCheck").isJsonObject()) {
             for (String field : List.of("unsupported", "unknown", "unsampled")) {
                 Long count = nonnegativeCount(source.getAsJsonObject("supportCheck"), field);
-                if (count != null)
+                if (count != null) {
                     safe.addProperty(field, count);
+                }
             }
         }
+
         target.add("actionSummary", safe);
     }
 
@@ -534,8 +603,9 @@ public final class CreativeEvidence implements AutoCloseable {
             Files.writeString(trace, row + System.lineSeparator(), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException failure) {
-            if (evidenceWriteFailure == null)
+            if (evidenceWriteFailure == null) {
                 evidenceWriteFailure = failure;
+            }
         }
     }
 
@@ -557,10 +627,12 @@ public final class CreativeEvidence implements AutoCloseable {
         usage.addProperty("outputUsageComplete", outputComplete);
         usage.addProperty("observedInputTokens", inputTokenTotal);
         usage.addProperty("observedOutputTokens", outputTokenTotal);
-        if (inputComplete)
+        if (inputComplete) {
             usage.addProperty("maxInputTokensPerRequest", maxInputTokens);
-        else
+        } else {
             usage.addProperty("maxInputTokensPerRequest", "unavailable");
+        }
+
         usage.addProperty("inputTokens", provider.inputTokens());
         usage.addProperty("outputTokens", provider.outputTokens());
         tokenBudget.previous = tokenBudget.reported(provider);
@@ -569,9 +641,11 @@ public final class CreativeEvidence implements AutoCloseable {
             usage.addProperty("trialReportedTokenBudget", tokenBudget.limit);
             usage.addProperty("trialReportedTokenOverage", Math.max(0, tokenBudget.previous - tokenBudget.limit));
         }
+
         event("usage", usage);
-        if (evidenceWriteFailure != null)
+        if (evidenceWriteFailure != null) {
             throw new UncheckedIOException("Creative evidence write failed", evidenceWriteFailure);
+        }
     }
 
     static final class TokenBudget {
@@ -588,7 +662,9 @@ public final class CreativeEvidence implements AutoCloseable {
     }
 
     enum Effort {
-        UNSET, LOW, NONE;
+        UNSET,
+        LOW,
+        NONE;
 
         private String label() {
             return name().toLowerCase(Locale.ROOT);
@@ -602,8 +678,10 @@ public final class CreativeEvidence implements AutoCloseable {
             var ranges = new JsonArray();
             selected.forEach(box -> ranges.add(Values.box(box)));
             entry.add("selection", ranges);
-            if (pointSpan != null)
+            if (pointSpan != null) {
                 entry.add("pointSpan", pointSpan);
+            }
+
             return entry;
         }
     }
@@ -612,15 +690,19 @@ public final class CreativeEvidence implements AutoCloseable {
         private JsonObject evidence() {
             var data = new JsonObject();
             data.addProperty("tool", name);
-            if (!operation.isEmpty())
+            if (!operation.isEmpty()) {
                 data.addProperty("operation", operation);
-            if (project != null)
+            }
+
+            if (project != null) {
                 data.add("projectFields", project.deepCopy());
+            }
             if (survey != null) {
                 data.addProperty("mode", survey.mode());
                 data.add("from", Values.point(survey.from()));
                 data.add("to", Values.point(survey.to()));
             }
+
             return data;
         }
     }

@@ -16,6 +16,7 @@ record WorldData<T extends SavedData>(SavedDataType<T> current, SavedDataType<T>
         if (data != null) {
             return data;
         }
+
         T previous = storage.get(legacy);
         return previous != null ? previous : storage.computeIfAbsent(current);
     }

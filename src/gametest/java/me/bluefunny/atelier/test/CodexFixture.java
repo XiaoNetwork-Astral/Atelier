@@ -9,6 +9,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -27,7 +28,8 @@ final class CodexFixture implements AutoCloseable {
     private final URI endpoint;
     final AtomicInteger unrelated = new AtomicInteger();
     private final AtomicInteger requests = new AtomicInteger();
-    private volatile String lastModel = "", lastEffort = "";
+    private volatile String lastModel = "";
+    private volatile String lastEffort = "";
     private final AtomicReference<String> lastUserText = new AtomicReference<>("");
 
     private CodexFixture(HttpServer model, Process process, int port) {
@@ -53,6 +55,7 @@ final class CodexFixture implements AutoCloseable {
             Path temp = Files.createDirectory(base.resolve("temp"));
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
             model = HttpServer.create(new InetSocketAddress(loopback, 0), 0);
+
             int modelPort = model.getAddress().getPort();
             var catalog = codex.resolve("models.json");
             Files.writeString(catalog,
@@ -84,18 +87,20 @@ final class CodexFixture implements AutoCloseable {
                     [mcp_servers.unrelated]
                     url = "http://127.0.0.1:%d/unrelated"
                     """.formatted(catalog.toString().replace('\\', '/'), modelPort, modelPort), StandardCharsets.UTF_8);
-            if (Boolean.getBoolean("atelier.test.promptRead"))
+            if (Boolean.getBoolean("atelier.test.promptRead")) {
                 Files.writeString(codex.resolve("config.toml"), """
                         [mcp_servers.atelier]
                         enabled=false
                         command="disabled-placeholder"
                         [mcp_servers.atelier.tools.atelier_context]
                         approval_mode="prompt"
-                        """, java.nio.file.StandardOpenOption.APPEND);
+                        """, StandardOpenOption.APPEND);
+            }
             int port;
             try (var reservation = new ServerSocket(0, 1, loopback)) {
                 port = reservation.getLocalPort();
             }
+
             var builder = new ProcessBuilder(executable.toAbsolutePath().toString(), "app-server", "--listen",
                     "ws://127.0.0.1:" + port).directory(workspace.toFile())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -124,6 +129,7 @@ final class CodexFixture implements AutoCloseable {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
             });
+
             model.createContext("/", fixture::handle);
             model.start();
             return fixture;
@@ -131,12 +137,14 @@ final class CodexFixture implements AutoCloseable {
             if (process != null) {
                 process.destroyForcibly();
             }
+
             if (model != null) {
                 model.stop(0);
             }
             if (e instanceof IOException io) {
                 throw new UncheckedIOException(io);
             }
+
             throw (RuntimeException) e;
         }
     }
@@ -165,10 +173,12 @@ final class CodexFixture implements AutoCloseable {
     volatile CodexChildTest child;
     volatile String probeOutput = "";
     volatile boolean roleReceived;
+
     void callNext(String name) {
         probeOutput = "";
         tool.set(name);
     }
+
     private void toolCall(HttpExchange exchange, String name) throws IOException {
         toolCall(exchange, "mcp__atelier", "atelier_" + name, name.equals("mark")
                 ? "{\"name\":\"Local probe\",\"from\":[1,72,2]}"
@@ -180,8 +190,10 @@ final class CodexFixture implements AutoCloseable {
         item.addProperty("id", "fc_" + UUID.randomUUID());
         item.addProperty("call_id", "call_" + UUID.randomUUID());
         item.addProperty("type", "function_call");
-        if (!namespace.isEmpty())
+        if (!namespace.isEmpty()) {
             item.addProperty("namespace", namespace);
+        }
+
         item.addProperty("name", name);
         item.addProperty("arguments", arguments);
         String id = "resp_" + UUID.randomUUID();
@@ -205,21 +217,26 @@ final class CodexFixture implements AutoCloseable {
                 exchange.sendResponseHeaders(404, -1);
                 return;
             }
+
             byte[] body = exchange.getRequestBody().readNBytes(4 * 1024 * 1024 + 1);
             if (body.length > 4 * 1024 * 1024) {
                 exchange.sendResponseHeaders(413, -1);
                 return;
             }
+
             try {
                 var request = JsonParser.parseString(new String(body, StandardCharsets.UTF_8)).getAsJsonObject();
                 if (!request.toString().contains("FIXTURE_USER_INSTRUCTIONS")) {
                     exchange.sendResponseHeaders(400, -1);
                     return;
                 }
-                if (child != null && child.handle(exchange, request))
+                if (child != null && child.handle(exchange, request)) {
                     return;
-                if (tool.get() != null)
+                }
+                if (tool.get() != null) {
                     roleReceived = request.toString().contains("你通过 Atelier 为当前 Minecraft 世界的玩家工作");
+                }
+
                 lastModel = request.get("model").getAsString();
                 lastEffort = request.has("reasoning") && request.getAsJsonObject("reasoning").has("effort")
                         ? request.getAsJsonObject("reasoning").get("effort").getAsString()
@@ -230,13 +247,16 @@ final class CodexFixture implements AutoCloseable {
                         if (!element.isJsonObject()) {
                             continue;
                         }
+
                         var item = element.getAsJsonObject();
-                        if (item.has("output") && item.has("call_id"))
+                        if (item.has("output") && item.has("call_id")) {
                             probeOutput = item.get("output").toString();
+                        }
                         if (!item.has("role") || !"user".equals(item.get("role").getAsString())
                                 || !item.has("content") || !item.get("content").isJsonArray()) {
                             continue;
                         }
+
                         for (var content : item.getAsJsonArray("content")) {
                             if (content.isJsonObject() && content.getAsJsonObject().has("text")) {
                                 lastUserText.set(content.getAsJsonObject().get("text").getAsString());
@@ -248,12 +268,14 @@ final class CodexFixture implements AutoCloseable {
                 exchange.sendResponseHeaders(400, -1);
                 return;
             }
+
             requests.incrementAndGet();
             String next = tool.getAndSet(null);
             if (next != null) {
                 toolCall(exchange, next);
                 return;
             }
+
             String id = "resp_" + UUID.randomUUID().toString().replace("-", "");
             String message = "msg_" + UUID.randomUUID().toString().replace("-", "");
             String bodyText = """
