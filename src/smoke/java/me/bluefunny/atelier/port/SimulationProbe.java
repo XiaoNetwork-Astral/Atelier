@@ -9,12 +9,14 @@ import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.TagParser;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
@@ -485,6 +487,7 @@ final class SimulationProbe {
         expect("{'op':'import','source':'world','from':[0,164,0],'target':[2,0,0]}", this::ok);
         expect("{'op':'export','from':[2,0,0],'target':[0,164,0],'contents':true}",
                 r -> containsError(r, "Re-import with contents"));
+        replaceContainers();
         // Re-use the canonical, reloaded data. The original shorthand item id is normalized by Minecraft.
         expect("{'op':'export','from':[1,0,0],'target':[1,164,0],'contents':true}",
                 r -> contains(r, "phase", "preview"));
@@ -502,6 +505,64 @@ final class SimulationProbe {
         });
 
         control("selection_claim", "{'task':'" + claim + "','regions':[]}", this::ok);
+    }
+
+    private void replaceContainers() {
+        // The third hopper gains its items only from ticking. Editing either neighbor must keep that live inventory.
+        for (int x = 3; x <= 5; x++) {
+            expect("{'op':'import','source':'world','from':[0,164,0],'target':[" + x
+                    + ",1,0],'contents':true}", this::ok);
+        }
+        expect("{'op':'write','parts':[{'block':'hopper[facing=down]','from':[5,0,0]}]}", this::ok);
+        expect("{'op':'run','ticks':25}", this::ok);
+        diamonds(3, 1, 3);
+        diamonds(4, 1, 3);
+        diamonds(5, 0, 3);
+
+        expect("{'op':'import','source':'world','from':[0,164,0],'target':[3,1,0],'contents':false}", this::ok);
+        expect("""
+                {'op':'write','parts':[{'block':'air','from':[4,1,0]},
+                {'block':'barrel','from':[4,1,0]},
+                {'block':'hopper[facing=down]','from':[3,0,0],'to':[4,0,0]}]}
+                """, this::ok);
+        diamonds(3, 1, 0);
+        diamonds(4, 1, 0);
+        expect("{'op':'run','ticks':25}", this::ok);
+        for (int x = 3; x <= 4; x++) {
+            diamonds(x, 1, 0);
+            diamonds(x, 0, 0);
+        }
+        diamonds(5, 0, 3);
+
+        // Prove the receiving hopper works, even when the block above it has the same state again.
+        expect("{'op':'import','source':'world','from':[0,164,0],'target':[3,1,0],'contents':true}", this::ok);
+        expect("{'op':'run','ticks':25}", this::ok);
+        diamonds(3, 0, 3);
+        diamonds(4, 0, 0);
+        diamonds(5, 0, 3);
+        steps.add(() -> LOGGER.info(
+                "Container replacement, explicit contents and untouched live hopper passed with exact item counts"));
+    }
+
+    private void diamonds(int x, int y, int expected) {
+        expect("{'op':'read','at':[" + x + "," + y + ",0]}", r -> {
+            ok(r);
+            try {
+                var data = TagParser.parseCompoundFully(Values.required(r, "snbt"));
+                var items = data.getListOrEmpty("Items");
+                if (expected == 0) {
+                    require(items.isEmpty(), r);
+                    return;
+                }
+
+                require(items.size() == 1, r);
+                var stack = items.getCompoundOrEmpty(0);
+                require("minecraft:diamond".equals(stack.getStringOr("id", "")), r);
+                require(stack.getIntOr("count", 0) == expected, r);
+            } catch (CommandSyntaxException invalid) {
+                throw new AssertionError("Invalid container data at " + x + ", " + y, invalid);
+            }
+        });
     }
 
     private void fault() {
