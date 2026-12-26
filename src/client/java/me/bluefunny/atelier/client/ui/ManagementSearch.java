@@ -5,7 +5,8 @@ import java.util.Locale;
 import java.util.function.Function;
 
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 final class ManagementSearch {
@@ -37,23 +38,27 @@ final class ManagementSearch {
         }
 
         @Override
-        public boolean mouseClicked(double mx, double my, int button) {
-            if (button == 0 && clearAt(mx, my)) {
+        public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+            double mx = event.x();
+            double my = event.y();
+            if (event.button() == 0 && clearAt(mx, my)) {
                 setValue("");
                 return true;
             }
-            return super.mouseClicked(mx, my, button);
+
+            return super.mouseClicked(event, doubleClick);
         }
 
         @Override
-        public void renderWidget(GuiGraphics g, int mx, int my, float delta) {
-            super.renderWidget(g, mx, my, delta);
+        public void extractWidgetRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+            super.extractWidgetRenderState(g, mx, my, delta);
             if (!getValue().isEmpty() && alpha > .01f) {
                 boolean over = clearAt(mx, my);
                 Panel.Icon.CLOSE.draw(g, fieldRight() - Panel.CONTROL / 2, getY() + getHeight() / 2,
                         Panel.alpha(over ? Panel.AQUA : Panel.MUTED, alpha));
-                if (over)
+                if (over) {
                     Panel.tooltip(g, type, Component.translatable("atelier.search.clear"), mx, my);
+                }
             }
         }
     }
@@ -62,8 +67,10 @@ final class ManagementSearch {
         var label = Component.translatable("atelier.search");
         if (current != null) {
             current.place(x, y, width);
-            if (typing)
+            if (typing) {
                 host.setFocused(current);
+            }
+
             return current;
         }
         var input = current = new Input(font, x, y, width, label);
@@ -71,8 +78,10 @@ final class ManagementSearch {
         input.setHint(label);
         input.setValue(query);
         input.setResponder(value -> {
-            if (value.equals(query))
+            if (value.equals(query)) {
                 return;
+            }
+
             query = value;
             typing = true;
             try {
@@ -83,15 +92,18 @@ final class ManagementSearch {
         });
         return input;
     }
+
     <T> List<T> filter(List<T> source, Function<T, String> text) {
         String key = query.strip().toLowerCase(Locale.ROOT);
         return key.isEmpty()
                 ? source
                 : source.stream().filter(item -> text.apply(item).toLowerCase(Locale.ROOT).contains(key)).toList();
     }
+
     String query() {
         return query;
     }
+
     boolean empty() {
         return query.isBlank();
     }

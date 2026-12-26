@@ -6,8 +6,8 @@ import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierClient;
@@ -19,9 +19,16 @@ final class ManagedPlayers extends Window {
     private final ManagementSearch search = new ManagementSearch();
     private List<ManagementPage.Owner> online = List.of();
     private List<ManagementPage.Owner> visible = List.of();
-    private int x, y, w, h, page, pages;
+    private int x;
+    private int y;
+    private int w;
+    private int h;
+    private int page;
+    private int pages;
     private long refresh;
-    private boolean pending, failed, paged;
+    private boolean pending;
+    private boolean failed;
+    private boolean paged;
 
     ManagedPlayers(ManagementPage parent, String kind, Consumer<ManagementPage.Owner> choose) {
         super(Component.translatable("atelier.management.players"), parent);
@@ -31,24 +38,30 @@ final class ManagedPlayers extends Window {
 
     @Override
     protected void update() {
-        if (pending || minecraft.screen != this || System.nanoTime() < refresh)
+        if (pending || minecraft.gui.screen() != this || System.nanoTime() < refresh) {
             return;
+        }
+
         pending = true;
         var request = new JsonObject();
         request.addProperty("op", "players");
         request.addProperty("kind", kind);
         AtelierClient.management(request).whenComplete((reply, error) -> minecraft.execute(() -> {
             pending = false;
-            if (!present())
+            if (!present()) {
                 return;
+            }
+
             refresh = System.nanoTime() + 3_000_000_000L;
             failed = error != null || reply == null || !reply.has("players");
             var next = new ArrayList<ManagementPage.Owner>();
-            if (!failed)
+            if (!failed) {
                 for (var val : reply.getAsJsonArray("players")) {
                     var player = val.getAsJsonObject();
                     next.add(new ManagementPage.Owner(Values.id(player, "id"), Values.required(player, "name")));
                 }
+            }
+
             if (!next.equals(online)) {
                 online = next;
                 rebuildWidgets();
@@ -61,10 +74,12 @@ final class ManagedPlayers extends Window {
         x = left;
         y = top;
     }
+
     private void select(ManagementPage.Owner owner) {
         dismiss(false);
         choose.accept(owner);
     }
+
     @Override
     protected void init() {
         w = Math.min(284, Panel.windowWidth(width));
@@ -73,8 +88,10 @@ final class ManagedPlayers extends Window {
         h = Panel.listHeight(Panel.windowHeight(height), others.size(), Panel.ITEM_STEP);
         int rows = Math.max(1, (h - 68) / Panel.ITEM_STEP);
         paged = others.size() > rows;
-        if (!paged)
+        if (!paged) {
             h -= Panel.FOOTER - Panel.GAP;
+        }
+
         place(w, h);
         addRenderableWidget(
                 search.field(this, font, x + w / 2, y + Panel.HEADER_Y, w - w / 2 - Panel.ICON_END - Panel.GAP, () -> {
@@ -87,12 +104,14 @@ final class ManagedPlayers extends Window {
         pages = Math.max(1, (filtered.size() + rows - 1) / rows);
         page = Math.min(page, pages - 1);
         visible = filtered.subList(page * rows, Math.min((page + 1) * rows, filtered.size()));
+
         for (int i = 0; i < visible.size(); i++) {
             var row = visible.get(i);
             addRenderableWidget(Panel.action(Component.literal(row.name()), b -> select(row))
                     .aligned().inset(28).value(Component.translatable("atelier.management.view").getString()).arrow()
                     .bounds(x + Panel.INSET, y + 35 + i * Panel.ITEM_STEP, w - 2 * Panel.INSET, Panel.ITEM));
         }
+
         if (pages > 1) {
             addRenderableWidget(Panel.icon(x + w - Panel.ICON_END - Panel.STEP, y + h - Panel.FOOTER_Y,
                     "atelier.previous", Panel.Icon.BACK,
@@ -102,50 +121,60 @@ final class ManagedPlayers extends Window {
                             () -> move(1))).active = page + 1 < pages;
         }
     }
+
     private void move(int delta) {
-        if (page + delta < 0 || page + delta >= pages)
+        if (page + delta < 0 || page + delta >= pages) {
             return;
+        }
         page += delta;
         refreshContent();
         rebuildWidgets();
     }
+
     @Override
     protected boolean scroll(double mx, double my, double dx, double dy) {
         move(-(int) Math.signum(dy));
         return true;
     }
+
     @Override
-    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+    protected void paint(GuiGraphicsExtractor g, int mx, int my, float delta) {
         frame(g, x, y, w, h, opacity);
-        if (paged)
+        if (paged) {
             Panel.divisions(g, x, y, w, h, opacity);
-        else
+        } else {
             Panel.page(g, x, y + Panel.HEADER, w, h - Panel.HEADER, opacity);
+        }
+
         Panel.Icon.PEOPLE.draw(g, x + 16, y + 15, tint(Panel.AQUA));
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - 34), x + 30, y + 11, tint(Panel.INK), false);
+        g.text(font, Panel.fit(font, title.getString(), w / 2 - 34), x + 30, y + 11, tint(Panel.INK), false);
         if (pages > 1) {
             String count = (page + 1) + " / " + pages;
-            g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
+            g.text(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
+
         widgets(g, mx, my, delta);
         int body = h - Panel.HEADER - (paged ? Panel.FOOTER : Panel.GAP);
         if (visible.isEmpty() && !pending) {
             var message = Component.translatable(failed
                     ? "atelier.management.failed"
                     : search.empty() ? "atelier.management.empty" : "atelier.search.empty");
-            g.drawString(font, message, x + (w - font.width(message)) / 2, y + Panel.HEADER + body / 2 - 4,
+            g.text(font, message, x + (w - font.width(message)) / 2, y + Panel.HEADER + body / 2 - 4,
                     tint(failed ? Panel.RED : Panel.MUTED), false);
         }
+
         for (int i = 0; i < visible.size(); i++) {
             var row = visible.get(i);
             int top = y + 35 + i * Panel.ITEM_STEP;
             var connection = minecraft.getConnection();
             var info = connection == null ? null : connection.getPlayerInfo(row.id());
-            if (info != null)
-                PlayerFaceRenderer.draw(g, info.getSkin(), x + 15, top + 5, 16, tint(0xffffffff));
-            else
+            if (info != null) {
+                PlayerFaceExtractor.extractRenderState(g, info.getSkin(), x + 15, top + 5, 16, tint(0xffffffff));
+            } else {
                 Panel.Icon.PEOPLE.draw(g, x + 23, top + Panel.ITEM / 2, tint(Panel.MUTED));
+            }
         }
+
         paintRefresh(g, x + 5, y + Panel.HEADER, w - 10, body);
     }
 }

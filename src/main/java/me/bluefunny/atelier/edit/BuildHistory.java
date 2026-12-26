@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import net.minecraft.core.BlockBox;
@@ -47,8 +48,10 @@ public final class BuildHistory {
         if (!owner.equals(action.owner())) {
             throw new IllegalArgumentException("Mismatched action owner");
         }
-        if (!actions.containsKey(action.id()) && action.edits().size() > EditPages.THRESHOLD)
+        if (!actions.containsKey(action.id()) && action.edits().size() > EditPages.THRESHOLD) {
             action.persist();
+        }
+
         var existing = actions.putIfAbsent(action.id(), action);
         if (existing != null) {
             return existing;
@@ -65,6 +68,7 @@ public final class BuildHistory {
         if (action == null) {
             throw new IllegalArgumentException("No action with that id in this project");
         }
+
         return action;
     }
 
@@ -99,16 +103,21 @@ public final class BuildHistory {
                 return action;
             }
         }
+
         return null;
     }
 
     public void advance(BuildAction action, ServerLevel level, ServerPlayer player, int allowance) {
-        if (!pending.remove(action))
+        if (!pending.remove(action)) {
             return;
-        if (action.inFlight() || pending.stream().filter(BuildAction::inFlight).count() < MAX_CONCURRENT)
+        }
+        if (action.inFlight() || pending.stream().filter(BuildAction::inFlight).count() < MAX_CONCURRENT) {
             action.tick(level, player, allowance);
-        if (!action.finished())
+        }
+
+        if (!action.finished()) {
             pending.add(action);
+        }
     }
 
     public void stopAll(String reason) {
@@ -119,6 +128,7 @@ public final class BuildHistory {
     public UUID latest(boolean redo, BlockBox area, List<BlockBox> protectedAreas) {
         return latest(redo, area, protectedAreas, a -> true);
     }
+
     public UUID latest(boolean redo, BlockBox area, List<BlockBox> protectedAreas, Predicate<BuildAction> owned) {
         var states = new HashMap<UUID, Map<BlockPos, State>>();
         Predicate<BlockPos> selected = pos -> eligible(pos, area, protectedAreas);
@@ -130,6 +140,7 @@ public final class BuildHistory {
                     || !overlaps(candidate, area)) {
                 continue;
             }
+
             var originalId = redo ? step.original() : candidate.id();
             var chain = steps.getOrDefault(originalId, List.of());
             if (hasPendingStep(chain)) {
@@ -139,6 +150,7 @@ public final class BuildHistory {
                 if (candidate.changes().stream().anyMatch(change -> selected.test(change.pos()))) {
                     return originalId;
                 }
+
                 continue;
             }
             var positions = redo
@@ -152,6 +164,7 @@ public final class BuildHistory {
                 if (state.rejected() == null) {
                     return originalId;
                 }
+
                 if (versions == null) {
                     versions = restoredVersions(area, selected);
                 }
@@ -160,6 +173,7 @@ public final class BuildHistory {
                 }
             }
         }
+
         throw new IllegalStateException(redo ? "Nothing to redo in this project" : "Nothing to undo in this project");
     }
 
@@ -173,11 +187,13 @@ public final class BuildHistory {
         return inverse(request, originalId, redo, area, agent, protectedAreas, ignored -> {
         });
     }
+
     public BuildAction inverse(UUID request, UUID originalId, boolean redo, BlockBox area, String agent,
-            List<BlockBox> protectedAreas, java.util.function.Consumer<List<Edit>> verify) {
+            List<BlockBox> protectedAreas, Consumer<List<Edit>> verify) {
         if (actions.containsKey(request)) {
             return get(request);
         }
+
         var source = inverses.get(originalId);
         if (source != null) {
             throw new IllegalArgumentException("Use the original action for undo or redo: " + source.original());
@@ -187,11 +203,13 @@ public final class BuildHistory {
         if (!original.finished() || hasPendingStep(chain)) {
             throw new IllegalStateException("Wait for this action to finish or stop it before undoing");
         }
+
         var positions = positions(original, chain, area, pos -> eligible(pos, area, protectedAreas));
         positions.values().removeIf(state -> (state.undoneBy() != null) != redo);
         if (positions.isEmpty()) {
             throw new IllegalArgumentException("No recorded changes to restore in this area");
         }
+
         var versions = restoredVersions(area == null ? original.bounds() : area, positions::containsKey);
         List<Edit> edits = new ArrayList<>();
         for (var change : redo ? original.changes() : original.changes().reversed()) {
@@ -203,11 +221,14 @@ public final class BuildHistory {
                 edits.add(new Edit(pos, expected, target));
             }
         }
+
         verify.accept(edits);
         var label = (redo ? "Redo " : "Undo ") + original.label();
         var inverse = add(new BuildAction(request, owner, agent, label, 256, edits, Map.of()));
-        if (redo)
+        if (redo) {
             inverse.applyProtections(List.of(original));
+        }
+
         var step = new Step(originalId, inverse, !redo);
         inverses.put(inverse.id(), step);
         steps.computeIfAbsent(originalId, id -> new ArrayList<>()).add(step);
@@ -233,12 +254,14 @@ public final class BuildHistory {
             if (!overlaps(original, area)) {
                 continue;
             }
+
             var candidates = new ArrayList<RestorationCandidates>();
             var needed = new HashSet<BlockPos>();
             for (var step : entry.getValue()) {
                 if (!overlaps(step.action(), area)) {
                     continue;
                 }
+
                 var batch = restorationCandidates(step, selected);
                 if (batch.selected().isEmpty()) {
                     continue;
@@ -246,12 +269,14 @@ public final class BuildHistory {
                 for (var change : batch.selected()) {
                     needed.add(change.pos());
                 }
+
                 needed.addAll(batch.partners().keySet());
                 candidates.add(batch);
             }
             if (candidates.isEmpty()) {
                 continue;
             }
+
             var originals = confirmedChanges(original, needed);
             for (var batch : candidates) {
                 for (var change : batch.selected()) {
@@ -283,12 +308,14 @@ public final class BuildHistory {
             if (!selected.test(change.pos()) || skipped.containsKey(change.pos()) || !advanced(change)) {
                 continue;
             }
+
             candidates.add(change);
             var beforePartner = partner(change, change.before());
             var afterPartner = partner(change, change.after());
             if (beforePartner != null) {
                 linked.add(beforePartner);
             }
+
             if (afterPartner != null) {
                 linked.add(afterPartner);
             }
@@ -296,12 +323,14 @@ public final class BuildHistory {
         Map<BlockPos, Change> partners = Map.of();
         if (!linked.isEmpty()) {
             partners = new HashMap<>();
+
             for (var change : changes) {
                 if (linked.contains(change.pos()) && !skipped.containsKey(change.pos()) && advanced(change)) {
                     partners.put(change.pos(), change);
                 }
             }
         }
+
         return new RestorationCandidates(step.undone(), candidates, partners);
     }
 
@@ -326,6 +355,7 @@ public final class BuildHistory {
                 confirmed.put(change.pos(), change);
             }
         }
+
         return confirmed;
     }
 
@@ -335,16 +365,19 @@ public final class BuildHistory {
         if (!overlaps(original, area)) {
             return positions;
         }
+
         for (var change : original.changes()) {
             if (selected.test(change.pos())) {
                 positions.put(change.pos(), new State(change.after(), null, null));
             }
         }
+
         for (var step : chain) {
             var action = step.action();
             if (!overlaps(action, area)) {
                 continue;
             }
+
             var skipped = action.skipped();
             for (var change : action.changes()) {
                 if (positions.containsKey(change.pos()) && !skipped.containsKey(change.pos())) {
@@ -357,6 +390,7 @@ public final class BuildHistory {
                     if (!positions.containsKey(edit.pos())) {
                         continue;
                     }
+
                     String reason = skipped.get(edit.pos());
                     if (NativeBatch.CHANGED_SINCE_READ.equals(reason)
                             || NativeBatch.LINKED_BLOCK_CHANGED.equals(reason)
@@ -366,6 +400,7 @@ public final class BuildHistory {
                 }
             }
         }
+
         return positions;
     }
 

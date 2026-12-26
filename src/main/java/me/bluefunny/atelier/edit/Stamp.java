@@ -40,6 +40,7 @@ public final class Stamp {
             throw new IllegalArgumentException(
                     "Path orientation needs distinct horizontal points at " + from.toShortString());
         }
+
         return Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 270 : 90) : (dz > 0 ? 0 : 180);
     }
 
@@ -52,11 +53,13 @@ public final class Stamp {
         if (args == null || !args.has("source") || !args.get("source").isJsonObject()) {
             throw new IllegalArgumentException("A source region is required");
         }
+
         JsonObject options = args.deepCopy();
         JsonObject source = options.getAsJsonObject("source");
         if (!source.has("from") || !source.has("to")) {
             throw new IllegalArgumentException("Source requires from and to");
         }
+
         BlockBox bounds = Values.box(source);
         WorldSurvey.validateVolume(bounds, BuildPlan.MAX_BLOCKS);
         List<BlockPos> origins = new ArrayList<>();
@@ -64,18 +67,24 @@ public final class Stamp {
             if (options.has("at") || options.has("count") || options.has("step")) {
                 throw new IllegalArgumentException("path cannot be combined with at, count or step");
             }
-            if (!options.get("path").isJsonArray())
+            if (!options.get("path").isJsonArray()) {
                 throw new IllegalArgumentException("path must be an array");
-            for (var point : options.getAsJsonArray("path"))
+            }
+
+            for (var point : options.getAsJsonArray("path")) {
                 origins.add(Values.point(point, "path"));
-            if (origins.isEmpty() || origins.size() > 64)
+            }
+            if (origins.isEmpty() || origins.size() > 64) {
                 throw new IllegalArgumentException("path needs 1 to 64 placement points");
+            }
         } else {
             BlockPos at = Values.point(options, "at");
             int count = Values.integer(options, "count", 1, 1, 64);
             BlockPos step = options.has("step") ? Values.point(options, "step") : BlockPos.ZERO;
-            if (count > 1 && !options.has("step"))
+            if (count > 1 && !options.has("step")) {
                 throw new IllegalArgumentException("An array needs a step");
+            }
+
             for (int i = 0; i < count; i++) {
                 long x = (long) at.getX() + (long) i * step.getX();
                 long y = (long) at.getY() + (long) i * step.getY();
@@ -84,6 +93,7 @@ public final class Stamp {
                         || z < Integer.MIN_VALUE || z > Integer.MAX_VALUE) {
                     throw new IllegalArgumentException("Destination coordinates exceed integer limits");
                 }
+
                 origins.add(new BlockPos((int) x, (int) y, (int) z));
             }
         }
@@ -94,6 +104,7 @@ public final class Stamp {
                 || (long) groundMax - groundMin > 255)) {
             throw new IllegalArgumentException("ground requires minY and maxY within a 256-block vertical range");
         }
+
         int degrees = Values.integer(options, "rotate", 0, 0, 270);
         rotation(degrees);
         String orient = Values.text(options, "orient", "fixed");
@@ -104,6 +115,7 @@ public final class Stamp {
             throw new IllegalArgumentException(
                     "Path orientation needs at least two path points and no rotations array");
         }
+
         List<Integer> rotations = new ArrayList<>();
         if (options.has("rotations")) {
             if (!options.has("path") || !options.get("rotations").isJsonArray()
@@ -111,6 +123,7 @@ public final class Stamp {
                 throw new IllegalArgumentException(
                         "rotations needs one absolute angle per path point and cannot be combined with rotate");
             }
+
             for (var angle : options.getAsJsonArray("rotations")) {
                 var wrapper = new JsonObject();
                 wrapper.add("angle", angle);
@@ -126,6 +139,7 @@ public final class Stamp {
                     BlockPos to = origins.get(i == origins.size() - 1 ? i : i + 1);
                     angle = (pathAngle(from, to) + degrees) % 360;
                 }
+
                 rotations.add(angle);
             }
         }
@@ -144,6 +158,7 @@ public final class Stamp {
                 ? new Footprint(groundMin, groundMax,
                         bounds.max().getY() - bounds.min().getY() + 1)
                 : null;
+
         boolean placed = options.has("path") || ground != null;
         var plan = BuildPlan.stamping(options, placed, footprintSurvey);
         return WorldSurvey.read(player, bounds, true).thenApply(view -> {
@@ -151,6 +166,7 @@ public final class Stamp {
             if (player.level() != level || !WorldSurvey.canRead(player)) {
                 throw new IllegalStateException("Player, world or chunk permission changed");
             }
+
             List<SourceBlock> blocks = sourceBlocks(view, bounds, air);
             if ((long) blocks.size() * origins.size() > 8 * BuildPlan.MAX_BLOCKS) {
                 throw new IllegalArgumentException("Too much overlapping geometry in one action");
@@ -173,6 +189,7 @@ public final class Stamp {
                         continue;
                     }
                 }
+
                 placements.add(placement);
                 if (placed) {
                     var item = new JsonObject();
@@ -183,6 +200,7 @@ public final class Stamp {
                         item.addProperty("corner",
                                 pathAngle(origins.get(i - 1), origin) != pathAngle(origin, origins.get(i + 1)));
                     }
+
                     if (placement.support() != null) {
                         item.add("anchorSupport", Values.point(placement.support().pos()));
                     }
@@ -207,6 +225,7 @@ public final class Stamp {
                             || y > Integer.MAX_VALUE || z < Integer.MIN_VALUE || z > Integer.MAX_VALUE) {
                         throw new IllegalArgumentException("Destination coordinates exceed integer limits");
                     }
+
                     var dest = new BlockPos((int) x, (int) y, (int) z);
                     if (!level.isInWorldBounds(dest) || !level.getWorldBorder().isWithinBounds(dest)) {
                         throw new IllegalArgumentException("Destination exceeds world border or build height");
@@ -218,6 +237,7 @@ public final class Stamp {
                             overlaps.add(Values.point(dest));
                         }
                     }
+
                     if (prior == null || i >= prior) {
                         var image = BlockImage.of(block.state().mirror(mirror).rotate(rotation(placement.angle())));
                         plan.putStamp(dest, image, placement.support());
@@ -225,6 +245,7 @@ public final class Stamp {
                     }
                 }
             }
+
             plan.finishStamp();
             if (placed) {
                 plan.feedback().add("placements", feedback);
@@ -235,6 +256,7 @@ public final class Stamp {
                                 " diagonal ties choose X. Corners and seams are not fitted."
                         : "Angles are fixed or explicit; corners and seams are not fitted.");
             }
+
             return plan;
         });
     }
@@ -265,6 +287,7 @@ public final class Stamp {
                 }
             }
         }
+
         return blocks;
     }
 
@@ -289,6 +312,7 @@ public final class Stamp {
                 return true;
             }
         }
+
         return false;
     }
 
@@ -309,12 +333,14 @@ public final class Stamp {
             if (!reaches(plan, blocks, origin, angle, mirror, sizeX, sizeZ, y + 1L, y + 1L)) {
                 return null;
             }
+
             if (!safeTarget(pos, state)) {
                 throw new IllegalArgumentException("Unsafe ground or decoration at " + pos.toShortString());
             }
             return new Placement(pos.above(), angle, new NativeBatch.Support(pos, ObservedBlock.read(view.chunk(pos),
                     pos)));
         }
+
         throw new IllegalArgumentException("No ground in requested range at " + origin.toShortString());
     }
 
@@ -330,6 +356,7 @@ public final class Stamp {
                 throw new IllegalArgumentException(
                         "Footprint survey exceeds 131072 sampled blocks; split the placements");
             }
+
             JsonArray samples = new JsonArray();
             int gaps = 0;
             int embedded = 0;
@@ -341,6 +368,7 @@ public final class Stamp {
                 String issue = null;
                 Integer gap = null;
                 BlockPos observedAt = null;
+
                 for (int y = maxY; y >= minY; y--) {
                     var pos = new BlockPos(base.getX(), y, base.getZ());
                     var state = view.state(pos);
@@ -348,22 +376,28 @@ public final class Stamp {
                         issue = "unknown";
                         break;
                     }
-                    if (state.isAir())
+                    if (state.isAir()) {
                         continue;
+                    }
+
                     observedAt = pos;
                     if (!safeTarget(pos, state)) {
                         issue = "sensitive";
                     } else {
                         gap = base.getY() - y - 1;
-                        if (gap > 0)
+                        if (gap > 0) {
                             issue = "gap";
-                        else if (gap < 0)
+                        } else if (gap < 0) {
                             issue = "embedded";
+                        }
                     }
+
                     break;
                 }
-                if (issue == null && gap == null)
+                if (issue == null && gap == null) {
                     issue = "unknown";
+                }
+
                 if (issue != null) {
                     switch (issue) {
                         case "gap" -> gaps++;
@@ -371,18 +405,23 @@ public final class Stamp {
                         case "sensitive" -> sensitive++;
                         default -> unknown++;
                     }
+
                     if (samples.size() < 32) {
                         var sample = new JsonObject();
                         sample.add("base", Values.point(base));
                         sample.addProperty("issue", issue);
-                        if (observedAt != null)
+                        if (observedAt != null) {
                             sample.add("observedAt", Values.point(observedAt));
-                        if (gap != null)
+                        }
+
+                        if (gap != null) {
                             sample.addProperty("gap", gap);
+                        }
                         samples.add(sample);
                     }
                 }
             }
+
             var report = new JsonObject();
             report.addProperty("columns", footprintBottom.size());
             report.addProperty("gapColumns", gaps);

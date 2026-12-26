@@ -17,8 +17,10 @@ abstract class AxiomTipMixin {
     @Inject(method = "onAxiomEnabled", at = @At(value = "INVOKE", target = "Lcom/moulberry/axiom/utils/ChatUtils;info(Ljava/lang/String;)V", shift = At.Shift.AFTER), require = 1, allow = 1)
     private static void atelier$configTip(CallbackInfo ci) {
         var client = Minecraft.getInstance();
-        if (client.player == null)
+        if (client.player == null) {
             return;
-        client.gui.getChat().addMessage(AtelierControls.configTip());
+        }
+
+        client.gui.hud.getChat().addClientSystemMessage(AtelierControls.configTip());
     }
 }

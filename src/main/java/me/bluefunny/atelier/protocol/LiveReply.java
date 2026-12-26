@@ -13,8 +13,10 @@ public final class LiveReply {
     public void append(String delta) {
         if (!delta.isEmpty()) {
             text.append(delta);
-            if (text.length() > 512)
+            if (text.length() > 512) {
                 text.delete(0, text.length() - 512);
+            }
+
             visible = text.toString();
         }
     }

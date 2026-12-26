@@ -13,10 +13,12 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockBox;
@@ -25,6 +27,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
+import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.BuildPlan;
@@ -37,6 +40,7 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 /** A bounded, stateless exchange. Neither editor globals nor client chunk contents are trusted. */
 public final class AxiomCanvas {
     public static final int MAX_VOLUME = 65536;
+
     private AxiomCanvas() {
     }
 
@@ -45,9 +49,11 @@ public final class AxiomCanvas {
         if (args.has("selector")) {
             var selector = args.getAsJsonObject("selector");
             result.add(AxiomTool.find(Values.required(selector, "op")));
-            for (var extra : AxiomTool.steps(selector))
+            for (var extra : AxiomTool.steps(selector)) {
                 result.add(AxiomTool.find(Values.required(extra, "op")));
+            }
         }
+
         return result;
     }
 
@@ -64,22 +70,27 @@ public final class AxiomCanvas {
             SelectionAccess.current(player).checkRead(area);
             var view = world.withProjection(overlay);
             var reply = SceneData.encode(area, view);
-            if (!reply.has("error") && tool.edit())
+            if (!reply.has("error") && tool.edit()) {
                 reply.addProperty("revision", revision(area, view));
+            }
+
             if (!reply.has("error") && tool == AxiomTool.ANALYZE) {
-                var keys = new java.util.TreeMap<String, Integer>();
-                var data = new com.google.gson.JsonArray();
+                var keys = new TreeMap<String, Integer>();
+                var data = new JsonArray();
                 for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
-                    var origin = me.bluefunny.atelier.edit.BiomePatch.origin(pos);
+                    var origin = BiomePatch.origin(pos);
                     if (!origin.equals(pos) && !(pos.getX() == Math.max(origin.getX(), area.min().getX())
                             && pos.getY() == Math.max(origin.getY(), area.min().getY())
-                            && pos.getZ() == Math.max(origin.getZ(), area.min().getZ())))
+                            && pos.getZ() == Math.max(origin.getZ(), area.min().getZ()))) {
                         continue;
+                    }
+
                     var chunk = view.chunk(pos);
                     if (chunk == null) {
                         data.add(-1);
                         continue;
                     }
+
                     var prior = view.planned(pos);
                     var biome = prior != null && prior.target().biome() != null
                             ? prior.target().biome()
@@ -89,7 +100,8 @@ public final class AxiomCanvas {
                         data.add(-1);
                         continue;
                     }
-                    String code = biome.location().toString();
+
+                    String code = biome.identifier().toString();
                     data.add(keys.computeIfAbsent(code, k -> keys.size()));
                 }
                 var lookup = new JsonObject();
@@ -97,6 +109,7 @@ public final class AxiomCanvas {
                 reply.add("biomes", data);
                 reply.add("biomeNames", lookup);
             }
+
             return reply;
         });
     }
@@ -108,8 +121,10 @@ public final class AxiomCanvas {
             ByteBuffer row = ByteBuffer.allocate(24);
             for (BlockPos pos : BlockPos.betweenClosed(area.min(), area.max())) {
                 var chunk = view.chunk(pos);
-                if (chunk == null)
+                if (chunk == null) {
                     throw new IllegalStateException("Axiom workspace has missing chunks. Retry.");
+                }
+
                 row.clear();
                 row.putInt(Block.getId(view.state(pos))).putInt(Block.getId(chunk.getBlockState(pos)))
                         .putLong(BlockRevisions.at(chunk, pos));
@@ -119,6 +134,7 @@ public final class AxiomCanvas {
                         prior != null && prior.target().biome() != null ? prior.target().biome().hashCode() : 0);
                 digest.update(row.array());
             }
+
             return Base64.getEncoder().encodeToString(digest.digest());
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IllegalStateException(unavailable);
@@ -128,8 +144,10 @@ public final class AxiomCanvas {
     /** Encode one state per changed cell. The decoded length is always bounded by the declared canvas. */
     public static String encode(BlockBox area, Map<BlockPos, BlockState> states) {
         WorldSurvey.validateVolume(area, MAX_VOLUME);
-        if (states.size() > BuildPlan.MAX_BLOCKS)
+        if (states.size() > BuildPlan.MAX_BLOCKS) {
             throw new IllegalArgumentException("Axiom tool result exceeds 32768 changed blocks. Narrow the brush.");
+        }
+
         try {
             var bytes = new ByteArrayOutputStream();
             try (var out = new DataOutputStream(new DeflaterOutputStream(bytes))) {
@@ -141,16 +159,21 @@ public final class AxiomCanvas {
                         skip++;
                         continue;
                     }
+
                     out.writeShort(skip);
                     skip = 0;
                     out.writeInt(Block.getId(state));
                     written++;
                 }
-                if (written != states.size())
+
+                if (written != states.size()) {
                     throw new IllegalArgumentException("Axiom edit outside the requested area");
+                }
             }
-            if (bytes.size() > AtelierPackets.MAX_STRUCTURE_BYTES)
+            if (bytes.size() > AtelierPackets.MAX_STRUCTURE_BYTES) {
                 throw new IllegalArgumentException("Axiom tool result is too large to transfer.");
+            }
+
             return Base64.getEncoder().encodeToString(bytes.toByteArray());
         } catch (IOException ex) {
             throw new IllegalStateException("Axiom tool result unavailable", ex);
@@ -164,26 +187,34 @@ public final class AxiomCanvas {
         int volume = width * height * (area.max().getZ() - area.min().getZ() + 1);
         var result = new LinkedHashMap<BlockPos, BlockImage>();
         var bytes = Base64.getDecoder().decode(data);
-        if (bytes.length > AtelierPackets.MAX_STRUCTURE_BYTES)
+        if (bytes.length > AtelierPackets.MAX_STRUCTURE_BYTES) {
             throw new IllegalArgumentException("Invalid Axiom buffer size");
+        }
+
         try (var in = new DataInputStream(new InflaterInputStream(new ByteArrayInputStream(bytes)))) {
             int i = 0;
             for (int high; (high = in.read()) != -1;) {
                 i += high * 256 + in.readUnsignedByte();
-                if (i >= volume || result.size() >= BuildPlan.MAX_BLOCKS)
+                if (i >= volume || result.size() >= BuildPlan.MAX_BLOCKS) {
                     throw new IllegalArgumentException("Invalid Axiom buffer bounds");
+                }
+
                 int id = in.readInt();
                 var state = Block.BLOCK_STATE_REGISTRY.byId(id);
-                if (state == null || Block.getId(state) != id)
+                if (state == null || Block.getId(state) != id) {
                     throw new IllegalArgumentException("Unknown Axiom block state");
+                }
+
                 result.put(area.min().offset(i % width, i / width % height, i / width / height), BlockImage.of(state));
                 i++;
             }
         } catch (IOException ex) {
             throw new IllegalArgumentException("Invalid Axiom buffer", ex);
         }
-        if (result.isEmpty())
+        if (result.isEmpty()) {
             throw new IllegalArgumentException("No changes in the Axiom workspace");
+        }
+
         return result;
     }
 }

@@ -47,6 +47,7 @@ final class SceneTiles implements Framing.Terrain {
         var sampledAreas = new JsonArray();
         long sampled = 0;
         int missing = 0;
+
         for (var packet : packets) {
             if (!packet.has("ok") || !packet.get("ok").getAsBoolean()) {
                 throw new IllegalStateException(Values.text(packet, "error", "Scene unavailable"));
@@ -63,6 +64,7 @@ final class SceneTiles implements Framing.Terrain {
             sampledAreas.add(item);
             sampled += volume;
             missing += unknown;
+
             for (var entry : packet.getAsJsonArray("missingChunks")) {
                 chunks.add(entry);
                 var pair = entry.getAsJsonArray();
@@ -74,6 +76,7 @@ final class SceneTiles implements Framing.Terrain {
                                 Math.min(tile.max().getZ(), z))));
             }
         }
+
         long unsurveyed = ScenePlan.volume(area) - sampled;
         var unknownChunks = new JsonArray();
         chunks.forEach(unknownChunks::add);
@@ -91,6 +94,7 @@ final class SceneTiles implements Framing.Terrain {
             omitted.forEach(box -> omittedAreas.add(Values.box(box)));
             coverage.add("unsurveyedRegions", omittedAreas);
         }
+
         return new SceneTiles(area, packets, blocks, List.copyOf(unavailable), samples, coverage);
     }
 
@@ -104,11 +108,13 @@ final class SceneTiles implements Framing.Terrain {
         if (block != null) {
             return block.canOcclude() ? 1 : 0;
         }
+
         for (var sample : samples) {
             if (sample.knows(pos)) {
                 return 0;
             }
         }
+
         return -1;
     }
 }

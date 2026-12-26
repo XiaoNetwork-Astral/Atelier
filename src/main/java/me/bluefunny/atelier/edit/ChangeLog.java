@@ -16,6 +16,7 @@ import me.bluefunny.atelier.edit.NativeBatch.Change;
 final class ChangeLog extends AbstractList<Change> implements RandomAccess {
     private record Material(BlockImage before, BlockImage after, Set<String> pins) {
     }
+
     private static final int PAGE = 1024;
     private final ArrayList<HistoryStorage.Block> pages = new ArrayList<>();
     private final ArrayList<Material> materials = new ArrayList<>();
@@ -29,13 +30,17 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
     }
 
     private void flush() {
-        if (current == null)
+        if (current == null) {
             return;
-        if (storage == null)
+        }
+        if (storage == null) {
             storage = new HistoryStorage();
+        }
+
         var bytes = current.flip();
-        if (bytes.remaining() < bytes.capacity())
+        if (bytes.remaining() < bytes.capacity()) {
             bytes = ByteBuffer.allocate(bytes.remaining()).put(bytes).flip();
+        }
         pages.add(storage.store(bytes));
         current = null;
     }
@@ -52,8 +57,10 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
             flush();
             current = ByteBuffer.allocate(32 * (length == 0 ? 16 : PAGE));
         }
-        if (!current.hasRemaining())
+
+        if (!current.hasRemaining()) {
             current = ByteBuffer.allocate(current.capacity() * 2).put(current.flip());
+        }
         var material = new Material(change.before().image(), change.after().image(), change.pinned());
         int id = palette.computeIfAbsent(material, key -> {
             materials.add(key);

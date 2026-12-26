@@ -9,8 +9,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.resources.Identifier;
 
 import me.bluefunny.atelier.client.ui.SelectionTool;
 
@@ -18,11 +18,13 @@ import me.bluefunny.atelier.client.ui.SelectionTool;
 abstract class BuilderIconMixin {
     // The hotbar and the switcher address the same 16-pixel icon strip.
     @Inject(method = "blit256", at = @At("HEAD"), cancellable = true)
-    private static void atelier$icon(GuiGraphics g, ResourceLocation texture, int x, int y, int u, int v, int width,
+    private static void atelier$icon(GuiGraphicsExtractor g, Identifier texture, int x, int y, int u, int v, int width,
             int height, CallbackInfo ci) {
         if (width != 16 || height != 16 || v != 0 || u < 46 || (u - 46) % 16 != 0
-                || !texture.equals(SwitchBuilderToolScreen.TOOL_SWAPPER_LOCATION))
+                || !texture.equals(SwitchBuilderToolScreen.TOOL_SWAPPER_LOCATION)) {
             return;
+        }
+
         int slot = (u - 46) / 16;
         if (slot < BuilderToolManager.getToolCount()
                 && BuilderToolManager.getToolForIndex(slot) instanceof SelectionTool) {

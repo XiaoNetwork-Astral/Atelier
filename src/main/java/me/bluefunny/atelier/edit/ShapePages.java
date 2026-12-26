@@ -1,8 +1,11 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -18,15 +21,18 @@ final class ShapePages<T> {
 
     private BitSet bits(long id, T part) {
         return pages.computeIfAbsent(id, k -> new LinkedHashMap<>()).computeIfAbsent(part, k -> {
-            if (++masks > MAX_MASKS)
+            if (++masks > MAX_MASKS) {
                 throw new IllegalArgumentException("Shape exceeds the available section index budget");
+            }
+
             return new BitSet();
         });
     }
 
     private static void check(BlockPos p) {
-        if (!BlockPos.of(p.asLong()).equals(p))
+        if (!BlockPos.of(p.asLong()).equals(p)) {
             throw new IllegalArgumentException("Coordinates outside the Minecraft world");
+        }
     }
 
     void add(T part, BlockPos pos) {
@@ -40,8 +46,8 @@ final class ShapePages<T> {
         var b = box.max();
         check(a);
         check(b);
-        for (int x = a.getX() >> 4; x <= b.getX() >> 4; x++)
-            for (int z = a.getZ() >> 4; z <= b.getZ() >> 4; z++)
+        for (int x = a.getX() >> 4; x <= b.getX() >> 4; x++) {
+            for (int z = a.getZ() >> 4; z <= b.getZ() >> 4; z++) {
                 for (int y = a.getY() >> 4; y <= b.getY() >> 4; y++) {
                     var section = SectionPos.of(x, y, z);
                     var mask = bits(section.asLong(), part);
@@ -54,36 +60,44 @@ final class ShapePages<T> {
                         upperBound += 4096;
                         continue;
                     }
+
                     var point = new BlockPos.MutableBlockPos();
                     for (int i = Math.max(a.getX(), section.minBlockX()); i <= Math.min(b.getX(),
-                            section.maxBlockX()); i++)
+                            section.maxBlockX()); i++) {
                         for (int j = Math.max(a.getZ(), section.minBlockZ()); j <= Math.min(b.getZ(),
                                 section.maxBlockZ()); j++) {
                             int from = SectionPos.sectionRelativePos(point.set(i, low, j));
                             mask.set(from, from + high - low + 1);
                             upperBound += high - low + 1;
                         }
+                    }
                 }
+            }
+        }
     }
 
     boolean large() {
         return upperBound > EditPages.THRESHOLD || pages.size() > 32;
     }
+
     boolean hasNext() {
         return !pages.isEmpty();
     }
-    java.util.List<BlockPos> upcoming() {
-        var cells = new java.util.ArrayList<BlockPos>();
+
+    List<BlockPos> upcoming() {
+        var cells = new ArrayList<BlockPos>();
         for (var entry : pages.entrySet()) {
             var section = SectionPos.of(entry.getKey());
             cells.add(section.relativeToBlockPos((short) entry.getValue().values().iterator().next().nextSetBit(0)));
-            if (cells.size() == 32)
+            if (cells.size() == 32) {
                 break;
+            }
         }
+
         return cells;
     }
 
-    void next(java.util.function.BiConsumer<BlockPos, T> out) {
+    void next(BiConsumer<BlockPos, T> out) {
         var entry = pages.pollFirstEntry();
         entry.getValue()
                 .forEach((part, cells) -> SectionCells.each(entry.getKey(), cells, pos -> out.accept(pos, part)));

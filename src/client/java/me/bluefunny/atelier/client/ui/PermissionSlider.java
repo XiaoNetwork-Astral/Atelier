@@ -5,8 +5,10 @@ import java.util.function.Consumer;
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors.Permission;
@@ -25,44 +27,67 @@ final class PermissionSlider extends Button {
         this.commit = commit;
         selected = value.ordinal();
     }
+
     private int index(double x) {
         return Math.clamp((int) ((x - getX() + Panel.GAP / 2) * STOPS.length / (getWidth() + Panel.GAP)), 0,
                 STOPS.length - 1);
     }
+
     @Override
-    public void onClick(double x, double y) {
+    public void onClick(MouseButtonEvent event, boolean doubleClick) {
+        double x = event.x();
+        double y = event.y();
         candidate = index(x);
     }
+
     @Override
-    protected void onDrag(double x, double y, double dx, double dy) {
-        if (candidate >= 0)
+    protected void onDrag(MouseButtonEvent event, double dx, double dy) {
+        double x = event.x();
+        double y = event.y();
+        if (candidate >= 0) {
             candidate = index(x);
+        }
     }
+
     @Override
-    public void onRelease(double x, double y) {
-        if (candidate < 0)
+    public void onRelease(MouseButtonEvent event) {
+        double x = event.x();
+        double y = event.y();
+        if (candidate < 0) {
             return;
+        }
+
         candidate = -1;
-        if (isMouseOver(x, y) && index(x) != selected)
+        if (isMouseOver(x, y) && index(x) != selected) {
             commit.accept(STOPS[index(x)]);
+        }
     }
+
     @Override
-    public boolean keyPressed(int key, int scan, int mods) {
-        if (!active)
+    public boolean keyPressed(KeyEvent event) {
+        int key = event.key();
+        if (!active) {
             return false;
+        }
         if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
             int next = selected + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
-            if (next >= 0 && next < STOPS.length)
+            if (next >= 0 && next < STOPS.length) {
                 commit.accept(STOPS[next]);
+            }
+
             return true;
         }
-        return super.keyPressed(key, scan, mods);
+        return super.keyPressed(event);
     }
+
     @Override
-    protected void renderWidget(GuiGraphics g, int mx, int my, float delta) {
-        int x = getX(), y = getY(), width = getWidth();
+    protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float delta) {
+        int x = getX();
+        int y = getY();
+        int width = getWidth();
         var font = Minecraft.getInstance().font;
         int target = candidate < 0 ? selected : candidate;
+
         for (int i = 0; i < STOPS.length; i++) {
             int l = x + i * (width + Panel.GAP) / STOPS.length;
             int r = x + (i + 1) * (width + Panel.GAP) / STOPS.length - Panel.GAP;
@@ -75,15 +100,18 @@ final class PermissionSlider extends Button {
             int textWidth = font.width(label);
             boolean check = on && r - l >= textWidth + 23;
             int start = (l + r - textWidth - (check ? 15 : 0)) / 2;
-            if (check)
+            if (check) {
                 Panel.Icon.CHECK.draw(g, start + 5, y + getHeight() / 2,
                         Panel.alpha(active ? color : Panel.MUTED, alpha));
-            else if (on)
+            } else if (on) {
                 g.fill(l + 6, y + getHeight() - 2, r - 6, y + getHeight(), Panel.alpha(color, alpha));
-            g.drawString(font, label, start + (check ? 15 : 0), y + (getHeight() - 8) / 2,
+            }
+
+            g.text(font, label, start + (check ? 15 : 0), y + (getHeight() - 8) / 2,
                     Panel.alpha(!active ? Panel.MUTED : on ? color : Panel.INK, alpha), false);
         }
-        if (isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard())
+        if (isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard()) {
             Panel.outline(g, x - 1, y - 1, width + 2, getHeight() + 2, Panel.alpha(Panel.FOCUS, alpha));
+        }
     }
 }

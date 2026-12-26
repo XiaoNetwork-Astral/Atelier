@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
@@ -25,6 +27,16 @@ public final class Values {
         array.add(pos.getY());
         array.add(pos.getZ());
         return array;
+    }
+
+    public static List<BlockPos> points(JsonObject part, String key) {
+        var result = new ArrayList<BlockPos>();
+        if (!part.has(key) || !part.get(key).isJsonArray()) {
+            throw new IllegalArgumentException("Provide a list of coordinates in " + key);
+        }
+
+        part.getAsJsonArray(key).forEach(point -> result.add(point(point, key)));
+        return result;
     }
 
     public static BlockPos point(JsonObject object, String key) {
@@ -59,6 +71,7 @@ public final class Values {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
             throw new IllegalArgumentException("Expected text for " + key);
         }
+
         return value.getAsString();
     }
 
@@ -67,6 +80,7 @@ public final class Values {
         if (value.isEmpty()) {
             throw new IllegalArgumentException("Missing " + key);
         }
+
         return value;
     }
 
@@ -79,6 +93,7 @@ public final class Values {
         if (value < low || value > high) {
             throw new IllegalArgumentException(key + " must be between " + low + " and " + high);
         }
+
         return value;
     }
 
@@ -90,7 +105,26 @@ public final class Values {
                 throw new IllegalArgumentException("Expected an integer in range for " + key);
             }
         }
+
         throw new IllegalArgumentException("Expected an integer for " + key);
+    }
+
+    public static long whole(JsonObject object, String key, long fallback) {
+        if (!object.has(key)) {
+            return fallback;
+        }
+        var value = object.get(key);
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+            try {
+                long number = value.getAsBigDecimal().longValueExact();
+                if (number >= 0) {
+                    return number;
+                }
+            } catch (ArithmeticException ignored) {
+                // Report the same field error for oversized and fractional values.
+            }
+        }
+        throw new IllegalArgumentException("Expected a non-negative integer for " + key);
     }
 
     public static boolean flag(JsonObject object, String key, boolean fallback) {
@@ -101,6 +135,7 @@ public final class Values {
         if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) {
             throw new IllegalArgumentException("Expected a boolean for " + key);
         }
+
         return value.getAsBoolean();
     }
 

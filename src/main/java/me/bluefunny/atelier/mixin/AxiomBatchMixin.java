@@ -7,6 +7,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.moulberry.axiom.collections.PositionSet;
 import com.moulberry.axiom.packets.AxiomServerboundSetBuffer;
+import com.moulberry.axiom.world_modification.BiomeBuffer;
 import com.moulberry.axiom.world_modification.BlockBuffer;
 import com.moulberry.axiom.world_modification.ServerChunkLoadProvider;
 import com.moulberry.axiom.world_modification.ServerChunkLoadProvider.ChunkProcessHandler;
@@ -21,6 +22,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 import it.unimi.dsi.fastutil.longs.LongCollection;
 
+import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.PlayerEdit;
 
@@ -31,8 +33,8 @@ abstract class AxiomBatchMixin {
             + "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider$ChunkProcessHandler;)Z"))
     private static boolean applyAtelierBiomes(ServerChunkLoadProvider queue, UUID id, boolean cancelOnDisconnect,
             LongCollection chunks, ChunkProcessHandler handler, Operation<Boolean> request,
-            com.moulberry.axiom.world_modification.BiomeBuffer buffer) {
-        return buffer instanceof me.bluefunny.atelier.edit.BiomePatch patch
+            BiomeBuffer buffer) {
+        return buffer instanceof BiomePatch patch
                 ? patch.process(chunks, handler)
                 : request.call(queue, id, cancelOnDisconnect, chunks, handler);
     }

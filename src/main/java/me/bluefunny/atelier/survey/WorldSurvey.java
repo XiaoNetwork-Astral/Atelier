@@ -10,6 +10,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import com.google.gson.JsonArray;
@@ -36,6 +37,8 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
+import me.bluefunny.atelier.Atelier;
+import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.AtelierPermission;
 import me.bluefunny.atelier.server.SelectionAccess;
@@ -65,13 +68,16 @@ public final class WorldSurvey {
     private Map<BlockPos, BlockState> projection = Map.of();
 
     public interface PlannedEdits {
-        me.bluefunny.atelier.edit.NativeBatch.Edit find(BlockPos pos);
+        NativeBatch.Edit find(BlockPos pos);
+
         boolean requiresNbt(BlockPos pos);
     }
+
     public boolean plannedNbt(BlockPos pos) {
         return projection instanceof PlannedEdits edits && edits.requiresNbt(pos);
     }
-    public me.bluefunny.atelier.edit.NativeBatch.Edit planned(BlockPos pos) {
+
+    public NativeBatch.Edit planned(BlockPos pos) {
         return projection instanceof PlannedEdits edits ? edits.find(pos) : null;
     }
 
@@ -87,7 +93,7 @@ public final class WorldSurvey {
     }
 
     public static boolean canRead(ServerPlayer player) {
-        return me.bluefunny.atelier.Atelier.canUse(player) && AtelierPermission.READ.allowed(player)
+        return Atelier.canUse(player) && AtelierPermission.READ.allowed(player)
                 && AxiomServer.canUseAxiom(player, AxiomPermission.CHUNK_REQUEST);
     }
 
@@ -120,6 +126,7 @@ public final class WorldSurvey {
             if (!inBounds(player.level(), bounds.min()) || !inBounds(player.level(), bounds.max())) {
                 sizeError.remove("suggestedFirstPart");
             }
+
             return CompletableFuture.completedFuture(sizeError);
         }
         String spec = match ? Values.required(args, "block") : null;
@@ -130,16 +137,19 @@ public final class WorldSurvey {
             Consumer<BlockPos> known = observed == null
                     ? null
                     : pos -> {
-                        if (!projection.containsKey(pos))
+                        if (!projection.containsKey(pos)) {
                             cells.computeIfAbsent(SectionPos.asLong(pos), key -> new BitSet())
                                     .set(SectionPos.sectionRelativePos(pos));
+                        }
                     };
+
             var result = match
                     ? match(bounds, spec, target, Survey.observing(view::state, known))
                     : Survey.measure(bounds, size, mode, sampling, view::state, args, known);
             if (observed != null && !result.has("error")) {
                 observed.accept(view, cells);
             }
+
             return result;
         });
     }
@@ -152,6 +162,7 @@ public final class WorldSurvey {
         int matched = 0;
         int unknown = 0;
         int different = 0;
+
         for (var pos : bounds) {
             var actual = read.apply(pos);
             if (actual == null) {
@@ -168,6 +179,7 @@ public final class WorldSurvey {
                 }
             }
         }
+
         result.addProperty("ok", true);
         result.addProperty("block", spec);
         result.addProperty("matched", matched);
@@ -199,36 +211,39 @@ public final class WorldSurvey {
 
     @SafeVarargs
     public static CompletableFuture<WorldSurvey> readWindow(ServerPlayer player, BlockBox bounds,
-            BooleanSupplier cancelled, java.util.function.Supplier<List<BlockPos>> upcoming,
+            BooleanSupplier cancelled, Supplier<List<BlockPos>> upcoming,
             Collection<BlockPos>... parts) {
         var level = player.level();
         if (!canRead(player) || !inBounds(level, bounds.min()) || !inBounds(level, bounds.max())) {
             throw new IllegalArgumentException("Check the requested bounds and Axiom chunk permissions");
         }
+
         var access = SelectionAccess.current(player);
         var chunks = new LongOpenHashSet();
         for (var part : parts) {
             for (var pos : part) {
                 access.checkRead(pos);
-                chunks.add(ChunkPos.asLong(pos));
+                chunks.add(ChunkPos.pack(pos));
                 if (chunks.size() > MAX_BUILD_CHUNKS) {
                     throw new IllegalArgumentException("Use options.tile to work in sections of at most 256 chunks");
                 }
             }
         }
+
         var view = new WorldSurvey(player);
         var missing = new LongArrayList();
         var cache = level.getChunkSource();
         var iterator = chunks.iterator();
         while (iterator.hasNext()) {
-            var pos = new ChunkPos(iterator.nextLong());
-            var chunk = cache.getChunkNow(pos.x, pos.z);
+            var pos = ChunkPos.unpack(iterator.nextLong());
+            var chunk = cache.getChunkNow(pos.x(), pos.z());
             if (chunk == null) {
-                missing.add(pos.toLong());
+                missing.add(pos.pack());
             } else {
-                view.chunks.put(pos.toLong(), chunk);
+                view.chunks.put(pos.pack(), chunk);
             }
         }
+
         if (missing.isEmpty()) {
             return CompletableFuture.completedFuture(view);
         }
@@ -236,8 +251,10 @@ public final class WorldSurvey {
         // Fill unused space in a native request with upcoming columns. They confer no read receipts.
         if (upcoming != null && missing.size() < MAX_CHUNKS) {
             for (var pos : upcoming.get()) {
-                if (missing.size() >= MAX_CHUNKS)
+                if (missing.size() >= MAX_CHUNKS) {
                     break;
+                }
+
                 for (int i = 0; i < 5 && missing.size() < MAX_CHUNKS; i++) {
                     var cell = switch (i) {
                         case 1 -> pos.west(16);
@@ -246,11 +263,14 @@ public final class WorldSurvey {
                         case 4 -> pos.south(16);
                         default -> pos;
                     };
-                    if (access.hiddenCell(cell) || !inBounds(level, cell))
+
+                    if (access.hiddenCell(cell) || !inBounds(level, cell)) {
                         continue;
-                    long column = ChunkPos.asLong(cell);
-                    if (chunks.add(column) && cache.getChunkNow(cell.getX() >> 4, cell.getZ() >> 4) == null)
+                    }
+                    long column = ChunkPos.pack(cell);
+                    if (chunks.add(column) && cache.getChunkNow(cell.getX() >> 4, cell.getZ() >> 4) == null) {
                         missing.add(column);
+                    }
                 }
             }
         }
@@ -274,6 +294,7 @@ public final class WorldSurvey {
         } catch (RuntimeException failure) {
             loading = CompletableFuture.failedFuture(failure);
         }
+
         var ready = new CompletableFuture<WorldSurvey>();
         loading.whenComplete((data, failure) -> {
             try {
@@ -305,6 +326,7 @@ public final class WorldSurvey {
         if (!canRead(player)) {
             throw new IllegalArgumentException("Axiom chunk access is unavailable for this player");
         }
+
         var level = player.level();
         if (!inBounds(level, bounds.min()) || !inBounds(level, bounds.max())) {
             throw new IllegalArgumentException("Requested region exceeds the world border or build height");
@@ -316,7 +338,8 @@ public final class WorldSurvey {
                 throw new IllegalArgumentException(
                         "Split this view into regions covering at most " + MAX_CHUNKS + " chunks");
             }
-            positions = ChunkPos.rangeClosed(new ChunkPos(bounds.min()), new ChunkPos(bounds.max()));
+
+            positions = ChunkPos.rangeClosed(ChunkPos.containing(bounds.min()), ChunkPos.containing(bounds.max()));
         } else {
             positions = sampling.chunkXs().stream()
                     .flatMap(x -> sampling.chunkZs().stream().map(z -> new ChunkPos(x, z)));
@@ -325,13 +348,14 @@ public final class WorldSurvey {
         var view = new WorldSurvey(player);
         var missing = new LongArrayList();
         positions.forEach(pos -> {
-            var chunk = level.getChunkSource().getChunkNow(pos.x, pos.z);
+            var chunk = level.getChunkSource().getChunkNow(pos.x(), pos.z());
             if (chunk != null) {
-                view.chunks.put(pos.toLong(), chunk);
+                view.chunks.put(pos.pack(), chunk);
             } else if (requestMissing) {
-                missing.add(pos.toLong());
+                missing.add(pos.pack());
             }
         });
+
         if (missing.isEmpty()) {
             return CompletableFuture.completedFuture(view);
         }
@@ -345,6 +369,7 @@ public final class WorldSurvey {
         if (player.level() != level || !canRead(player)) {
             throw new IllegalStateException("Player, world or chunk permission changed");
         }
+
         retention.check();
         var result = new CompletableFuture<WorldSurvey>();
         var provider = ((ServerLevelExt) level).axiom$getChunkLoadProvider();
@@ -353,7 +378,7 @@ public final class WorldSurvey {
             public void processChunk(ServerPlayer source, long now, ChunkPos pos, LevelChunk chunk) {
                 if (chunk != null && chunk.getLevel() == level) {
                     receive(source, () -> {
-                        view.chunks.put(pos.toLong(), chunk);
+                        view.chunks.put(pos.pack(), chunk);
                         retention.keep(chunk);
                     });
                 }
@@ -371,8 +396,10 @@ public final class WorldSurvey {
                     var cache = level.getChunkSource();
                     view.chunks.values().removeIf(chunk -> {
                         var pos = chunk.getPos();
-                        if (cache.getChunkNow(pos.x, pos.z) == chunk)
+                        if (cache.getChunkNow(pos.x(), pos.z()) == chunk) {
                             return false;
+                        }
+
                         retention.release(chunk);
                         return true;
                     });
@@ -389,6 +416,7 @@ public final class WorldSurvey {
                 if (result.isDone()) {
                     return;
                 }
+
                 try {
                     if (source != player || source.level() != level || !canRead(source)) {
                         throw new IllegalStateException("Player, world or chunk permission changed");
@@ -402,6 +430,7 @@ public final class WorldSurvey {
                 }
             }
         });
+
         if (!accepted) {
             result.completeExceptionally(new IllegalStateException("Axiom chunk queue is full"));
         }
@@ -413,7 +442,7 @@ public final class WorldSurvey {
         private final BooleanSupplier cancelled;
         private final long deadline;
         // TicketStorage matches the type by identity, so overlapping requests can release their own tickets.
-        private final TicketType ticket = new TicketType(MAX_WAIT_TICKS, false, TicketType.TicketUse.LOADING);
+        private final TicketType ticket = new TicketType(MAX_WAIT_TICKS, TicketType.FLAG_LOADING);
 
         Retention(WorldSurvey view, BooleanSupplier cancelled) {
             this.view = view;
@@ -449,14 +478,16 @@ public final class WorldSurvey {
 
     public BlockState state(BlockPos pos) {
         var chunk = chunk(pos);
-        if (chunk == null)
+        if (chunk == null) {
             return null;
+        }
+
         var proposed = projection.get(pos);
         return proposed != null ? proposed : chunk.getBlockState(pos);
     }
 
     public LevelChunk chunk(BlockPos pos) {
         SelectionAccess.current(viewer).checkRead(pos);
-        return inBounds(level, pos) ? chunks.get(ChunkPos.asLong(pos)) : null;
+        return inBounds(level, pos) ? chunks.get(ChunkPos.pack(pos)) : null;
     }
 }

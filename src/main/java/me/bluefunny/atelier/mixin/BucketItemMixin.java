@@ -33,6 +33,7 @@ abstract class BucketItemMixin {
             return PlayerEdit.by(player.getUUID(), Set.of(pos.immutable()),
                     () -> original.call(pickup, user, level, pos, state));
         }
+
         return original.call(pickup, user, level, pos, state);
     }
 

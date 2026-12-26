@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import me.bluefunny.atelier.protocol.AgentLoop;
 import me.bluefunny.atelier.protocol.Mailbox;
+import me.bluefunny.atelier.protocol.ToolCatalog;
 
 final class PlanInferenceTest {
     private static final String MODEL = "synthetic-model";
@@ -51,6 +52,7 @@ final class PlanInferenceTest {
         String second = completed(COMMENTARY.replace("Inspecting.", "Finished.").replace("commentary", "final_answer"));
         var loop = new AgentLoop(Runnable::run, history -> {
             requests.add(json.request(MODEL, history));
+
             try {
                 return CompletableFuture.completedFuture(read(json, requests.size() == 1 ? first : second));
             } catch (IOException failure) {
@@ -160,9 +162,9 @@ final class PlanInferenceTest {
         assertTrue(request.toString().contains("Keep this"));
         assertFalse(request.toString().contains("options.image"));
         assertFalse(
-                me.bluefunny.atelier.protocol.ToolCatalog.help("survey", false).toString().contains("options.image"));
+                ToolCatalog.help("survey", false).toString().contains("options.image"));
         assertThrows(IllegalArgumentException.class,
-                () -> me.bluefunny.atelier.protocol.ToolCatalog.help("capture", false));
+                () -> ToolCatalog.help("capture", false));
         assertFalse(request.toString().contains("c3ludGhldGlj"));
         var group = record(request.getAsJsonArray("tools"), 0);
         assertTrue(group.getAsJsonArray("tools").asList().stream()

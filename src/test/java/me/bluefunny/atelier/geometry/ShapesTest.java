@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -174,6 +175,7 @@ class ShapesTest {
                 previous = chunk;
             }
         }
+
         assertEquals(9, visited.size());
     }
 
@@ -319,6 +321,7 @@ class ShapesTest {
                 if (blocks.contains(neighbor)) {
                     continue;
                 }
+
                 boolean cavity = cylinderDepth(neighbor.getX(), neighbor.getY(), neighbor.getZ()) > 1;
                 double level = cavity ? 1 : 0;
                 double bound = cavity ? report.maxInnerDeviation() : report.maxOuterDeviation();
@@ -352,6 +355,7 @@ class ShapesTest {
                 }
             }
         }
+
         assertEquals(expected, blocks);
     }
 
@@ -372,6 +376,7 @@ class ShapesTest {
                 }
             }
         }
+
         assertEquals(expected, blocks);
     }
 
@@ -405,6 +410,7 @@ class ShapesTest {
                 expected.add(point.offset(offset.getX(), offset.getY(), offset.getZ()));
             }
         }
+
         assertEquals(expected, blocks);
         assertEquals(expected, collect(out -> Shapes.sweep(path.reversed(), section, false, out)));
 
@@ -451,7 +457,7 @@ class ShapesTest {
         assertTrue(blocks.isEmpty());
     }
 
-    private static Set<BlockPos> collect(java.util.function.Consumer<java.util.function.Consumer<BlockPos>> draw) {
+    private static Set<BlockPos> collect(Consumer<Consumer<BlockPos>> draw) {
         Set<BlockPos> blocks = new HashSet<>();
         draw.accept(blocks::add);
         return blocks;
@@ -469,6 +475,7 @@ class ShapesTest {
         if (axialDepth >= 0 && radialDepth >= 0) {
             return Math.min(axialDepth, radialDepth);
         }
+
         return -Math.hypot(Math.min(axialDepth, 0), Math.min(radialDepth, 0));
     }
 
@@ -479,6 +486,7 @@ class ShapesTest {
                 section.add(block);
             }
         }
+
         return section;
     }
 }

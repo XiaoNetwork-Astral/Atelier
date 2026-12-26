@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.mixin;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
 
@@ -15,7 +16,7 @@ import net.minecraft.world.phys.AABB;
 
 import me.bluefunny.atelier.server.ScratchSpace;
 
-/** Only the current trial can see its probes. They never join a level or the player list. */
+/** The active lease sees its own entities and probes, never real spectators or other leases. */
 @Mixin(Level.class)
 abstract class ScratchEntitiesMixin {
     @Inject(method = "getEntities(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;)Ljava/util/List;", at = @At("HEAD"), cancellable = true)
@@ -32,14 +33,18 @@ abstract class ScratchEntitiesMixin {
     private <T extends Entity> void atelier$typedProbes(EntityTypeTest<Entity, T> type, AABB area,
             Predicate<? super T> filter, CallbackInfoReturnable<List<T>> result) {
         var actors = ScratchSpace.probes((Level) (Object) this, area);
-        if (actors == null)
+        if (actors == null) {
             return;
-        var matches = new java.util.ArrayList<T>();
+        }
+
+        var matches = new ArrayList<T>();
         for (var actor : actors) {
             T value = type.tryCast(actor);
-            if (value != null && filter.test(value))
+            if (value != null && filter.test(value)) {
                 matches.add(value);
+            }
         }
+
         result.setReturnValue(matches);
     }
 }

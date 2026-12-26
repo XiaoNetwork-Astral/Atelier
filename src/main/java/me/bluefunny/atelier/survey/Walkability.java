@@ -34,7 +34,12 @@ final class Walkability {
     private static final int[] HEIGHT_CHANGES = {0, 1, -1};
 
     private enum Kind {
-        UNREAD, CLEAR, FULL, STAIR, PARTIAL, FLUID
+        UNREAD,
+        CLEAR,
+        FULL,
+        STAIR,
+        PARTIAL,
+        FLUID
     }
 
     private record Cell(Kind kind, BlockState state) {
@@ -67,6 +72,7 @@ final class Walkability {
             if (!options.get("area").isJsonObject()) {
                 throw new IllegalArgumentException("Walk options.area must be an object with from and to coordinates");
             }
+
             area = Values.box(options.getAsJsonObject("area"));
         } else {
             var endpoints = BlockBox.of(from, to);
@@ -81,6 +87,7 @@ final class Walkability {
                             Math.min(level.getMaxY(), (long) max.getY() + VERTICAL_MARGIN + HEADROOM),
                             (double) max.getZ() + HORIZONTAL_MARGIN));
         }
+
         validateEndpoints(area, from, to);
         return area;
     }
@@ -106,7 +113,7 @@ final class Walkability {
     private JsonObject walk(BlockPos from, BlockPos to, boolean detail) {
         var open = new ArrayDeque<Step>();
         var reached = new HashSet<BlockPos>();
-        var previous = new java.util.HashMap<BlockPos, BlockPos>();
+        var previous = new HashMap<BlockPos, BlockPos>();
         var originIssue = standingIssue(from);
         var targetIssue = standingIssue(to);
         boolean unknownFrontier = false;
@@ -114,6 +121,7 @@ final class Walkability {
             reached.add(from);
             open.add(new Step(from, 0));
         }
+
         BlockPos nearest = null;
         while (!open.isEmpty()) {
             var step = open.removeFirst();
@@ -124,23 +132,28 @@ final class Walkability {
                 int direct = Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
                 result.addProperty("directXZ", direct);
                 result.addProperty("extraSteps", step.distance() - direct);
-                var narrow = new com.google.gson.JsonArray();
+                var narrow = new JsonArray();
                 int count = 0;
+
                 for (var p = to; previous.containsKey(p); p = previous.get(p)) {
                     var last = previous.get(p);
                     var side = p.getX() == last.getX() ? Direction.EAST : Direction.SOUTH;
                     if (blockedSide(p.relative(side)) && blockedSide(p.relative(side.getOpposite()))) {
                         count++;
-                        if (narrow.size() < 6)
+                        if (narrow.size() < 6) {
                             narrow.add(Values.point(p));
+                        }
                     }
                 }
+
                 result.addProperty("pinchedSteps", count);
-                if (count > 0)
+                if (count > 0) {
                     result.add("pinchSamples", narrow);
+                }
                 addDetail(result, detail, reached.size());
                 return result;
             }
+
             if (nearest == null || distance(floor, to) < distance(nearest, to)) {
                 nearest = floor;
             }
@@ -151,6 +164,7 @@ final class Walkability {
                     if (!canStandInside(bounds, next) || reached.contains(next)) {
                         continue;
                     }
+
                     var issue = movementIssue(floor, next);
                     if (issue == null) {
                         reached.add(next);
@@ -162,12 +176,14 @@ final class Walkability {
                 }
             }
         }
+
         boolean knownEndpointBlocked = blocked(originIssue) || blocked(targetIssue);
         boolean unknown = !knownEndpointBlocked && (unknownFrontier || originIssue != null);
         var result = report(from, to, unknown ? "unknown" : "disconnected");
         if (nearest != null) {
             result.add("nearest", Values.point(nearest));
         }
+
         addObstacles(result, nearest, to, originIssue, targetIssue, detail ? 12 : 4);
         addDetail(result, detail, reached.size());
         return result;
@@ -178,6 +194,7 @@ final class Walkability {
         if (origin != null) {
             issues.put(origin.at(), origin);
         }
+
         if (target != null) {
             issues.putIfAbsent(target.at(), target);
         }
@@ -185,6 +202,7 @@ final class Walkability {
             var candidates = new ArrayList<BlockPos>(12);
             for (var direction : Direction.Plane.HORIZONTAL) {
                 var adjacent = nearest.relative(direction);
+
                 for (int height : HEIGHT_CHANGES) {
                     candidates.add(adjacent.above(height));
                 }
@@ -197,6 +215,7 @@ final class Walkability {
                 }
             }
         }
+
         var samples = new JsonArray();
         for (var issue : issues.values()) {
             var sample = new JsonObject();
@@ -205,11 +224,13 @@ final class Walkability {
             if (issue.state() != null) {
                 sample.addProperty("block", BlockStateParser.serialize(issue.state()));
             }
+
             samples.add(sample);
             if (samples.size() == limit) {
                 break;
             }
         }
+
         result.add("obstacles", samples);
         result.addProperty("obstacleSamplesTruncated", samples.size() < issues.size());
     }
@@ -226,6 +247,7 @@ final class Walkability {
         } else {
             result.addProperty("connected", status.equals("connected"));
         }
+
         result.addProperty("definition",
                 "Four directions within bounds. Dry full blocks and straight stairs, one-cell width, two clear cells, one-level steps"
                         +
@@ -246,26 +268,31 @@ final class Walkability {
         if (from.getY() == to.getY() || blocked(standing)) {
             return standing;
         }
+
         var lower = from.getY() < to.getY() ? from : to;
         var higher = lower == from ? to : from;
         var stair = cells.computeIfAbsent(higher, this::readCell);
         if (stair.kind() == Kind.STAIR) {
             // A correctly oriented stair rises in half steps and requires no jump.
             var facing = stair.state().getValue(StairBlock.FACING);
-            if (!lower.relative(facing).above().equals(higher))
+            if (!lower.relative(facing).above().equals(higher)) {
                 return new Issue(higher, "stair_orientation", stair.state());
+            }
             return standing;
         }
+
         var overhead = cellIssue(lower.above(HEADROOM + 1), Kind.CLEAR, "step_headroom");
         return blocked(overhead) || standing == null ? overhead : standing;
     }
 
     private boolean blockedSide(BlockPos pos) {
-        if (!canStandInside(bounds, pos))
+        if (!canStandInside(bounds, pos)) {
             return false;
+        }
         var issue = standingIssue(pos);
         return issue != null && !issue.unread();
     }
+
     private Issue standingIssue(BlockPos floor) {
         if (!canStandInside(bounds, floor)) {
             return new Issue(floor, "outside_bounds", null);
@@ -274,6 +301,7 @@ final class Walkability {
         if (blocked(base)) {
             return base;
         }
+
         var feet = cellIssue(floor.above(), Kind.CLEAR, "foot_obstruction");
         if (blocked(feet)) {
             return feet;
@@ -282,6 +310,7 @@ final class Walkability {
         if (blocked(head)) {
             return head;
         }
+
         return base != null ? base : feet != null ? feet : head;
     }
 
@@ -293,6 +322,7 @@ final class Walkability {
         if (cell.kind() == required || required == Kind.FULL && cell.kind() == Kind.STAIR) {
             return null;
         }
+
         return new Issue(pos, cell.kind() == Kind.UNREAD ? "unread" : reason, cell.state());
     }
 
@@ -302,11 +332,14 @@ final class Walkability {
             unknownCells++;
             return new Cell(Kind.UNREAD, null);
         }
+
         if (!state.getFluidState().isEmpty()) {
             return new Cell(Kind.FLUID, state);
         }
-        if (state.getBlock() instanceof StairBlock && state.getValue(StairBlock.SHAPE) == StairsShape.STRAIGHT)
+        if (state.getBlock() instanceof StairBlock && state.getValue(StairBlock.SHAPE) == StairsShape.STRAIGHT) {
             return new Cell(state.getValue(StairBlock.HALF) == Half.TOP ? Kind.FULL : Kind.STAIR, state);
+        }
+
         if (state.getBlock().hasDynamicShape()) {
             return new Cell(Kind.PARTIAL, state);
         }

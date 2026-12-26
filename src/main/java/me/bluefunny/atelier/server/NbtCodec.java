@@ -22,6 +22,7 @@ import me.bluefunny.atelier.edit.NbtPatch;
 final class NbtCodec {
     private NbtCodec() {
     }
+
     static final class Invalid extends IllegalArgumentException {
         Invalid(String reason) {
             super(reason);
@@ -29,22 +30,26 @@ final class NbtCodec {
     }
 
     static void check(ServerPlayer player, BlockState state) {
-        if (!(state.getBlock() instanceof EntityBlock) || !state.hasBlockEntity())
+        if (!(state.getBlock() instanceof EntityBlock) || !state.hasBlockEntity()) {
             throw new Invalid("Expected a block with a block entity");
-        if (state.getBlock() instanceof GameMasterBlock && !player.canUseGameMasterBlocks())
+        }
+        if (state.getBlock() instanceof GameMasterBlock && !player.canUseGameMasterBlocks()) {
             throw new Invalid("Restricted block");
+        }
     }
 
     static void verify(BlockEntity entity, BlockPos pos, BlockState state) {
         if (entity == null || entity.isRemoved() || !entity.getBlockPos().equals(pos)
                 || !entity.getType().isValid(state)
-                || entity.getBlockState().getBlock() != state.getBlock())
+                || entity.getBlockState().getBlock() != state.getBlock()) {
             throw new Invalid("Missing or incompatible block entity");
+        }
     }
 
     static BlockEntity create(BlockPos pos, BlockState state) {
-        if (!(state.getBlock() instanceof EntityBlock block))
+        if (!(state.getBlock() instanceof EntityBlock block)) {
             throw new Invalid("Expected a block entity");
+        }
         var entity = block.newBlockEntity(pos, state);
         verify(entity, pos, state);
         return entity;
@@ -54,22 +59,26 @@ final class NbtCodec {
         var problems = new ProblemReporter.Collector();
         var output = TagValueOutput.createWithContext(problems, lookup);
         entity.saveWithoutMetadata(output);
-        if (!problems.isEmpty())
+        if (!problems.isEmpty()) {
             throw new Invalid("Block entity could not be serialized");
+        }
+
         var tag = output.buildResult();
         try {
             NbtPatch.check(tag);
         } catch (IllegalArgumentException invalid) {
             throw new Invalid("Saved NBT exceeds size or nesting limits");
         }
+
         return tag;
     }
 
     static void load(BlockEntity entity, CompoundTag tag, HolderLookup.Provider lookup) {
         var problems = new ProblemReporter.Collector();
         entity.loadWithComponents(TagValueInput.create(problems, lookup, tag.copy()));
-        if (!problems.isEmpty())
+        if (!problems.isEmpty()) {
             throw new Invalid("Block entity decoder rejected NBT fields or types");
+        }
     }
 
     static JsonObject describe(BlockEntity entity, CompoundTag tag) {

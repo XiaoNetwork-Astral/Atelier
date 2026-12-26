@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateException;
@@ -51,7 +52,7 @@ class SubscriptionTlsTest {
     }
 
     @Test
-    void customTrustStoreKeepsOriginalContext(@TempDir java.nio.file.Path directory) throws Exception {
+    void customTrustStoreKeepsOriginalContext(@TempDir Path directory) throws Exception {
         var original = SSLContext.getDefault();
         String key = "javax.net.ssl.trustStore";
         String previous = System.setProperty(key, directory.resolve("custom").toString());
@@ -59,10 +60,11 @@ class SubscriptionTlsTest {
             assertSame(original, client.sslContext());
             assertSame(original, SSLContext.getDefault());
         } finally {
-            if (previous == null)
+            if (previous == null) {
                 System.clearProperty(key);
-            else
+            } else {
                 System.setProperty(key, previous);
+            }
         }
     }
 }

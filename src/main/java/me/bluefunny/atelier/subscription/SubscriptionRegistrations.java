@@ -54,11 +54,13 @@ final class SubscriptionRegistrations {
             if (!hostId.equals(data.hostId)) {
                 throw new SignIn.Failure(SignIn.Reason.LOCAL_STORAGE);
             }
+
             for (Registration entry : data.registrations) {
                 if (entry.clientId.equals(clientId)) {
                     if (!OpenAiIdentity.constantTimeEquals(entry.subjectHash, subjectHash)) {
                         throw new SignIn.Failure(SignIn.Reason.ACCOUNT_MISMATCH);
                     }
+
                     return data;
                 }
             }
@@ -86,6 +88,7 @@ final class SubscriptionRegistrations {
             } else {
                 Files.createDirectories(directory);
             }
+
             checkDirectory();
             Path lockFile = directory.resolve("chatgpt-registrations.lock");
             try (var channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
@@ -93,11 +96,13 @@ final class SubscriptionRegistrations {
                 if (lock == null) {
                     throw new IOException();
                 }
+
                 Data current = read();
                 Data updated = change.apply(current);
                 if (updated != current) {
                     write(updated);
                 }
+
                 return updated;
             }
         } catch (SignIn.Failure failure) {
@@ -118,6 +123,7 @@ final class SubscriptionRegistrations {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
             return new Data(null, List.of());
         }
+
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException();
         }
@@ -127,12 +133,14 @@ final class SubscriptionRegistrations {
             if (bytes.length > MAX_FILE_BYTES) {
                 throw new IOException();
             }
+
             json = OpenAiIdentity.parseObject(OpenAiIdentity.utf8(bytes));
         }
         String hostId = OpenAiIdentity.string(json, "host_id");
         if (hostId == null || !hostId.matches(HOST_ID)) {
             throw new IOException();
         }
+
         var registrations = new ArrayList<Registration>();
         var clients = new HashSet<String>();
         for (var element : json.getAsJsonArray("registrations")) {
@@ -143,6 +151,7 @@ final class SubscriptionRegistrations {
                     || !subjectHash.matches("[A-Za-z0-9_-]{43}")) {
                 throw new IOException();
             }
+
             registrations.add(new Registration(clientId, subjectHash, registrations.size() + 1));
         }
         return new Data(hostId, List.copyOf(registrations));
@@ -158,11 +167,13 @@ final class SubscriptionRegistrations {
             registration.addProperty("subject_hash", entry.subjectHash);
             registrations.add(registration);
         }
+
         json.add("registrations", registrations);
         byte[] bytes = json.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_FILE_BYTES) {
             throw new IOException();
         }
+
         Path temporary = posix
                 ? Files.createTempFile(directory, "chatgpt-", ".tmp", PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rw-------")))

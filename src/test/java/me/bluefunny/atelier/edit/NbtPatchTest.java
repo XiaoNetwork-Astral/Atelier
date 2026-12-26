@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -20,9 +22,11 @@ final class NbtPatchTest {
     private static JsonObject object(String s) {
         return JsonParser.parseString(s).getAsJsonObject();
     }
+
     private static NbtPatch patch(String s) {
         return new NbtPatch(object(s));
     }
+
     private static NbtPatch set(String field, String value) {
         var request = object("{\"set\":[{\"path\":[\"" + field + "\"]}]}");
         request.getAsJsonArray("set").get(0).getAsJsonObject().addProperty("value", value);
@@ -59,8 +63,10 @@ final class NbtPatchTest {
 
     @Test
     void deniesReservedPathsAndAbusiveDepthOrSize() {
-        for (String field : java.util.List.of("id", "x", "y", "z", "keepPacked"))
+        for (String field : List.of("id", "x", "y", "z", "keepPacked")) {
             assertThrows(IllegalArgumentException.class, () -> set(field, "0"));
+        }
+
         assertThrows(IllegalArgumentException.class, () -> set("v", "[".repeat(10000) + "1" + "]".repeat(10000)));
         assertThrows(IllegalArgumentException.class, () -> set("v", "'a'" + " ".repeat(6) + "suffix"));
         assertThrows(IllegalArgumentException.class, () -> set("v", "x".repeat(32769)));
@@ -83,17 +89,19 @@ final class NbtPatchTest {
         assertThrows(IllegalArgumentException.class, () -> edit.apply(data));
         assertFalse(NbtPatch.retained(data, TagParser.parseCompoundFully("{values:[B;]}")));
     }
+
     @Test
     void firstDecodeMustKeepUntouchedSiblingsAndNestedFields() throws Exception {
         var contents = TagParser.parseCompoundFully(
                 "{CustomName:'Old',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s}}");
         var edited = set("CustomName", "'Cargo'").apply(contents);
         assertTrue(NbtPatch.retained(edited, edited.copy()));
-        for (String invalid : java.util.List.of("{CustomName:'Cargo',other:{number:1s}}",
+        for (String invalid : List.of("{CustomName:'Cargo',other:{number:1s}}",
                 "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond'}],other:{number:1s}}",
                 "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1}}",
-                "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s},newKey:1}"))
+                "{CustomName:'Cargo',Items:[{Slot:7b,id:'minecraft:diamond',count:5}],other:{number:1s},newKey:1}")) {
             assertFalse(NbtPatch.retained(edited, TagParser.parseCompoundFully(invalid)), invalid);
+        }
     }
 
     @Test
@@ -103,10 +111,12 @@ final class NbtPatchTest {
         var reloaded = TagParser.parseCompoundFully("{init:1b,speed:42,progress:{elapsed:60L}}");
         assertTrue(NbtPatch.preservesRunningData(input, saved, reloaded));
         assertTrue(NbtPatch.preservesRunningData(input, saved, saved.copy()));
-        for (String invalid : java.util.List.of("{speed:42}", "{speed:41,progress:{elapsed:60L}}",
+
+        for (String invalid : List.of("{speed:42}", "{speed:41,progress:{elapsed:60L}}",
                 "{speed:42,progress:{elapsed:60}}", "{speed:42,progress:{elapsed:60L},init:1}",
-                "{speed:42,progress:{elapsed:60L},newKey:1b}"))
+                "{speed:42,progress:{elapsed:60L},newKey:1b}")) {
             assertFalse(NbtPatch.preservesRunningData(input, saved, TagParser.parseCompoundFully(invalid)), invalid);
+        }
     }
 
     @Test

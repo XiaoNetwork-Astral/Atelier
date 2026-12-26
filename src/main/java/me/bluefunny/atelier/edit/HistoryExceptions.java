@@ -22,10 +22,13 @@ final class HistoryExceptions extends AbstractMap<BlockPos, String> {
     private final int size;
 
     static Map<BlockPos, String> pack(Map<BlockPos, String> source, HistoryStorage storage) {
-        if (source.isEmpty())
+        if (source.isEmpty()) {
             return Map.of();
-        if (storage == null || source.size() < PAGE)
+        }
+        if (storage == null || source.size() < PAGE) {
             return source;
+        }
+
         return new HistoryExceptions(source, storage);
     }
 
@@ -39,6 +42,7 @@ final class HistoryExceptions extends AbstractMap<BlockPos, String> {
                 groups.computeIfAbsent(entry.getValue(), ignored -> new SectionCells()).add(entry.getKey());
                 data.putLong(entry.getKey().asLong());
             }
+
             order.add(storage.store(data.flip()));
         }
     }
@@ -60,16 +64,22 @@ final class HistoryExceptions extends AbstractMap<BlockPos, String> {
 
     @Override
     public String get(Object pos) {
-        for (var group : groups.entrySet())
-            if (group.getValue().contains(pos))
+        for (var group : groups.entrySet()) {
+            if (group.getValue().contains(pos)) {
                 return group.getKey();
+            }
+        }
+
         return null;
     }
 
     boolean overlaps(List<BlockBox> areas) {
-        for (var cells : groups.values())
-            if (areas.stream().anyMatch(cells::overlaps))
+        for (var cells : groups.values()) {
+            if (areas.stream().anyMatch(cells::overlaps)) {
                 return true;
+            }
+        }
+
         return false;
     }
 
@@ -85,10 +95,13 @@ final class HistoryExceptions extends AbstractMap<BlockPos, String> {
 
             @Override
             public Entry<BlockPos, String> next() {
-                if (!hasNext())
+                if (!hasNext()) {
                     throw new NoSuchElementException();
-                if (data == null || index % PAGE == 0)
+                }
+                if (data == null || index % PAGE == 0) {
                     data = order.get(index / PAGE).read();
+                }
+
                 var pos = BlockPos.of(data.getLong(index++ % PAGE * Long.BYTES));
                 return Map.entry(pos, get(pos));
             }

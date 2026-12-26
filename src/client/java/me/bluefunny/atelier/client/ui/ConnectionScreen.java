@@ -3,38 +3,56 @@ package me.bluefunny.atelier.client.ui;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import com.google.gson.JsonObject;
 
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
+import me.bluefunny.atelier.bridge.PromptHook;
 import me.bluefunny.atelier.client.Anchors.Permission;
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.AtelierSession.Mode;
 import me.bluefunny.atelier.protocol.CodexThreads;
+import me.bluefunny.atelier.protocol.ModelChoice;
 
 public final class ConnectionScreen extends Window {
     private final AtelierSession session;
     private Workspace draft;
     private ApiScreen apiEditor;
     private McpScreen mcpEditor;
+
     void advanced() {
         show(View.ADVANCED);
     }
+
     private boolean formHome() {
         return form == null || form instanceof ApiScreen api && api.home() || form instanceof McpScreen;
     }
+
     private Integer draftLimit;
     private JsonObject draftScratch;
-    private boolean nbtConfigure, nbtAcknowledged, nbtAccepted;
+    private boolean nbtConfigure;
+    private boolean nbtAcknowledged;
+    private boolean nbtAccepted;
 
     private void scratchPermissions(JsonObject result) {
         nbtConfigure = result.has("nbtConfigure") && result.get("nbtConfigure").getAsBoolean();
         nbtAcknowledged = result.has("nbtAcknowledged") && result.get("nbtAcknowledged").getAsBoolean();
     }
+
     private Panel.Action resetButton;
     private Component status = Component.empty();
     private int statusColor;
@@ -44,6 +62,7 @@ public final class ConnectionScreen extends Window {
         status = Component.translatable("atelier.settings.failed");
         statusColor = Panel.RED;
     }
+
     private int bottom;
     private final Path registrationDirectory;
 
@@ -61,12 +80,14 @@ public final class ConnectionScreen extends Window {
     }
 
     void guard(Runnable action) {
-        if (saving)
+        if (saving) {
             return;
+        }
         if (!changed()) {
             action.run();
             return;
         }
+
         switchTo(new SettingsPrompt(this, () -> save(action), () -> {
             restoreSettings();
             action.run();
@@ -78,12 +99,17 @@ public final class ConnectionScreen extends Window {
         draftLimit = null;
         draftScratch = null;
         nbtAccepted = false;
-        if (form instanceof SubscriptionScreen subscription)
+        if (form instanceof SubscriptionScreen subscription) {
             subscription.reset();
-        if (apiEditor != null)
+        }
+
+        if (apiEditor != null) {
             apiEditor.reset();
-        if (mcpEditor != null)
+        }
+        if (mcpEditor != null) {
             mcpEditor.reset();
+        }
+
         checked = false;
         status = Component.empty();
         statusColor = 0;
@@ -105,13 +131,15 @@ public final class ConnectionScreen extends Window {
     }
 
     private void save(Runnable done) {
-        if (saving)
+        if (saving) {
             return;
+        }
         // A saved profile can be reconnected from the API page without touching a field.
-        if (apiEditor != null && (apiEditor.modified() || form == apiEditor && session.activeMode() == null))
+        if (apiEditor != null && (apiEditor.modified() || form == apiEditor && session.activeMode() == null)) {
             apiEditor.apply(() -> commitPreferences(done));
-        else
+        } else {
             commitPreferences(done);
+        }
     }
 
     private void commitPreferences(Runnable done) {
@@ -122,6 +150,7 @@ public final class ConnectionScreen extends Window {
             mcpEditor.manage();
             return;
         }
+
         try {
             session.workspace().apply(draft);
         } catch (IOException | RuntimeException failed) {
@@ -135,23 +164,27 @@ public final class ConnectionScreen extends Window {
             args.addProperty("revision", selectionRevision);
             saving = true;
             rebuildWidgets();
-            me.bluefunny.atelier.client.AtelierClient.management(args)
+            AtelierClient.management(args)
                     .whenComplete((result, error) -> minecraft.execute(() -> {
                         saving = false;
-                        if (!present())
+                        if (!present()) {
                             return;
+                        }
+
                         if (error != null || result == null || !result.has("selectionLimit") || !result.has("revision")
                                 || result.get("selectionLimit").getAsInt() != draftLimit) {
                             refreshFailedEdit(false);
                             return;
                         }
+
                         selectionLimit = draftLimit;
                         draftLimit = null;
                         selectionRevision = result.get("revision").getAsInt();
                         commitScratch(done);
                     }));
-        } else
+        } else {
             commitScratch(done);
+        }
     }
 
     private void commitScratch(Runnable done) {
@@ -159,23 +192,27 @@ public final class ConnectionScreen extends Window {
             saved(done);
             return;
         }
+
         var args = draftScratch.deepCopy();
-        if (nbtAccepted && draftScratch.has("nbtEdit") && draftScratch.get("nbtEdit").getAsBoolean())
+        if (nbtAccepted && draftScratch.has("nbtEdit") && draftScratch.get("nbtEdit").getAsBoolean()) {
             args.addProperty("acceptNbtRisk", true);
+        }
         args.addProperty("revision", scratchRevision);
         args.addProperty("op", "save");
         saving = true;
         rebuildWidgets();
-        me.bluefunny.atelier.client.AtelierClient.scratch(args)
+        AtelierClient.scratch(args)
                 .whenComplete((result, error) -> minecraft.execute(() -> {
                     saving = false;
-                    if (!present())
+                    if (!present()) {
                         return;
+                    }
                     if (error != null || result == null || !result.has("limits") || !result.has("revision") ||
                             !result.getAsJsonObject("limits").equals(draftScratch)) {
                         refreshFailedEdit(true);
                         return;
                     }
+
                     scratchPermissions(result);
                     scratch = result.getAsJsonObject("limits");
                     scratchRevision = result.get("revision").getAsInt();
@@ -191,12 +228,14 @@ public final class ConnectionScreen extends Window {
         var query = new JsonObject();
         query.addProperty("op", "get");
         var request = areas
-                ? me.bluefunny.atelier.client.AtelierClient.scratch(query)
-                : me.bluefunny.atelier.client.AtelierClient.management(query);
+                ? AtelierClient.scratch(query)
+                : AtelierClient.management(query);
         request.whenComplete((current, error) -> minecraft.execute(() -> {
             saving = false;
-            if (!present())
+            if (!present()) {
                 return;
+            }
+
             boolean conflict = false;
             if (error == null && current != null && current.has("revision")) {
                 int revision = current.get("revision").getAsInt();
@@ -204,9 +243,11 @@ public final class ConnectionScreen extends Window {
                     var updated = current.getAsJsonObject("limits");
                     var merged = updated.deepCopy();
                     draftScratch.entrySet().forEach(entry -> {
-                        if (!entry.getValue().equals(scratch.get(entry.getKey())))
+                        if (!entry.getValue().equals(scratch.get(entry.getKey()))) {
                             merged.add(entry.getKey(), entry.getValue());
+                        }
                     });
+
                     scratchPermissions(current);
                     scratch = updated;
                     scratchRevision = revision;
@@ -215,8 +256,10 @@ public final class ConnectionScreen extends Window {
                 } else if (!areas && current.has("selectionLimit") && revision > selectionRevision) {
                     selectionLimit = current.get("selectionLimit").getAsInt();
                     selectionRevision = revision;
-                    if (draftLimit == selectionLimit)
+                    if (draftLimit == selectionLimit) {
                         draftLimit = null;
+                    }
+
                     conflict = true;
                 }
             }
@@ -256,23 +299,29 @@ public final class ConnectionScreen extends Window {
         addRenderableWidget(Panel.button(start + buttonWidth + gap, top, buttonWidth,
                 Component.translatable("atelier.apply"), () -> applySettings(false))).active = !saving;
         var save = Component.translatable("atelier.settings.save");
-        if (font.width(save) + 10 > buttonWidth)
+        if (font.width(save) + 10 > buttonWidth) {
             save = Component.translatable("atelier.settings.save_short");
+        }
+
         addRenderableWidget(Panel.button(right - buttonWidth, top, buttonWidth, save,
                 () -> applySettings(true)).primary()).active = !saving;
     }
 
-    private void paintStatus(GuiGraphics g, int mx, int my) {
+    private void paintStatus(GuiGraphicsExtractor g, int mx, int my) {
         boolean failed = !saving && statusColor == Panel.RED;
         boolean dirty = !saving && !failed && changed();
         boolean success = !saving && !dirty && !failed && statusColor == Panel.GREEN;
-        if (success && System.nanoTime() - savedAt > 5_000_000_000L)
+        if (success && System.nanoTime() - savedAt > 5_000_000_000L) {
             return;
+        }
+
         Component message = saving
                 ? Component.translatable("atelier.settings.saving")
                 : dirty ? Component.translatable("atelier.settings.dirty") : status;
-        if (message.getString().isBlank())
+        if (message.getString().isBlank()) {
             return;
+        }
+
         int bg = success ? 0xff183a38 : failed ? 0xff402832 : 0xff223d4b;
         int ink = success ? 0xff93eac0 : failed ? 0xffffa4a8 : Panel.MUTED;
         var icon = success ? Panel.Icon.CHECK : failed ? Panel.Icon.CLOSE : null;
@@ -291,14 +340,18 @@ public final class ConnectionScreen extends Window {
         int half = (Math.max(content, font.width(action)) + 13) / 2;
         int rise = action.isEmpty() ? 0 : 5;
         Panel.Shape.ROUND.fill(g, center - half, middle - 8 - rise, half * 2, 16 + 2 * rise, tint(bg));
-        if (icon != null)
+        if (icon != null) {
             icon.draw(g, start + 5, middle - rise, tint(ink));
-        g.drawString(font, caption, start + iconSpan, middle - 4 - rise, tint(ink), false);
-        if (!action.isEmpty())
-            g.drawString(font, action, center - font.width(action) / 2, middle - 4 + rise, tint(ink), false);
+        }
+
+        g.text(font, caption, start + iconSpan, middle - 4 - rise, tint(ink), false);
+        if (!action.isEmpty()) {
+            g.text(font, action, center - font.width(action) / 2, middle - 4 + rise, tint(ink), false);
+        }
         if (Math.abs(mx - center) <= half && Math.abs(my - middle) <= 8 + rise
-                && (!caption.equals(title) || !action.equals(detail)))
+                && (!caption.equals(title) || !action.equals(detail))) {
             Panel.tooltip(g, font, message, mx, my);
+        }
     }
 
     private final Path packagedJar;
@@ -306,36 +359,47 @@ public final class ConnectionScreen extends Window {
     private boolean signingOut;
     ConnectionForm form;
     private boolean includeHeading;
+
     void modes() {
         show(View.MODES);
     }
+
     void apiChanged() {
-        if (apiEditor != null)
+        if (apiEditor != null) {
             apiEditor.dispose();
+        }
         apiEditor = null;
         form = null;
         show(View.HOME);
     }
+
     void transition(boolean heading) {
         includeHeading = heading;
         refreshContent();
     }
-    <T extends net.minecraft.client.gui.components.AbstractWidget> T control(T widget) {
-        if (widget instanceof Panel.Field field)
+
+    <T extends AbstractWidget> T control(T widget) {
+        if (widget instanceof Panel.Field field) {
             field.onCanvas();
+        }
         return addRenderableWidget(widget);
     }
-    void focusField(net.minecraft.client.gui.components.AbstractWidget widget) {
+
+    void focusField(AbstractWidget widget) {
         setInitialFocus(widget);
     }
+
     void refreshForm() {
         rebuildWidgets();
     }
+
     void edit(ConnectionForm next) {
         leaveForm();
         if (next instanceof ApiScreen api) {
-            if (apiEditor != null && apiEditor != api)
+            if (apiEditor != null && apiEditor != api) {
                 apiEditor.dispose();
+            }
+
             apiEditor = api;
         }
         form = next;
@@ -343,26 +407,42 @@ public final class ConnectionScreen extends Window {
         transition(true);
         rebuildWidgets();
     }
+
     @Override
     protected void dispose() {
         leaveForm();
-        if (apiEditor != null)
+        if (apiEditor != null) {
             apiEditor.dispose();
+        }
+
         apiEditor = null;
-        if (mcpEditor != null)
+        if (mcpEditor != null) {
             mcpEditor.dispose();
+        }
         mcpEditor = null;
     }
 
     private void leaveForm() {
-        if (form != null && form != apiEditor && form != mcpEditor)
+        if (form != null && form != apiEditor && form != mcpEditor) {
             form.dispose();
-        if (form != null && form == apiEditor)
+        }
+        if (form != null && form == apiEditor) {
             apiEditor.homePage();
+        }
+
         form = null;
     }
-    private int x, y, w, h, rail, page, scroll, limit;
-    private Mode active, pending;
+
+    private int x;
+    private int y;
+    private int w;
+    private int h;
+    private int rail;
+    private int page;
+    private int scroll;
+    private int limit;
+    private Mode active;
+    private Mode pending;
     private boolean resetRules;
     private static final Panel.Icon[] SECTION_ICONS = {Panel.Icon.LINK, Panel.Icon.BOX, Panel.Icon.CHAT,
             Panel.Icon.BUILD, Panel.Icon.LAYERS};
@@ -370,13 +450,14 @@ public final class ConnectionScreen extends Window {
             "atelier.scratch.tab"};
     private JsonObject scratch;
     private int scratchRevision;
-    private boolean checked, saving;
+    private boolean checked;
+    private boolean saving;
     private long nextPermission;
     private int selectionLimit = -1;
     private int selectionRevision;
 
     private void selectionSetting() {
-        var labels = java.util.stream.IntStream.rangeClosed(0, 256)
+        var labels = IntStream.rangeClosed(0, 256)
                 .mapToObj(n -> (Component) Component.literal(Integer.toString(n))).toList();
         int current = draftLimit == null ? selectionLimit : draftLimit;
         addRow(Panel.action(Component.translatable("atelier.management.limit"),
@@ -387,34 +468,42 @@ public final class ConnectionScreen extends Window {
     private void selections() {
         var args = new JsonObject();
         args.addProperty("op", "get");
-        me.bluefunny.atelier.client.AtelierClient.management(args)
+        AtelierClient.management(args)
                 .whenComplete((result, error) -> minecraft.execute(() -> {
-                    if (!present() || saving || draftLimit != null)
+                    if (!present() || saving || draftLimit != null) {
                         return;
+                    }
+
                     int prior = selectionLimit;
-                    if (error != null || result == null || !result.has("selectionLimit"))
+                    if (error != null || result == null || !result.has("selectionLimit")) {
                         selectionLimit = -1;
-                    else if (result.get("revision").getAsInt() >= selectionRevision) {
+                    } else if (result.get("revision").getAsInt() >= selectionRevision) {
                         selectionLimit = result.get("selectionLimit").getAsInt();
                         selectionRevision = result.get("revision").getAsInt();
                     }
-                    if (page == 1 && prior != selectionLimit && !menuOpen())
+
+                    if (page == 1 && prior != selectionLimit && !menuOpen()) {
                         rebuildWidgets();
+                    }
                 }));
     }
 
     private void permission() {
-        if (minecraft.level == null || minecraft.player == null)
+        if (minecraft.level == null || minecraft.player == null) {
             return;
-        if (saving || menuOpen() || checked && System.nanoTime() < nextPermission)
+        }
+        if (saving || menuOpen() || checked && System.nanoTime() < nextPermission) {
             return;
+        }
+
         checked = true;
         nextPermission = System.nanoTime() + 5_000_000_000L;
         selections();
-        me.bluefunny.atelier.client.AtelierClient.scratch(new JsonObject())
+        AtelierClient.scratch(new JsonObject())
                 .whenComplete((result, error) -> minecraft.execute(() -> {
-                    if (minecraft.screen != this || draftScratch != null || saving)
+                    if (minecraft.gui.screen() != this || draftScratch != null || saving) {
                         return;
+                    }
                     if (error == null && result != null && result.has("limits")) {
                         if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision
                                 || result.has("nbtConfigure")
@@ -422,70 +511,87 @@ public final class ConnectionScreen extends Window {
                             scratchPermissions(result);
                             scratch = result.getAsJsonObject("limits");
                             scratchRevision = result.get("revision").getAsInt();
-                            if (page == 4 && !menuOpen())
+                            if (page == 4 && !menuOpen()) {
                                 rebuildWidgets();
+                            }
                         }
                     } else if (scratch != null) {
                         scratch = null;
-                        if (page == 4 && !menuOpen())
+                        if (page == 4 && !menuOpen()) {
                             rebuildWidgets();
+                        }
                     }
                 }));
     }
 
     private void scratchSetting(String field, int min, int max) {
         int value = (draftScratch == null ? scratch : draftScratch).get(field).getAsInt();
-        var labels = java.util.stream.IntStream.rangeClosed(min, max)
+        var labels = IntStream.rangeClosed(min, max)
                 .mapToObj(n -> (Component) Component.literal(Integer.toString(n))).toList();
         addRow(Panel.action(Component.translatable("atelier.scratch." + field),
                 source -> choices(source, labels, value - min, i -> {
-                    if (min + i != value)
+                    if (min + i != value) {
                         saveScratch(field, min + i);
+                    }
                 })).value(Integer.toString(value)).aligned().dropdown()).active &= !saving;
     }
 
-    private void scratchVolume() {
-        String key = "maxVolume";
-        int current = (draftScratch == null ? scratch : draftScratch).get(key).getAsInt();
-        var sizes = java.util.stream.IntStream
-                .of(64, 512, 1024, 4096, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152, current)
-                .distinct().sorted().boxed().toList();
-        var labels = sizes.stream().map(n -> (Component) Component.literal(n.toString())).toList();
-        addRow(Panel.action(Component.translatable("atelier.scratch.maxVolume"),
-                src -> choices(src, labels, sizes.indexOf(current), i -> saveScratch(key, sizes.get(i))))
-                .value(Integer.toString(current)).aligned().dropdown()).active &= !saving;
+    private void scratchNumber(String key, boolean optional) {
+        if (!scratch.has(key)) {
+            return;
+        }
+        long value = (draftScratch == null ? scratch : draftScratch).get(key).getAsLong();
+        var title = Component.translatable("atelier.scratch." + key);
+        var label = optional && value == 0
+                ? Component.translatable("atelier.scratch.unlimited").getString()
+                : Long.toString(value);
+        long max = key.equals("maxVolume") ? Long.MAX_VALUE : Integer.MAX_VALUE;
+        addRow(Panel.action(title, source -> open(new ScratchNumber(this, title, value, optional, max, next -> {
+            saveScratch(key, next);
+            rebuildWidgets();
+        }))).value(label).aligned().arrow()).active &= !saving;
     }
+
     private void nbtSetting() {
         boolean enabled = (draftScratch == null ? scratch : draftScratch).get("nbtEdit").getAsBoolean();
         Runnable change = () -> {
-            if (saving || scratch == null || !nbtConfigure)
+            if (saving || scratch == null || !nbtConfigure) {
                 return;
-            if (draftScratch == null)
+            }
+            if (draftScratch == null) {
                 draftScratch = scratch.deepCopy();
+            }
+
             draftScratch.addProperty("nbtEdit", !enabled);
-            if (draftScratch.equals(scratch))
+            if (draftScratch.equals(scratch)) {
                 draftScratch = null;
+            }
             rebuildWidgets();
         };
         option("atelier.scratch.nbtEdit", () -> {
-            if (enabled || nbtAcknowledged || nbtAccepted)
+            if (enabled || nbtAcknowledged || nbtAccepted) {
                 change.run();
-            else
+            } else {
                 switchTo(new SettingsPrompt(this, () -> {
                     nbtAccepted = true;
                     change.run();
                 }));
+            }
         }).toggle(enabled).active &= !saving;
     }
 
-    private void saveScratch(String field, int value) {
-        if (saving || scratch == null)
+    private void saveScratch(String field, long value) {
+        if (saving || scratch == null) {
             return;
-        if (draftScratch == null)
+        }
+        if (draftScratch == null) {
             draftScratch = scratch.deepCopy();
+        }
+
         draftScratch.addProperty(field, value);
-        if (draftScratch.equals(scratch))
+        if (draftScratch.equals(scratch)) {
             draftScratch = null;
+        }
     }
 
     public ConnectionScreen(Screen parent, AtelierSession session) {
@@ -501,11 +607,20 @@ public final class ConnectionScreen extends Window {
     }
 
     private enum View {
-        HOME, MODES, HARNESS, EXPERIMENTAL, ADVANCED, AGENTS, MODELS
+        HOME,
+        MODES,
+        HARNESS,
+        EXPERIMENTAL,
+        ADVANCED,
+        AGENTS,
+        MODELS
     }
+
     private View view = View.HOME;
-    private int row, catalogRevision;
-    private String effortHint = "", speedHint = "";
+    private int row;
+    private int catalogRevision;
+    private String effortHint = "";
+    private String speedHint = "";
     private int usageY;
     private int messageColor = Panel.MUTED;
 
@@ -513,13 +628,15 @@ public final class ConnectionScreen extends Window {
     protected void positioned(int left, int top) {
         x = left;
         y = top;
-        if (form != null)
+        if (form != null) {
             form.positioned(x + rail + 1, y + 31);
+        }
     }
 
     private void show(View target) {
-        if (view != target || form != null)
+        if (view != target || form != null) {
             transition(true);
+        }
         leaveForm();
         view = target;
         pending = null;
@@ -534,9 +651,11 @@ public final class ConnectionScreen extends Window {
         layoutControls();
         if (saving) {
             setFocused(null);
-            for (var child : children())
-                if (child instanceof net.minecraft.client.gui.components.AbstractWidget widget)
+            for (var child : children()) {
+                if (child instanceof AbstractWidget widget) {
                     widget.active = false;
+                }
+            }
         }
     }
 
@@ -547,35 +666,45 @@ public final class ConnectionScreen extends Window {
         place(w, h);
         rail = Math.clamp(w / 4, 86, 92);
         active = session.activeMode();
-        if (active != null)
+        if (active != null) {
             session.workspace().mode = active;
+        }
+
         addRenderableWidget(
                 Panel.icon(x + w - Panel.ICON_END, y + Panel.HEADER_Y, "screen.atelier.close", Panel.Icon.CLOSE,
                         () -> guard(this::exit)));
-        if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.API)
+        if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.API) {
             form = apiEditor == null ? (apiEditor = new ApiScreen(this, session)) : apiEditor;
-        if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.MCP)
+        }
+
+        if (form == null && view == View.HOME && page == 0 && session.workspace().mode == Mode.MCP) {
             form = mcpEditor == null ? (mcpEditor = new McpScreen(this, session)) : mcpEditor;
+        }
         footer();
-        if (view != View.HOME || !formHome())
+        if (view != View.HOME || !formHome()) {
             addRenderableWidget(
                     Panel.icon(x + rail + 6, y + Panel.HEADER_Y, "gui.back", Panel.Icon.BACK, this::onClose));
+        }
+
         int step = Math.min(Panel.STEP, (bottom - 36) / sections.length);
         int tabHeight = step - Panel.GAP;
-        boolean icons = java.util.Arrays.stream(sections)
+        boolean icons = Arrays.stream(sections)
                 .allMatch(key -> font.width(Component.translatable(key)) <= rail - 47);
         for (int i = 0; i < sections.length; i++) {
             int tab = i;
             addRenderableWidget(
                     Panel.button(x + 7, y + 36 + i * step, rail - 12, Component.translatable(sections[i]), () -> {
-                        if (page != tab)
+                        if (page != tab) {
                             transition(true);
+                        }
+
                         resetRules = false;
                         page = tab;
                         show(View.HOME);
                     }).bounds(x + 7, y + 36 + i * step, rail - 12, tabHeight)
                             .navigation(icons ? SECTION_ICONS[i] : null).selected(i == page));
         }
+
         if (form != null) {
             form.width = w - rail - 1;
             form.height = bottom - 32;
@@ -583,6 +712,7 @@ public final class ConnectionScreen extends Window {
             form.init();
             return;
         }
+
         row = 36 - scroll;
         if (page == 0) {
             ai();
@@ -599,26 +729,33 @@ public final class ConnectionScreen extends Window {
             defaultAccess(false);
             defaultAccess(true);
             toggle("chatInF1", "atelier.display.f1", false);
-            var counts = java.util.stream.IntStream.rangeClosed(1, 8)
+
+            var counts = IntStream.rangeClosed(1, 8)
                     .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
             int count = draft.toastLimit();
             addRow(Panel
                     .action(Component.translatable("atelier.display.toasts"),
                             source -> choices(source, counts, count - 1, i -> draft.toastLimit(i + 1)))
                     .value(Integer.toString(count)).aligned().dropdown());
-            if (selectionLimit >= 0)
+            if (selectionLimit >= 0) {
                 selectionSetting();
+            }
         } else if (page == 4) {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
             if (scratch != null) {
                 scratchSetting("perPlayer", 1, 8);
                 scratchSetting("maxAreas", 0, 256);
-                if (scratch.has("maxEdge"))
-                    scratchSetting("maxEdge", 1, 128);
-                if (scratch.has("maxVolume"))
-                    scratchVolume();
-                if (nbtConfigure)
+                scratchNumber("maxEdge", true);
+                scratchNumber("maxVolume", true);
+                scratchNumber("maxDiskMiB", false);
+                scratchNumber("maxUpdates", false);
+                if (scratch.has("cpuMillis")) {
+                    scratchSetting("cpuMillis", 1, 50);
+                }
+
+                if (nbtConfigure) {
                     nbtSetting();
+                }
             }
         } else if (page == 3) {
             option("atelier.rules.manage", () -> {
@@ -626,7 +763,7 @@ public final class ConnectionScreen extends Window {
                 open(new PlacementScreen(this, session.presets()));
             }).arrow();
             option(resetRules ? "atelier.rules.confirm" : "atelier.rules.reset", () -> {
-                boolean reset = resetRules || net.minecraft.client.gui.screens.Screen.hasShiftDown();
+                boolean reset = resetRules || Minecraft.getInstance().hasShiftDown();
                 if (reset) {
                     boolean saved = session.presets().save(null, null);
                     notice = Component.translatable(saved ? "atelier.rules.done" : "atelier.rules.failed");
@@ -635,6 +772,7 @@ public final class ConnectionScreen extends Window {
                     notice = Component.translatable("atelier.rules.warning");
                     messageColor = Panel.RED;
                 }
+
                 resetRules = !reset;
                 rebuildWidgets();
             }).danger(resetRules).confirm(resetRules);
@@ -644,13 +782,16 @@ public final class ConnectionScreen extends Window {
                 session.workspace().left = 8;
                 session.workspace().top = -1;
                 var chat = find(AtelierScreen.class);
-                if (chat != null)
+                if (chat != null) {
                     chat.reset();
+                }
+
                 notice = Component.translatable("atelier.restored");
                 messageColor = Panel.GREEN;
                 rebuildWidgets();
             });
         }
+
         limit = Math.max(0, row + scroll + font.split(notice, w - rail - 28).size() * Panel.LINE + 8 - bottom);
         if (scroll > limit) {
             scroll = limit;
@@ -659,7 +800,7 @@ public final class ConnectionScreen extends Window {
     }
 
     private void agentLimit(boolean depth) {
-        var levels = java.util.stream.IntStream.rangeClosed(0, depth ? 8 : 16)
+        var levels = IntStream.rangeClosed(0, depth ? 8 : 16)
                 .mapToObj(i -> (Component) Component.literal(Integer.toString(i))).toList();
         int current = draft.limit(depth);
         addRow(Panel
@@ -667,9 +808,10 @@ public final class ConnectionScreen extends Window {
                         source -> choices(source, levels, current, value -> draft.limit(depth, value)))
                 .value(Integer.toString(current)).aligned().dropdown());
     }
+
     private void defaultAccess(boolean ai) {
         var current = draft.defaultPermission(ai);
-        var values = ai ? java.util.List.of(Permission.READ, Permission.WRITE) : java.util.List.of(Permission.values());
+        var values = ai ? List.of(Permission.READ, Permission.WRITE) : List.of(Permission.values());
         addRow(Panel.action(Component.translatable(ai ? "atelier.default.ai" : "atelier.default.player"),
                 source -> choices(source, values.stream().map(p -> (Component) Component.translatable(p.key)).toList(),
                         values.indexOf(current), i -> draft.defaultPermission(ai, values.get(i))))
@@ -697,17 +839,22 @@ public final class ConnectionScreen extends Window {
                             notice = Component.translatable(session.connectionFailure());
                             messageColor = Panel.RED;
                         }
+
                         option("atelier.codex.retry", this::codex);
-                        if (session.missingThread())
+                        if (session.missingThread()) {
                             option("atelier.conversation.new", () -> {
                                 session.conversations().newAfterMissing();
                                 startCodex("");
                             });
-                    } else
+                        }
+                    } else {
                         option("atelier.configure", () -> configure(mode)).arrow();
+                    }
                 } else {
-                    if (mode == Mode.CODEX && session.codexModels() != null)
+                    if (mode == Mode.CODEX && session.codexModels() != null) {
                         option("atelier.model.settings", () -> show(View.MODELS)).arrow();
+                    }
+
                     if (mode == Mode.CLAUDE) {
                         addRow(copyConfig(session, false, this::jar).aligned());
                         addRow(Panel.copy("atelier.hook.claude", () -> promptHook(session)).aligned());
@@ -717,6 +864,7 @@ public final class ConnectionScreen extends Window {
                         show(View.HOME);
                     })).danger(true);
                 }
+
                 option("atelier.advanced", () -> show(View.ADVANCED)).arrow();
             }
             case MODES -> {
@@ -725,25 +873,30 @@ public final class ConnectionScreen extends Window {
                 choice(Mode.MCP);
                 option("atelier.experimental", () -> show(View.EXPERIMENTAL)).arrow();
             }
+
             case EXPERIMENTAL -> choice(Mode.SUBSCRIPTION);
             case MODELS -> codexSettings();
             case HARNESS -> {
                 choice(Mode.CODEX);
                 choice(Mode.CLAUDE);
             }
+
             case AGENTS -> {
                 agentLimit(false);
                 agentLimit(true);
             }
             case ADVANCED -> {
                 option("atelier.agent.settings", () -> show(View.AGENTS)).arrow();
-                if (mode == null)
+                if (mode == null) {
                     return;
+                }
+
                 switch (mode) {
                     case MCP -> {
                         var hook = addRow(Panel.copy("atelier.hook.copy", () -> promptHook(session)).aligned());
                         hook.active &= active == Mode.MCP;
                     }
+
                     case SUBSCRIPTION, CODEX -> {
                         int selected = draft.imagePolicy(mode);
                         var options = CodexScreen.images();
@@ -758,8 +911,10 @@ public final class ConnectionScreen extends Window {
 
     private void codexSettings() {
         var settings = session.codexModels();
-        if (settings == null)
+        if (settings == null) {
             return;
+        }
+
         catalogRevision = settings.revision();
         var items = settings.catalog();
         var defaults = draft.defaults(Mode.CODEX, settings.model(), settings.effort());
@@ -778,9 +933,10 @@ public final class ConnectionScreen extends Window {
                 .aligned().dropdown()
                 .value(current != null
                         ? current.display()
-                        : defaults.model().isEmpty() ? auto : defaults.model().toLowerCase(java.util.Locale.ROOT)));
+                        : defaults.model().isEmpty() ? auto : defaults.model().toLowerCase(Locale.ROOT)));
         model.active &= !items.isEmpty() && !settings.loading();
-        var efforts = current == null ? java.util.List.<String>of() : current.efforts();
+
+        var efforts = current == null ? List.<String>of() : current.efforts();
         var level = addRow(Panel
                 .action(Component.translatable("atelier.effort"),
                         source -> choices(source, efforts.stream().map(Panel::level).toList(),
@@ -790,11 +946,13 @@ public final class ConnectionScreen extends Window {
                 .value(Panel.level(defaults.effort()).getString()));
         level.active &= !efforts.isEmpty() && !settings.loading();
         effortHint = current == null ? "" : current.effortHint(defaults.effort());
-        var tiers = new java.util.ArrayList<me.bluefunny.atelier.protocol.ModelChoice.Tier>();
-        tiers.add(new me.bluefunny.atelier.protocol.ModelChoice.Tier("", auto));
-        if (current != null)
+        var tiers = new ArrayList<ModelChoice.Tier>();
+        tiers.add(new ModelChoice.Tier("", auto));
+        if (current != null) {
             tiers.addAll(current.tiers());
-        int selected = java.util.stream.IntStream.range(0, tiers.size())
+        }
+
+        int selected = IntStream.range(0, tiers.size())
                 .filter(i -> tiers.get(i).id().equals(draft.codexTier())).findFirst().orElse(0);
         var service = addRow(Panel.action(Component.translatable("atelier.service_tier"),
                 b -> choices(b, tiers.stream().map(t -> (Component) Component.literal(t.display())).toList(), selected,
@@ -803,10 +961,13 @@ public final class ConnectionScreen extends Window {
         service.active &= current != null && !settings.loading();
         speedHint = current == null ? "" : current.speedHint(draft.codexTier());
         usageY = row - 2;
-        if (!effortHint.isEmpty())
+        if (!effortHint.isEmpty()) {
             row += 11;
-        if (!speedHint.isEmpty())
+        }
+
+        if (!speedHint.isEmpty()) {
             row += 11;
+        }
         reload(model, "atelier.subscription.reload_models", settings.loading());
         reload(level, "atelier.reload_effort", settings.loading());
         reload(service, "atelier.reload_tier", settings.loading());
@@ -823,6 +984,7 @@ public final class ConnectionScreen extends Window {
         icon.visible = row.visible;
         icon.active = row.visible && !loading;
     }
+
     private void choice(Mode mode) {
         boolean confirming = pending == mode;
         option(confirming ? "atelier.confirm_switch" : mode.label, () -> guard(() -> {
@@ -832,20 +994,24 @@ public final class ConnectionScreen extends Window {
             }
             if (session.connected() || session.connecting() || session.connectionFailure() != null
                     || session.subscriptionLogin() != null) {
-                if (!confirming && !net.minecraft.client.gui.screens.Screen.hasShiftDown()
+                if (!confirming && !Minecraft.getInstance().hasShiftDown()
                         && (session.ready() || session.busy() || !session.localMcp())) {
                     pending = mode;
                     rebuildWidgets();
                     return;
                 }
+
                 session.disconnect();
             }
             session.workspace().selectMode(mode);
-            if (apiEditor != null)
+            if (apiEditor != null) {
                 apiEditor.dispose();
+            }
+
             apiEditor = null;
-            if (mcpEditor != null)
+            if (mcpEditor != null) {
                 mcpEditor.dispose();
+            }
             mcpEditor = null;
             draft = session.workspace().edit();
             show(View.HOME);
@@ -893,6 +1059,7 @@ public final class ConnectionScreen extends Window {
         signingOut = true;
         scroll = 0;
         notice = Component.translatable("atelier.subscription.signing_out");
+
         try {
             session.signOutSubscription().whenComplete((confirmed, failure) -> minecraft.execute(() -> {
                 signingOut = false;
@@ -910,6 +1077,7 @@ public final class ConnectionScreen extends Window {
             signingOut = false;
             notice = Component.translatable("atelier.subscription.sign_out_error");
         }
+
         rebuildWidgets();
     }
 
@@ -930,15 +1098,19 @@ public final class ConnectionScreen extends Window {
 
     private void startCodex(String thread) {
         var path = jar();
-        if (path == null || session.connected())
+        if (path == null || session.connected()) {
             return;
+        }
+
         notice = Component.translatable("atelier.codex.connecting");
         messageColor = Panel.MUTED;
         try {
             CodexScreen.connect(session, thread, path)
                     .whenComplete((id, failure) -> {
-                        if (!present())
+                        if (!present()) {
                             return;
+                        }
+
                         notice = failure == null
                                 ? Component.empty()
                                 : Component.translatable(CodexThreads.failureKey(failure));
@@ -949,6 +1121,7 @@ public final class ConnectionScreen extends Window {
             notice = Component.translatable("atelier.codex.failure.launch");
             messageColor = Panel.RED;
         }
+
         rebuildWidgets();
     }
 
@@ -961,20 +1134,22 @@ public final class ConnectionScreen extends Window {
             notice = Component.translatable("atelier.no_jar");
             rebuildWidgets();
         }
+
         return jar;
     }
+
     public static Path installedJar() {
         var paths = FabricLoader.getInstance().getModContainer("atelier").orElseThrow().getOrigin().getPaths();
         var jar = paths.stream().filter(Files::isRegularFile).findFirst();
         return jar.orElse(null);
     }
 
-    static Panel.Action copyConfig(AtelierSession session, boolean http, java.util.function.Supplier<Path> path) {
+    static Panel.Action copyConfig(AtelierSession session, boolean http, Supplier<Path> path) {
         return Panel.copy(http ? "atelier.http.copy" : "atelier.copy", () -> {
             var servers = new JsonObject();
             servers.add("atelier", http
                     ? session.http().configuration()
-                    : CodexThreads.launcher(java.util.Objects.requireNonNull(path.get()), session.descriptor()));
+                    : CodexThreads.launcher(Objects.requireNonNull(path.get()), session.descriptor()));
             var config = new JsonObject();
             config.add("mcpServers", servers);
             return config.toString();
@@ -982,24 +1157,30 @@ public final class ConnectionScreen extends Window {
     }
 
     static String promptHook(AtelierSession session) {
-        return me.bluefunny.atelier.bridge.PromptHook.configuration(
-                java.util.Objects.requireNonNull(installedJar()), session.hookDescriptor()).toString();
+        return PromptHook.configuration(
+                Objects.requireNonNull(installedJar()), session.hookDescriptor()).toString();
     }
+
     @Override
     protected void update() {
         permission();
-        if (resetButton != null && !menuOpen())
+        if (resetButton != null && !menuOpen()) {
             resetButton.active = changed() && !saving;
+        }
+
         if (!menuOpen() && view == View.MODELS && session.codexModels() != null
-                && catalogRevision != session.codexModels().revision())
+                && catalogRevision != session.codexModels().revision()) {
             rebuildWidgets();
+        }
         if (active != session.activeMode()) {
             if (form instanceof ApiScreen || view == View.MODELS) {
                 show(View.HOME);
                 return;
             }
-            if (view == View.ADVANCED)
+            if (view == View.ADVANCED) {
                 view = View.HOME;
+            }
+
             pending = null;
             scroll = 0;
             rebuildWidgets();
@@ -1007,11 +1188,11 @@ public final class ConnectionScreen extends Window {
     }
 
     @Override
-    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+    protected void paint(GuiGraphicsExtractor g, int mx, int my, float delta) {
         frame(g, x, y, w, h, opacity);
         g.fill(x + rail, y + Panel.INSET, x + rail + 1, y + bottom - Panel.GAP, tint(Panel.DIVIDER));
         Panel.Icon.GEAR.draw(g, x + 19, y + 15, tint(Panel.MUTED));
-        g.drawString(font, Component.translatable("atelier.settings"), x + 32, y + 11, tint(Panel.INK), false);
+        g.text(font, Component.translatable("atelier.settings"), x + 32, y + 11, tint(Panel.INK), false);
         String heading = switch (view) {
             case HOME -> sections[page];
             case MODES -> "atelier.modes";
@@ -1021,31 +1202,39 @@ public final class ConnectionScreen extends Window {
             case ADVANCED -> "atelier.advanced";
             case AGENTS -> "atelier.agent.settings";
         };
+
         int start = x + rail + (view == View.HOME && formHome() ? 19 : 30);
         String badge = page == 0 ? Component.translatable(session.connectionKey()).getString() : "";
         var label = form == null ? Component.translatable(heading) : form.title;
         int edge = x + w - 34;
         boolean compact = !badge.isEmpty() && font.width(label) + 15 + font.width(badge) > edge - start;
         int end = edge - (compact ? 0 : font.width(badge));
-        if (!badge.isEmpty())
+        if (!badge.isEmpty()) {
             Panel.Shape.DOT.fill(g, end - 9, y + 13, 4, 4, tint(Panel.connectionColor(session)));
-        String text = Panel.fit(font, label.getString(), end - start - (badge.isEmpty() ? 0 : 15));
-        g.drawString(font, text, start, y + 11, tint(Panel.ON_SELECTED), false);
-        if (!compact)
-            g.drawString(font, badge, end, y + 11, tint(Panel.MUTED), false);
-        if (!menuOpen() && my >= y && my < y + Panel.HEADER) {
-            if (compact && mx >= end - 14 && mx < end + 3)
-                hover(Component.literal(badge), mx, my);
-            else if (mx >= start && mx < start + font.width(text) && !text.equals(label.getString()))
-                hover(label, mx, my);
         }
-        if (form != null)
+
+        String text = Panel.fit(font, label.getString(), end - start - (badge.isEmpty() ? 0 : 15));
+        g.text(font, text, start, y + 11, tint(Panel.ON_SELECTED), false);
+        if (!compact) {
+            g.text(font, badge, end, y + 11, tint(Panel.MUTED), false);
+        }
+
+        if (!menuOpen() && my >= y && my < y + Panel.HEADER) {
+            if (compact && mx >= end - 14 && mx < end + 3) {
+                hover(Component.literal(badge), mx, my);
+            } else if (mx >= start && mx < start + font.width(text) && !text.equals(label.getString())) {
+                hover(label, mx, my);
+            }
+        }
+
+        if (form != null) {
             form.paint(g, mx, my, delta);
-        else {
+        } else {
             g.enableScissor(x + rail, y + 32, x + w, y + bottom - 4);
             if (view == View.MODELS) {
                 CodexScreen.warnings(g, font, effortHint, speedHint, x + rail + 19, y + usageY, w - rail - 38, opacity);
             }
+
             Panel.paragraph(g, font, notice, x + rail + 13, y + row, w - rail - 28, tint(messageColor));
             g.disableScissor();
             if (limit > 0) {
@@ -1053,6 +1242,7 @@ public final class ConnectionScreen extends Window {
                 g.fill(x + w - 6, bar, x + w - 4, bar + 16, tint(Panel.AQUA));
             }
         }
+
         paintStatus(g, mx, my);
         widgets(g, mx, my, delta);
         int begin = includeHeading ? 1 : 30;
@@ -1061,42 +1251,50 @@ public final class ConnectionScreen extends Window {
 
     @Override
     protected boolean scroll(double mx, double my, double dx, double dy) {
-        if (saving)
+        if (saving) {
             return true;
-        if (form != null)
+        }
+        if (form != null) {
             return form.scroll(mx, my, dx, dy);
+        }
+
         int next = Math.clamp(scroll - 12 * (int) Math.signum(dy), 0, limit);
         if (next != scroll) {
             scroll = next;
             rebuildWidgets();
         }
+
         return true;
     }
 
     @Override
     public void onClose() {
-        if (saving || closeMenu())
+        if (saving || closeMenu()) {
             return;
+        }
         if (form instanceof McpScreen) {
             guard(this::exit);
             return;
         }
         if (form instanceof ApiScreen api) {
-            if (api.home())
+            if (api.home()) {
                 guard(this::exit);
-            else
+            } else {
                 api.back();
+            }
+
             return;
         }
         if (form != null) {
             show(view);
             return;
         }
-        if (view != View.HOME)
+        if (view != View.HOME) {
             show(view == View.AGENTS
                     ? View.ADVANCED
                     : view == View.HARNESS || view == View.EXPERIMENTAL ? View.MODES : View.HOME);
-        else
+        } else {
             guard(this::exit);
+        }
     }
 }

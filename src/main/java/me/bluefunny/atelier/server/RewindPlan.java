@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.server;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -21,6 +22,7 @@ import me.bluefunny.atelier.edit.SectionCells;
 final class RewindPlan {
     private record Source(List<Change> log, int offset) {
     }
+
     private final List<Source> sources = new ArrayList<>();
     private final Long2ObjectLinkedOpenHashMap<LongArrayList> sections = new Long2ObjectLinkedOpenHashMap<>();
     final SectionCells conflicts = new SectionCells();
@@ -39,18 +41,23 @@ final class RewindPlan {
         if (remaining <= EditPages.THRESHOLD) {
             index(Integer.MAX_VALUE);
             var all = new ArrayList<Edit>();
-            while (!sections.isEmpty())
+            while (!sections.isEmpty()) {
                 all.addAll(fold(sections.removeFirst()));
+            }
+
             return CompletableFuture.completedFuture(all);
         }
         var writer = new EditPages.Writer();
         return slices.<List<Edit>>run(() -> {
-            if (cancelled.getAsBoolean())
+            if (cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Rewind cancelled");
-            if (remaining > 0)
+            }
+            if (remaining > 0) {
                 index(8192);
-            else
+            } else {
                 writer.append(fold(sections.removeFirst()));
+            }
+
             return CompletableFuture.completedFuture(!sections.isEmpty());
         }, writer::finish).whenComplete((result, failure) -> writer.close());
     }
@@ -67,6 +74,7 @@ final class RewindPlan {
                 remaining--;
                 budget--;
             }
+
             if (index == part.log.size()) {
                 source++;
                 index = 0;
@@ -75,14 +83,16 @@ final class RewindPlan {
     }
 
     private List<Edit> fold(LongArrayList refs) {
-        var edits = new java.util.LinkedHashMap<BlockPos, Edit>();
+        var edits = new LinkedHashMap<BlockPos, Edit>();
         for (int i = 0; i < refs.size(); i++) {
             long ref = refs.getLong(i);
             var change = sources.get((int) (ref >>> 32)).log.get((int) ref);
             var pos = change.pos();
             var earlier = edits.get(pos);
-            if (earlier != null && !earlier.before().equals(change.before()))
+            if (earlier != null && !earlier.before().equals(change.before())) {
                 conflicts.add(pos);
+            }
+
             edits.put(pos, new Edit(pos, change.after(), earlier == null ? change.before().image() : earlier.target()));
         }
         edits.values().removeIf(e -> e.before().image().equals(e.target())

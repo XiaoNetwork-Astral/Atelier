@@ -7,26 +7,30 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
+
+import org.joml.Vector3fc;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.block.model.BlockModelPart;
-import net.minecraft.client.renderer.block.model.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
-import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.data.AtlasIds;
+import net.minecraft.resources.Identifier;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.ARGB;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -43,7 +47,7 @@ import me.bluefunny.atelier.client.mixin.SpriteContentsAccessor;
 public final class WorldMesh {
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final Direction[] WATER_SIDES = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
-    private static final ResourceLocation WATER_STILL = ResourceLocation.withDefaultNamespace("block/water_still");
+    private static final Identifier WATER_STILL = Identifier.withDefaultNamespace("block/water_still");
     private static final int WATER_ALPHA = 144;
     private static final RasterCamera.Texture UNKNOWN = unknownTexture();
 
@@ -67,6 +71,7 @@ public final class WorldMesh {
                 snapshot.put(pos.immutable(), state);
             }
         }
+
         return captureSnapshot(level, snapshot, List.of());
     }
 
@@ -79,27 +84,14 @@ public final class WorldMesh {
         List<MeshQuad> mesh = new ArrayList<>();
         List<BlockPos> positions = new ArrayList<>(snapshot.keySet());
         positions.sort(Comparator.naturalOrder());
-        PoseStack pose = new PoseStack();
+
         for (BlockPos pos : positions) {
             BlockState state = snapshot.get(pos);
-            if (state.getBlock() instanceof net.minecraft.world.level.block.BedBlock bed) {
-                var sprite = net.minecraft.client.renderer.Sheets.getBedMaterial(bed.getColor()).sprite();
-                var texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
-                var collector = new QuadCollector(sprite) {
-                    @Override
-                    public VertexConsumer setNormal(float x, float y, float z) {
-                        if (count == 4) {
-                            mesh.add(new MeshQuad(finish(pos), texture, Direction.getApproximateNearest(x, y, z)));
-                            count = 0;
-                        }
-                        return this;
-                    }
-                };
-                me.bluefunny.atelier.client.BedGeometry.draw(state, pos, pose, collector);
-            } else if (state.getRenderShape() == RenderShape.MODEL) {
-                captureBlock(level, blockColors, snapshot, textures, mesh, pos, state, pose);
+            if (state.getRenderShape() == RenderShape.MODEL) {
+                captureBlock(level, blockColors, snapshot, textures, mesh, pos, state);
             }
-            if (isWater(state.getFluidState()) || state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) {
+
+            if (isWater(state.getFluidState()) || state.getFluidState().is(FluidTags.LAVA)) {
                 captureFluid(level, blockColors, snapshot, textures, mesh, pos, state);
             }
         }
@@ -112,6 +104,7 @@ public final class WorldMesh {
             RasterCamera.Vertex[] v = quad.vertices;
             raster.quad(v[0], v[1], v[2], v[3], quad.texture);
         }
+
         for (var box : unavailable) {
             var floor = box.aabb();
             double y = floor.minY + 0.005;
@@ -120,6 +113,7 @@ public final class WorldMesh {
                     new RasterCamera.Vertex(floor.maxX, y, floor.maxZ, 1, 1, -1),
                     new RasterCamera.Vertex(floor.maxX, y, floor.minZ, 1, 0, -1), UNKNOWN);
         }
+
         return raster.image();
     }
 
@@ -135,6 +129,7 @@ public final class WorldMesh {
                 }
             }
         }
+
         return new RasterCamera.Texture(size, size, pixels);
     }
 
@@ -146,7 +141,7 @@ public final class WorldMesh {
         var box = focus.aabb().inflate(0.001);
         var selection = new ArrayList<MeshQuad>(96);
         int seen = 0;
-        var random = new java.util.Random(42);
+        var random = new Random(42);
         for (var quad : quads) {
             var v = quad.vertices;
             if (!box.contains((v[0].x() + v[2].x()) * 0.5, (v[0].y() + v[2].y()) * 0.5,
@@ -162,6 +157,7 @@ public final class WorldMesh {
                 selection.set(slot, quad);
             }
         }
+
         var faces = new ArrayList<SurfaceQuality.Face>(selection.size());
         for (var quad : selection) {
             var v = quad.vertices;
@@ -175,12 +171,14 @@ public final class WorldMesh {
             if (length < 1e-9) {
                 continue;
             }
+
             var normal = cross.scale(1 / length);
             if (normal.dot(Vec3.atLowerCornerOf(quad.outward.getUnitVec3i())) < 0) {
                 normal = normal.scale(-1);
             }
             faces.add(new SurfaceQuality.Face(center, normal, length * 0.5));
         }
+
         return faces;
     }
 
@@ -190,60 +188,60 @@ public final class WorldMesh {
 
     private static void captureBlock(ClientLevel level, BlockColors blockColors,
             Map<BlockPos, BlockState> snapshot, Map<TextureAtlasSprite, RasterCamera.Texture> textures,
-            List<MeshQuad> output, BlockPos pos, BlockState state, PoseStack pose) {
-        BlockStateModel model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
-        List<BlockModelPart> parts = model.collectParts(RandomSource.create(state.getSeed(pos)));
-        for (BlockModelPart part : parts) {
+            List<MeshQuad> output, BlockPos pos, BlockState state) {
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(RandomSource.create(state.getSeed(pos)), parts);
+        for (BlockStateModelPart part : parts) {
             for (Direction direction : DIRECTIONS) {
                 BlockPos neighborPos = pos.relative(direction);
                 BlockState neighbor = snapshot.getOrDefault(neighborPos, Blocks.AIR.defaultBlockState());
                 if (Block.shouldRenderFace(state, neighbor, direction)) {
-                    captureQuads(level, blockColors, snapshot, textures, output, pos, state, direction, part, pose);
+                    captureQuads(level, blockColors, snapshot, textures, output, pos, state, direction, part);
                 }
             }
-            captureQuads(level, blockColors, snapshot, textures, output, pos, state, null, part, pose);
+
+            captureQuads(level, blockColors, snapshot, textures, output, pos, state, null, part);
         }
     }
 
     private static void captureQuads(ClientLevel level, BlockColors blockColors,
             Map<BlockPos, BlockState> snapshot, Map<TextureAtlasSprite, RasterCamera.Texture> textures,
-            List<MeshQuad> output, BlockPos pos, BlockState state, Direction direction, BlockModelPart part,
-            PoseStack pose) {
+            List<MeshQuad> output, BlockPos pos, BlockState state, Direction direction, BlockStateModelPart part) {
         for (BakedQuad quad : part.getQuads(direction)) {
-            TextureAtlasSprite sprite = quad.sprite();
+            TextureAtlasSprite sprite = quad.materialInfo().sprite();
             RasterCamera.Texture texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
             // Opaque blocks carry no skylight inside their own cells. Sample in front of the face.
-            float illumination = illumination(LevelRenderer.getLightColor(level, pos.relative(quad.direction())));
-            int tint = quad.tintIndex() < 0 ? 0xffffffff : blockColors.getColor(state, level, pos, quad.tintIndex());
-            float red = ((tint >>> 16) & 255) / 255.0f;
-            float green = ((tint >>> 8) & 255) / 255.0f;
-            float blue = (tint & 255) / 255.0f;
-            float[] brightness = new float[4];
-            int[] lightmap = {0, 0, 0, 0};
-            int[] packedVertices = quad.vertices();
-            for (int i = 0; i < 4; i++) {
-                brightness[i] = (quad.shade() ? level.getShade(quad.direction(), true) : 1.0f)
-                        * ambientOcclusion(snapshot, pos, quad.direction(), packedVertices, i) * illumination;
+            float illumination = illumination(LightCoordsUtil.getLightCoords(level, pos.relative(quad.direction())));
+            int tint = quad.materialInfo().isTinted()
+                    ? blockColors.getTintSource(state, quad.materialInfo().tintIndex()).colorInWorld(state, level, pos)
+                    : -1;
+            float shade = quad.materialInfo().shade() ? level.cardinalLighting().byFace(quad.direction()) : 1f;
+            var vertices = new RasterCamera.Vertex[4];
+            for (int i = 0; i < vertices.length; i++) {
+                var p = quad.position(i);
+                float light = shade * illumination * ambientOcclusion(snapshot, pos, quad.direction(), p);
+                int color = ARGB.scaleRGB(tint | 0xff000000, light);
+                long uv = quad.packedUV(i);
+                float u = (UVPair.unpackU(uv) - sprite.getU0()) / (sprite.getU1() - sprite.getU0());
+                float v = (UVPair.unpackV(uv) - sprite.getV0()) / (sprite.getV1() - sprite.getV0());
+                vertices[i] = new RasterCamera.Vertex(pos.getX() + (double) p.x(), pos.getY() + (double) p.y(),
+                        pos.getZ() + (double) p.z(), u, v, color);
             }
 
-            QuadCollector collector = new QuadCollector(sprite);
-            collector.putBulkData(pose.last(), quad, brightness, red, green, blue, 1.0f, lightmap, 0, true);
-            RasterCamera.Vertex[] vertices = collector.finish(pos);
-            if (vertices != null) {
-                output.add(new MeshQuad(vertices, texture, quad.direction()));
-            }
+            output.add(new MeshQuad(vertices, texture, quad.direction()));
         }
     }
 
     private static float ambientOcclusion(Map<BlockPos, BlockState> snapshot, BlockPos pos, Direction face,
-            int[] packedVertices, int vertexIndex) {
+            Vector3fc vertex) {
         if (face == null) {
             return 1.0f;
         }
-        int base = vertexIndex * 8;
-        float x = Float.intBitsToFloat(packedVertices[base]);
-        float y = Float.intBitsToFloat(packedVertices[base + 1]);
-        float z = Float.intBitsToFloat(packedVertices[base + 2]);
+
+        float x = vertex.x();
+        float y = vertex.y();
+        float z = vertex.z();
         int[] tangentA;
         int[] tangentB;
         if (face.getAxis() == Direction.Axis.X) {
@@ -256,6 +254,7 @@ public final class WorldMesh {
             tangentA = new int[]{x < 0.5f ? -1 : 1, 0, 0};
             tangentB = new int[]{0, y < 0.5f ? -1 : 1, 0};
         }
+
         BlockPos outside = pos.relative(face);
         BlockPos sideA = outside.offset(tangentA[0], tangentA[1], tangentA[2]);
         BlockPos sideB = outside.offset(tangentB[0], tangentB[1], tangentB[2]);
@@ -283,25 +282,30 @@ public final class WorldMesh {
             List<MeshQuad> output, BlockPos pos, BlockState state) {
         FluidState fluid = state.getFluidState();
         BlockState above = snapshot.getOrDefault(pos.above(), Blocks.AIR.defaultBlockState());
-        boolean lava = fluid.is(net.minecraft.tags.FluidTags.LAVA);
+        boolean lava = fluid.is(FluidTags.LAVA);
         boolean surface = above.getFluidState().isEmpty() && !above.canOcclude();
         int sides = 0;
+
         for (int i = 0; i < WATER_SIDES.length; i++) {
             var neighbor = snapshot.getOrDefault(pos.relative(WATER_SIDES[i]), Blocks.AIR.defaultBlockState());
             if (!fluid.getType().isSame(neighbor.getFluidState().getType()) && !neighbor.canOcclude()) {
                 sides |= 1 << i;
             }
         }
+
         if (!surface && sides == 0) {
             return;
         }
 
-        TextureAtlasSprite sprite = Minecraft.getInstance().getModelManager()
-                .getAtlas(ModelBakery.WATER_FLOW.atlasLocation())
-                .getSprite(lava ? ResourceLocation.withDefaultNamespace("block/lava_still") : WATER_STILL);
+        TextureAtlasSprite sprite = Minecraft.getInstance().getAtlasManager()
+                .getAtlasOrThrow(AtlasIds.BLOCKS)
+                .getSprite(lava ? Identifier.withDefaultNamespace("block/lava_still") : WATER_STILL);
         RasterCamera.Texture texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
-        int tint = lava ? -1 : blockColors.getColor(Blocks.WATER.defaultBlockState(), level, pos, 0);
-        float illumination = lava ? 1 : illumination(LevelRenderer.getLightColor(level, pos.above()));
+        int tint = lava
+                ? -1
+                : blockColors.getTintSource(Blocks.WATER.defaultBlockState(), 0)
+                        .colorInWorld(Blocks.WATER.defaultBlockState(), level, pos);
+        float illumination = lava ? 1 : illumination(LightCoordsUtil.getLightCoords(level, pos.above()));
         int red = Math.round(((tint >>> 16) & 255) * illumination);
         int green = Math.round(((tint >>> 8) & 255) * illumination);
         int blue = Math.round((tint & 255) * illumination);
@@ -320,6 +324,7 @@ public final class WorldMesh {
                 new RasterCamera.Vertex(x + 1, y + se, z + 1, 1, 1, color),
                 new RasterCamera.Vertex(x + 1, y + ne, z, 1, 0, color)
         };
+
         if (surface) {
             output.add(new MeshQuad(vertices, texture, Direction.UP));
         }
@@ -327,6 +332,7 @@ public final class WorldMesh {
             if ((sides & (1 << i)) == 0) {
                 continue;
             }
+
             var side = WATER_SIDES[i];
             int first = switch (side) {
                 case WEST -> 0;
@@ -336,7 +342,7 @@ public final class WorldMesh {
             };
             var a = vertices[first];
             var b = vertices[(first + 1) % 4];
-            float shade = level.getShade(side, true);
+            float shade = level.cardinalLighting().byFace(side);
             int sideColor = WATER_ALPHA << 24 | Math.round(red * shade) << 16 | Math.round(green * shade) << 8
                     | Math.round(blue * shade);
             output.add(new MeshQuad(new RasterCamera.Vertex[]{
@@ -363,6 +369,7 @@ public final class WorldMesh {
                 if (above != null && fluid.getType().isSame(above.getFluidState().getType())) {
                     return 1;
                 }
+
                 float height = fluid.getOwnHeight();
                 float weighted = height >= 0.8f ? 10 : 1;
                 sum += height * weighted;
@@ -371,6 +378,7 @@ public final class WorldMesh {
                 weight++;
             }
         }
+
         return sum / weight;
     }
 
@@ -386,8 +394,11 @@ public final class WorldMesh {
         if (width <= 0 || height <= 0) {
             throw new IllegalStateException("Sprite has no readable pixels: " + contents.name());
         }
+
         int columns = Math.max(1, image.getWidth() / width);
-        int frame = sprite.isAnimated() ? contents.getUniqueFrames().findFirst().orElse(0) : 0;
+        int frame = sprite.isAnimated() && !contents.getUniqueFrames().isEmpty()
+                ? contents.getUniqueFrames().getInt(0)
+                : 0;
         int rows = Math.max(1, image.getHeight() / height);
         int frameX = frame % columns * width;
         int frameY = frame / columns * height;
@@ -395,6 +406,7 @@ public final class WorldMesh {
             frameX = 0;
             frameY = 0;
         }
+
         if (frameX + width > image.getWidth() || frameY + height > image.getHeight()) {
             frameX = 0;
             frameY = 0;
@@ -405,91 +417,10 @@ public final class WorldMesh {
                 pixels[y * width + x] = image.getPixel(frameX + x, frameY + y);
             }
         }
+
         return new RasterCamera.Texture(width, height, pixels);
     }
 
     private record MeshQuad(RasterCamera.Vertex[] vertices, RasterCamera.Texture texture, Direction outward) {
-    }
-
-    private static class QuadCollector implements VertexConsumer {
-        private final TextureAtlasSprite sprite;
-        private final float[] x = new float[4];
-        private final float[] y = new float[4];
-        private final float[] z = new float[4];
-        private final float[] u = new float[4];
-        private final float[] v = new float[4];
-        private final int[] color = new int[4];
-        int count;
-
-        private QuadCollector(TextureAtlasSprite sprite) {
-            this.sprite = sprite;
-        }
-
-        @Override
-        public VertexConsumer addVertex(float x, float y, float z) {
-            if (count >= 4) {
-                throw new IllegalStateException("A baked quad emitted more than four vertices");
-            }
-            this.x[count] = x;
-            this.y[count] = y;
-            this.z[count] = z;
-            color[count] = 0xffffffff;
-            count++;
-            return this;
-        }
-
-        @Override
-        public VertexConsumer setColor(int red, int green, int blue, int alpha) {
-            int index = currentIndex();
-            color[index] = clamp(alpha) << 24 | clamp(red) << 16 | clamp(green) << 8 | clamp(blue);
-            return this;
-        }
-
-        @Override
-        public VertexConsumer setUv(float u, float v) {
-            int index = currentIndex();
-            this.u[index] = sprite.getUOffset(u);
-            this.v[index] = sprite.getVOffset(v);
-            return this;
-        }
-
-        @Override
-        public VertexConsumer setUv1(int u, int v) {
-            return this;
-        }
-
-        @Override
-        public VertexConsumer setUv2(int u, int v) {
-            return this;
-        }
-
-        @Override
-        public VertexConsumer setNormal(float x, float y, float z) {
-            return this;
-        }
-
-        RasterCamera.Vertex[] finish(BlockPos pos) {
-            if (count != 4) {
-                return null;
-            }
-            RasterCamera.Vertex[] result = new RasterCamera.Vertex[4];
-            for (int i = 0; i < 4; i++) {
-                // Leave baked model vertices in local floats until applying the world position.
-                result[i] = new RasterCamera.Vertex(pos.getX() + (double) x[i], pos.getY() + (double) y[i],
-                        pos.getZ() + (double) z[i], u[i], v[i], color[i]);
-            }
-            return result;
-        }
-
-        private int currentIndex() {
-            if (count == 0) {
-                throw new IllegalStateException("Vertex attributes arrived before a position");
-            }
-            return count - 1;
-        }
-
-        private static int clamp(int component) {
-            return Math.max(0, Math.min(255, component));
-        }
     }
 }

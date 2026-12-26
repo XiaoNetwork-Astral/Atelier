@@ -12,7 +12,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 
+import com.google.gson.JsonParser;
+
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -32,8 +35,10 @@ final class ConversationStoreTest {
     @AfterEach
     void checkArchiveCleanup() throws IOException, InterruptedException {
         Path folder = directory.resolve("conversations");
-        if (Files.notExists(folder))
+        if (Files.notExists(folder)) {
             return;
+        }
+
         Path archive;
         try (var files = Files.list(folder)) {
             var paths = files.toList();
@@ -41,6 +46,7 @@ final class ConversationStoreTest {
             archive = paths.getFirst();
             assertTrue(archive.getFileName().toString().endsWith(".json"));
         }
+
         Files.delete(archive);
         // Windows may temporarily retain the directory entry after the file has been unlinked.
         for (int retry = 0;; retry++) {
@@ -48,8 +54,10 @@ final class ConversationStoreTest {
                 Files.delete(folder);
                 return;
             } catch (DirectoryNotEmptyException pending) {
-                if (retry >= 25)
+                if (retry >= 25) {
                     throw pending;
+                }
+
                 Thread.sleep(10);
             }
         }
@@ -73,8 +81,10 @@ final class ConversationStoreTest {
         storage.write(pages);
         var reopened = new ConversationStore(directory, player, "server:localhost:25565");
         assertEquals(pages, reopened.read());
-        for (var name : List.of("server:localhost:25566", "save:localhost:25565", "server:elsewhere:25565"))
+
+        for (var name : List.of("server:localhost:25566", "save:localhost:25565", "server:elsewhere:25565")) {
             assertTrue(new ConversationStore(directory, player, name).read().isEmpty());
+        }
         assertTrue(new ConversationStore(directory, UUID.randomUUID(), "server:localhost:25565").read().isEmpty());
         reopened.write(List.of());
         assertTrue(storage.read().isEmpty());
@@ -87,7 +97,7 @@ final class ConversationStoreTest {
         storage.write(pages);
         try (var files = Files.list(directory.resolve("conversations"))) {
             var file = files.findFirst().orElseThrow();
-            var json = com.google.gson.JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
             var chats = json.getAsJsonArray("pages").get(0).getAsJsonObject().getAsJsonArray("chats");
             var legacy = chats.get(0).getAsJsonObject();
             legacy.remove("scope");
@@ -97,11 +107,12 @@ final class ConversationStoreTest {
             chats.add(other);
             Files.writeString(file, json.toString());
         }
+
         var upgraded = storage.read();
         var records = upgraded.getFirst().chats();
         assertEquals(chat.messages(), records.getFirst().messages());
         assertFalse(records.getFirst().paused());
-        org.junit.jupiter.api.Assertions.assertNotEquals(records.getFirst().scope(), records.getLast().scope());
+        Assertions.assertNotEquals(records.getFirst().scope(), records.getLast().scope());
         storage.write(upgraded);
         assertEquals(upgraded, storage.read());
     }
@@ -114,6 +125,7 @@ final class ConversationStoreTest {
         try (var files = Files.list(directory.resolve("conversations"))) {
             var file = files.findFirst().orElseThrow();
             assertFalse(file.toString().contains("private-folder"));
+
             for (var text : List.of("{", "null", "{\"version\":2,\"pages\":[]}", "{\"version\":1,\"pages\":[null]}")) {
                 Files.writeString(file, text);
                 assertThrows(IOException.class, storage::read);

@@ -19,14 +19,17 @@ final class HistoryStorageTest {
                 pages.add(store.store(ByteBuffer.allocate(16).putLong(i).putLong(~i).flip()));
                 assertTrue(store.residentBytes() <= 96);
             }
-            for (int pass = 0; pass < 3; pass++)
+
+            for (int pass = 0; pass < 3; pass++) {
                 for (int i = 799; i >= 0; i--) {
                     var bytes = pages.get(i).read();
                     assertEquals(i, bytes.getLong(0));
                     assertEquals(~i, bytes.getLong(8));
                     assertTrue(store.residentBytes() <= 96);
                 }
+            }
         }
+
         assertEquals(0, store.residentBytes());
         assertThrows(IllegalStateException.class, pages.getFirst()::read);
     }

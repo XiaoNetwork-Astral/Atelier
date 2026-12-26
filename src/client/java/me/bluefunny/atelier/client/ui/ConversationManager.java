@@ -2,7 +2,8 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.List;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
@@ -11,14 +12,22 @@ import me.bluefunny.atelier.client.Conversations;
 final class ConversationManager extends Window {
     private record Row(AtelierSession session, String title, String detail, boolean removable) {
     }
+
     private final AtelierScreen chat;
     private final Conversations book;
     private final ManagementSearch search = new ManagementSearch();
     private final boolean pending;
-    private int x, y, w, h, page, pages, rows;
+    private int x;
+    private int y;
+    private int w;
+    private int h;
+    private int page;
+    private int pages;
+    private int rows;
     private List<Row> entries = List.of();
     private AtelierSession confirming;
-    private boolean selected, canCreate;
+    private boolean selected;
+    private boolean canCreate;
 
     ConversationManager(AtelierScreen chat, Conversations book, boolean pending) {
         super(Component.translatable(pending ? "atelier.conversation.pending" : "atelier.conversation.manage"), chat);
@@ -31,6 +40,7 @@ final class ConversationManager extends Window {
     protected boolean embedded() {
         return true;
     }
+
     @Override
     protected void positioned(int left, int top) {
         x = left;
@@ -42,8 +52,9 @@ final class ConversationManager extends Window {
     }
 
     void switchPage(boolean next) {
-        if (pending != next)
+        if (pending != next) {
             replacePage(new ConversationManager(chat, book, next));
+        }
     }
 
     private List<Row> filtered() {
@@ -72,15 +83,18 @@ final class ConversationManager extends Window {
             confirming = null;
             rebuildWidgets();
         }));
+
         entries = filtered();
-        if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable()))
+        if (confirming != null && entries.stream().noneMatch(r -> r.session() == confirming && r.removable())) {
             confirming = null;
+        }
         int stride = pending ? Panel.ITEM_STEP : Panel.STEP;
         rows = Math.max(1, (h - Panel.PAGE_FIRST - Panel.FOOTER + Panel.GAP) / stride);
         pages = (entries.size() + rows - 1) / rows;
         page = Math.clamp(page, 0, Math.max(0, pages - 1));
         int first = page * rows;
         int end = x + w - Panel.INSET;
+
         for (int i = first; i < Math.min(first + rows, entries.size()); i++) {
             var row = entries.get(i);
             var session = row.session();
@@ -95,19 +109,24 @@ final class ConversationManager extends Window {
                         .bounds(end - Panel.CONTROL, top, Panel.CONTROL, Panel.CONTROL));
                 edge -= Panel.STEP;
             }
+
             var button = Panel.button(x + Panel.INSET, top, edge - x - Panel.INSET, Component.literal(row.title()),
                     () -> {
-                        if (book.all().contains(session))
+                        if (book.all().contains(session)) {
                             chat.select(session);
+                        }
+
                         onClose();
                     });
-            if (pending)
+            if (pending) {
                 button.supporting(row.detail());
-            else if (confirm)
+            } else if (confirm) {
                 button.aligned().tonal().danger(true)
                         .value(Component.translatable("atelier.conversation.confirm_delete").getString());
-            else
+            } else {
                 button.aligned().value(row.detail()).arrow();
+            }
+
             addRenderableWidget(button.selected(session == book.active()));
         }
         if (!chat.hasSessionRail()) {
@@ -120,6 +139,7 @@ final class ConversationManager extends Window {
                             onClose();
                         })).active = canCreate;
             }
+
             addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(w / 2 - 20, 110),
                     Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
                     () -> switchPage(!pending)).aligned());
@@ -132,58 +152,74 @@ final class ConversationManager extends Window {
                     () -> move(1))).active = page + 1 < pages;
         }
     }
+
     @Override
     protected boolean contextClick(double mx, double my) {
         if (pending || mx < x + Panel.INSET || mx >= x + w - Panel.INSET || my < y + Panel.PAGE_FIRST
-                || my >= y + Panel.PAGE_FIRST + rows * Panel.STEP)
+                || my >= y + Panel.PAGE_FIRST + rows * Panel.STEP) {
             return false;
+        }
+
         int row = (int) my - y - Panel.PAGE_FIRST;
         int index = page * rows + row / Panel.STEP;
-        if (index >= entries.size() || row % Panel.STEP >= Panel.CONTROL)
+        if (index >= entries.size() || row % Panel.STEP >= Panel.CONTROL) {
             return false;
+        }
+
         ConversationMenu.show(this, chat, entries.get(index).session(), mx, my);
         return true;
     }
+
     void requestRemoval(AtelierSession target) {
-        for (int i = 0; i < entries.size(); i++)
+        for (int i = 0; i < entries.size(); i++) {
             if (entries.get(i).session() == target) {
                 page = i / rows;
                 remove(target);
                 return;
             }
+        }
     }
+
     private void remove(AtelierSession target) {
-        if (confirming == target || net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
+        if (confirming == target || Minecraft.getInstance().hasShiftDown()) {
             book.remove(target);
             confirming = null;
-        } else if (book.removable(target))
+        } else if (book.removable(target)) {
             confirming = target;
+        }
+
         rebuildWidgets();
     }
+
     private void move(int delta) {
-        if (page + delta < 0 || page + delta >= pages)
+        if (page + delta < 0 || page + delta >= pages) {
             return;
+        }
         page += delta;
         confirming = null;
         refreshContent();
         rebuildWidgets();
     }
+
     @Override
     protected boolean scroll(double mx, double my, double dx, double dy) {
         move(-(int) Math.signum(dy));
         return true;
     }
+
     @Override
     protected void update() {
         if (!entries.equals(filtered()) || !pending && !chat.hasSessionRail() &&
                 (selected != book.active().anchors().hasSelection()
-                        || canCreate != (selected && !book.opening() && book.active().ready())))
+                        || canCreate != (selected && !book.opening() && book.active().ready()))) {
             rebuildWidgets();
+        }
     }
+
     @Override
-    protected void paint(GuiGraphics g, int mx, int my, float delta) {
+    protected void paint(GuiGraphicsExtractor g, int mx, int my, float delta) {
         Panel.page(g, x, y, w, h, opacity);
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
+        g.text(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
                 x + 30,
                 y + 9,
                 Panel.alpha(Panel.AQUA, opacity), false);
@@ -191,13 +227,14 @@ final class ConversationManager extends Window {
             String message = Component.translatable(!search.empty()
                     ? "atelier.search.empty"
                     : pending ? "atelier.conversation.no_pending" : "atelier.conversation.empty").getString();
-            g.drawString(font, message, x + (w - font.width(message)) / 2, y + (h - 8) / 2,
+            g.text(font, message, x + (w - font.width(message)) / 2, y + (h - 8) / 2,
                     Panel.alpha(Panel.MUTED, opacity), false);
         } else if (pages > 1) {
             String count = (page + 1) + " / " + pages;
-            g.drawString(font, count, x + w - 62 - font.width(count), y + h - 20, Panel.alpha(Panel.MUTED, opacity),
+            g.text(font, count, x + w - 62 - font.width(count), y + h - 20, Panel.alpha(Panel.MUTED, opacity),
                     false);
         }
+
         widgets(g, mx, my, delta);
         paintRefresh(g, x + 8, y + Panel.PAGE_FIRST, w - 16, h - Panel.PAGE_FIRST - Panel.FOOTER);
     }

@@ -13,8 +13,10 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -43,7 +45,7 @@ public final class SignIn implements AutoCloseable {
         return thread;
     });
 
-    private final java.util.Set<Pending> listeners = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Set<Pending> listeners = ConcurrentHashMap.newKeySet();
     private Pending pending;
     private Session active;
     private CompletableFuture<Boolean> ending;
@@ -87,8 +89,10 @@ public final class SignIn implements AutoCloseable {
         if (pending != null || ending != null) {
             throw new Failure(Reason.BUSY);
         }
-        if (active != null && !active.account.id().equals(accountId))
+        if (active != null && !active.account.id().equals(accountId)) {
             throw new Failure(Reason.ACCOUNT_MISMATCH);
+        }
+
         var selected = accountId == null
                 ? null
                 : registrations.accounts().stream()
@@ -96,6 +100,7 @@ public final class SignIn implements AutoCloseable {
                         .findFirst().orElseThrow(() -> new Failure(Reason.ACCOUNT_MISMATCH));
         String hostId = registrations.hostId();
         String clientId = selected == null ? retryClientId : selected.clientId();
+
         try {
             InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
             HttpServer server = HttpServer.create(new InetSocketAddress(loopback, 0), 4);
@@ -130,6 +135,7 @@ public final class SignIn implements AutoCloseable {
             pending = null;
             retryClientId = null;
         }
+
         cancel(attempt);
     }
 
@@ -142,6 +148,7 @@ public final class SignIn implements AutoCloseable {
                 || !active.credentials.planGranted()) {
             return false;
         }
+
         return active.credentials.refreshToken() != null || active.credentials.expiresAt().isAfter(clock.instant());
     }
 
@@ -167,6 +174,7 @@ public final class SignIn implements AutoCloseable {
         if (session == null || session != active || session.credentials == null) {
             return CompletableFuture.failedFuture(new Failure(Reason.SIGN_IN_REQUIRED));
         }
+
         if (session.disabled != null) {
             return CompletableFuture.failedFuture(new Failure(session.disabled));
         }
@@ -174,11 +182,13 @@ public final class SignIn implements AutoCloseable {
         if (!credentials.planGranted()) {
             return CompletableFuture.failedFuture(new Failure(Reason.PLAN_REQUIRED));
         }
+
         var now = clock.instant();
         if (now.isBefore(credentials.refreshAt())
                 || (credentials.refreshToken() == null && now.isBefore(credentials.expiresAt()))) {
             return CompletableFuture.completedFuture(credentials.accessToken());
         }
+
         if (credentials.refreshToken() == null) {
             session.credentials = null;
             return CompletableFuture.failedFuture(new Failure(Reason.SIGN_IN_REQUIRED));
@@ -192,6 +202,7 @@ public final class SignIn implements AutoCloseable {
                 if (!updated.planGranted()) {
                     throw new Failure(Reason.PLAN_REQUIRED);
                 }
+
                 return updated.accessToken();
             }
         });
@@ -215,6 +226,7 @@ public final class SignIn implements AutoCloseable {
                                 session.disabled = failure.reason();
                             }
                         }
+
                         session.refresh = null;
                     }
                     if (failure == null) {
@@ -236,6 +248,7 @@ public final class SignIn implements AutoCloseable {
             if (closed) {
                 return CompletableFuture.completedFuture(false);
             }
+
             if (ending != null) {
                 return ending.copy();
             }
@@ -251,6 +264,7 @@ public final class SignIn implements AutoCloseable {
                 session.revoking = true;
             }
         }
+
         cancel(attempt);
         var ready = refresh == null
                 ? CompletableFuture.completedFuture(null)
@@ -261,6 +275,7 @@ public final class SignIn implements AutoCloseable {
                 ending = null;
                 revoked = !closed && error == null && Boolean.TRUE.equals(confirmed);
             }
+
             completion.complete(revoked);
         });
         return completion.copy();
@@ -276,6 +291,7 @@ public final class SignIn implements AutoCloseable {
             session.credentials = null;
             session.revoking = false;
         }
+
         return refreshToken == null
                 ? CompletableFuture.completedFuture(true)
                 : oauth.revoke(session.registration.clientId(), refreshToken);
@@ -294,6 +310,7 @@ public final class SignIn implements AutoCloseable {
                 exchange.sendResponseHeaders(400, -1);
                 return;
             }
+
             SignInPage.status(exchange, attempt.result, attempt.chinese);
         }
     }
@@ -305,11 +322,13 @@ public final class SignIn implements AutoCloseable {
                 SignInPage.page(exchange, false, attempt.chinese, "", randomValue(18));
                 return;
             }
+
             Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
             if (!OpenAiIdentity.constantTimeEquals(attempt.state, query.get("state")) || !claim(attempt)) {
                 SignInPage.page(exchange, false, attempt.chinese, "", randomValue(18));
                 return;
             }
+
             parameters = query;
             SignInPage.page(exchange, true, attempt.chinese, attempt.resultPath, randomValue(18));
         } catch (IOException | RuntimeException ignored) {
@@ -344,6 +363,7 @@ public final class SignIn implements AutoCloseable {
             fail(attempt, new Failure(reason, detail));
             return;
         }
+
         String clientId = query.get("client_id");
         if (clientId == null) {
             clientId = attempt.clientId;
@@ -354,6 +374,7 @@ public final class SignIn implements AutoCloseable {
             fail(attempt, new Failure(Reason.INVALID_CALLBACK));
             return;
         }
+
         String issuedClientId = clientId;
         oauth.exchange(issuedClientId, code, attempt.verifier, attempt.redirect, attempt.nonce,
                 () -> isPending(attempt))
@@ -384,14 +405,17 @@ public final class SignIn implements AutoCloseable {
                         && !attempt.selected.matches(attempt.hostId, authorization.profile().subject())) {
                     throw new Failure(Reason.ACCOUNT_MISMATCH);
                 }
+
                 var registration = registrations.register(attempt.hostId, clientId, authorization.profile().subject());
                 if (active != null) {
                     active.credentials = null;
                 }
                 account = registration.account();
                 var name = authorization.profile().displayName();
-                if (name != null && !name.isBlank())
+                if (name != null && !name.isBlank()) {
                     account = new Account(account.id(), name);
+                }
+
                 active = new Session(registration, authorization.credentials(), account, attempt.hostId, attempt.nonce);
                 pending = null;
             }
@@ -399,6 +423,7 @@ public final class SignIn implements AutoCloseable {
             fail(attempt, safeFailure(invalid));
             return;
         }
+
         attempt.finish(authorization.credentials().planGranted() ? Result.APPROVED : Result.LIMITED);
         attempt.completion.complete(account);
     }
@@ -412,6 +437,7 @@ public final class SignIn implements AutoCloseable {
             if (pending != attempt) {
                 return;
             }
+
             pending = null;
             retryClientId = retryClient;
         }
@@ -437,6 +463,7 @@ public final class SignIn implements AutoCloseable {
                 if (equals <= 0) {
                     return Map.of();
                 }
+
                 String key = URLDecoder.decode(parameter.substring(0, equals), StandardCharsets.UTF_8);
                 String value = URLDecoder.decode(parameter.substring(equals + 1), StandardCharsets.UTF_8);
                 if (parameters.putIfAbsent(key, value) != null) {
@@ -446,6 +473,7 @@ public final class SignIn implements AutoCloseable {
         } catch (IllegalArgumentException invalidEncoding) {
             return Map.of();
         }
+
         return parameters;
     }
 
@@ -468,6 +496,7 @@ public final class SignIn implements AutoCloseable {
             if (closed) {
                 return;
             }
+
             closed = true;
             attempt = pending;
             pending = null;
@@ -476,6 +505,7 @@ public final class SignIn implements AutoCloseable {
                 active.credentials = null;
                 active = null;
             }
+
             signOut = ending;
         }
         cancel(attempt);
@@ -502,20 +532,34 @@ public final class SignIn implements AutoCloseable {
     }
 
     public enum Reason {
-        CANCELLED("ChatGPT sign-in was cancelled"), TIMEOUT("ChatGPT sign-in expired"), DECLINED(
-                "ChatGPT authorization was declined"), INVALID_CALLBACK(
-                        "The ChatGPT authorization callback was invalid"), INVALID_IDENTITY(
-                                "The ChatGPT identity could not be verified"), ACCOUNT_MISMATCH(
-                                        "The ChatGPT account does not match the saved registration"), INVALID_GRANT(
-                                                "The ChatGPT authorization code expired or was already used"), INVALID_CLIENT(
-                                                        "ChatGPT rejected this client registration"), PLAN_REQUIRED(
-                                                                "ChatGPT plan usage was not granted"), SIGN_IN_REQUIRED(
-                                                                        "Sign in with ChatGPT again"), UNAVAILABLE(
-                                                                                "ChatGPT authorization is currently unavailable"), LOOPBACK_UNAVAILABLE(
-                                                                                        "Could not start the local ChatGPT callback listener"), LOCAL_STORAGE(
-                                                                                                "Could not read or save local ChatGPT registrations"), BUSY(
-                                                                                                        "Another ChatGPT authorization operation is in progress"), CLOSED(
-                                                                                                                "The ChatGPT connection has closed");
+        CANCELLED("ChatGPT sign-in was cancelled"),
+        TIMEOUT("ChatGPT sign-in expired"),
+        DECLINED(
+                "ChatGPT authorization was declined"),
+        INVALID_CALLBACK(
+                "The ChatGPT authorization callback was invalid"),
+        INVALID_IDENTITY(
+                "The ChatGPT identity could not be verified"),
+        ACCOUNT_MISMATCH(
+                "The ChatGPT account does not match the saved registration"),
+        INVALID_GRANT(
+                "The ChatGPT authorization code expired or was already used"),
+        INVALID_CLIENT(
+                "ChatGPT rejected this client registration"),
+        PLAN_REQUIRED(
+                "ChatGPT plan usage was not granted"),
+        SIGN_IN_REQUIRED(
+                "Sign in with ChatGPT again"),
+        UNAVAILABLE(
+                "ChatGPT authorization is currently unavailable"),
+        LOOPBACK_UNAVAILABLE(
+                "Could not start the local ChatGPT callback listener"),
+        LOCAL_STORAGE(
+                "Could not read or save local ChatGPT registrations"),
+        BUSY(
+                "Another ChatGPT authorization operation is in progress"),
+        CLOSED(
+                "The ChatGPT connection has closed");
 
         private final String message;
 
@@ -589,14 +633,17 @@ public final class SignIn implements AutoCloseable {
 
         private void finish(Result outcome) {
             result = outcome;
-            if (timeout != null)
+            if (timeout != null) {
                 timeout.cancel(false);
+            }
+
             synchronized (SignIn.this) {
                 if (callbackReceived && !closed) {
                     timer.schedule(this::stopListener, 30, TimeUnit.SECONDS);
                     return;
                 }
             }
+
             stopListener();
         }
     }

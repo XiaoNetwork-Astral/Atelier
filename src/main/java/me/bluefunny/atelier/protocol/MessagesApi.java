@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.HashSet;
+import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -18,6 +19,7 @@ final class MessagesApi {
             tool.add("input_schema", tool.remove("parameters"));
             tools.add(tool);
         }
+
         body.add("tools", tools);
         var messages = new JsonArray();
         var system = new StringBuilder();
@@ -29,6 +31,7 @@ final class MessagesApi {
                 system.append(content.getAsString()).append('\n');
                 continue;
             }
+
             String target = role.equals("assistant") ? "assistant" : "user";
             var last = messages.isEmpty() ? null : messages.get(messages.size() - 1).getAsJsonObject();
             if (last == null || !target.equals(last.get("role").getAsString())) {
@@ -37,6 +40,7 @@ final class MessagesApi {
                 last.add("content", new JsonArray());
                 messages.add(last);
             }
+
             var blocks = last.getAsJsonArray("content");
             if (role.equals("tool")) {
                 var block = new JsonObject();
@@ -52,8 +56,10 @@ final class MessagesApi {
                     if ("image_url".equals(ModelChoice.text(block, "type"))) {
                         String data = block.getAsJsonObject("image_url").get("url").getAsString();
                         int index = data.indexOf(";base64,");
-                        if (!data.startsWith("data:image/") || index < 0)
+                        if (!data.startsWith("data:image/") || index < 0) {
                             throw new IllegalArgumentException("Expected inline image");
+                        }
+
                         var source = new JsonObject();
                         source.addProperty("type", "base64");
                         source.addProperty("media_type", data.substring(5, index));
@@ -62,8 +68,9 @@ final class MessagesApi {
                         image.addProperty("type", "image");
                         image.add("source", source);
                         blocks.add(image);
-                    } else
+                    } else {
                         blocks.add(block);
+                    }
                 }
             } else {
                 var block = new JsonObject();
@@ -72,6 +79,7 @@ final class MessagesApi {
                 blocks.add(block);
             }
         }
+
         body.addProperty("system", system.toString());
         body.add("messages", messages);
         return body;
@@ -80,8 +88,10 @@ final class MessagesApi {
     static JsonObject reply(JsonObject response) {
         var blocks = response.getAsJsonArray("content");
         String stop = ModelChoice.text(response, "stop_reason");
-        if (!java.util.Set.of("tool_use", "end_turn", "stop_sequence").contains(stop))
+        if (!Set.of("tool_use", "end_turn", "stop_sequence").contains(stop)) {
             throw new IllegalArgumentException("Incomplete message");
+        }
+
         var text = new StringBuilder();
         var calls = new JsonArray();
         var ids = new HashSet<String>();
@@ -91,10 +101,13 @@ final class MessagesApi {
                 case "text" -> text.append(block.get("text").getAsString());
                 case "thinking", "redacted_thinking" -> {
                 }
+
                 case "tool_use" -> {
                     String id = ModelChoice.text(block, "id");
-                    if (id.isEmpty() || !ids.add(id))
+                    if (id.isEmpty() || !ids.add(id)) {
                         throw new IllegalArgumentException("Duplicate tool ID");
+                    }
+
                     var function = new JsonObject();
                     function.add("name", block.get("name"));
                     function.addProperty("arguments", block.getAsJsonObject("input").toString());
@@ -104,17 +117,22 @@ final class MessagesApi {
                     call.add("function", function);
                     calls.add(call);
                 }
+
                 default -> throw new IllegalArgumentException("Unsupported block");
             }
         }
-        if (calls.isEmpty() == stop.equals("tool_use"))
+        if (calls.isEmpty() == stop.equals("tool_use")) {
             throw new IllegalArgumentException("Missing tool boundary");
+        }
+
         var result = new JsonObject();
         result.addProperty("role", "assistant");
         result.addProperty("content", text.toString());
         result.add("messages_blocks", blocks);
-        if (!calls.isEmpty())
+        if (!calls.isEmpty()) {
             result.add("tool_calls", calls);
+        }
+
         return result;
     }
 }

@@ -3,8 +3,10 @@ package me.bluefunny.atelier.edit;
 import java.util.AbstractSet;
 import java.util.BitSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -35,36 +37,46 @@ public final class SectionCells extends AbstractSet<BlockPos> {
 
     boolean covers(EditPages.Page page) {
         var cells = sections.get(page.section());
-        if (cells == null)
+        if (cells == null) {
             return false;
+        }
+
         var rest = (BitSet) page.cells().clone();
         rest.andNot(cells);
         return rest.isEmpty();
     }
 
     public boolean intersects(EditPages other) {
-        for (var page : other.pages())
-            if (intersects(page))
+        for (var page : other.pages()) {
+            if (intersects(page)) {
                 return true;
+            }
+        }
+
         return false;
     }
 
     /** Remove cells section by section without materializing large edits as positions. */
     public boolean subtract(SectionCells other) {
         int previous = count;
-        if (other == this)
+        if (other == this) {
             clear();
-        else
+        } else {
             other.sections((id, removed) -> {
                 var cells = sections.get(id);
-                if (cells == null)
+                if (cells == null) {
                     return;
+                }
+
                 int before = cells.cardinality();
                 cells.andNot(removed);
                 count -= before - cells.cardinality();
-                if (cells.isEmpty())
+                if (cells.isEmpty()) {
                     sections.remove(id);
+                }
             });
+        }
+
         return count != previous;
     }
 
@@ -79,8 +91,10 @@ public final class SectionCells extends AbstractSet<BlockPos> {
     public boolean add(BlockPos pos) {
         var cells = sections.computeIfAbsent(SectionPos.asLong(pos), k -> new BitSet());
         int index = SectionPos.sectionRelativePos(pos);
-        if (cells.get(index))
+        if (cells.get(index)) {
             return false;
+        }
+
         cells.set(index);
         count++;
         return true;
@@ -88,20 +102,26 @@ public final class SectionCells extends AbstractSet<BlockPos> {
 
     @Override
     public boolean contains(Object key) {
-        if (!(key instanceof BlockPos pos))
+        if (!(key instanceof BlockPos pos)) {
             return false;
+        }
+
         var cells = sections.get(SectionPos.asLong(pos));
         return cells != null && cells.get(SectionPos.sectionRelativePos(pos));
     }
 
     @Override
     public boolean remove(Object key) {
-        if (!(key instanceof BlockPos pos))
+        if (!(key instanceof BlockPos pos)) {
             return false;
+        }
+
         var cells = sections.get(SectionPos.asLong(pos));
         int index = SectionPos.sectionRelativePos(pos);
-        if (cells == null || !cells.get(index))
+        if (cells == null || !cells.get(index)) {
             return false;
+        }
+
         cells.clear(index);
         count--;
         return true;
@@ -109,37 +129,46 @@ public final class SectionCells extends AbstractSet<BlockPos> {
 
     public void sections(BiConsumer<Long, BitSet> visit) {
         sections.long2ObjectEntrySet().forEach(e -> {
-            if (!e.getValue().isEmpty())
+            if (!e.getValue().isEmpty()) {
                 visit.accept(e.getLongKey(), e.getValue());
+            }
         });
     }
 
-    public static void each(long id, BitSet bits, java.util.function.Consumer<BlockPos> consumer) {
+    public static void each(long id, BitSet bits, Consumer<BlockPos> consumer) {
         var section = SectionPos.of(id);
-        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
+        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1)) {
             consumer.accept(section.relativeToBlockPos((short) i));
+        }
     }
 
-    public boolean coveredBy(java.util.List<BlockBox> areas) {
+    public boolean coveredBy(List<BlockBox> areas) {
         for (var entry : sections.long2ObjectEntrySet()) {
             var section = SectionPos.of(entry.getLongKey());
             if (areas.stream().anyMatch(area -> area.contains(section.origin())
-                    && area.contains(section.origin().offset(15, 15, 15))))
+                    && area.contains(section.origin().offset(15, 15, 15)))) {
                 continue;
+            }
+
             var bits = entry.getValue();
             for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1)) {
                 var pos = section.relativeToBlockPos((short) i);
-                if (areas.stream().noneMatch(area -> area.contains(pos)))
+                if (areas.stream().noneMatch(area -> area.contains(pos))) {
                     return false;
+                }
             }
         }
+
         return true;
     }
 
     public boolean overlaps(BlockBox box) {
-        for (var entry : sections.long2ObjectEntrySet())
-            if (overlaps(entry.getLongKey(), entry.getValue(), box))
+        for (var entry : sections.long2ObjectEntrySet()) {
+            if (overlaps(entry.getLongKey(), entry.getValue(), box)) {
                 return true;
+            }
+        }
+
         return false;
     }
 
@@ -149,11 +178,16 @@ public final class SectionCells extends AbstractSet<BlockPos> {
         var section = SectionPos.of(id);
         if (section.minBlockX() > max.getX() || section.maxBlockX() < min.getX()
                 || section.minBlockY() > max.getY() || section.maxBlockY() < min.getY()
-                || section.minBlockZ() > max.getZ() || section.maxBlockZ() < min.getZ())
+                || section.minBlockZ() > max.getZ() || section.maxBlockZ() < min.getZ()) {
             return false;
-        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1))
-            if (box.contains(section.relativeToBlockPos((short) i)))
+        }
+
+        for (int i = bits.nextSetBit(0); i >= 0; i = bits.nextSetBit(i + 1)) {
+            if (box.contains(section.relativeToBlockPos((short) i))) {
                 return true;
+            }
+        }
+
         return false;
     }
 
@@ -174,20 +208,27 @@ public final class SectionCells extends AbstractSet<BlockPos> {
                     section = SectionPos.of(entry.getLongKey());
                     next = current.nextSetBit(0);
                 }
+
                 return next >= 0;
             }
+
             @Override
             public BlockPos next() {
-                if (!hasNext())
+                if (!hasNext()) {
                     throw new NoSuchElementException();
+                }
+
                 previous = section.relativeToBlockPos((short) next);
                 next = current.nextSetBit(next + 1);
                 return previous;
             }
+
             @Override
             public void remove() {
-                if (previous == null)
+                if (previous == null) {
                     throw new IllegalStateException();
+                }
+
                 SectionCells.this.remove(previous);
                 previous = null;
             }

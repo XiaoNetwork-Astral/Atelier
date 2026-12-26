@@ -2,16 +2,20 @@ package me.bluefunny.atelier.server;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
 
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.Connections;
@@ -25,8 +29,10 @@ final class EditScan {
     interface Visit {
         void accept(BuildAction action, List<Edit> range, WorldSurvey world, Set<BlockPos> reshaped);
     }
+
     private record Range(BuildAction action, List<Edit> edits, EditPages.Page page) {
     }
+
     private final ArrayDeque<Range> ranges = new ArrayDeque<>();
     private final DraftProjection overlay;
     private final SelectionAccess access;
@@ -46,14 +52,17 @@ final class EditScan {
         this.marks = marks;
         this.scope = scope;
         for (var action : actions) {
-            if (overlay != null)
+            if (overlay != null) {
                 overlay.include(action);
+            }
+
             var edits = action.edits();
             int start = 0;
             if (action.pages() != null) {
                 for (var page : action.pages().pages()) {
                     ranges.add(new Range(action, edits.subList(page.start(), page.start() + page.count()), page));
                 }
+
                 start = action.pages().size();
             }
             // Small actions and linked tails may span many non-contiguous chunks.
@@ -61,12 +70,13 @@ final class EditScan {
                 int end = Math.min(edits.size(), start + 1024);
                 var chunks = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
                 for (int i = start; i < end; i++) {
-                    chunks.add(net.minecraft.world.level.ChunkPos.asLong(edits.get(i).pos()));
+                    chunks.add(ChunkPos.pack(edits.get(i).pos()));
                     if (chunks.size() > 32) {
                         end = i;
                         break;
                     }
                 }
+
                 ranges.add(new Range(action, edits.subList(start, end), null));
                 start = end;
             }
@@ -84,18 +94,23 @@ final class EditScan {
                     ? !targets.intersects(r.page())
                     : r.edits().stream().noneMatch(e -> targets.contains(e.pos())));
         }
-        if (targets.size() <= EditPages.THRESHOLD)
+        if (targets.size() <= EditPages.THRESHOLD) {
             return this;
-        var sections = new java.util.LinkedHashMap<Long, List<Range>>();
+        }
+
+        var sections = new LinkedHashMap<Long, List<Range>>();
         for (var range : ranges) {
             if (range.page() != null) {
                 sections.computeIfAbsent(range.page().section(), key -> new ArrayList<>()).add(range);
                 continue;
             }
-            var grouped = new java.util.LinkedHashMap<Long, List<Edit>>();
-            for (var edit : range.edits())
-                grouped.computeIfAbsent(net.minecraft.core.SectionPos.asLong(edit.pos()), key -> new ArrayList<>())
+
+            var grouped = new LinkedHashMap<Long, List<Edit>>();
+            for (var edit : range.edits()) {
+                grouped.computeIfAbsent(SectionPos.asLong(edit.pos()), key -> new ArrayList<>())
                         .add(edit);
+            }
+
             grouped.forEach((key, part) -> sections.computeIfAbsent(key, k -> new ArrayList<>())
                     .add(new Range(range.action(), part, null)));
         }
@@ -105,20 +120,25 @@ final class EditScan {
     }
 
     <T> CompletableFuture<T> run(WorkSlices slices, BooleanSupplier stale, Set<BlockPos> references,
-            Visit visit, java.util.function.Function<SectionCells, T> finish) {
+            Visit visit, Function<SectionCells, T> finish) {
         var inspection = marks.new Inspection();
         BooleanSupplier cancelled = () -> stale.getAsBoolean() || !access.equals(SelectionAccess.current(player));
         Supplier<CompletableFuture<Boolean>> step = () -> {
-            if (cancelled.getAsBoolean())
+            if (cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Cancelled while checking the world");
+            }
+
             var range = ranges.poll();
-            if (range == null)
+            if (range == null) {
                 return CompletableFuture.completedFuture(false);
+            }
             return read(range, cancelled, references, visit, inspection).thenApply(done -> !ranges.isEmpty());
         };
         Supplier<T> done = () -> {
-            if (cancelled.getAsBoolean())
+            if (cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Design changed during validation");
+            }
+
             return finish.apply(inspection.changed);
         };
         try {
@@ -138,19 +158,25 @@ final class EditScan {
         points.addAll(references);
         var page = range.page();
         boolean shaped = overlay != null && (page == null ? range.action().hasShapes() : page.shaped());
-        if (page != null)
+        if (page != null) {
             points.add(page.section(), page.cells());
+        }
+
         if (page == null || page.supported() || shaped) {
             for (var edit : range.edits()) {
-                if (page == null)
+                if (page == null) {
                     points.add(edit.pos());
-                if (edit.support() != null)
+                }
+
+                if (edit.support() != null) {
                     points.add(edit.support().pos());
+                }
                 if (shaped && Connections.shaped(edit)) {
                     for (var side : Direction.values()) {
                         var pos = edit.pos().relative(side);
-                        if (level.isInWorldBounds(pos) && !access.hiddenCell(pos))
+                        if (level.isInWorldBounds(pos) && !access.hiddenCell(pos)) {
                             points.add(pos);
+                        }
                     }
                 }
             }
@@ -159,22 +185,28 @@ final class EditScan {
         var at = range.edits().getFirst().pos();
         var requested = new ArrayList<BlockPos>();
         points.sections((id, mask) -> {
-            var first = net.minecraft.core.SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
-            if (access.hidden().isEmpty())
+            var first = SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
+            if (access.hidden().isEmpty()) {
                 requested.add(first);
-            else
+            } else {
                 SectionCells.each(id, mask, requested::add);
+            }
         });
+
         return WorldSurvey.readWindow(player, BlockBox.of(at), stale,
                 () -> ranges.stream().limit(32).map(r -> r.edits().getFirst().pos()).toList(),
                 requested).thenAccept(view -> {
-                    if (stale.getAsBoolean())
+                    if (stale.getAsBoolean()) {
                         throw new IllegalStateException("Stopped while loading chunks");
+                    }
+
                     points.sections((id, mask) -> {
-                        var first = net.minecraft.core.SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
+                        var first = SectionPos.of(id).relativeToBlockPos((short) mask.nextSetBit(0));
                         var chunk = view.chunk(first);
-                        if (chunk == null)
+                        if (chunk == null) {
                             throw new IllegalStateException("Observation unavailable");
+                        }
+
                         marks.watch(scope, chunk, id, mask);
                         inspection.read.add(id, mask);
                     });

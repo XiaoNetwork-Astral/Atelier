@@ -23,10 +23,12 @@ abstract class MaskSourceMixin {
     @Final
     @Mutable
     private Function<BlockPos, BlockState> blockGetter;
+
     @Inject(method = "<init>", at = @At("RETURN"))
     private void atelier$source(CallbackInfo ci) {
         var input = EditorInput.current();
-        if (input != null)
+        if (input != null) {
             blockGetter = input.source();
+        }
     }
 }

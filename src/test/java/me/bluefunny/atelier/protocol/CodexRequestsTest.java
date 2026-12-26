@@ -3,7 +3,9 @@ package me.bluefunny.atelier.protocol;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonObject;
@@ -16,6 +18,7 @@ class CodexRequestsTest {
     CompletableFuture<CodexRequests.Answer> active;
     final CodexRequests inbox = new CodexRequests(p -> active = new CompletableFuture<>(),
             (id, r) -> replies.put(id.getAsString(), r));
+
     void send(int id, String method, String json) {
         var e = new JsonObject();
         e.addProperty("method", method);
@@ -25,14 +28,16 @@ class CodexRequestsTest {
         e.add("params", p);
         inbox.event(e, "A", "T");
     }
+
     void answer(int index) {
         active.complete(new CodexRequests.Answer(index, ""));
     }
+
     @Test
     void fileApprovalUsesOnlyLivePathsAndNeverPatchContent() {
         var item = JsonParser.parseString("{type:'fileChange',id:'edit',changes:[{path:'model.txt',diff:'private'}]}")
                 .getAsJsonObject();
-        var seen = new java.util.ArrayList<String>();
+        var seen = new ArrayList<String>();
         var test = new CodexRequests(p -> {
             seen.add(p.detail());
             return CompletableFuture.completedFuture(new CodexRequests.Answer(0, ""));
@@ -42,7 +47,7 @@ class CodexRequestsTest {
                 .getAsJsonObject();
         test.item(item, true);
         test.event(req, "A", "T");
-        assertEquals(java.util.List.of("model.txt"), seen);
+        assertEquals(List.of("model.txt"), seen);
         assertEquals("accept", replies.get("1").get("decision").getAsString());
         test.item(item, false);
         req.addProperty("id", 2);
@@ -69,6 +74,7 @@ class CodexRequestsTest {
         answer(0);
         assertEquals("accept", replies.get("5").get("action").getAsString());
     }
+
     @Test
     void skipAnswersOnlyOrdinaryQuestions() {
         send(1, "item/tool/requestUserInput", "{questions:[{id:'q',question:'Where?',options:[{label:'here'}]}]}");
@@ -79,6 +85,7 @@ class CodexRequestsTest {
         active.complete(CodexRequests.Answer.skipped());
         assertEquals("decline", replies.get("2").get("decision").getAsString());
     }
+
     @Test
     void withdrawAndDoNotLeakAcrossTurns() {
         send(1, "item/tool/requestUserInput",

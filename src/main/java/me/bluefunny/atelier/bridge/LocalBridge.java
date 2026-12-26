@@ -3,6 +3,8 @@ package me.bluefunny.atelier.bridge;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -20,6 +22,7 @@ import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -30,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -48,6 +52,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import me.bluefunny.atelier.protocol.McpServer;
+
 /** A loopback-only newline-delimited bridge for one local client instance. */
 public final class LocalBridge implements AutoCloseable {
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -58,14 +64,15 @@ public final class LocalBridge implements AutoCloseable {
             "\\s*\\{\\s*\\\"port\\\"\\s*:\\s*(\\d+)\\s*,\\s*\\\"token\\\"\\s*:\\s*\\\"([0-9a-f]{64})\\\"\\s*}\\s*");
     private static final Outbound STOP = new Outbound(null, true, null);
 
-    private record Outbound(String value, boolean stop, java.util.function.Consumer<Boolean> receipt) {
+    private record Outbound(String value, boolean stop, Consumer<Boolean> receipt) {
         void complete(boolean delivered) {
-            if (receipt != null)
+            if (receipt != null) {
                 receipt.accept(delivered);
+            }
         }
     }
 
-    public static final class Peer implements me.bluefunny.atelier.protocol.McpServer.Peer {
+    public static final class Peer implements McpServer.Peer {
         private final Socket socket;
         private final BlockingQueue<Outbound> responses = new LinkedTransferQueue<>();
         private final Semaphore inFlight = new Semaphore(MAX_IN_FLIGHT);
@@ -75,6 +82,7 @@ public final class LocalBridge implements AutoCloseable {
         private volatile boolean announcedDisconnect;
         private boolean initializeSucceeded;
         private String hostSession = "";
+
         public String hostSession() {
             return hostSession;
         }
@@ -157,6 +165,7 @@ public final class LocalBridge implements AutoCloseable {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             removeStaleDescriptor(target);
         }
+
         Files.createDirectories(target.getParent());
         Path temporary = null;
         ServerSocket listener = null;
@@ -178,6 +187,7 @@ public final class LocalBridge implements AutoCloseable {
                     failure.addSuppressed(closeFailure);
                 }
             }
+
             if (temporary != null) {
                 try {
                     Files.deleteIfExists(temporary);
@@ -189,6 +199,7 @@ public final class LocalBridge implements AutoCloseable {
                     failure.addSuppressed(cleanupFailure);
                 }
             }
+
             throw failure;
         }
     }
@@ -206,18 +217,21 @@ public final class LocalBridge implements AutoCloseable {
     public boolean offerNotification(Peer peer, String line) {
         return offerNotification(peer, line, null);
     }
-    public boolean offerNotification(Peer peer, String line, java.util.function.Consumer<Boolean> receipt) {
+
+    public boolean offerNotification(Peer peer, String line, Consumer<Boolean> receipt) {
         if (!channels || line == null || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
             return false;
         }
         if (!channelLock.tryLock()) {
             return false;
         }
+
         try {
             boolean selected = peer == null ? channelConnections.size() == 1 : channelConnections.contains(peer);
             if (closed || !selected) {
                 return false;
             }
+
             Peer connection = peer == null ? channelConnections.iterator().next() : peer;
             if (connection.failed.get() || !connection.inFlight.tryAcquire()) {
                 return false;
@@ -230,6 +244,7 @@ public final class LocalBridge implements AutoCloseable {
                 connection.releasePermit();
                 return false;
             }
+
             return true;
         } finally {
             channelLock.unlock();
@@ -242,6 +257,7 @@ public final class LocalBridge implements AutoCloseable {
             if (closed) {
                 return;
             }
+
             closed = true;
         }
         try {
@@ -271,6 +287,7 @@ public final class LocalBridge implements AutoCloseable {
                 if (!closed) {
                     close();
                 }
+
                 return;
             }
         }
@@ -283,6 +300,7 @@ public final class LocalBridge implements AutoCloseable {
                 if (closed) {
                     return;
                 }
+
                 connections.add(socket);
                 workers.submit(() -> serve(socket));
                 dispatched = true;
@@ -306,6 +324,7 @@ public final class LocalBridge implements AutoCloseable {
             if (suppliedToken == null || !constantTimeEquals(token, suppliedToken)) {
                 return;
             }
+
             authenticated = true;
             socket.setSoTimeout(0);
             writer = workers.submit(() -> writeReplies(connection));
@@ -318,8 +337,10 @@ public final class LocalBridge implements AutoCloseable {
                     connection.hostSession = line.substring(8);
                     continue;
                 }
-                if (!initial && line.startsWith("#"))
+                if (!initial && line.startsWith("#")) {
                     return;
+                }
+
                 JsonElement initializeId = channels ? initializeId(line) : null;
                 if (channels && isInitializedNotification(line)) {
                     boolean ready;
@@ -333,6 +354,7 @@ public final class LocalBridge implements AutoCloseable {
                     } finally {
                         channelLock.unlock();
                     }
+
                     if (ready) {
                         channelReady.accept(connection);
                     }
@@ -340,6 +362,7 @@ public final class LocalBridge implements AutoCloseable {
                 connection.inFlight.acquire();
                 boolean totalPermitAcquired = false;
                 boolean completionOwnsPermit = false;
+
                 try {
                     totalInFlight.acquire();
                     totalPermitAcquired = true;
@@ -351,12 +374,14 @@ public final class LocalBridge implements AutoCloseable {
                             connection.pendingReplies.remove(reply);
                             if (initializeId != null && failure == null && successfulInitialize(value, initializeId)) {
                                 channelLock.lock();
+
                                 try {
                                     connection.initializeSucceeded = true;
                                 } finally {
                                     channelLock.unlock();
                                 }
                             }
+
                             enqueueReply(connection, value, failure);
                         });
                     }
@@ -367,6 +392,7 @@ public final class LocalBridge implements AutoCloseable {
                         if (totalPermitAcquired) {
                             totalInFlight.release();
                         }
+
                         connection.inFlight.release();
                     }
                 }
@@ -374,12 +400,14 @@ public final class LocalBridge implements AutoCloseable {
                     continue;
                 }
             }
+
             channelLock.lock();
             try {
                 removeChannel(connection);
             } finally {
                 channelLock.unlock();
             }
+
             announceDisconnect(connection);
             boolean drained = false;
             while (!closed && !connection.failed.get()) {
@@ -388,6 +416,7 @@ public final class LocalBridge implements AutoCloseable {
                     break;
                 }
             }
+
             if (drained) {
                 connection.responses.put(STOP);
                 writer.get();
@@ -399,7 +428,7 @@ public final class LocalBridge implements AutoCloseable {
             Thread.currentThread().interrupt();
         } catch (IOException ignored) {
             // A disconnected local client ends only its own connection.
-        } catch (java.util.concurrent.ExecutionException ignored) {
+        } catch (ExecutionException ignored) {
             // A failed reply writer ends only its own connection.
         } finally {
             channelLock.lock();
@@ -409,11 +438,13 @@ public final class LocalBridge implements AutoCloseable {
             } finally {
                 channelLock.unlock();
             }
+
             closeQuietly(socket);
             connection.cancelPendingReplies();
             if (writer != null && !writer.isDone()) {
                 writer.cancel(true);
             }
+
             connections.remove(socket);
             if (authenticated) {
                 announceDisconnect(connection);
@@ -450,6 +481,7 @@ public final class LocalBridge implements AutoCloseable {
                 || !isMethod(request, "initialize")) {
             return null;
         }
+
         return request.get("id").deepCopy();
     }
 
@@ -477,6 +509,7 @@ public final class LocalBridge implements AutoCloseable {
             connection.releasePermit();
             return;
         }
+
         Outbound response = new Outbound(value, false, null);
         if (!connection.responses.offer(response)) {
             connection.releasePermit();
@@ -497,6 +530,7 @@ public final class LocalBridge implements AutoCloseable {
                 if (response.stop()) {
                     return;
                 }
+
                 boolean ok = false;
                 try {
                     output.write(response.value());
@@ -514,12 +548,14 @@ public final class LocalBridge implements AutoCloseable {
             closeQuietly(connection.socket);
         } finally {
             channelLock.lock();
+
             try {
                 connection.failed.set(true);
                 channelConnections.remove(connection);
             } finally {
                 channelLock.unlock();
             }
+
             Outbound response;
             while ((response = connection.responses.poll()) != null) {
                 if (!response.stop()) {
@@ -535,6 +571,7 @@ public final class LocalBridge implements AutoCloseable {
                 || !Files.isRegularFile(descriptor, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Bridge descriptor exists but is not a regular file owned by this user");
         }
+
         UserPrincipal owner = currentUser();
         if (!owner.equals(Files.getOwner(descriptor))) {
             throw new IOException("Bridge descriptor exists but is owned by another user; it was left untouched");
@@ -545,6 +582,7 @@ public final class LocalBridge implements AutoCloseable {
         if (!matcher.matches()) {
             throw new IOException("Existing bridge descriptor is invalid; it was left untouched");
         }
+
         int port;
         try {
             port = Integer.parseInt(matcher.group(1));
@@ -558,12 +596,14 @@ public final class LocalBridge implements AutoCloseable {
             throw new IOException(
                     "Existing bridge descriptor still has a listener or occupied port; it was left untouched");
         }
+
         if (Files.isSymbolicLink(descriptor)
                 || !Files.isRegularFile(descriptor, LinkOption.NOFOLLOW_LINKS)
                 || !owner.equals(Files.getOwner(descriptor))
                 || !Files.readString(descriptor, StandardCharsets.UTF_8).equals(previousContents)) {
             throw new IOException("Bridge descriptor changed during stale-file verification; it was left untouched");
         }
+
         Files.delete(descriptor);
     }
 
@@ -585,6 +625,7 @@ public final class LocalBridge implements AutoCloseable {
         if (username == null || username.isBlank()) {
             throw new IOException("Cannot identify current user for bridge descriptor verification");
         }
+
         try {
             return FileSystems.getDefault().getUserPrincipalLookupService().lookupPrincipalByName(username);
         } catch (IOException | RuntimeException failure) {
@@ -603,6 +644,7 @@ public final class LocalBridge implements AutoCloseable {
             if (view == null) {
                 throw new IOException("Cannot verify existing bridge descriptor permissions; it was left untouched");
             }
+
             for (AclEntry entry : view.getAcl()) {
                 if (entry.type() == AclEntryType.ALLOW && !owner.equals(entry.principal())
                         && !entry.permissions().isEmpty()) {
@@ -614,11 +656,11 @@ public final class LocalBridge implements AutoCloseable {
     }
 
     private static BufferedReader socketReader(Socket socket) throws IOException {
-        return new BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
     }
 
     private static BufferedWriter socketWriter(Socket socket) throws IOException {
-        return new BufferedWriter(new java.io.OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+        return new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
     }
 
     private static String randomToken() {
@@ -628,7 +670,7 @@ public final class LocalBridge implements AutoCloseable {
     }
 
     private static boolean constantTimeEquals(String first, String second) {
-        return java.security.MessageDigest.isEqual(
+        return MessageDigest.isEqual(
                 first.getBytes(StandardCharsets.UTF_8), second.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -645,6 +687,7 @@ public final class LocalBridge implements AutoCloseable {
                 if (!currentUser.equals(owner)) {
                     throw new IOException("Bridge descriptor is not owned by the current user");
                 }
+
                 AclEntry ownerAccess = AclEntry.newBuilder()
                         .setType(AclEntryType.ALLOW)
                         .setPrincipal(currentUser)

@@ -1,11 +1,14 @@
 package me.bluefunny.atelier.edit;
 
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -21,6 +24,7 @@ import com.moulberry.axiom.world_modification.CompressedBlockEntity;
 import com.moulberry.axiom.world_modification.ServerChunkLoadProvider.ChunkProcessHandler;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
@@ -42,15 +46,16 @@ public final class NativeBatch implements Consumer<PositionSet> {
     public record Support(BlockPos pos, ObservedBlock observed) {
         public Support {
             pos = pos.immutable();
-            java.util.Objects.requireNonNull(observed, "observed");
+            Objects.requireNonNull(observed, "observed");
         }
     }
 
     public record Edit(BlockPos pos, ObservedBlock before, BlockImage target, Support support,
-            java.util.Set<String> pinned) {
+            Set<String> pinned) {
         public Edit(BlockPos pos, ObservedBlock before, BlockImage target, Support support) {
             this(pos, before, target, support, null);
         }
+
         public Edit(BlockPos pos, ObservedBlock before, BlockImage target) {
             this(pos, before, target, null);
         }
@@ -58,15 +63,17 @@ public final class NativeBatch implements Consumer<PositionSet> {
         public boolean changesBiome() {
             return target.biome() != null && target.biome() != before.image().biome();
         }
+
         public boolean onlyBiome() {
             return changesBiome() && target.sameBlock(before.image());
         }
+
         public Edit {
             pos = pos.immutable();
         }
     }
 
-    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after, java.util.Set<String> pinned) {
+    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after, Set<String> pinned) {
     }
 
     public record Result(List<Change> changes, Map<BlockPos, String> skipped) {
@@ -98,12 +105,14 @@ public final class NativeBatch implements Consumer<PositionSet> {
             if (pending.put(pos, edit) != null) {
                 throw new IllegalArgumentException("Expected distinct positions");
             }
+
             var target = edit.target;
             buffer.set(pos.getX(), pos.getY(), pos.getZ(), target.state());
             if (target.data() != null && !edit.onlyBiome()) {
                 buffer.putBlockEntity(pos.getX(), pos.getY(), pos.getZ(),
                         CompressedBlockEntity.compress(target.data(), bytes));
             }
+
             supported |= edit.support != null;
         }
         hasSupports = supported;
@@ -118,6 +127,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
         if (edits.isEmpty()) {
             return CompletableFuture.completedFuture(new Result(List.of(), Map.of()));
         }
+
         var batch = new NativeBatch(player, edits, active, verified);
         batch.strict = strict;
         if (!canBuild(player) || !active.getAsBoolean()) {
@@ -127,6 +137,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 var supportChecks = new HashMap<Support, Boolean>();
                 batch.prune(edit -> batch.supportConflict(edit, supportChecks));
             }
+
             if (batch.pending.isEmpty()) {
                 batch.complete();
             } else if (!AxiomServer.consumeDispatchSends(player, batch.buffer.getSectionCount(), 1024)) {
@@ -135,6 +146,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 AxiomServerboundSetBuffer.applyBlockBufferServer(batch.buffer, batch.level, batch, player);
             }
         }
+
         return batch.result;
     }
 
@@ -167,12 +179,13 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
             @Override
             public void processChunk(ServerPlayer player, long now, ChunkPos pos, LevelChunk chunk) {
-                if (chunk == null || chunk.getLevel() != level)
+                if (chunk == null || chunk.getLevel() != level) {
                     reject("chunk unavailable");
-                else if (player == null || player.level() != level || !owner.equals(player.getUUID()))
+                } else if (player == null || player.level() != level || !owner.equals(player.getUUID())) {
                     reject("owner changed");
-                else
-                    ready.put(pos.toLong(), chunk);
+                } else {
+                    ready.put(pos.pack(), chunk);
+                }
             }
 
             @Override
@@ -180,32 +193,38 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 // Axiom stops renewing each column when it delivers it. Only a batch that
                 // actually crosses ticks needs its own tickets for already delivered chunks.
                 if (!ready.isEmpty() && !pending.isEmpty()) {
-                    if (hold == null)
-                        hold = new TicketType(1200, false, TicketType.TicketUse.LOADING);
-                    for (var chunk : ready.values())
+                    if (hold == null) {
+                        hold = new TicketType(1200, TicketType.FLAG_LOADING);
+                    }
+                    for (var chunk : ready.values()) {
                         level.getChunkSource().addTicketWithRadius(hold, chunk.getPos(), 0);
+                    }
                 }
+
                 nativeHandler.beforeWait(player, now);
             }
 
             @Override
             public void done(ServerPlayer player, long now) {
                 try {
-                    if (pending.isEmpty())
+                    if (pending.isEmpty()) {
                         return;
+                    }
                     if (player == null || player.level() != level || !owner.equals(player.getUUID())
                             || !canBuild(player)) {
                         reject("owner or permission changed");
                         return;
                     }
+
                     for (var chunk : ready.values()) {
                         var pos = chunk.getPos();
-                        if (level.getChunkSource().getChunkNow(pos.x, pos.z) != chunk) {
+                        if (level.getChunkSource().getChunkNow(pos.x(), pos.z()) != chunk) {
                             reject("chunk unloaded before dispatch");
                             return;
                         }
                     }
-                    if (pending.keySet().stream().anyMatch(pos -> !ready.containsKey(ChunkPos.asLong(pos)))) {
+
+                    if (pending.keySet().stream().anyMatch(pos -> !ready.containsKey(ChunkPos.pack(pos)))) {
                         reject("chunk not processed");
                         return;
                     }
@@ -213,15 +232,18 @@ public final class NativeBatch implements Consumer<PositionSet> {
                         reject("stopped");
                         return;
                     }
+
                     apply(player, ready, () -> ready.values()
                             .forEach(chunk -> nativeHandler.processChunk(player, now, chunk.getPos(), chunk)));
                 } finally {
                     try {
                         nativeHandler.done(player, now);
                     } finally {
-                        if (hold != null)
-                            for (var chunk : ready.values())
+                        if (hold != null) {
+                            for (var chunk : ready.values()) {
                                 level.getChunkSource().removeTicketWithRadius(hold, chunk.getPos(), 0);
+                            }
+                        }
                     }
                 }
             }
@@ -231,7 +253,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
     private void apply(ServerPlayer player, Map<Long, LevelChunk> chunks, Runnable write) {
         var supportChecks = hasSupports ? new HashMap<Support, Boolean>() : null;
         prune(edit -> BlockLinks.complete(edit, pending)
-                ? conflict(player, chunks.get(ChunkPos.asLong(edit.pos)), edit, supportChecks)
+                ? conflict(player, chunks.get(ChunkPos.pack(edit.pos)), edit, supportChecks)
                 : "incomplete linked structure");
         try {
             if (strict && !skipped.isEmpty()) {
@@ -239,23 +261,27 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 pending.clear();
             } else if (!pending.isEmpty()) {
                 // Remove placeholder palette entries only once the guarded chunks have arrived.
-                for (var edit : pending.values())
+                for (var edit : pending.values()) {
                     if (edit.onlyBiome()) {
                         var p = edit.pos();
                         buffer.remove(p.getX(), p.getY(), p.getZ());
                     }
+                }
+
                 write.run();
                 BiomePatch.apply(player, chunks, pending.values());
             }
         } finally {
             for (var edit : pending.values()) {
-                var after = ObservedBlock.read(chunks.get(ChunkPos.asLong(edit.pos)), edit.pos);
+                var after = ObservedBlock.read(chunks.get(ChunkPos.pack(edit.pos)), edit.pos);
                 if (!edit.before.image().equals(after.image())) {
                     var change = new Change(edit.pos, edit.before, after, edit.pinned);
                     changes.add(change);
-                    if (verified != null && edit.target.matches(after.image()))
+                    if (verified != null && edit.target.matches(after.image())) {
                         verified.accept(change);
+                    }
                 }
+
                 if (!edit.target.matches(after.image())) {
                     skipped.put(edit.pos, "readback differs");
                 }
@@ -272,19 +298,22 @@ public final class NativeBatch implements Consumer<PositionSet> {
                 skipped.put(edit.pos, reason);
             }
         }
+
         if (skipped.size() == previous) {
             return;
         }
         // Replacing a linked pair may join two old pairs. Propagate conflicts through
         // both the previous and the new links before handing any palette to Axiom.
-        var queue = new java.util.ArrayDeque<>(skipped.keySet());
+        var queue = new ArrayDeque<>(skipped.keySet());
         while (!queue.isEmpty()) {
             var edit = pending.get(queue.remove());
-            if (edit != null)
+            if (edit != null) {
                 BlockLinks.visit(edit, pos -> {
-                    if (pending.containsKey(pos) && skipped.putIfAbsent(pos, LINKED_BLOCK_CHANGED) == null)
+                    if (pending.containsKey(pos) && skipped.putIfAbsent(pos, LINKED_BLOCK_CHANGED) == null) {
                         queue.add(pos);
+                    }
                 });
+            }
         }
         // Axiom queues the section palettes by reference.
         pending.keySet().removeIf(pos -> {
@@ -303,31 +332,39 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
     static String denied(ServerPlayer player, Edit edit) {
         if (edit.changesBiome() && (!AxiomServer.canUseAxiom(player, AxiomPermission.TOOL_BIOMEPAINTER)
-                || !player.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
-                        .containsKey(edit.target().biome())))
+                || !player.registryAccess().lookupOrThrow(Registries.BIOME)
+                        .containsKey(edit.target().biome()))) {
             return "biome not authorized or unavailable";
+        }
+
         if (edit.before.image().state().hasBlockEntity() && edit.before.image().data() == null) {
             return "missing block entity";
         }
         if (!mayEdit(player, edit.pos) || edit.target.state() == BlockBuffer.EMPTY_STATE) {
             return "outside build limits";
         }
-        if (edit.onlyBiome())
+
+        if (edit.onlyBiome()) {
             return null;
+        }
         if (!player.canUseGameMasterBlocks() && (edit.target.state().getBlock() instanceof GameMasterBlock
                 || edit.before.image().state().getBlock() instanceof GameMasterBlock)) {
             return "restricted block";
         }
+
         if ((edit.target.data() != null || edit.before.image().data() != null)
                 && !AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)) {
             return "block entity not authorized";
         }
         return null;
     }
+
     private String conflict(ServerPlayer player, LevelChunk chunk, Edit edit, Map<Support, Boolean> supportChecks) {
         var denied = denied(player, edit);
-        if (denied != null)
+        if (denied != null) {
             return denied;
+        }
+
         var supportFailure = supportConflict(edit, supportChecks);
         if (supportFailure != null) {
             return supportFailure;
@@ -344,6 +381,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
             if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
                 return false;
             }
+
             var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
             return chunk != null && support.observed().equals(ObservedBlock.read(chunk, pos));
         });

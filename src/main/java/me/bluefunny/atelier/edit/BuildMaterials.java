@@ -1,7 +1,9 @@
 package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
@@ -29,12 +31,16 @@ public final class BuildMaterials {
         Material(BlockImage image, Set<Property<?>> leafProperties) {
             this(image, leafProperties, null);
         }
-        BlockImage place(BlockPos pos, BlockState before, java.util.Map<BlockPos, Set<String>> pins) {
-            if (pinned != null)
+
+        BlockImage place(BlockPos pos, BlockState before, Map<BlockPos, Set<String>> pins) {
+            if (pinned != null) {
                 pins.put(pos, pinned);
+            }
             if (image.data() != null && before.hasBlockEntity()) {
-                if (before.is(image.state().getBlock()))
+                if (before.is(image.state().getBlock())) {
                     return BlockImage.of(before);
+                }
+
                 throw new IllegalArgumentException("Placement rules cannot overwrite an existing block entity");
             }
             return on(before);
@@ -60,34 +66,50 @@ public final class BuildMaterials {
     static Material direct(ServerLevel level, String specification) {
         return PlacementRules.resolve(level, specification, null, new JsonObject());
     }
+
+    public static BiFunction<BlockPos, BlockState, BlockState> scratch(ServerLevel level, JsonObject part) {
+        if (!part.has("palette") && !part.has("seed") && !part.has("waxed")) {
+            var state = Values.state(level, Values.required(part, "block"));
+            return (pos, before) -> state;
+        }
+
+        var material = read(level, part, null, new HashMap<>());
+        return (pos, before) -> material.apply(pos, before).state();
+    }
+
     static BiFunction<BlockPos, BlockState, BlockImage> read(ServerLevel level, JsonObject part, JsonObject rules,
-            java.util.Map<BlockPos, Set<String>> pins) {
+            Map<BlockPos, Set<String>> pins) {
         if (!part.has("palette")) {
             if (part.has("seed")) {
                 throw new IllegalArgumentException("seed applies only to a palette");
             }
+
             var fixed = PlacementRules.resolve(level, Values.required(part, "block"), rules, part);
             return (pos, before) -> fixed.place(pos, before, pins);
         }
         if (part.has("block")) {
             throw new IllegalArgumentException("Provide either block or palette for a part");
         }
+
         var palette = part.get("palette");
         if (!palette.isJsonArray() || palette.getAsJsonArray().isEmpty()
                 || palette.getAsJsonArray().size() > MAX_ENTRIES) {
             throw new IllegalArgumentException("palette needs between 1 and " + MAX_ENTRIES + " entries");
         }
+
         List<Entry> entries = new ArrayList<>();
         int weight = 0;
         for (var value : palette.getAsJsonArray()) {
             if (!value.isJsonObject()) {
                 throw new IllegalArgumentException("Each palette entry needs a block and an optional weight");
             }
+
             var entry = value.getAsJsonObject();
             var material = PlacementRules.resolve(level, Values.required(entry, "block"), rules, entry);
             weight += Values.integer(entry, "weight", 1, 1, 1_000_000);
             entries.add(new Entry(material, weight));
         }
+
         long seed = readSeed(part);
         return (pos, before) -> pick(entries, pos, seed).place(pos, before, pins);
     }
@@ -99,6 +121,7 @@ public final class BuildMaterials {
         if (!value.isJsonArray()) {
             return match(level, specification(value));
         }
+
         var list = value.getAsJsonArray();
         if (list.isEmpty() || list.size() > MAX_ENTRIES) {
             throw new IllegalArgumentException("only needs between 1 and " + MAX_ENTRIES + " matches");
@@ -107,6 +130,7 @@ public final class BuildMaterials {
         for (var member : list) {
             any = any.or(match(level, specification(member)));
         }
+
         return any;
     }
 
@@ -118,7 +142,7 @@ public final class BuildMaterials {
             default -> {
                 var match = Values.parseState(level, only);
                 yield state -> state.is(match.blockState().getBlock()) && match.properties().entrySet().stream()
-                        .allMatch(e -> e.getValue().equals(state.getValues().get(e.getKey())));
+                        .allMatch(e -> e.getValue().equals(state.getValue(e.getKey())));
             }
         };
     }
@@ -131,6 +155,7 @@ public final class BuildMaterials {
         if (spec.stripLeading().startsWith("[")) {
             throw new IllegalArgumentException("only 需要实际数组，别包成字符串。");
         }
+
         return spec;
     }
 
@@ -146,6 +171,7 @@ public final class BuildMaterials {
                 throw new IllegalArgumentException("seed must be a signed 64-bit integer", e);
             }
         }
+
         throw new IllegalArgumentException("seed must be a signed 64-bit integer");
     }
 
@@ -162,6 +188,7 @@ public final class BuildMaterials {
                 return entry.material;
             }
         }
+
         throw new IllegalStateException("Palette is missing the selected weight");
     }
 }

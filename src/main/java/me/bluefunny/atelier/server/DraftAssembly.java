@@ -37,19 +37,23 @@ final class DraftAssembly implements AutoCloseable {
     void append(BuildPlan plan, BuildPlan.Draft part) {
         part.dependencies().forEach((pos, observation) -> {
             var old = dependencies.putIfAbsent(pos, observation);
-            if (old != null && !old.equals(observation))
+            if (old != null && !old.equals(observation)) {
                 throw new IllegalStateException("Connection point changed during preparation. Read it again.");
+            }
         });
         guard = part.protectedTarget();
         excluded.putAll(part.excluded());
         var positions = plan.proposedPositions(part);
-        if (connections != null)
+        if (connections != null) {
             connections.collect(part.edits(), positions, replaced);
+        }
+
         replaced.addAll(positions);
-        if (writer == null)
+        if (writer == null) {
             small.addAll(part.edits());
-        else
+        } else {
             writer.append(part.edits());
+        }
     }
 
     Map<BlockPos, Edit> updates() {
@@ -67,16 +71,20 @@ final class DraftAssembly implements AutoCloseable {
             } else {
                 patch = connections.finish(writer::find, replaced);
             }
+
             replaced.addAll(patch.extra().keySet());
             observed.addAll(patch.older().keySet());
             observed.addAll(patch.extra().keySet());
         }
         if (writer != null) {
             pages = writer.finish();
-            if (patch != null)
+            if (patch != null) {
                 pages = pages.apply(patch);
-            if (!pages.isEmpty() || !excluded.isEmpty())
+            }
+
+            if (!pages.isEmpty() || !excluded.isEmpty()) {
                 plan.feedback().remove("alreadyMatched");
+            }
         }
         return new BuildPlan.Draft(pages == null ? small : pages, dependencies, excluded, guard);
     }
@@ -87,9 +95,12 @@ final class DraftAssembly implements AutoCloseable {
 
     @Override
     public void close() {
-        if (pages != null)
+        if (pages != null) {
             pages.close();
-        if (writer != null)
+        }
+
+        if (writer != null) {
             writer.close();
+        }
     }
 }

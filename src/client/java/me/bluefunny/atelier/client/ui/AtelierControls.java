@@ -1,23 +1,29 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.List;
+
+import com.google.gson.JsonObject;
 import com.moulberry.axiom.Axiom;
 import com.moulberry.axiom.AxiomClient;
 import com.moulberry.axiom.ClientEvents;
 import com.moulberry.axiom.buildertools.BuilderToolManager;
+import com.moulberry.axiom.capabilities.Capability;
 
 import org.lwjgl.glfw.GLFW;
 
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -25,6 +31,8 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.preview.PreviewRenderer;
+import me.bluefunny.atelier.server.ScratchSpace;
 
 public final class AtelierControls {
     private final AtelierSession session;
@@ -42,107 +50,135 @@ public final class AtelierControls {
         return Component.translatable("atelier.config.tip", command).withColor(Panel.AQUA & 0xffffff);
     }
 
-    private boolean replayIntro, openConfig;
-    public void register(me.bluefunny.atelier.client.preview.PreviewRenderer previews) {
+    private boolean replayIntro;
+    private boolean openConfig;
+
+    public void register(PreviewRenderer previews) {
         if (registered) {
             return;
         }
         registered = true;
         // Minecraft persists custom bindings in options.txt under this original key.
-        KeyMapping open = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.axiom_atelier.open",
-                GLFW.GLFW_KEY_Y, "key.categories.atelier"));
-        KeyMapping details = KeyBindingHelper
-                .registerKeyBinding(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, "key.categories.atelier"));
-        KeyMapping focus = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.atelier.focus",
-                GLFW.GLFW_KEY_U, "key.categories.atelier"));
+        KeyMapping open = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.axiom_atelier.open",
+                GLFW.GLFW_KEY_Y, CATEGORY));
+        KeyMapping details = KeyMappingHelper
+                .registerKeyMapping(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, CATEGORY));
+        KeyMapping focus = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.atelier.focus",
+                GLFW.GLFW_KEY_U, CATEGORY));
         KeyMapping manager = key("manage", GLFW.GLFW_KEY_I);
         KeyMapping regions = key("regions", GLFW.GLFW_KEY_B);
-        KeyMapping cards = key("cards", GLFW.GLFW_KEY_H), show = key("projection", GLFW.GLFW_KEY_O),
-                up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP), down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN),
-                all = key("layer_all", GLFW.GLFW_KEY_HOME);
+        KeyMapping cards = key("cards", GLFW.GLFW_KEY_H);
+        KeyMapping show = key("projection", GLFW.GLFW_KEY_O);
+        KeyMapping up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP);
+        KeyMapping down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN);
+        KeyMapping all = key("layer_all", GLFW.GLFW_KEY_HOME);
         session.workspace().register();
-        Workspace.hud(net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.SUBTITLES,
-                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("atelier", "scratch_keys"),
+        Workspace.hud(VanillaHudElements.SUBTITLES,
+                Identifier.fromNamespaceAndPath("atelier", "scratch_keys"),
                 (graphics, tick) -> {
                     var client = Minecraft.getInstance();
-                    if (client.screen == null && client.level != null
-                            && me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension()))
+                    if (client.gui.screen() == null && client.level != null
+                            && ScratchSpace.isScratch(client.level.dimension())) {
                         SelectionTool.scratchHints(graphics, manager, open);
+                    }
                 });
+
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) -> {
-            dispatcher.register(ClientCommandManager.literal("atelierintro").executes(context -> {
+            dispatcher.register(ClientCommands.literal("atelierintro").executes(context -> {
                 replayIntro = true;
                 return 1;
             }));
-            dispatcher.register(ClientCommandManager.literal("atelierconfig").executes(context -> {
+            dispatcher.register(ClientCommands.literal("atelierconfig").executes(context -> {
                 openConfig = true;
                 return 1;
             }));
         });
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.options.hideGui) {
-                if (anchors.dragging())
+            if (client.gui.hud.isHidden()) {
+                if (anchors.dragging()) {
                     anchors.cancelDrag();
+                }
+
                 openConfig = replayIntro = false;
-                for (var binding : java.util.List.of(manager, open, focus, details, regions, cards, show, up, down,
-                        all))
+                for (var binding : List.of(manager, open, focus, details, regions, cards, show, up, down,
+                        all)) {
                     while (binding.consumeClick()) {
                     }
-                if (client.screen instanceof Window window)
+                }
+
+                if (client.gui.screen() instanceof Window window) {
                     window.hideForHud();
+                }
                 return;
             }
             if (client.level == null || client.player == null) {
                 openConfig = replayIntro = false;
             } else if (openConfig) {
                 openConfig = false;
-                var current = client.screen instanceof Window window
+                var current = client.gui.screen() instanceof Window window
                         ? window
-                        : client.screen == null ? session.workspace().focus() : null;
-                if (current == null)
-                    client.setScreen(new ConnectionScreen(client.screen, session));
-                else {
-                    if (client.screen != current)
-                        client.setScreen(current);
+                        : client.gui.screen() == null ? session.workspace().focus() : null;
+                if (current == null) {
+                    client.gui.setScreen(new ConnectionScreen(client.gui.screen(), session));
+                } else {
+                    if (client.gui.screen() != current) {
+                        client.gui.setScreen(current);
+                    }
+
                     current.open(new ConnectionScreen(current, session));
                 }
-            } else if (replayIntro && client.screen == null) {
+            } else if (replayIntro && client.gui.screen() == null) {
                 replayIntro = false;
                 session.workspace().resetTips();
-                client.setScreen(GuideScreen.setup(null, session));
+                client.gui.setScreen(GuideScreen.setup(null, session));
             }
-            if (client.level != null && me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension())) {
+
+            if (client.level != null && ScratchSpace.isScratch(client.level.dimension())) {
                 while (manager.consumeClick()) {
-                    if (client.screen == null) {
-                        var back = new com.google.gson.JsonObject();
+                    if (client.gui.screen() == null) {
+                        var back = new JsonObject();
                         back.addProperty("op", "back");
-                        me.bluefunny.atelier.client.AtelierClient.scratch(back);
+                        AtelierClient.scratch(back);
                     }
                 }
+
                 while (open.consumeClick()) {
-                    if (client.screen == null)
-                        client.setScreen(new ScratchScreen(null));
+                    if (client.gui.screen() == null) {
+                        client.gui.setScreen(new ScratchScreen(null));
+                    }
                 }
-                while (cards.consumeClick())
-                    if (client.screen == null)
+
+                while (cards.consumeClick()) {
+                    if (client.gui.screen() == null) {
                         session.workspace().set("hideCards", session.workspace().showCards());
-                for (var binding : java.util.List.of(focus, details, regions, show, up, down, all))
+                    }
+                }
+
+                for (var binding : List.of(focus, details, regions, show, up, down, all)) {
                     while (binding.consumeClick()) {
                     }
+                }
                 return;
             }
 
-            while (manager.consumeClick())
-                if (client.screen == null && client.player != null && client.level != null)
+            while (manager.consumeClick()) {
+                if (client.gui.screen() == null && client.player != null && client.level != null) {
                     manage(client, anchors);
-            if (client.level != null && client.player != null && client.screen == null && client.getOverlay() == null
+                }
+            }
+
+            if (client.level != null && client.player != null && client.gui.screen() == null
+                    && client.gui.overlay() == null
                     && !session.workspace().hasPassive() && !session.workspace().flag("intro")
                     && AxiomClient.serverConfig != null && ClientEvents.allowedOnServer
                     && ClientEvents.serverSupportsAxiom
-                    && Axiom.configuration.internal.shownIntroduction)
-                client.setScreen(GuideScreen.setup(null, session));
+                    && Axiom.configuration.internal.shownIntroduction) {
+                client.gui.setScreen(GuideScreen.setup(null, session));
+            }
+
             if (anchors.dragging()) {
-                if (client.player == null || client.level == null || client.screen != null
+                if (client.player == null || client.level == null || client.gui.screen() != null
                         || !client.options.keyAttack.isDown() || !BuilderToolManager.isToolSlotActive()
                         || !BuilderToolManager.selectedToolIs(SelectionTool.class)) {
                     anchors.finishDrag();
@@ -150,96 +186,123 @@ public final class AtelierControls {
                     anchors.drag(SelectionTool.target(client));
                 }
             }
-            while (regions.consumeClick())
+
+            while (regions.consumeClick()) {
                 session.workspace().set("hideRegions", session.workspace().showRegions());
-            while (cards.consumeClick())
-                session.workspace().set("hideCards", session.workspace().showCards());
-            var design = session.conversations().active().design();
-            while (show.consumeClick())
-                design.projectionVisible(!design.projectionVisible());
-            while (up.consumeClick())
-                previews.layer(1, design);
-            while (down.consumeClick())
-                previews.layer(-1, design);
-            while (all.consumeClick())
-                previews.layer(0, design);
-            while (focus.consumeClick()) {
-                if (client.screen == null && client.level != null && client.player != null
-                        && session.workspace().hasPassive())
-                    client.setScreen(session.workspace().focus());
             }
+            while (cards.consumeClick()) {
+                session.workspace().set("hideCards", session.workspace().showCards());
+            }
+
+            var design = session.conversations().active().design();
+            while (show.consumeClick()) {
+                design.projectionVisible(!design.projectionVisible());
+            }
+            while (up.consumeClick()) {
+                previews.layer(1, design);
+            }
+
+            while (down.consumeClick()) {
+                previews.layer(-1, design);
+            }
+            while (all.consumeClick()) {
+                previews.layer(0, design);
+            }
+
+            while (focus.consumeClick()) {
+                if (client.gui.screen() == null && client.level != null && client.player != null
+                        && session.workspace().hasPassive()) {
+                    client.gui.setScreen(session.workspace().focus());
+                }
+            }
+
             while (details.consumeClick()) {
-                if (client.screen == null && client.player != null && client.level != null
+                if (client.gui.screen() == null && client.player != null && client.level != null
                         && session.workspace().showRegions()) {
                     Vec3 eye = client.player.getEyePosition();
                     var pointed = anchors.pointed(eye,
                             eye.add(client.player.getViewVector(1f).scale(Anchors.HOVER_DISTANCE)));
                     if (pointed != null) {
                         var previous = session.workspace().focus();
-                        if (previous == null)
-                            client.setScreen(new SelectionDetails(null, anchors, pointed.id()));
-                        else {
-                            client.setScreen(previous);
+                        if (previous == null) {
+                            client.gui.setScreen(new SelectionDetails(null, anchors, pointed.id()));
+                        } else {
+                            client.gui.setScreen(previous);
                             var dialog = previous.find(SelectionDetails.class);
-                            if (dialog != null)
+                            if (dialog != null) {
                                 dialog.select(pointed.id(), null);
+                            }
+
                             previous.open(new SelectionDetails(previous, anchors, pointed.id()));
                         }
                     }
                 }
             }
+
             while (open.consumeClick()) {
-                if (client.player != null && client.level != null && client.screen == null) {
+                if (client.player != null && client.level != null && client.gui.screen() == null) {
                     session.workspace().openChat(session, false);
                 }
             }
         });
     }
 
+    private static final KeyMapping.Category CATEGORY = KeyMapping.Category.register(
+            Identifier.fromNamespaceAndPath("atelier", "atelier"));
+
     private static KeyMapping key(String name, int key) {
-        return KeyBindingHelper
-                .registerKeyBinding(new KeyMapping("key.atelier." + name, key, "key.categories.atelier"));
+        return KeyMappingHelper
+                .registerKeyMapping(new KeyMapping("key.atelier." + name, key, CATEGORY));
     }
+
     static void manage(Minecraft client, Anchors anchors) {
         var previous = AtelierClient.session().workspace().focus();
-        if (previous == null)
-            client.setScreen(new SelectionScreen(null, anchors, null));
-        else {
-            client.setScreen(previous);
+        if (previous == null) {
+            client.gui.setScreen(new SelectionScreen(null, anchors, null));
+        } else {
+            client.gui.setScreen(previous);
             previous.open(new SelectionScreen(previous, anchors, null));
         }
     }
 
     static void corner(boolean second, HitResult hit) {
         Minecraft client = Minecraft.getInstance();
-        if (client.options.hideGui || client.level == null || client.player == null || client.screen != null)
+        if (client.gui.hud.isHidden() || client.level == null || client.player == null || client.gui.screen() != null) {
             return;
+        }
+
         var anchors = AtelierClient.session().anchors();
         SelectionTool.feedback(null);
         if (anchors.dragging()) {
-            if (!second)
+            if (!second) {
                 return;
+            }
             if (client.options.keyAttack.isDown()) {
                 anchors.cancelDrag();
                 return;
             }
+
             anchors.finishDrag();
         }
-        if (!second && client.options.keyAttack.isDown() && SelectionTool.grab(client))
+        if (!second && client.options.keyAttack.isDown() && SelectionTool.grab(client)) {
             return;
+        }
+
         target(client, anchors, second, hit);
     }
 
     static double reach(Minecraft client) {
-        return com.moulberry.axiom.capabilities.Capability.INFINITE_REACH.isEnabled()
+        return Capability.INFINITE_REACH.isEnabled()
                 ? Math.max(128, client.options.getEffectiveRenderDistance() * 16)
                 : client.player.blockInteractionRange() + 2;
     }
+
     static boolean inReach(BlockPos pos) {
         var client = Minecraft.getInstance();
-        return client.player != null && new net.minecraft.world.phys.AABB(pos)
+        return client.player != null && new AABB(pos)
                 .distanceToSqr(client.player.getEyePosition()) <= Math.pow(reach(client), 2);
     }
+
     static BlockPos aim(Minecraft client, boolean air) {
         return aim(client, air, client.hitResult);
     }
@@ -255,8 +318,10 @@ public final class AtelierControls {
                     && block.getLocation().distanceToSqr(eye) <= reach * reach && inReach(block.getBlockPos())
                             ? block.getBlockPos()
                             : null;
-            if (selected != null && !outside)
+            if (selected != null && !outside) {
                 return selected;
+            }
+
             var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(reach)), ClipContext.Block.OUTLINE,
                     client.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER, client.player));
             return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : selected;
@@ -265,29 +330,34 @@ public final class AtelierControls {
     }
 
     private static void target(Minecraft client, Anchors anchors, boolean second, HitResult hit) {
-        BlockPos point = aim(client, Screen.hasAltDown(), hit);
-        if (point == null)
+        BlockPos point = aim(client, Minecraft.getInstance().hasAltDown(), hit);
+        if (point == null) {
             return;
+        }
         if (!Anchors.selectable(point)) {
             feedback(client, "atelier.hint.out_of_bounds");
             return;
         }
         if (second) {
-            if (!anchors.extend(point))
+            if (!anchors.extend(point)) {
                 feedback(client, "message.atelier.no_point");
+            }
         } else if (client.options.keyAttack.isDown()) {
             anchors.begin(point);
-            if (Screen.hasAltDown())
+            if (Minecraft.getInstance().hasAltDown()) {
                 anchors.holdAir();
-        } else
+            }
+        } else {
             anchors.add(point);
+        }
     }
 
     private static void feedback(Minecraft client, String key) {
         if (SelectionTool.active(client)
-                && !me.bluefunny.atelier.server.ScratchSpace.isScratch(client.level.dimension()))
+                && !ScratchSpace.isScratch(client.level.dimension())) {
             SelectionTool.feedback(key);
-        else
-            client.gui.setOverlayMessage(Component.translatable(key).withColor(Panel.AQUA & 0xffffff), false);
+        } else {
+            client.gui.hud.setOverlayMessage(Component.translatable(key).withColor(Panel.AQUA & 0xffffff), false);
+        }
     }
 }

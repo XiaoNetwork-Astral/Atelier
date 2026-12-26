@@ -8,6 +8,8 @@ import java.util.Locale;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import net.minecraft.client.Minecraft;
+
 import me.bluefunny.atelier.client.Anchors.Anchor;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -18,13 +20,17 @@ public final class SelectionPanelData {
 
     public static Anchor unpack(JsonObject data) {
         if (Values.required(data, "dimension").length() > 256 || Values.text(data, "name", "").length() > 36
-                || Values.text(data, "activity", "").length() > 32)
+                || Values.text(data, "activity", "").length() > 32) {
             throw new IllegalArgumentException("Invalid selection header");
+        }
+
         Anchors.Permission.valueOf(Values.required(data, "permission"));
         Values.flag(data, "locked", true);
         Values.integer(data, "linkNumber", 0, 0, Integer.MAX_VALUE);
-        if (Values.text(data, "problem", "").length() > 512)
+        if (Values.text(data, "problem", "").length() > 512) {
             throw new IllegalArgumentException("Invalid problem label");
+        }
+
         Values.integer(data, "parent", 0, 0, Integer.MAX_VALUE);
         Values.integer(data, "descendants", 0, 0, Integer.MAX_VALUE);
         return new Anchor(Values.integer(data, "id", -1, 1, Integer.MAX_VALUE), Values.point(data, "from"),
@@ -44,19 +50,24 @@ public final class SelectionPanelData {
         row.addProperty("number", a.number());
         row.addProperty("ai", a.ai());
         row.addProperty("parent", anchors.parent(a));
-        if (descendants > 0)
+        if (descendants > 0) {
             row.addProperty("descendants", descendants);
+        }
+
         row.addProperty("permission", anchors.permission(a).name());
         row.addProperty("activity", anchors.activity(a, System.nanoTime()));
         row.addProperty("locked", anchors.locked(a) || anchors.dragging(a));
         row.addProperty("revision", anchors.revision(a));
         var root = AtelierClient.session();
         var linked = root.conversations().linked(a.id());
-        if (linked != null)
+        if (linked != null) {
             row.addProperty("linkNumber", linked.number);
+        }
+
         String problem = (linked == null ? root : linked).results().problem(a);
-        if (!problem.isEmpty())
+        if (!problem.isEmpty()) {
             row.addProperty("problem", problem);
+        }
         return row;
     }
 
@@ -64,15 +75,19 @@ public final class SelectionPanelData {
         public int descendants() {
             return members.size() - 1;
         }
+
         private boolean matches(String query) {
-            if (query.isEmpty())
+            if (query.isEmpty()) {
                 return true;
+            }
             for (var a : members) {
                 var text = a.title() + " " + a.worldName() + " " + a.from().toShortString() + " "
                         + a.to().toShortString();
-                if (text.toLowerCase(Locale.ROOT).contains(query))
+                if (text.toLowerCase(Locale.ROOT).contains(query)) {
                     return true;
+                }
             }
+
             return false;
         }
     }
@@ -84,13 +99,17 @@ public final class SelectionPanelData {
         var groups = new ArrayList<Group>();
         for (int first = 0; first < all.size();) {
             int end = first + 1;
-            while (end < all.size() && anchors.parent(all.get(end)) != 0)
+            while (end < all.size() && anchors.parent(all.get(end)) != 0) {
                 end++;
+            }
+
             var group = new Group(all.get(first), all.subList(first, end));
-            if (group.matches(key))
+            if (group.matches(key)) {
                 groups.add(group);
+            }
             first = end;
         }
+
         return groups;
     }
 
@@ -99,8 +118,10 @@ public final class SelectionPanelData {
 
     public static List<Node> family(Anchors anchors, int id) {
         var members = anchors.family(id);
-        if (members.isEmpty())
+        if (members.isEmpty()) {
             return List.of();
+        }
+
         long now = System.nanoTime();
         return members.stream()
                 .map(a -> new Node(a.id(), anchors.parent(a), a.title(), anchors.activity(a, now), a.ai())).toList();
@@ -118,6 +139,7 @@ public final class SelectionPanelData {
             data.addProperty("ai", node.ai);
             result.add(data);
         }
+
         return result;
     }
 
@@ -131,12 +153,16 @@ public final class SelectionPanelData {
             String title = Values.required(node, "title");
             String state = Values.required(node, "activity");
             if (id <= 0 || (ids.isEmpty() ? parent != 0 : !ids.contains(parent)) || !ids.add(id)
-                    || title.length() > 128 || state.length() > 32)
+                    || title.length() > 128 || state.length() > 32) {
                 throw new IllegalArgumentException("Invalid selection tree");
+            }
+
             nodes.add(new Node(id, parent, title, state, Values.flag(node, "ai", false)));
         }
-        if (!nodes.isEmpty() && !ids.contains(selected))
+        if (!nodes.isEmpty() && !ids.contains(selected)) {
             throw new IllegalArgumentException("Missing selected node");
+        }
+
         return List.copyOf(nodes);
     }
 
@@ -151,15 +177,20 @@ public final class SelectionPanelData {
             data.addProperty("pages", pages);
             data.addProperty("page", page);
             var rows = new JsonArray();
-            for (int i = page * size; i < Math.min(list.size(), (page + 1) * size); i++)
+
+            for (int i = page * size; i < Math.min(list.size(), (page + 1) * size); i++) {
                 rows.add(pack(anchors, list.get(i).root(), list.get(i).descendants()));
+            }
             data.add("entries", rows);
             return data;
         }
+
         var before = command.getAsJsonObject("expected");
         var target = anchors.find(Values.integer(before, "id", -1, 1, Integer.MAX_VALUE));
-        if (target == null)
+        if (target == null) {
             return Values.error("removed");
+        }
+
         var tree = family(anchors, target.id());
         int count = anchors.parent(target) == 0 ? Math.max(0, tree.size() - 1) : 0;
         var current = pack(anchors, target, count);
@@ -168,36 +199,50 @@ public final class SelectionPanelData {
             data.add("tree", diagram(tree));
             return data;
         }
-        if (!current.equals(before))
+
+        if (!current.equals(before)) {
             return Values.error("changed");
+        }
         if (op.equals("visit")) {
             data.addProperty("valid", true);
             return data;
         }
-        if (anchors.locked(target) || anchors.dragging(target))
+
+        if (anchors.locked(target) || anchors.dragging(target)) {
             return Values.error("locked");
+        }
         int index = anchors.managed().indexOf(target);
         switch (op) {
             case "remove" -> {
-                if (anchors.managed().stream().anyMatch(a -> anchors.parent(a) == target.id()))
+                if (anchors.managed().stream().anyMatch(a -> anchors.parent(a) == target.id())) {
                     return Values.error("children");
+                }
+
                 anchors.remove(index);
-                if (anchors.find(target.id()) != null)
+                if (anchors.find(target.id()) != null) {
                     return Values.error("locked");
+                }
             }
+
             case "permission" -> {
-                if (anchors.parent(target) != 0)
+                if (anchors.parent(target) != 0) {
                     return Values.error("child");
+                }
                 anchors.permission(target, Anchors.Permission.valueOf(Values.required(command, "value")));
             }
+
             case "rename" -> {
-                if (!anchors.rename(index, Values.text(command, "value", "")))
+                if (!anchors.rename(index, Values.text(command, "value", ""))) {
                     return Values.error("name");
+                }
             }
+
             default -> throw new IllegalArgumentException("Unsupported selection edit");
         }
-        if (!op.equals("remove"))
+        if (!op.equals("remove")) {
             data.add("entry", pack(anchors, anchors.find(target.id()), count));
+        }
+
         data.addProperty("changed", true);
         return data;
     }
@@ -208,9 +253,11 @@ public final class SelectionPanelData {
         reply.addProperty("ticket", Values.required(event, "selectionRequest"));
         try {
             var command = event.getAsJsonObject("action");
-            var player = net.minecraft.client.Minecraft.getInstance().player;
-            if (player == null || !player.getUUID().equals(Values.id(command, "owner")))
+            var player = Minecraft.getInstance().player;
+            if (player == null || !player.getUUID().equals(Values.id(command, "owner"))) {
                 throw new IllegalArgumentException("Wrong owner");
+            }
+
             reply.add("data", apply(AtelierClient.session().anchors(), command));
         } catch (RuntimeException ignored) {
             reply.add("data", Values.error("Invalid or stale selection request"));

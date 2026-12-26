@@ -16,12 +16,14 @@ final class AccountQuotaTest {
     private static JsonObject json(String value) {
         return JsonParser.parseString(value).getAsJsonObject();
     }
+
     private static final String WEEK = """
             {"windowDurationMins":10080,"usedPercent":8,"resetsAt":701000}
             """;
     private static final String SHORT = """
             {"windowDurationMins":300,"usedPercent":71,"resetsAt":1001}
             """;
+
     private static JsonObject snapshot(String first, String second) {
         var reply = json("{}");
         var limits = json("{}");
@@ -57,6 +59,7 @@ final class AccountQuotaTest {
             assertEquals("a", params.get("threadId").getAsString());
             return pending;
         });
+
         q.event("account/updated", 501);
         pending.complete(snapshot(SHORT, WEEK));
         assertTrue(q.current("m", 502).isEmpty());
@@ -73,6 +76,7 @@ final class AccountQuotaTest {
         q.tick("other", "a", 683, Runnable::run, (method, params) -> CompletableFuture.completedFuture(next));
         assertEquals(92, q.current("other", 684).getFirst().remaining());
     }
+
     @Test
     void inheritsAdvertisedTierButFallsBackForUnsupportedModels() {
         var catalog = json(

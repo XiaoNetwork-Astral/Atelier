@@ -5,17 +5,26 @@ import java.util.UUID;
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
+import me.bluefunny.atelier.client.DraftLabel;
+
 abstract class ManagementPage extends Window {
     record Owner(UUID id, String name) {
     }
+
     protected ManagementSearch search = new ManagementSearch();
     protected RegionCoordinates coordinates;
-    protected int x, y, w, h, page, pages, rows;
+    protected int x;
+    protected int y;
+    protected int w;
+    protected int h;
+    protected int page;
+    protected int pages;
+    protected int rows;
     private int statusColumn;
     protected Actions actions;
 
@@ -23,9 +32,11 @@ abstract class ManagementPage extends Window {
         int stride() {
             return Panel.ITEM_STEP + (stacked ? Panel.STEP + Panel.GAP : 0);
         }
+
         int top(int row) {
             return row + (stacked ? Panel.ITEM_STEP : (Panel.ITEM - Panel.CONTROL) / 2);
         }
+
         int rowWidth(int space) {
             return stacked ? space : space - jump - Panel.GAP - (count - 1) * Panel.STEP;
         }
@@ -43,37 +54,48 @@ abstract class ManagementPage extends Window {
         int y = actions.top(top);
         int end = x + w - Panel.INSET;
         int start = end - 2 * Panel.STEP - actions.jump();
-        if (insert != null)
+        if (insert != null) {
             addRenderableWidget(insert.bounds(start - Panel.STEP, y, Panel.CONTROL, Panel.CONTROL));
+        }
+
         addRenderableWidget(jump.bounds(start, y, actions.jump(), Panel.CONTROL));
         addRenderableWidget(edit.bounds(end - Panel.CONTROL - Panel.STEP, y, Panel.CONTROL, Panel.CONTROL));
         addRenderableWidget(remove.bounds(end - Panel.CONTROL, y, Panel.CONTROL, Panel.CONTROL));
     }
 
-    protected final void listItem(GuiGraphics g, Button row, boolean armed, int accent) {
-        int left = row.getX(), top = row.getY(), width = row.getWidth();
-        if (actions.stacked())
+    protected final void listItem(GuiGraphicsExtractor g, Button row, boolean armed, int accent) {
+        int left = row.getX();
+        int top = row.getY();
+        int width = row.getWidth();
+        if (actions.stacked()) {
             Panel.Shape.PANE.fill(g, left - 4, top - 2, width + 8, actions.stride() - Panel.GAP, tint(Panel.SURFACE));
-        if (row.active && row.isFocused() && minecraft.getLastInputType().isKeyboard())
+        }
+
+        if (row.active && row.isFocused() && minecraft.getLastInputType().isKeyboard()) {
             Panel.outline(g, left - 1, top - 1, width + 2, Panel.ITEM + 2, tint(Panel.FOCUS));
-        if (armed || row.active && row.isHoveredOrFocused())
+        }
+        if (armed || row.active && row.isHoveredOrFocused()) {
             Panel.surface(g, left, top, width, Panel.ITEM, tint(armed ? 0xff442934 : Panel.TONAL));
-        if (accent != 0 || armed)
+        }
+
+        if (accent != 0 || armed) {
             g.fill(left, top + 5, left + 2, top + Panel.ITEM - 5, armed ? tint(Panel.RED) : accent);
+        }
     }
 
-    protected final void rowName(GuiGraphics g, Button row, String name, int end, int mx, int my) {
+    protected final void rowName(GuiGraphicsExtractor g, Button row, String name, int end, int mx, int my) {
         int left = row.getX() + 7;
         String text = Panel.fit(font, name, end - left - 7);
-        g.drawString(font, text, left, row.getY() + 3, tint(Panel.INK), false);
-        if (!text.equals(name) && mx >= left && mx < end && my >= row.getY() && my < row.getY() + 12)
+        g.text(font, text, left, row.getY() + 3, tint(Panel.INK), false);
+        if (!text.equals(name) && mx >= left && mx < end && my >= row.getY() && my < row.getY() + 12) {
             Panel.tooltip(g, font, Component.literal(name), mx, my);
+        }
     }
 
-    protected final int prompt(GuiGraphics g, Button row, String key) {
+    protected final int prompt(GuiGraphicsExtractor g, Button row, String key) {
         var label = Component.translatable(key);
         int pos = row.getX() + row.getWidth() - 8 - font.width(label);
-        g.drawString(font, label, pos, row.getY() + (Panel.ITEM - 8) / 2, tint(Panel.RED), false);
+        g.text(font, label, pos, row.getY() + (Panel.ITEM - 8) / 2, tint(Panel.RED), false);
         return pos;
     }
 
@@ -81,41 +103,54 @@ abstract class ManagementPage extends Window {
         statusColumn = Math.max(statusColumn, Math.max(font.width(primary), font.width(secondary)));
     }
 
-    protected final int metadata(GuiGraphics g, Button row, int mx, int my,
+    protected final int metadata(GuiGraphicsExtractor g, Button row, int mx, int my,
             int accent, String primary, String secondary, String link, JsonObject draft) {
-        int left = row.getX(), right = left + row.getWidth(), top = row.getY();
+        int left = row.getX();
+        int right = left + row.getWidth();
+        int top = row.getY();
         int center = top + row.getHeight() / 2;
         int muted = tint(Panel.MUTED);
-        if (row.active)
+        if (row.active) {
             Panel.Icon.NEXT.draw(g, right - 10, center, row.isHoveredOrFocused() ? tint(Panel.AQUA) : muted);
+        }
+
         int width = Math.max(statusColumn, font.width(primary));
         int middle = right - 23 - width / 2;
         Panel.Shape.PANE.fill(g, middle - width / 2 - 5, center - (secondary.isEmpty() ? 7 : 12),
                 width + 10, secondary.isEmpty() ? 14 : 24, tint(Panel.CANVAS));
-        g.drawString(font, primary, middle - font.width(primary) / 2,
+        g.text(font, primary, middle - font.width(primary) / 2,
                 center - (secondary.isEmpty() ? 4 : 10), accent, false);
-        if (!secondary.isEmpty())
-            g.drawString(font, secondary, middle - font.width(secondary) / 2, center + 2, muted, false);
+        if (!secondary.isEmpty()) {
+            g.text(font, secondary, middle - font.width(secondary) / 2, center + 2, muted, false);
+        }
+
         int end = right - 28 - width;
-        if (link.isEmpty())
+        if (link.isEmpty()) {
             return end;
+        }
         int space = Math.min(row.getWidth() / 4, end - left - 102);
         String title = "";
         if (space >= font.width("…")) {
             title = draft == null
                     ? Panel.fit(font, link, space)
-                    : me.bluefunny.atelier.client.DraftLabel.fit(draft, font, space);
-            if (font.width(title) > space)
+                    : DraftLabel.fit(draft, font, space);
+            if (font.width(title) > space) {
                 title = "";
+            }
         }
+
         int pos = end - 8 - font.width(title);
-        if (!title.isEmpty())
-            g.drawString(font, title, pos, center - 4, muted, false);
+        if (!title.isEmpty()) {
+            g.text(font, title, pos, center - 4, muted, false);
+        }
         Panel.Icon.LINK.draw(g, pos - 9, center, muted);
-        if (!link.equals(title) && mx >= pos - 15 && mx < end && my >= top && my < top + row.getHeight())
+        if (!link.equals(title) && mx >= pos - 15 && mx < end && my >= top && my < top + row.getHeight()) {
             Panel.tooltip(g, font, Component.literal(link), mx, my);
+        }
+
         return pos - 15;
     }
+
     protected boolean admin;
     private final String kind;
     private Owner owner;
@@ -130,13 +165,15 @@ abstract class ManagementPage extends Window {
     }
 
     protected final void target(JsonObject request) {
-        if (owner != null)
+        if (owner != null) {
             request.addProperty("owner", owner.id().toString());
+        }
     }
 
     protected final void changeOwner(Owner next) {
-        if (!present())
+        if (!present()) {
             return;
+        }
         owner = next;
         search = new ManagementSearch();
         page = 0;
@@ -176,10 +213,13 @@ abstract class ManagementPage extends Window {
             addRenderableWidget(Panel.button(x + 5, y + Panel.HEADER_Y, span, home, () -> changeOwner(null))
                     .leading(Panel.Icon.BACK).quiet());
         }
-        if (admin)
+
+        if (admin) {
             addRenderableWidget(Panel.icon(x + w / 2 - Panel.STEP, y + Panel.HEADER_Y, "atelier.management.players",
                     Panel.Icon.PEOPLE,
                     () -> open(new ManagedPlayers(this, kind, this::changeOwner))));
+        }
+
         addRenderableWidget(
                 search.field(this, font, x + w / 2, y + Panel.HEADER_Y, w - w / 2 - Panel.ICON_END - Panel.GAP, () -> {
                     page = 0;
@@ -202,8 +242,9 @@ abstract class ManagementPage extends Window {
     }
 
     private void move(int delta) {
-        if (page + delta < 0 || page + delta >= pages || delta == 0)
+        if (page + delta < 0 || page + delta >= pages || delta == 0) {
             return;
+        }
         page += delta;
         resetPage(false);
         refreshContent();
@@ -216,17 +257,19 @@ abstract class ManagementPage extends Window {
         return true;
     }
 
-    protected final void frame(GuiGraphics g) {
+    protected final void frame(GuiGraphicsExtractor g) {
         frame(g, x, y, w, h, opacity);
-        if (!actions.stacked())
+        if (!actions.stacked()) {
             Panel.divisions(g, x, y, w, h, opacity);
+        }
+
         if (delegated()) {
             ownerFrame(g, font, x, y, w, h, owner.name(), opacity);
             return;
         }
         var icon = kind.equals("scratch") ? Panel.Icon.LAYERS : Panel.Icon.BOX;
         icon.draw(g, x + 16, y + Panel.HEADER / 2, tint(Panel.AQUA));
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (admin ? 56 : 36)),
+        g.text(font, Panel.fit(font, title.getString(), w / 2 - (admin ? 56 : 36)),
                 x + 28, y + 11, tint(Panel.INK), false);
     }
 
@@ -242,12 +285,12 @@ abstract class ManagementPage extends Window {
         return delegated() ? OWNER_TOP : super.topMargin();
     }
 
-    static void ownerFrame(GuiGraphics g, Font font, int left, int top, int width, int height, String owner,
+    static void ownerFrame(GuiGraphicsExtractor g, Font font, int left, int top, int width, int height, String owner,
             float opacity) {
         int color = Panel.alpha(OWNER_COLOR, opacity);
         String label = Panel.fit(font, owner, width - 8);
         Panel.outline(g, left - 3, top - 3, width + 6, height + 6, color);
         Panel.surface(g, left - 3, top - 13, font.width(label) + 10, 11, color, true, false);
-        g.drawString(font, label, left + 2, top - 11, Panel.alpha(0xff221709, opacity), false);
+        g.text(font, label, left + 2, top - 11, Panel.alpha(0xff221709, opacity), false);
     }
 }

@@ -19,6 +19,7 @@ public record Orientation(Vec3 right, Vec3 up, Vec3 forward) {
         if (!Double.isFinite(length) || length < 1e-12) {
             throw new IllegalArgumentException("Camera and target must be different");
         }
+
         var forward = direction.scale(1 / length);
         double horizontal = Math.hypot(forward.x, forward.z);
         var right = horizontal < 1e-12

@@ -1,7 +1,12 @@
 {
   "schemaVersion": 1,
-  "id": "atelier_smoke_window",
+  "id": "atelier_port_smoke",
   "version": "1.0.0",
-  "environment": "client",
-  "mixins": ["atelier_smoke_window.mixins.json"]
+  "environment": "*",
+  "entrypoints": {
+    "client": ["me.bluefunny.atelier.port.PortSmoke"],
+    "server": ["me.bluefunny.atelier.port.PortServer"]
+  },
+  "mixins": ["atelier.port.mixins.json"],
+  "depends": {"atelier": "*"}
 }

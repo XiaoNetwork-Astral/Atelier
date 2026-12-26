@@ -57,9 +57,12 @@ final class SubscriptionTls extends X509ExtendedTrustManager {
     private static X509ExtendedTrustManager manager(KeyStore store) throws GeneralSecurityException {
         var factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         factory.init(store);
-        for (var trust : factory.getTrustManagers())
-            if (trust instanceof X509ExtendedTrustManager extended)
+        for (var trust : factory.getTrustManagers()) {
+            if (trust instanceof X509ExtendedTrustManager extended) {
                 return extended;
+            }
+        }
+
         throw new GeneralSecurityException("Extended X.509 verification unavailable");
     }
 
@@ -80,14 +83,19 @@ final class SubscriptionTls extends X509ExtendedTrustManager {
     static boolean canVerifyWithWindows(SSLEngine engine, CertificateException failure) {
         if (engine == null || engine.getPeerPort() != 443
                 || !("auth.openai.com".equals(engine.getPeerHost()) || "api.openai.com".equals(engine.getPeerHost()))
-                || !"HTTPS".equalsIgnoreCase(engine.getSSLParameters().getEndpointIdentificationAlgorithm()))
+                || !"HTTPS".equalsIgnoreCase(engine.getSSLParameters().getEndpointIdentificationAlgorithm())) {
             return false;
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof CertPathValidatorException invalid)
-                return invalid.getReason() == PKIXReason.NO_TRUST_ANCHOR;
-            if (cause instanceof CertPathBuilderException)
-                return true;
         }
+
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CertPathValidatorException invalid) {
+                return invalid.getReason() == PKIXReason.NO_TRUST_ANCHOR;
+            }
+            if (cause instanceof CertPathBuilderException) {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -97,11 +105,14 @@ final class SubscriptionTls extends X509ExtendedTrustManager {
         try {
             javaRoots.checkServerTrusted(chain, authType, engine);
         } catch (CertificateException failure) {
-            if (chain == null || chain.length == 0 || chain[0] == null || !canVerifyWithWindows(engine, failure))
+            if (chain == null || chain.length == 0 || chain[0] == null || !canVerifyWithWindows(engine, failure)) {
                 throw failure;
+            }
+
             var system = windowsRoots.get();
-            if (system == null)
+            if (system == null) {
                 throw failure;
+            }
             chain[0].checkValidity();
             system.checkServerTrusted(chain, authType, engine);
         }

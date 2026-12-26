@@ -36,6 +36,7 @@ public final class StdioBridge {
             System.exit(2);
             return;
         }
+
         try {
             var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             Path descriptor = Path.of(args[0]);
@@ -44,6 +45,7 @@ public final class StdioBridge {
                 forwardUntilDisconnect(descriptor, input);
                 return;
             }
+
             try (input) {
                 String request = null;
                 do {
@@ -73,14 +75,17 @@ public final class StdioBridge {
                 socketOutput.write("#client " + claude);
                 socketOutput.newLine();
             }
+
             socketOutput.flush();
             AtomicReference<IOException> sendFailure = new AtomicReference<>();
             Thread.ofVirtual().start(() -> {
                 try {
                     String request;
                     while ((request = input.readLine()) != null) {
-                        if (request.startsWith("#"))
+                        if (request.startsWith("#")) {
                             throw new IOException("Invalid protocol frame");
+                        }
+
                         socketOutput.write(request);
                         socketOutput.newLine();
                         socketOutput.flush();
@@ -89,6 +94,7 @@ public final class StdioBridge {
                 } catch (IOException failure) {
                     if (!socket.isClosed()) {
                         sendFailure.set(failure);
+
                         try {
                             socket.close();
                         } catch (IOException closeFailure) {
@@ -97,6 +103,7 @@ public final class StdioBridge {
                     }
                 }
             });
+
             try {
                 String response;
                 while ((response = socketInput.readLine()) != null) {
@@ -108,6 +115,7 @@ public final class StdioBridge {
                 IOException sending = sendFailure.get();
                 throw sending != null ? sending : failure;
             }
+
             IOException sending = sendFailure.get();
             if (sending != null) {
                 throw sending;
@@ -123,6 +131,7 @@ public final class StdioBridge {
                 || !Files.isRegularFile(descriptorPath, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Bridge descriptor must be a regular, non-symlink file");
         }
+
         Matcher matcher = DESCRIPTOR.matcher(Files.readString(descriptorPath, StandardCharsets.UTF_8));
         if (!matcher.matches()) {
             throw new IOException("Invalid local bridge descriptor");
@@ -136,6 +145,7 @@ public final class StdioBridge {
         if (port < 1 || port > 65535) {
             throw new IOException("Invalid local bridge port");
         }
+
         return new Descriptor(port, matcher.group(2));
     }
 
@@ -178,11 +188,13 @@ public final class StdioBridge {
                     if (!receiver.isAlive()) {
                         return request;
                     }
+
                     socketOutput.write(request);
                     socketOutput.newLine();
                     socketOutput.flush();
                     request = input.readLine();
                 }
+
                 socket.shutdownOutput();
                 try {
                     receiver.join();
@@ -205,6 +217,7 @@ public final class StdioBridge {
                     .readLine();
         }
     }
+
     private static Connected connect(Path path, boolean resume) throws IOException {
         long deadline = System.nanoTime() + RECONNECT_TIMEOUT_NANOS;
         while (true) {
@@ -222,6 +235,7 @@ public final class StdioBridge {
                 if (!resume || System.nanoTime() >= deadline) {
                     throw unavailable;
                 }
+
                 try {
                     Thread.sleep(75);
                 } catch (InterruptedException interrupted) {

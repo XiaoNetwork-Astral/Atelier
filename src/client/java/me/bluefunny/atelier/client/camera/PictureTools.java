@@ -2,6 +2,7 @@ package me.bluefunny.atelier.client.camera;
 
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,8 +56,10 @@ public final class PictureTools {
             throw new IllegalStateException("Capture requires a world on the client thread");
         }
         if (args.has("camera")) {
-            if (args.has("save"))
+            if (args.has("save")) {
                 throw new IllegalArgumentException("Choose camera to reshoot or save to record a new view.");
+            }
+
             var query = new JsonObject();
             query.addProperty("kind", "camera");
             query.addProperty("op", "get");
@@ -67,6 +70,7 @@ public final class PictureTools {
                 if (!entry.has("data")) {
                     throw new IllegalArgumentException("The named camera is not available in this project");
                 }
+
                 return frame(entry.getAsJsonObject("data"), version);
             });
         }
@@ -75,11 +79,13 @@ public final class PictureTools {
         if (!args.has("save")) {
             return shot;
         }
+
         String name = Values.required(args, "save");
         return shot.thenComposeAsync(result -> {
             if (client.level != world) {
                 throw new IllegalStateException("World changed before saving the camera");
             }
+
             var text = result.getAsJsonArray("content").get(0).getAsJsonObject();
             var info = JsonParser.parseString(text.get("text").getAsString()).getAsJsonObject();
             var view = new JsonObject();
@@ -89,6 +95,7 @@ public final class PictureTools {
                     view.add(key, info.get(key));
                 }
             }
+
             var record = new JsonObject();
             record.addProperty("op", "put");
             record.addProperty("kind", "camera");
@@ -106,15 +113,18 @@ public final class PictureTools {
     }
 
     private static void identifyCamera(JsonObject args, JsonObject query) {
-        if (args.has("region"))
+        if (args.has("region")) {
             query.add("region", args.get("region"));
-        if (args.has("cameraSource"))
+        }
+        if (args.has("cameraSource")) {
             query.addProperty("source", Values.required(args, "cameraSource"));
+        }
     }
 
     private static void checkCamera(JsonObject result) {
-        if (result.has("error"))
+        if (result.has("error")) {
             throw new IllegalStateException("Camera request failed: " + Values.required(result, "error"));
+        }
     }
 
     private CompletableFuture<JsonObject> captureNew(JsonObject args, String version) {
@@ -131,6 +141,7 @@ public final class PictureTools {
                 if (!action.has("bounds")) {
                     throw new IllegalArgumentException("Action has no visible bounds. Provide from and to.");
                 }
+
                 var target = Values.box(action.getAsJsonObject("bounds"));
                 var options = args.deepCopy();
                 var scene = context(target);
@@ -139,6 +150,7 @@ public final class PictureTools {
                 if (!options.has("focus")) {
                     options.add("focus", Values.box(target));
                 }
+
                 if (!ScenePlan.fits(scene)) {
                     return actionAnchors(level, query, action).thenCompose(anchors -> {
                         requireWorld(level);
@@ -146,6 +158,7 @@ public final class PictureTools {
                         return frame(options, version);
                     });
                 }
+
                 return frame(options, version);
             });
         }
@@ -159,6 +172,7 @@ public final class PictureTools {
                 points.add(action.get(key));
             }
         }
+
         boolean preview = "preview".equals(Values.text(action, "phase", ""));
         int count = Values.integer(action, preview ? "planned" : "changed", 0, 0, Integer.MAX_VALUE);
         String list = preview ? "proposed" : "changes";
@@ -178,6 +192,7 @@ public final class PictureTools {
                     if (reply.has(list) && !reply.getAsJsonArray(list).isEmpty()) {
                         current.add(reply.getAsJsonArray(list).get(0).getAsJsonObject().get("at"));
                     }
+
                     return current;
                 });
             });
@@ -204,6 +219,7 @@ public final class PictureTools {
             if (padding == 6) {
                 outer = area;
             }
+
             if (ScenePlan.fits(area)) {
                 return area;
             }
@@ -222,11 +238,13 @@ public final class PictureTools {
         if (view.equals("auto") && (regions.size() > 1 || !ScenePlan.fits(area))) {
             view = "overview";
         }
+
         var quality = Values.text(args, "quality", view.equals("detail") ? "detail" : "auto");
         double ortho = number(args, "orthoWidth", 0);
         if (args.has("orthoWidth") && ortho <= 0) {
             throw new IllegalArgumentException("orthoWidth must be positive");
         }
+
         var options = new Framing.Options(view, quality, vector(args, "eye"), vector(args, "target"),
                 rotation(args), number(args, "fov", 46), ortho,
                 args.has("width") ? Values.integer(args, "width", 0, 1, 2048) : 0,
@@ -234,6 +252,7 @@ public final class PictureTools {
         if (!area.contains(focus.min()) || !area.contains(focus.max())) {
             throw new IllegalArgumentException("Keep the focus inside the surveyed volume");
         }
+
         var anchors = new ArrayList<BlockPos>();
         if (args.has("anchors")) {
             args.getAsJsonArray("anchors").forEach(pos -> anchors.add(Values.point(pos, "anchors")));
@@ -244,6 +263,7 @@ public final class PictureTools {
             if (packets.size() == 1 && SceneData.REPLY_TOO_LARGE.equals(Values.text(packets.getFirst(), "error", ""))) {
                 return readTiles(level, ScenePlan.tiles(regions, focus, anchors, false), timings, version);
             }
+
             return CompletableFuture.completedFuture(packets);
         }, minecraft).thenComposeAsync(packets -> {
             requireWorld(level);
@@ -255,22 +275,25 @@ public final class PictureTools {
             if (args.has("regions")) {
                 info.add("regions", args.getAsJsonArray("regions").deepCopy());
             }
+
             if (!anchors.isEmpty()) {
                 info.add("anchors", args.getAsJsonArray("anchors").deepCopy());
             }
             if (args.has("rotation")) {
                 info.add("rotation", args.get("rotation").deepCopy());
             }
+
             info.addProperty("rendering",
                     "Baked block models and textures, approximate light and fluids. Entities, block entity renderers" +
                             " and geometry outside the scene are excluded. Hatched ground marks unsurveyed tiles" +
                             " and chunks with missing cells.");
             // Always read the server first. Reuse only an identical snapshot with the same loaded resources.
-            var model = minecraft.getBlockRenderer().getBlockModel(Blocks.STONE.defaultBlockState());
+            var model = minecraft.getModelManager().getBlockStateModelSet().get(Blocks.STONE.defaultBlockState());
             if (last != null && last.level == level && last.model == model && last.scene.bounds.equals(area)
                     && last.scene.packets.equals(packets)) {
                 return CompletableFuture.completedFuture(new Capture(last, info, timings));
             }
+
             return CompletableFuture.supplyAsync(() -> {
                 long started = timings.now();
                 var scene = SceneTiles.decode(area, packets);
@@ -278,7 +301,8 @@ public final class PictureTools {
                 return scene;
             }).thenApplyAsync(scene -> {
                 requireWorld(level);
-                var currentModel = minecraft.getBlockRenderer().getBlockModel(Blocks.STONE.defaultBlockState());
+                var currentModel = minecraft.getModelManager().getBlockStateModelSet()
+                        .get(Blocks.STONE.defaultBlockState());
                 long started = timings.now();
                 last = new Snapshot(level, currentModel, scene,
                         WorldMesh.captureSnapshot(level, scene.blocks, scene.unavailable));
@@ -299,8 +323,10 @@ public final class PictureTools {
                 requireWorld(level);
                 timings.sceneRequests++;
                 var query = Values.box(tile);
-                if (version != null)
+                if (version != null) {
                     query.addProperty("review", version);
+                }
+
                 return link.call("scene", query).thenApply(packet -> {
                     if (!packet.has("ok") || !packet.get("ok").getAsBoolean()) {
                         var reason = Values.text(packet, "error", "Scene unavailable");
@@ -310,11 +336,13 @@ public final class PictureTools {
                     } else if (!tile.equals(Values.box(packet))) {
                         throw new IllegalArgumentException("Server returned a different scene range");
                     }
+
                     packets.add(packet);
                     return packets;
                 });
             }, Minecraft.getInstance());
         }
+
         return result;
     }
 
@@ -325,6 +353,7 @@ public final class PictureTools {
         if (!args.get("regions").isJsonArray()) {
             throw new IllegalArgumentException("Expected a list of regions with from and to");
         }
+
         var list = args.getAsJsonArray("regions");
         if (list.isEmpty() || list.size() > ScenePlan.MAX_REGIONS) {
             throw new IllegalArgumentException("Provide from one to " + ScenePlan.MAX_REGIONS + " regions");
@@ -334,6 +363,7 @@ public final class PictureTools {
             if (!entry.isJsonObject()) {
                 throw new IllegalArgumentException("Expected a region with from and to");
             }
+
             result.add(range(entry.getAsJsonObject()));
         }
         return result;
@@ -384,12 +414,14 @@ public final class PictureTools {
                 var inset = Values.box(box);
                 var zoom = new Framing.Options("detail", "detail", null, null, 46, 0, 0, 0);
                 started = capture.timings.now();
+
                 var local = new Framing(scene, box, capture.scene.scene, capture.scene.mesh.surfaces(box)).choose(zoom);
                 capture.timings.framing += capture.timings.elapsed(started);
                 attach(content, capture, local, inset, "detail");
                 info.add("detail", inset);
             }
         }
+
         capture.timings.describe(info);
         text.addProperty("text", info.toString());
         var result = new JsonObject();
@@ -405,12 +437,14 @@ public final class PictureTools {
             if (!focus.contains(pos)) {
                 continue;
             }
+
             double d = pos.distToCenterSqr(center);
             if (d < distance || d == distance && pos.compareTo(nearest) < 0) {
                 nearest = pos;
                 distance = d;
             }
         }
+
         if (nearest == null) {
             return null;
         }
@@ -429,11 +463,13 @@ public final class PictureTools {
         if (!info.has("rotation")) {
             info.add("target", vector(shot.target().x, shot.target().y, shot.target().z));
         }
+
         if (view.orthoWidth() > 0) {
             info.addProperty("orthoWidth", view.orthoWidth());
         } else {
             info.addProperty("fov", view.fov());
         }
+
         info.addProperty("width", view.width());
         info.addProperty("height", view.height());
         info.addProperty("samplesPerPixel", oversample ? 4 : 1);
@@ -442,6 +478,7 @@ public final class PictureTools {
         if (shot.surfaces().seen() > 0) {
             info.addProperty("facePixelsPerBlockP25", Math.round(shot.surfaces().density() * 10) / 10.0);
         }
+
         if (shot.candidates() > 0) {
             info.addProperty("estimatedVisible", Math.round(shot.visible() * 1000) / 1000.0);
             info.addProperty("unknownSightlines", Math.round(shot.unknown() * 1000) / 1000.0);
@@ -463,6 +500,7 @@ public final class PictureTools {
         if (oversample) {
             frame = RasterCamera.downsample2x(frame);
         }
+
         timings.render += timings.elapsed(started);
         started = timings.now();
         var data = Base64.getEncoder().encodeToString(PngImage.encode(frame));
@@ -491,6 +529,7 @@ public final class PictureTools {
         if (value == null) {
             return null;
         }
+
         if (!value.isJsonArray() || value.getAsJsonArray().size() != 3) {
             throw new IllegalArgumentException("Expected " + key + " as [x,y,z]");
         }
@@ -499,8 +538,10 @@ public final class PictureTools {
         if (Math.max(Math.abs(point.x), Math.max(Math.abs(point.y), Math.abs(point.z))) > 30000000) {
             throw new IllegalArgumentException(key + " coordinate exceeds world limits");
         }
+
         return point;
     }
+
     private static double number(JsonObject args, String key, double fallback) {
         return args.has(key) ? number(args.get(key), key) : fallback;
     }
@@ -513,6 +554,7 @@ public final class PictureTools {
         if (!Double.isFinite(result)) {
             throw new IllegalArgumentException("Expected a finite number for " + key);
         }
+
         return result;
     }
 
@@ -524,7 +566,7 @@ public final class PictureTools {
         private final Object model;
         private final SceneTiles scene;
         private final WorldMesh mesh;
-        private final Map<ImageKey, String> images = new java.util.LinkedHashMap<>();
+        private final Map<ImageKey, String> images = new LinkedHashMap<>();
 
         Snapshot(ClientLevel level, Object model, SceneTiles scene, WorldMesh mesh) {
             this.level = level;
@@ -540,6 +582,7 @@ public final class PictureTools {
                 timings.cachedImages++;
                 return png;
             }
+
             png = encode(mesh, camera, oversample, timings);
             if (images.size() == 2) {
                 images.remove(images.keySet().iterator().next());

@@ -4,10 +4,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
@@ -22,7 +24,9 @@ import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.WallSide;
 import net.minecraft.world.level.material.FluidState;
 
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
@@ -45,13 +49,13 @@ public final class Connections implements BlockGetter {
     /** Accumulate only the cells whose shapes depend on this revision, even for distant pages. */
     public static final class Plan {
         private final Connections view;
-        private final java.util.function.Function<BlockPos, Edit> prior;
+        private final Function<BlockPos, Edit> prior;
         private final BiFunction<BlockPos, BlockState, Edit> neighbor;
         private final Map<BlockPos, Edit> affected = new HashMap<>();
         private final Map<BlockPos, Edit> surface = new HashMap<>();
         private final ArrayList<Edit> shapes = new ArrayList<>();
 
-        public Plan(ServerLevel level, Predicate<BlockPos> readable, java.util.function.Function<BlockPos, Edit> prior,
+        public Plan(ServerLevel level, Predicate<BlockPos> readable, Function<BlockPos, Edit> prior,
                 BiFunction<BlockPos, BlockState, Edit> neighbor) {
             view = new Connections(level, readable);
             this.prior = prior;
@@ -59,27 +63,37 @@ public final class Connections implements BlockGetter {
         }
 
         public void collect(List<Edit> added, Set<BlockPos> local, Set<BlockPos> replaced) {
-            for (var edit : added)
-                if (shaped(edit))
+            for (var edit : added) {
+                if (shaped(edit)) {
                     shapes.add(edit);
+                }
+            }
+
             for (var pos : local) {
                 for (var dir : AFFECTED) {
                     var other = pos.relative(dir);
-                    if (local.contains(other) || replaced.contains(other) || !view.readable.test(other))
+                    if (local.contains(other) || replaced.contains(other) || !view.readable.test(other)) {
                         continue;
+                    }
+
                     var old = prior.apply(other);
                     if (old != null) {
-                        if (shaped(old))
+                        if (shaped(old)) {
                             affected.put(other, old);
+                        }
+
                         continue;
                     }
                     var state = view.visible(other);
                     if (state == null || !PlacementRules.connected(state.getBlock())
-                            || dir == Direction.DOWN && !(state.getBlock() instanceof WallBlock))
+                            || dir == Direction.DOWN && !(state.getBlock() instanceof WallBlock)) {
                         continue;
+                    }
+
                     var edit = neighbor.apply(other, state);
-                    if (edit != null)
+                    if (edit != null) {
                         surface.put(other, edit);
+                    }
                 }
             }
         }
@@ -87,7 +101,7 @@ public final class Connections implements BlockGetter {
         public record Changes(Map<BlockPos, Edit> older, Map<BlockPos, Edit> current, Map<BlockPos, Edit> extra) {
         }
 
-        public Changes finish(java.util.function.Function<BlockPos, Edit> added, Set<BlockPos> replaced) {
+        public Changes finish(Function<BlockPos, Edit> added, Set<BlockPos> replaced) {
             affected.keySet().removeIf(replaced::contains);
             surface.keySet().removeIf(replaced::contains);
             shapes.addAll(affected.values());
@@ -101,76 +115,103 @@ public final class Connections implements BlockGetter {
                 shapes.sort(Comparator.comparingInt((Edit e) -> e.pos().getY()).reversed());
                 for (var edit : shapes) {
                     var state = view.resolveAt(edit);
-                    if (state == edit.target().state())
+                    if (state == edit.target().state()) {
                         continue;
+                    }
+
                     var pos = edit.pos();
                     var next = new Edit(pos, edit.before(),
                             new BlockImage(state, edit.target().data(), edit.target().biome()),
                             edit.support(), edit.pinned());
                     view.cells.put(pos, next);
-                    if (affected.containsKey(pos))
+                    if (affected.containsKey(pos)) {
                         updates.put(pos, next);
-                    else if (surface.containsKey(pos))
+                    } else if (surface.containsKey(pos)) {
                         extra.put(pos, next);
-                    else
+                    } else {
                         changes.put(pos, next);
+                    }
                 }
             }
+
             return new Changes(updates, changes, extra);
         }
     }
 
-    private java.util.function.Function<BlockPos, Edit> lookup;
+    private Function<BlockPos, Edit> lookup;
 
     /** Load a one-cell margin for rechecks. A hidden side is never added to the read set. */
     public static void fringe(Set<BlockPos> positions, Collection<BuildAction> actions, Predicate<BlockPos> readable) {
-        for (var action : actions)
-            if (action.hasShapes())
-                for (var edit : action.edits())
-                    if (shaped(edit))
+        for (var action : actions) {
+            if (action.hasShapes()) {
+                for (var edit : action.edits()) {
+                    if (shaped(edit)) {
                         for (var side : Direction.values()) {
                             var pos = edit.pos().relative(side);
-                            if (readable.test(pos))
+                            if (readable.test(pos)) {
                                 positions.add(pos);
+                            }
                         }
+                    }
+                }
+            }
+        }
     }
 
     public static Set<BlockPos> changedIn(ServerLevel level, List<Edit> edits,
-            java.util.function.Function<BlockPos, Edit> snapshot, Predicate<BlockPos> readable) {
+            Function<BlockPos, Edit> snapshot, Predicate<BlockPos> readable) {
         var view = new Connections(level, readable);
         view.lookup = snapshot;
-        var changed = new java.util.LinkedHashSet<BlockPos>();
-        for (var edit : edits)
-            if (shaped(edit) && view.resolveAt(edit) != edit.target().state())
+        var changed = new LinkedHashSet<BlockPos>();
+        for (var edit : edits) {
+            if (shaped(edit) && view.resolveAt(edit) != edit.target().state()) {
                 changed.add(edit.pos());
+            }
+        }
+
         return changed;
     }
 
     /** Check both the projected connections and the actual external supports of this design. */
     public static Set<BlockPos> changed(ServerLevel level, Collection<BuildAction> actions,
             Predicate<BlockPos> readable) {
-        if (actions.stream().noneMatch(BuildAction::hasShapes))
+        if (actions.stream().noneMatch(BuildAction::hasShapes)) {
             return Set.of();
+        }
+
         var view = new Connections(level, readable);
         var shapes = new ArrayList<Edit>();
         var nearby = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-        for (var action : actions)
-            if (action.hasShapes())
-                for (var edit : action.edits())
+        for (var action : actions) {
+            if (action.hasShapes()) {
+                for (var edit : action.edits()) {
                     if (shaped(edit)) {
                         shapes.add(edit);
                         view.cells.put(edit.pos(), edit);
-                        for (var side : Direction.values())
+
+                        for (var side : Direction.values()) {
                             nearby.add(edit.pos().relative(side).asLong());
+                        }
                     }
-        for (var action : actions)
-            for (var edit : action.edits())
-                if (nearby.contains(edit.pos().asLong()))
+                }
+            }
+        }
+
+        for (var action : actions) {
+            for (var edit : action.edits()) {
+                if (nearby.contains(edit.pos().asLong())) {
                     view.cells.put(edit.pos(), edit);
-        var changed = new java.util.LinkedHashSet<BlockPos>();
-        for (var edit : shapes)
-            if (view.resolveAt(edit) != edit.target().state())
+                }
+            }
+        }
+
+        var changed = new LinkedHashSet<BlockPos>();
+        for (var edit : shapes) {
+            if (view.resolveAt(edit) != edit.target().state()) {
                 changed.add(edit.pos());
+            }
+        }
+
         return changed;
     }
 
@@ -179,15 +220,21 @@ public final class Connections implements BlockGetter {
     }
 
     private BlockState visible(BlockPos pos) {
-        if (!readable.test(pos))
+        if (!readable.test(pos)) {
             return null;
+        }
         var edit = cells.get(pos);
-        if (edit == null && lookup != null)
+        if (edit == null && lookup != null) {
             edit = lookup.apply(pos);
-        if (edit != null)
+        }
+
+        if (edit != null) {
             return edit.target().state();
-        if (level.isOutsideBuildHeight(pos))
+        }
+        if (level.isOutsideBuildHeight(pos)) {
             return Blocks.AIR.defaultBlockState();
+        }
+
         var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
         return chunk == null ? null : chunk.getBlockState(pos);
     }
@@ -199,18 +246,22 @@ public final class Connections implements BlockGetter {
 
     public static BlockState update(BlockGetter view, BlockPos pos) {
         var state = view.getBlockState(pos);
-        if (!PlacementRules.connected(state.getBlock()))
+        if (!PlacementRules.connected(state.getBlock())) {
             return state;
-        return resolve(view, pos, state, view::getBlockState, java.util.Set.of());
+        }
+
+        return resolve(view, pos, state, view::getBlockState, Set.of());
     }
 
     private static BlockState resolve(BlockGetter access, BlockPos pos, BlockState initial,
-            java.util.function.Function<BlockPos, BlockState> neighbors, java.util.Set<String> pinned) {
+            Function<BlockPos, BlockState> neighbors, Set<String> pinned) {
         var state = initial;
         var block = state.getBlock();
         if (block instanceof FenceGateBlock) {
-            if (pinned.contains(FenceGateBlock.IN_WALL.getName()))
+            if (pinned.contains(FenceGateBlock.IN_WALL.getName())) {
                 return state;
+            }
+
             var side = state.getValue(FenceGateBlock.FACING).getClockWise();
             var a = neighbors.apply(pos.relative(side));
             var b = neighbors.apply(pos.relative(side.getOpposite()));
@@ -218,6 +269,7 @@ public final class Connections implements BlockGetter {
                     ? state
                     : state.setValue(FenceGateBlock.IN_WALL, a.is(BlockTags.WALLS) || b.is(BlockTags.WALLS));
         }
+
         var wall = block instanceof WallBlock ? (WallShape) block : null;
         var sides = wall == null ? null : new boolean[4];
         for (int i = 0; i < SIDES.length; i++) {
@@ -226,40 +278,53 @@ public final class Connections implements BlockGetter {
             var other = neighbors.apply(neighbor);
             var name = dir.getName();
             var property = block.getStateDefinition().getProperty(name);
-            if (property == null)
+            if (property == null) {
                 continue;
+            }
             if (other == null || pinned.contains(name)) {
                 if (wall != null) {
-                    if (other == null)
+                    if (other == null) {
                         return initial;
+                    }
+
                     sides[i] = state
-                            .getValue(property) != net.minecraft.world.level.block.state.properties.WallSide.NONE;
+                            .getValue(property) != WallSide.NONE;
                 }
                 continue;
             }
+
             var face = dir.getOpposite();
             boolean solid = other.isFaceSturdy(access, neighbor, face);
             if (wall != null) {
                 sides[i] = wall.atelier$connects(other, solid, face);
                 continue;
             }
+
             boolean joins = block instanceof FenceBlock fence
                     ? fence.connectsTo(other, solid, face)
                     : ((IronBarsBlock) block).attachsTo(other, solid);
-            if (property instanceof net.minecraft.world.level.block.state.properties.BooleanProperty prop)
+            if (property instanceof BooleanProperty prop) {
                 state = state.setValue(prop, joins);
+            }
         }
+
         if (wall != null) {
             var above = neighbors.apply(pos.above());
-            if (above == null)
+            if (above == null) {
                 return initial;
+            }
+
             var cap = above.getCollisionShape(access, pos.above()).getFaceShape(Direction.DOWN);
             state = wall.atelier$sides(initial, sides[0], sides[1], sides[2], sides[3], cap);
-            for (var key : state.getProperties())
-                if (pinned.contains(key.getName()))
+            for (var key : state.getProperties()) {
+                if (pinned.contains(key.getName())) {
                     state = restore(state, initial, key);
-            if (!pinned.contains("up"))
+                }
+            }
+
+            if (!pinned.contains("up")) {
                 state = state.setValue(WallBlock.UP, wall.atelier$post(state, above, cap));
+            }
         }
         return state;
     }
@@ -274,18 +339,22 @@ public final class Connections implements BlockGetter {
         var state = visible(pos);
         return state == null ? Blocks.AIR.defaultBlockState() : state;
     }
+
     @Override
     public FluidState getFluidState(BlockPos pos) {
         return getBlockState(pos).getFluidState();
     }
+
     @Override
     public BlockEntity getBlockEntity(BlockPos pos) {
         return null;
     }
+
     @Override
     public int getHeight() {
         return level.getHeight();
     }
+
     @Override
     public int getMinY() {
         return level.getMinY();

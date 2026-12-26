@@ -12,6 +12,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 
+import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 
 /** Translates between the local conversation and stateless Responses input. */
@@ -33,6 +34,7 @@ public final class ResponsesJson {
     public ResponsesJson(boolean vision, boolean grouped) {
         this(vision, grouped, ToolCatalog.direct(null, vision));
     }
+
     public ResponsesJson(boolean vision, boolean grouped, JsonArray catalog) {
         this.grouped = grouped;
         this.vision = vision;
@@ -43,6 +45,7 @@ public final class ResponsesJson {
             if (name.equals("atelier_message") || (!vision && name.equals("atelier_capture"))) {
                 continue;
             }
+
             String leaf = grouped ? name.substring(PREFIX.length()) : name;
             var function = item("function");
             function.addProperty("name", leaf);
@@ -52,6 +55,7 @@ public final class ResponsesJson {
             definitions.add(function);
             functions.add(leaf);
         }
+
         if (!grouped) {
             tools.addAll(definitions);
             return;
@@ -78,12 +82,14 @@ public final class ResponsesJson {
                         input.add(message("assistant", string(message, "content")));
                     }
                 }
+
                 case "tool" -> {
                     var output = item("function_call_output");
                     output.addProperty("call_id", string(message, "tool_call_id"));
                     output.addProperty("output", string(message, "content"));
                     input.add(output);
                 }
+
                 default -> throw invalid();
             }
         }
@@ -102,6 +108,7 @@ public final class ResponsesJson {
             input.add(message("user", string(source, "content")));
             return;
         }
+
         var content = new JsonArray();
         for (var entry : source.getAsJsonArray("content")) {
             var block = entry.getAsJsonObject();
@@ -111,6 +118,7 @@ public final class ResponsesJson {
                     text.addProperty("text", string(block, "text"));
                     content.add(text);
                 }
+
                 case "image_url" -> {
                     if (vision) {
                         var image = item("input_image");
@@ -119,6 +127,7 @@ public final class ResponsesJson {
                         content.add(image);
                     }
                 }
+
                 default -> throw invalid();
             }
         }
@@ -139,6 +148,7 @@ public final class ResponsesJson {
         var replay = new JsonArray();
         var text = new StringBuilder();
         boolean refused = false;
+
         for (var entry : response.getAsJsonArray("output")) {
             var output = entry.getAsJsonObject();
             switch (string(output, "type")) {
@@ -146,6 +156,7 @@ public final class ResponsesJson {
                     if (!"assistant".equals(string(output, "role"))) {
                         throw invalid();
                     }
+
                     for (var part : output.getAsJsonArray("content")) {
                         var block = part.getAsJsonObject();
                         switch (string(block, "type")) {
@@ -154,6 +165,7 @@ public final class ResponsesJson {
                                 refused = true;
                                 text.append(string(block, "refusal"));
                             }
+
                             default -> throw invalid();
                         }
                     }
@@ -162,6 +174,7 @@ public final class ResponsesJson {
                 case "reasoning" -> output = completedReasoning.getOrDefault(string(output, "id"), output);
                 default -> throw invalid();
             }
+
             String status = string(output, "status");
             if (!status.isEmpty() && !"completed".equals(status)) {
                 throw invalid();
@@ -170,6 +183,7 @@ public final class ResponsesJson {
             retained.remove("created_by");
             replay.add(retained);
         }
+
         if ((refused && !calls.isEmpty()) || (calls.isEmpty() && text.toString().isBlank())) {
             throw invalid();
         }
@@ -178,6 +192,7 @@ public final class ResponsesJson {
         if (!calls.isEmpty()) {
             reply.add("tool_calls", calls);
         }
+
         return reply;
     }
 
@@ -192,6 +207,7 @@ public final class ResponsesJson {
                 || (caller != null && !"direct".equals(string(caller, "type")))) {
             throw invalid();
         }
+
         var function = new JsonObject();
         function.addProperty("name", grouped ? PREFIX + method : method);
         function.addProperty("arguments", args);
@@ -202,22 +218,24 @@ public final class ResponsesJson {
     }
 
     static List<String> models(String body) {
-        return catalog(body).stream().map(me.bluefunny.atelier.protocol.ModelChoice::id).toList();
+        return catalog(body).stream().map(ModelChoice::id).toList();
     }
 
-    static List<me.bluefunny.atelier.protocol.ModelChoice> catalog(String body) {
-        var models = new ArrayList<me.bluefunny.atelier.protocol.ModelChoice>();
+    static List<ModelChoice> catalog(String body) {
+        var models = new ArrayList<ModelChoice>();
         var catalog = parse(body);
         if (catalog == null || !catalog.has("models") || !catalog.get("models").isJsonArray()) {
             throw invalid();
         }
+
         for (var entry : catalog.getAsJsonArray("models")) {
             var model = entry.getAsJsonObject();
             String slug = string(model, "slug");
             if ("list".equals(string(model, "visibility")) && !slug.isBlank()) {
-                models.add(me.bluefunny.atelier.protocol.ModelChoice.parse(model, true));
+                models.add(ModelChoice.parse(model, true));
             }
         }
+
         return List.copyOf(models);
     }
 

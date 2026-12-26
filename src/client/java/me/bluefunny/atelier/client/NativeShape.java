@@ -32,6 +32,7 @@ public final class NativeShape {
         if (args == null) {
             throw new IllegalArgumentException("Shape arguments are required");
         }
+
         BlockPos center = Values.point(args, "center");
         int type = switch (Values.required(args, "type")) {
             case "sphere" -> 0;
@@ -49,6 +50,7 @@ public final class NativeShape {
             case "icosahedron" -> 12;
             default -> throw new IllegalArgumentException("Unsupported native shape type");
         };
+
         JsonElement sizeElement = args.get("size");
         if (sizeElement == null || !sizeElement.isJsonArray() || sizeElement.getAsJsonArray().size() != 3) {
             throw new IllegalArgumentException("size must be [x,y,z]");
@@ -70,6 +72,7 @@ public final class NativeShape {
                 || args.has("exponent") && type != 4 && type != 5) {
             throw new IllegalArgumentException("A shape parameter does not apply to this type");
         }
+
         var rotation = new Quaternionf().rotationY((float) Math.toRadians(yaw));
         float rasterX = type == 10 ? Math.max(x, ringH) : x;
         float rasterY = type == 10 ? ringV : y;
@@ -80,11 +83,13 @@ public final class NativeShape {
             throw new IllegalArgumentException("Shape raster bounds need " + volume + " candidate cells (limit "
                     + MAX_RASTER_CELLS + "); reduce size or change yaw");
         }
+
         if (Math.abs((long) center.getX()) + extent.getX() > 29999999L
                 || Math.abs((long) center.getZ()) + extent.getZ() > 29999999L
                 || Math.abs((long) center.getY()) + extent.getY() > 2047L) {
             throw new IllegalArgumentException("Shape exceeds supported coordinate limits");
         }
+
         var shape = new ShapeCalculation();
         shape.shapeCategory = 0;
         shape.shapeType = type;
@@ -105,11 +110,13 @@ public final class NativeShape {
         shape.coneRounding = rounding;
         shape.thickness = thickness;
         shape.exponent = exponent;
+
         var region = shape.calculate();
         if (region.count() > MAX_OUTPUT_BLOCKS) {
             throw new IllegalArgumentException("Shape emits " + region.count() + " blocks (limit "
                     + MAX_OUTPUT_BLOCKS + "); reduce its size");
         }
+
         List<BlockPos> positions = new ArrayList<>();
         region.forEachEntry((px, py, pz, state) -> positions.add(new BlockPos(px, py, pz)));
         positions.sort(Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingInt(BlockPos::getZ)
@@ -136,6 +143,7 @@ public final class NativeShape {
                 }
             }
         }
+
         return new BlockPos((int) Math.ceil(maxX) + 2, (int) Math.ceil(maxY) + 2, (int) Math.ceil(maxZ) + 2);
     }
 
@@ -151,6 +159,7 @@ public final class NativeShape {
         if (!Double.isFinite(n) || n < min || n > max) {
             throw new IllegalArgumentException(key + " is outside the supported range");
         }
+
         return (float) n;
     }
 }

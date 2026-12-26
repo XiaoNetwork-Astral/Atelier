@@ -15,6 +15,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 class HttpMcpTest {
@@ -76,6 +77,7 @@ class HttpMcpTest {
                 var first = new HttpMcp(custom, peer -> new McpServer(new JsonArray(),
                         (name, args) -> CompletableFuture.completedFuture(new JsonObject())), peer -> {
                         });
+
                 var second = new HttpMcp(disabled, peer -> new McpServer(new JsonArray(),
                         (name, args) -> CompletableFuture.completedFuture(new JsonObject())), peer -> {
                         })) {
@@ -89,9 +91,10 @@ class HttpMcpTest {
             send(client, request, 200);
             send(client, request.header("Origin", "https://untrusted.invalid"), 403);
         }
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+
+        Assertions.assertThrows(IllegalArgumentException.class,
                 () -> new HttpMcp.Settings("127.0.0.1", 65536, true, ""));
-        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+        Assertions.assertThrows(IllegalArgumentException.class,
                 () -> new HttpMcp.Settings("127.0.0.1", 0, true, "bad\\ntoken"));
     }
 
@@ -125,7 +128,8 @@ class HttpMcpTest {
                         return CompletableFuture.completedFuture(out);
                     });
                 }, p -> closed.incrementAndGet())) {
-            String a = initialize(client, endpoint), b = initialize(client, endpoint);
+            String a = initialize(client, endpoint);
+            String b = initialize(client, endpoint);
             var one = request(endpoint, CALL).header(KEY, a);
             var two = request(endpoint, CALL).header(KEY, b);
             var first = client.sendAsync(one.build(), HttpResponse.BodyHandlers.ofString());
@@ -139,6 +143,7 @@ class HttpMcpTest {
             assertTrue(send(client, two, 200).contains("\"owner\":2"));
             assertEquals(1, closed.get());
         }
+
         assertEquals(2, closed.get());
     }
 

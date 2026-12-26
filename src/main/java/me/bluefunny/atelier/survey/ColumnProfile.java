@@ -9,7 +9,10 @@ import net.minecraft.world.level.block.state.BlockState;
 /** One descending scan. Only a first hit above the first unread cell establishes a height. */
 final class ColumnProfile {
     static final String DEFINITION = "Top includes all non-air blocks. Canopy is leaves. Water is a water block. Ground excludes air, fluids, leaves and logs and may include roofs or vegetation. Heights are clipped to the survey bounds.";
-    Integer top, canopy, water, ground;
+    Integer top;
+    Integer canopy;
+    Integer water;
+    Integer ground;
     boolean missing;
 
     boolean visible() {
@@ -25,23 +28,31 @@ final class ColumnProfile {
             missing = true;
             return;
         }
-        if (missing || state.isAir())
+        if (missing || state.isAir()) {
             return;
-        if (top == null)
+        }
+        if (top == null) {
             top = y;
+        }
+
         if (state.is(BlockTags.LEAVES)) {
-            if (canopy == null)
+            if (canopy == null) {
                 canopy = y;
+            }
         } else if (state.is(Blocks.WATER)) {
-            if (water == null)
+            if (water == null) {
                 water = y;
+            }
         } else if (ground == null && !state.is(BlockTags.LOGS) && state.getFluidState().isEmpty()) {
             ground = y;
         }
     }
 
     static final class Summary {
-        private final Range top = new Range(), canopy = new Range(), water = new Range(), ground = new Range();
+        private final Range top = new Range();
+        private final Range canopy = new Range();
+        private final Range water = new Range();
+        private final Range ground = new Range();
 
         void add(ColumnProfile c) {
             top.include(c.top, c.missing);
@@ -62,18 +73,24 @@ final class ColumnProfile {
     }
 
     private static final class Range {
-        private int count, unknown;
-        private Integer min, max;
+        private int count;
+        private int unknown;
+        private Integer min;
+        private Integer max;
 
         void include(Integer y, boolean missing) {
             if (y != null) {
                 count++;
-                if (min == null || min > y)
+                if (min == null || min > y) {
                     min = y;
-                if (max == null || max < y)
+                }
+
+                if (max == null || max < y) {
                     max = y;
-            } else if (missing)
+                }
+            } else if (missing) {
                 unknown++;
+            }
         }
 
         JsonObject json() {

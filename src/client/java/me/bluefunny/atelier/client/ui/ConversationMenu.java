@@ -4,8 +4,9 @@ import java.util.ArrayList;
 
 import org.lwjgl.glfw.GLFW;
 
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
@@ -20,47 +21,61 @@ final class ConversationMenu {
         var labels = new ArrayList<Component>();
         labels.add(Component.translatable("atelier.conversation.rename"));
         var through = book.canBranch(target, null) ? target.branchPoint(null) : null;
-        if (through != null)
+        if (through != null) {
             labels.add(Component.translatable("atelier.conversation.branch"));
-        if (book.removable(target))
+        }
+
+        if (book.removable(target)) {
             labels.add(Component.translatable("atelier.conversation.delete"));
+        }
         page.popup(x, y, labels, index -> {
-            if (!book.all().contains(target))
+            if (!book.all().contains(target)) {
                 return;
-            if (index == 0)
+            }
+            if (index == 0) {
                 page.open(new Rename(page, target));
-            else if (through != null && index == 1) {
-                if (book.branch(target, through) && page != chat)
+            } else if (through != null && index == 1) {
+                if (book.branch(target, through) && page != chat) {
                     page.onClose();
+                }
             } else if (book.removable(target)) {
-                if (Screen.hasShiftDown())
+                if (Minecraft.getInstance().hasShiftDown()) {
                     book.remove(target);
-                else {
-                    if (page == chat)
+                } else {
+                    if (page == chat) {
                         chat.open(new ConversationManager(chat, book, false));
+                    }
+
                     var manager = page.find(ConversationManager.class);
-                    if (manager != null)
+                    if (manager != null) {
                         manager.requestRemoval(target);
+                    }
                 }
             }
         });
     }
+
     private static final class Rename extends Window {
         private final Window owner;
         private final AtelierSession target;
-        private int x, y, w;
+        private int x;
+        private int y;
+        private int w;
         private String text;
+
         Rename(Window page, AtelierSession target) {
             super(Component.translatable("atelier.conversation.rename"), page);
             this.owner = page;
             this.target = target;
             text = target.title();
         }
+
         @Override
         protected void positioned(int left, int top) {
             x = left;
             y = top;
         }
+
         @Override
         protected void init() {
             w = Math.min(230, width - 16);
@@ -81,23 +96,29 @@ final class ConversationMenu {
             addRenderableWidget(
                     Panel.button(end - 56, y + 58, 56, Component.translatable("gui.done"), this::apply).primary());
         }
+
         private void apply() {
-            if (target.conversations().all().contains(target))
+            if (target.conversations().all().contains(target)) {
                 target.title(text);
+            }
             onClose();
         }
+
         @Override
-        public boolean keyPressed(int key, int scan, int mods) {
+        public boolean keyPressed(KeyEvent event) {
+            int key = event.key();
             if (getFocused() instanceof Panel.Field && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
                 apply();
                 return true;
             }
-            return super.keyPressed(key, scan, mods);
+
+            return super.keyPressed(event);
         }
+
         @Override
-        protected void paint(GuiGraphics g, int mx, int my, float delta) {
+        protected void paint(GuiGraphicsExtractor g, int mx, int my, float delta) {
             frame(g, x, y, w, 86, opacity);
-            g.drawString(font, title, x + 10, y + 11, tint(Panel.AQUA), false);
+            g.text(font, title, x + 10, y + 11, tint(Panel.AQUA), false);
             widgets(g, mx, my, delta);
         }
     }

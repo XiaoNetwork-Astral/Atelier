@@ -3,7 +3,9 @@ package me.bluefunny.atelier.protocol;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -42,6 +44,7 @@ public final class CodexThreads {
         if (resume) {
             args.add("--resume");
         }
+
         config.addProperty("command", Path.of(System.getProperty("java.home"), "bin", "java").toString());
         config.add("args", args);
         return config;
@@ -49,9 +52,12 @@ public final class CodexThreads {
 
     private static JsonObject opened(JsonObject result) {
         var thread = result.getAsJsonObject("thread");
-        for (String key : List.of("model", "reasoningEffort", "serviceTier"))
-            if (result.has(key))
+        for (String key : List.of("model", "reasoningEffort", "serviceTier")) {
+            if (result.has(key)) {
                 thread.add(key, result.get(key));
+            }
+        }
+
         return thread;
     }
 
@@ -62,22 +68,28 @@ public final class CodexThreads {
     }
 
     public static String failureKey(Throwable error) {
-        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null)
+        while (error instanceof CompletionException && error.getCause() != null) {
             error = error.getCause();
+        }
         return "atelier.codex.failure." + (error instanceof AttachFailure ? error.getMessage() : "launch");
     }
 
     public static <T> CompletableFuture<T> stage(CompletableFuture<T> request, String stage) {
         return request.exceptionally(failure -> {
-            while (failure instanceof java.util.concurrent.CompletionException && failure.getCause() != null)
+            while (failure instanceof CompletionException && failure.getCause() != null) {
                 failure = failure.getCause();
-            if (failure instanceof AttachFailure known)
+            }
+
+            if (failure instanceof AttachFailure known) {
                 throw known;
-            String detail = String.valueOf(failure.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            }
+            String detail = String.valueOf(failure.getMessage()).toLowerCase(Locale.ROOT);
             if ("resume".equals(stage) && failure instanceof CodexSocket.RpcException
                     && (detail.contains("thread not found") || detail.contains("no rollout found")
-                            || detail.contains("no thread found")))
+                            || detail.contains("no thread found"))) {
                 throw new AttachFailure("missing");
+            }
+
             throw new AttachFailure(stage);
         });
     }
@@ -85,6 +97,7 @@ public final class CodexThreads {
     public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server) {
         return open(socket, existing, server, "");
     }
+
     public static CompletableFuture<JsonObject> open(CodexSocket socket, String existing, JsonObject server,
             String lastTurn) {
         return socket.request("config/read", new JsonObject()).thenCompose(result -> {
@@ -98,12 +111,15 @@ public final class CodexThreads {
                     servers.add(name, disabled);
                 }
             }
+
             var entry = server.deepCopy();
             var prior = inherited != null && inherited.isJsonObject()
                     ? inherited.getAsJsonObject().get("atelier")
                     : null;
-            if (prior == null || prior.isJsonNull())
+            if (prior == null || prior.isJsonNull()) {
                 configureReply(entry);
+            }
+
             return open(socket, existing, entry, servers, lastTurn);
         });
     }
@@ -131,22 +147,28 @@ public final class CodexThreads {
         if (existing.isBlank()) {
             return socket.request("thread/start", params).thenApply(CodexThreads::opened);
         }
+
         params.addProperty("threadId", existing);
         params.addProperty("excludeTurns", true);
         boolean fork = !lastTurn.isBlank();
-        if (fork)
+        if (fork) {
             params.addProperty("lastTurnId", lastTurn);
+        }
+
         return socket.request(fork ? "thread/fork" : "thread/resume", params).thenCompose(result -> {
             var thread = opened(result);
             String id = thread.get("id").getAsString();
             if (existing.equals(id) == fork) {
                 throw new IllegalStateException("App Server returned the wrong thread");
             }
+
             var recent = new ArrayList<JsonElement>();
             return history(socket, id, null, HISTORY_PAGES, recent).thenApply(ignored -> {
                 if (fork && (recent.isEmpty()
-                        || !lastTurn.equals(recent.getFirst().getAsJsonObject().get("id").getAsString())))
+                        || !lastTurn.equals(recent.getFirst().getAsJsonObject().get("id").getAsString()))) {
                     throw new IllegalStateException("Unexpected fork boundary");
+                }
+
                 var turns = new JsonArray();
                 for (var turn : recent.reversed()) {
                     turns.add(turn);
@@ -166,12 +188,14 @@ public final class CodexThreads {
         if (cursor != null) {
             params.addProperty("cursor", cursor);
         }
+
         return socket.request("thread/turns/list", params).thenCompose(page -> {
             page.getAsJsonArray("data").forEach(turns::add);
             var next = page.get("nextCursor");
             if (pages == 1 || next == null || next.isJsonNull()) {
                 return CompletableFuture.completedFuture(null);
             }
+
             return history(socket, thread, next.getAsString(), pages - 1, turns);
         });
     }
@@ -192,6 +216,7 @@ public final class CodexThreads {
                     || !info.has("peer")) {
                 throw new IllegalStateException("This thread does not have the current game's Atelier connection");
             }
+
             thread.add("atelierBridgePeer", info.get("peer"));
             return thread;
         });
