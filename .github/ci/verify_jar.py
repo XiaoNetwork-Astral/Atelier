@@ -1,4 +1,4 @@
-"""Check the remapped Fabric/stdio archive against production sources only."""
+"""Check the packaged Fabric/stdio archive against production sources only."""
 
 import hashlib
 import json
@@ -6,6 +6,11 @@ from pathlib import Path
 import re
 import sys
 from zipfile import ZipFile
+
+
+MINECRAFT = "26.2"
+JAVA = 25
+NAMESPACE = "official"
 
 
 def require(ok, description):
@@ -41,7 +46,8 @@ def verify(path, number):
             if name.endswith(".class"):
                 owner = re.sub(r"\$[^/]+\.class$", ".class", name)
                 require(owner in classes, f"Unexpected class: {name}")
-                require(data[:4] == b"\xca\xfe\xba\xbe" and data[6:8] == b"\x00A", f"Not Java 21: {name}")
+                require(data[:4] == b"\xca\xfe\xba\xbe" and int.from_bytes(data[6:8], "big") == JAVA + 44,
+                        f"Not Java {JAVA}: {name}")
                 side = classes[owner]
             else:
                 require(name == manifest or name in resources, f"Unexpected resource: {name}")
@@ -57,10 +63,10 @@ def verify(path, number):
         require(mod["id"] == "atelier" and "jars" not in mod, "Unexpected mod identity or bundled JAR")
         require(re.fullmatch(r"\d+\.\d+\.\d+-" + re.escape(suffix), version), "Unexpected build version")
         require(jar.read("atelier.version").decode().strip() == version, "MCP version mismatch")
-        require(path.name == f"atelier-{version}.jar", "Inconsistent archive name")
+        require(path.name == f"atelier-mc{MINECRAFT}-{version}.jar", "Inconsistent archive name")
         deps = mod["depends"]
-        require(deps["minecraft"] == "1.21.8" and deps["axiom"] == ["6.2.0", "6.2.1"]
-                and deps["java"] == ">=21" and "fabric-api" in deps and "fabricloader" in deps,
+        require(deps["minecraft"] == MINECRAFT and deps["axiom"] == ["6.2.0", "6.2.1"]
+                and deps["java"] == f">={JAVA}" and "fabric-api" in deps and "fabricloader" in deps,
                 "Unverified Minecraft, Axiom, Java or Fabric dependency")
         for side in ("main", "client"):
             for entry in mod["entrypoints"][side]:
@@ -69,8 +75,7 @@ def verify(path, number):
         lines = jar.read(manifest).decode().replace("\r\n", "\n").replace("\n ", "").splitlines()
         attrs = dict(line.split(": ", 1) for line in lines if ": " in line)
         require(attrs["Main-Class"] == "me.bluefunny.atelier.bridge.StdioBridge"
-                and attrs["Fabric-Mapping-Namespace"] == "intermediary"
-                and attrs["Fabric-Jar-Type"] == "classes"
+                and attrs["Fabric-Mapping-Namespace"] == NAMESPACE
                 and attrs["Fabric-Loom-Split-Environment"] == "true", "Unexpected manifest")
         require(set(attrs["Fabric-Loom-Client-Only-Entries"].split(";")) == client,
                 "Client-only entries do not match the source sets")
