@@ -146,7 +146,16 @@ public final class WorkNotices {
 
     void draw(GuiGraphics g, int mx, int my) {
         var screen = Minecraft.getInstance().screen;
-        var shown = layout(g, g.guiWidth(), mx, my);
+        // Vanilla renders shadowed field hints slightly above the rest of the window.
+        ScreenRectangle shown;
+        g.pose().pushPose();
+        try {
+            g.pose().translate(0, 0, 1);
+            shown = layout(g, g.guiWidth(), mx, my);
+        } finally {
+            g.pose().popPose();
+        }
+
         if (shown == null || !(screen instanceof Window window)) {
             drawnIn.clear();
         } else if (drawnIn.get() != window) {

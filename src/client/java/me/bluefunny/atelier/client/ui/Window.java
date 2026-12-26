@@ -86,9 +86,17 @@ abstract class Window extends Screen {
             window.syncSize(g.guiWidth(), g.guiHeight());
             stack.add(window);
         }
+
+        // Flush at scissor boundaries instead of submitting each pixel band as its own draw call.
+        g.drawManaged(() -> drawStack(g, stack, covered));
+    }
+
+    private static void drawStack(GuiGraphics g, List<Window> stack, boolean covered) {
         for (int i = 0; i < stack.size(); i++) {
             var window = stack.get(i);
-            var clips = visibleParts(window.frameBounds(), stack, i + 1);
+            var area = new ScreenRectangle(window.frameX, window.frameY, window.frameWidth,
+                    window.frameHeight + Panel.SHADOW_OFFSET);
+            var clips = visibleParts(area, stack, i + 1);
             if (clips == null) {
                 window.drawHud(g, covered);
             } else {
@@ -116,7 +124,7 @@ abstract class Window extends Screen {
     }
 
     // Cut holes in the lower layer. An opaque fill over the overlap would also hide the world.
-    private static List<ScreenRectangle> visibleParts(ScreenRectangle frame, List<Window> stack, int next) {
+    static List<ScreenRectangle> visibleParts(ScreenRectangle frame, List<Window> stack, int next) {
         List<ScreenRectangle> parts = null;
         for (int i = next; i < stack.size(); i++) {
             var upper = stack.get(i);
@@ -156,6 +164,8 @@ abstract class Window extends Screen {
                 if (x < right) {
                     retained.add(new ScreenRectangle(x, cut.top(), right - x, cut.height()));
                 }
+
+                Panel.Shape.WINDOW.retainCorners(cover, cut, retained);
             }
             parts = retained;
         }
