@@ -5,4 +5,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'atelier'
+rootProject.name = 'atelier-1.21.8'

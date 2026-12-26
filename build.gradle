@@ -1,14 +1,23 @@
+import java.util.jar.JarFile
+
+import groovy.json.JsonSlurper
+
 plugins {
     id 'net.fabricmc.fabric-loom-remap' version '1.19.7'
     id 'com.diffplug.spotless' version '8.1.0'
 }
 
 group = 'me.bluefunny.atelier'
+def minecraftVersion = '1.21.8'
+def javaRelease = 21
+base.archivesName = "atelier-mc${minecraftVersion}"
 def ciNumber = providers.gradleProperty('atelierCiNumber').orNull
 if (ciNumber != null && !(ciNumber ==~ /[1-9][0-9]*/)) {
     throw new GradleException('atelierCiNumber must be a positive integer')
 }
 version = ciNumber == null ? '0.1.0-dev' : "0.1.0-ci.${ciNumber}"
+
+def packagedVersion = project.version.toString()
 
 loom {
     splitEnvironmentSourceSets()
@@ -49,7 +58,7 @@ def fabricApiModule = 'net.fabricmc.fabric-api:fabric-api:0.136.1+1.21.8'
 def clientTestApi = 'net.fabricmc.fabric-api:fabric-client-gametest-api-v1:4.2.5+8a98c3fc2c'
 
 dependencies {
-    minecraft 'com.mojang:minecraft:1.21.8'
+    minecraft "com.mojang:minecraft:$minecraftVersion"
     mappings loom.officialMojangMappings()
     modImplementation 'net.fabricmc:fabric-loader:0.20.1'
     modImplementation fabricApiModule
@@ -73,7 +82,7 @@ dependencies {
 }
 
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
 }
 
 def verifyEntrypoints = { task ->
@@ -211,7 +220,7 @@ jar {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.release = 21
+    options.release = javaRelease
 }
 
 processResources {
@@ -222,13 +231,72 @@ processResources {
     }
 }
 
+def production = tasks.named('remapJar').flatMap { it.archiveFile }
+def archiveCheck = tasks.register('verifyJar') {
+    group = 'verification'
+    description = 'Check production source sets, Java target, metadata and MCP entrypoint.'
+    inputs.file(production)
+    inputs.files(sourceSets.main.output, sourceSets.client.output)
+    doLast {
+        def entries = { output ->
+            def names = [] as Set
+            output.asFileTree.visit { file ->
+                if (!file.directory) {
+                    names.add(file.relativePath.pathString)
+                }
+            }
+            names
+        }
+        def client = entries(sourceSets.client.output)
+        def expected = entries(sourceSets.main.output) + client + 'META-INF/MANIFEST.MF'
+        new JarFile(production.get().asFile).withCloseable { archive ->
+            def files = archive.entries().findAll { !it.directory }.collect { it.name }
+            def attrs = archive.manifest.mainAttributes
+            def mod = archive.getInputStream(archive.getJarEntry('fabric.mod.json')).withCloseable {
+                new JsonSlurper().parse(it, 'UTF-8')
+            }
+            def bridge = archive.getInputStream(archive.getJarEntry('atelier.version')).withCloseable {
+                it.getText('UTF-8').trim()
+            }
+            if (files.size() != expected.size() || files.toSet() != expected ||
+                    files.any { it.endsWith('.jar') } ||
+                    attrs.getValue('Fabric-Loom-Client-Only-Entries').tokenize(';').toSet() != client) {
+                throw new GradleException("Unexpected entries in " + production.get().asFile.name)
+            }
+            if (mod.id != 'atelier' || mod.version != packagedVersion || bridge != mod.version ||
+                    mod.depends.minecraft != minecraftVersion || mod.depends.java != ">=$javaRelease" ||
+                    mod.depends.axiom != axiomReleases.keySet().toList() ||
+                    attrs.getValue('Fabric-Mapping-Namespace') != 'intermediary' ||
+                    attrs.getValue('Main-Class') != 'me.bluefunny.atelier.bridge.StdioBridge') {
+                throw new GradleException('Mod metadata or MCP entrypoint is inconsistent')
+            }
+            files.findAll { it.endsWith('.class') }.each { name ->
+                archive.getInputStream(archive.getJarEntry(name)).withCloseable {
+                    def input = new DataInputStream(it)
+                    input.skipNBytes(6)
+                    if (input.readUnsignedShort() != javaRelease + 44) {
+                        throw new GradleException("Wrong Java release for $name")
+                    }
+                }
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn archiveCheck
+}
+
 if (providers.gradleProperty('atelierAudit').isPresent()) {
     apply plugin: 'pmd'
     pmd {
         toolVersion = '7.30.0'
         sourceSets = [project.sourceSets.main, project.sourceSets.client]
         consoleOutput = true
-        ruleSets = ['category/java/security.xml'] + [
+        ruleSets = [
+            'category/java/security.xml',
+            'category/java/codestyle.xml/ControlStatementBraces'
+        ] + [
             'BrokenNullCheck', 'ClassCastExceptionWithToArray', 'CollectionTypeMismatch',
             'ComparisonWithNaN', 'DoNotThrowExceptionInFinally', 'EqualsNull',
             'IdempotentOperations', 'MisplacedNullCheck', 'ReturnFromFinallyBlock',
@@ -240,6 +308,7 @@ if (providers.gradleProperty('atelierAudit').isPresent()) {
 spotless {
     java {
         target 'src/**/*.java'
+        encoding 'UTF-8'
         importOrder 'java', 'javax', 'com', 'org', 'io', 'net', '', 'me.bluefunny.atelier'
         removeUnusedImports()
         forbidWildcardImports()
