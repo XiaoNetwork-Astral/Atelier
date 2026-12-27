@@ -62,7 +62,7 @@ enable-rcon=false
     operator = dict(uuid=offline_uuid(ROLES[0]), name=ROLES[0], level=4, bypassesPlayerLimit=False)
     (folder / "server.properties").write_text(properties, encoding="utf-8")
     (folder / "ops.json").write_text(json.dumps([operator]), encoding="utf-8")
-    # Give both players a single shared slot to exercise permission changes while waiting.
+    # The obsolete global limit must not stop both players holding a plot at the same time.
     (folder / "config").mkdir(exist_ok=True)
     (folder / "config/atelier-scratch.properties").write_text("perPlayer=1\nmaxAreas=1\n", encoding="utf-8")
     for role in ROLES:
@@ -172,7 +172,7 @@ def run(config, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--axiom", choices=("6.2.0", "6.2.1"), default="6.2.1")
+    parser.add_argument("--axiom", choices=("6.2.0", "6.2.1"), default="6.2.0")
     parser.add_argument("--accept-eula", action="store_true", required=True,
                         help="confirm you accept the Minecraft EULA for this isolated test")
     options = parser.parse_args()

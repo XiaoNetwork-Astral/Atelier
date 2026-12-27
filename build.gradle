@@ -40,7 +40,7 @@ repositories {
     }
 }
 
-def axiomVersion = providers.gradleProperty('axiomVersion').getOrElse('6.2.1')
+def axiomVersion = providers.gradleProperty('axiomVersion').getOrElse('6.2.0')
 if (!axiomReleases.containsKey(axiomVersion)) {
     throw new GradleException("Unknown Axiom build for Minecraft $minecraftVersion: $axiomVersion")
 }
