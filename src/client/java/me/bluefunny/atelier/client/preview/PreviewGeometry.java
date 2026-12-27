@@ -79,8 +79,11 @@ final class PreviewGeometry {
                     int span = across == Direction.Axis.Y ? 4096 : range;
                     int from = Math.max(1, (int) Math.ceil(-span - first));
                     int to = (int) Math.floor(Math.min(span, box.max(across) - .5) - first);
-                    int step = Math.abs(plane) > 256 ? 4 : Math.abs(plane) > 128 ? 2 : 1;
+                    int step = 1;
 
+                    while (step * 128 < Math.abs(plane) || (long) step * 8192 < to - from) {
+                        step *= 2;
+                    }
                     for (int i = ((from + step - 1) / step) * step; i <= to; i += step) {
                         float tick = (float) (first + i);
                         float u = side == 1 ? plane : tick;

@@ -6,9 +6,12 @@ import java.util.BitSet;
 import java.util.List;
 
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 
@@ -19,18 +22,67 @@ final class ProjectionCoverage {
     private final BitSet removed;
     private List<Anchors.Anchor> owners;
     final AABB bounds;
-    final List<Span> spans = new ArrayList<>();
+    final List<Part> parts = new ArrayList<>();
 
-    static final class Span {
-        final AABB box;
+    final class Part {
+        final BitSet mask;
         final boolean removal;
         final Anchors.Anchor owner;
+        final int minY;
+        final int maxY;
         ProjectionLayers.Layer layer;
+        private ProjectionSurface surface;
+        private List<AABB> detail;
 
-        Span(AABB box, boolean removal, Anchors.Anchor owner) {
-            this.box = box;
-            this.removal = removal;
+        Part(BitSet mask, boolean removal, Anchors.Anchor owner) {
+            this.mask = mask;
             this.owner = owner;
+            this.removal = removal;
+            int min = 15;
+            int max = 0;
+            for (int i = mask.nextSetBit(0); i >= 0; i = mask.nextSetBit(i + 1)) {
+                min = Math.min(min, i & 15);
+                max = Math.max(max, i & 15);
+                if (min == 0 && max == 15) {
+                    break;
+                }
+            }
+
+            minY = (int) bounds.minY + min;
+            maxY = (int) bounds.minY + max;
+        }
+
+        List<AABB> boxes() {
+            if (detail == null) {
+                detail = merge((BitSet) mask.clone());
+            }
+            return detail;
+        }
+
+        void draw(PoseStack poses, VertexConsumer out, Vec3 camera, boolean distant) {
+            double ceiling = layer.ceiling;
+            if (ceiling <= minY) {
+                return;
+            }
+            if (distant && ceiling >= maxY + 1 && mask.cardinality() >= 64) {
+                if (surface == null) {
+                    surface = new ProjectionSurface();
+                }
+
+                surface.draw(poses, out, bounds, camera, mask, removal);
+                return;
+            }
+            for (var box : boxes()) {
+                if (ceiling <= box.minY) {
+                    continue;
+                }
+                if (ceiling < box.maxY) {
+                    box = box.setMaxY(ceiling);
+                }
+
+                PreviewGeometry.boxFaces(poses, out, box, removal ? 1 : .46f, removal ? .36f : .76f,
+                        removal ? .31f : .96f, .25f);
+            }
         }
     }
 
@@ -41,13 +93,20 @@ final class ProjectionCoverage {
         removed = mask(event, "removed");
     }
 
+    void draw(PoseStack poses, VertexConsumer out, Vec3 camera) {
+        boolean distant = bounds.distanceToSqr(camera) >= 16 * 16;
+        for (var part : parts) {
+            part.draw(poses, out, camera, distant);
+        }
+    }
+
     // Assign each cell to its smallest containing selection before merging it into a box.
     void partition(List<Anchors.Anchor> regions) {
         if (regions.equals(owners)) {
             return;
         }
         owners = regions;
-        spans.clear();
+        parts.clear();
         var remaining = (BitSet) cells.clone();
 
         for (var region : regions) {
@@ -87,10 +146,12 @@ final class ProjectionCoverage {
             var air = (BitSet) part.clone();
             air.and(removed);
             part.andNot(air);
-            merge(air, true, owner);
+            parts.add(new Part(air, true, owner));
         }
 
-        merge(part, false, owner);
+        if (!part.isEmpty()) {
+            parts.add(new Part(part, false, owner));
+        }
     }
 
     private static BitSet mask(JsonObject event, String field) {
@@ -107,7 +168,8 @@ final class ProjectionCoverage {
     }
 
     // Section-local positions are packed XZY. Merge contiguous Y spans, then rows, then planes.
-    private void merge(BitSet cells, boolean removal, Anchors.Anchor owner) {
+    private List<AABB> merge(BitSet cells) {
+        var boxes = new ArrayList<AABB>();
         for (int at = cells.nextSetBit(0); at >= 0; at = cells.nextSetBit(at + 1)) {
             int height = Math.min(cells.nextClearBit(at) - at, 16 - (at & 15));
             int depth = 1;
@@ -127,8 +189,9 @@ final class ProjectionCoverage {
             }
 
             var min = section.relativeToBlockPos((short) at);
-            spans.add(new Span(new AABB(min).expandTowards(width - 1, height - 1, depth - 1), removal, owner));
+            boxes.add(new AABB(min).expandTowards(width - 1, height - 1, depth - 1));
         }
+        return boxes;
     }
 
     private static boolean full(BitSet cells, int start, int height, int depth) {

@@ -3,6 +3,7 @@ package me.bluefunny.atelier.client.preview;
 import java.util.Map;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 
 public final class WindowProbe {
     private final Map<String, Preview> previews;
@@ -34,8 +35,8 @@ public final class WindowProbe {
         long count = 0;
         for (var preview : previews.values()) {
             if (preview.coverage != null) {
-                for (var span : preview.coverage.spans) {
-                    count += (long) (span.box.getXsize() * span.box.getYsize() * span.box.getZsize());
+                for (var part : preview.coverage.parts) {
+                    count += part.mask.cardinality();
                 }
             }
         }
@@ -59,10 +60,11 @@ public final class WindowProbe {
 
     public double overviewCeiling(BlockPos pos) {
         for (var p : previews.values()) {
-            if (p.coverage != null) {
-                for (var span : p.coverage.spans) {
-                    if (span.box.contains(pos.getCenter()) && span.layer != null) {
-                        return span.layer.ceiling;
+            if (p.coverage != null && p.coverage.bounds.contains(pos.getCenter())) {
+                int slot = SectionPos.sectionRelativePos(pos);
+                for (var part : p.coverage.parts) {
+                    if (part.mask.get(slot) && part.layer != null) {
+                        return part.layer.ceiling;
                     }
                 }
             }

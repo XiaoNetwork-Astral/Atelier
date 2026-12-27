@@ -16,6 +16,7 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.client.resources.language.I18n;
 
+import me.bluefunny.atelier.client.preview.DistantView;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -205,20 +206,28 @@ public final class Design {
     }
 
     private Boolean sentVisibility;
+    private int sentOverview;
     private boolean streamed;
     private final Set<String> received = new HashSet<>();
     private long retryVisibility;
 
     void resumeIfIdle() {
-        if (streamed && version != null && !approving && !Objects.equals(sentVisibility, projectionVisible())
+        boolean show = streamed && projectionVisible();
+        int overview = show ? DistantView.overview() : 0;
+        if (streamed && version != null && !approving
+                && (!Objects.equals(sentVisibility, show) || sentOverview != overview)
                 && System.nanoTime() >= retryVisibility) {
-            boolean show = projectionVisible();
+            sentOverview = overview;
             sentVisibility = show;
             String current = version;
             var request = new JsonObject();
             request.addProperty("version", current);
             request.addProperty("conversation", session.scope);
             request.addProperty("visible", show);
+            if (overview > 0) {
+                request.addProperty("overviewRadius", overview);
+            }
+
             session.link().call("projection_view", request).whenComplete((reply, failure) -> {
                 if (current.equals(version) && (failure != null || reply.has("error"))) {
                     sentVisibility = null;

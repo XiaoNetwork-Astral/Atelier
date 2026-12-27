@@ -5,6 +5,9 @@ import net.minecraft.world.phys.Vec3;
 
 /** Match the horizontal chunk radius, including tall builds in the same column. */
 public final class ProjectionRange {
+    // Largest radius exposed by Voxy (64 top-level cells of 512 blocks each).
+    public static final int MAX_OVERVIEW = 32768;
+
     private ProjectionRange() {
     }
 

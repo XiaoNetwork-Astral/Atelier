@@ -36,7 +36,7 @@ final class ProjectionStream {
     private static final int LIVE_SECTIONS = 256;
     private static final int SEND_SECTIONS = 12;
     private final Map<UUID, Source> sources = new LinkedHashMap<>();
-    private final Set<UUID> enabled = new HashSet<>();
+    private final Map<UUID, Integer> enabled = new HashMap<>();
     private final Set<Tile> visible = new HashSet<>();
     private final ArrayList<Tile> waiting = new ArrayList<>();
     private Vec3 center;
@@ -104,8 +104,9 @@ final class ProjectionStream {
         }
     }
 
-    void setVisible(UUID version, boolean show) {
-        if (show ? enabled.add(version) : enabled.remove(version)) {
+    void setVisible(UUID version, boolean show, int overview) {
+        Integer previous = show ? enabled.put(version, overview) : enabled.remove(version);
+        if (show ? previous == null || previous != overview : previous != null) {
             center = null;
         }
     }
@@ -131,10 +132,10 @@ final class ProjectionStream {
     void describe(ServerPlayer player, BuildAction action, String owner, Map<Integer, BlockBox> areas) {
         var source = sources.get(action.id());
         if (source == null || source.pages() != action.pages()) {
-            boolean viewing = enabled.contains(action.design());
+            Integer viewing = enabled.get(action.design());
             remove(action);
-            if (viewing) {
-                enabled.add(action.design());
+            if (viewing != null) {
+                enabled.put(action.design(), viewing);
             }
 
             source = new Source(action, action.pages(), ++sequence);
@@ -205,14 +206,19 @@ final class ProjectionStream {
         radius = ProjectionRange.blocks(player.requestedViewDistance());
         var candidates = new ArrayList<Candidate>();
         for (var source : sources.values()) {
-            if (!enabled.contains(source.action().design())) {
+            Integer overview = enabled.get(source.action().design());
+            if (overview == null) {
                 continue;
             }
 
+            double limit = Math.max(overview, radius) + 2d;
             for (var page : source.pages.pages()) {
                 var bounds = page.bounds().aabb();
-                if (ProjectionRange.horizontalSquared(bounds, eye) <= (radius + 2) * (radius + 2)) {
-                    candidates.add(new Candidate(new Tile(source, page, false), bounds.distanceToSqr(eye)));
+                double distance = ProjectionRange.horizontalSquared(bounds, eye);
+                if (distance <= limit * limit) {
+                    // Distant pages carry masks only. Never query terrain or load a chunk for a distant view.
+                    boolean distant = distance > (radius + 2) * (radius + 2);
+                    candidates.add(new Candidate(new Tile(source, page, distant), bounds.distanceToSqr(eye)));
                 }
             }
         }
@@ -225,11 +231,13 @@ final class ProjectionStream {
         int detailed = 0;
         for (var c : candidates) {
             var tile = c.tile();
-            if (tile.page.count() > remaining || detailed >= LIVE_SECTIONS) {
-                tile = new Tile(tile.source, tile.page, true);
-            } else {
-                remaining -= tile.page.count();
-                detailed++;
+            if (!tile.overview) {
+                if (tile.page.count() > remaining || detailed >= LIVE_SECTIONS) {
+                    tile = new Tile(tile.source, tile.page, true);
+                } else {
+                    remaining -= tile.page.count();
+                    detailed++;
+                }
             }
 
             desired.add(tile);

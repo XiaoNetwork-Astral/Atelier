@@ -78,29 +78,35 @@ public final class PreviewMotionChecks {
 
         var merged = new ProjectionCoverage(json);
         merged.partition(List.of());
-        for (var span : merged.spans) {
-            for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
-                    BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
-                int slot = SectionPos.sectionRelativePos(pos);
-                require(mask.get(slot) && span.removal == removed.get(slot), "Merged across a gap or removal");
-                mask.clear(slot);
+        int boxes = 0;
+        for (var part : merged.parts) {
+            for (var box : part.boxes()) {
+                boxes++;
+                for (var pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ),
+                        BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1))) {
+                    int slot = SectionPos.sectionRelativePos(pos);
+                    require(mask.get(slot) && part.removal == removed.get(slot), "Merged across a gap or removal");
+                    mask.clear(slot);
+                }
             }
         }
 
-        require(mask.isEmpty() && merged.spans.size() < 24, "Missing or fragmented distant projection");
+        require(mask.isEmpty() && boxes < 24, "Missing or fragmented distant projection");
         var inner = new Anchors.Anchor(2, new BlockPos(0, 2, 3), new BlockPos(9, 10, 6),
                 true, "", 2, false, "minecraft:overworld");
         var outer = new Anchors.Anchor(1, BlockPos.ZERO, new BlockPos(20, 20, 20),
                 true, "", 1, false, "minecraft:overworld");
         merged.partition(List.of(inner, outer));
-        for (var span : merged.spans) {
-            for (var pos : BlockPos.betweenClosed(BlockPos.containing(span.box.minX, span.box.minY, span.box.minZ),
-                    BlockPos.containing(span.box.maxX - 1, span.box.maxY - 1, span.box.maxZ - 1))) {
-                int slot = SectionPos.sectionRelativePos(pos);
-                require(!mask.get(slot) && slot != 128 && span.removal == removed.get(slot)
-                        && span.owner == (inner.bounds().contains(pos) ? inner : outer),
-                        "Repartitioning lost a gap, removal or selection boundary");
-                mask.set(slot);
+        for (var part : merged.parts) {
+            for (var box : part.boxes()) {
+                for (var pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ),
+                        BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1))) {
+                    int slot = SectionPos.sectionRelativePos(pos);
+                    require(!mask.get(slot) && slot != 128 && part.removal == removed.get(slot)
+                            && part.owner == (inner.bounds().contains(pos) ? inner : outer),
+                            "Repartitioning lost a gap, removal or selection boundary");
+                    mask.set(slot);
+                }
             }
         }
 

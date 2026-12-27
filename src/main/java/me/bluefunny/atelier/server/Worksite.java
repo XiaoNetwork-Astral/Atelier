@@ -510,9 +510,12 @@ final class Worksite {
                 throw new IllegalStateException("Draft no longer exists");
             }
 
-            window.setVisible(id, Values.flag(args, "visible", false));
+            window.setVisible(id, Values.flag(args, "visible", false),
+                    Values.integer(args, "overviewRadius", 0, 0,
+                            ProjectionRange.MAX_OVERVIEW));
             return report;
         }
+
         var prior = confirmations.remove(id);
         if (operation.equals("design_revise")) {
             reviews.remove(id);

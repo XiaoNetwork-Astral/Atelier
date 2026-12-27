@@ -135,13 +135,13 @@ final class ProjectionLayers {
 
                 if (preview.coverage != null) {
                     preview.coverage.partition(regions);
-                    for (var span : preview.coverage.spans) {
-                        Object key = span.owner == null ? preview.streamRoot : span.owner.id();
-                        var area = span.owner == null ? span.box : span.owner.bounds().aabb();
-                        span.layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
-                        span.layer.resident = true;
-                        span.layer.include(area, (int) span.box.minY);
-                        span.layer.include(area, (int) span.box.maxY - 1);
+                    for (var part : preview.coverage.parts) {
+                        Object key = part.owner == null ? preview.streamRoot : part.owner.id();
+                        var area = part.owner == null ? preview.coverage.bounds : part.owner.bounds().aabb();
+                        part.layer = layers.computeIfAbsent(new Key(preview.design, key), k -> new Layer());
+                        part.layer.resident = true;
+                        part.layer.include(area, part.minY);
+                        part.layer.include(area, part.maxY);
                     }
                 }
 

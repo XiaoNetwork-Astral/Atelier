@@ -15,6 +15,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
@@ -146,6 +147,7 @@ public final class PreviewRenderer {
             return;
         }
         registered = true;
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> overlay.close());
         WorldRenderEvents.AFTER_ENTITIES.register(this::renderWorld);
         // LAST is still inside the main pass on 1.21.8. Clouds run after it.
         WorldRenderEvents.END.register(context -> {
@@ -402,7 +404,9 @@ public final class PreviewRenderer {
 
         VertexConsumer lines = context.consumers().getBuffer(RenderType.secondaryBlockOutline());
         int range = ProjectionRange.blocks(client.options.renderDistance().get());
-        rangeSquared = range * range;
+        int overview = DistantView.overview();
+        range = Math.max(range, overview);
+        rangeSquared = (double) range * range;
         int visible = 0;
         for (Preview preview : previews.values()) {
             preview.collectNearby(camera, rangeSquared);
@@ -502,20 +506,7 @@ public final class PreviewRenderer {
             return;
         }
 
-        for (var span : coverage.spans) {
-            var box = span.box;
-            if (span.layer != null && span.layer.ceiling < box.maxY) {
-                if (span.layer.ceiling <= box.minY) {
-                    continue;
-                }
-
-                box = box.setMaxY(span.layer.ceiling);
-            }
-            if (ProjectionRange.horizontalSquared(box, camera) <= rangeSquared) {
-                PreviewGeometry.boxFaces(poses, out, box, span.removal ? 1 : .46f, span.removal ? .36f : .76f,
-                        span.removal ? .31f : .96f, .25f);
-            }
-        }
+        coverage.draw(poses, out, camera);
     }
 
     private boolean drawSelection(WorldRenderContext context, PoseStack poses, VertexConsumer lines,
@@ -639,7 +630,7 @@ public final class PreviewRenderer {
                 for (var pos : session.results().residuals()) {
                     var box = new AABB(pos);
                     if (box.distanceToSqr(eye) < 4096) {
-                        overlay.focus(box, context.camera().getPosition());
+                        overlay.focus(context, box);
                     }
                 }
             }
@@ -647,7 +638,7 @@ public final class PreviewRenderer {
 
         if (focus != null && projectedCell && hoverSource != null && hoverTitle != null
                 && hoverSource.projectionVisible() && !projectionCard.expired(renderedAt) && !client.options.hideGui) {
-            overlay.focus(focus, context.camera().getPosition());
+            overlay.focus(context, focus);
         }
     }
 
