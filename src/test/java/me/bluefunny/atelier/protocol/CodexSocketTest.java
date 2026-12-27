@@ -51,7 +51,8 @@ final class CodexSocketTest {
                 }
                 """);
         var builder = new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx128m", "-XX:ActiveProcessorCount=2", script.toString());
         builder.environment().put("CODEX_HOME", temp.toString());
         var closed = new AtomicInteger();
         ProcessHandle handle;
@@ -88,7 +89,8 @@ final class CodexSocketTest {
         var starts = new AtomicInteger();
         var lost = new AtomicInteger();
         var builder = new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(), script.toString());
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx128m", "-XX:ActiveProcessorCount=2", script.toString());
         builder.environment().put("CODEX_HOME", temp.toString());
         try (var s = new CodexSocket.Service((endpoint, event, disconnect) -> {
             starts.incrementAndGet();

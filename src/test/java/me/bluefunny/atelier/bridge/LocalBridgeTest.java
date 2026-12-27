@@ -355,8 +355,8 @@ final class LocalBridgeTest {
             Path java = Path.of(System.getProperty("java.home"), "bin",
                     System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
             Path classes = Path.of(StdioBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            Process process = new ProcessBuilder(java.toString(), "-cp", classes.toString(),
-                    StdioBridge.class.getName(), descriptor.toString()).start();
+            Process process = new ProcessBuilder(java.toString(), "-Xmx96m", "-XX:ActiveProcessorCount=2",
+                    "-cp", classes.toString(), StdioBridge.class.getName(), descriptor.toString()).start();
             try {
                 process.getOutputStream().write("request\n".getBytes(StandardCharsets.UTF_8));
                 process.getOutputStream().flush();
@@ -403,8 +403,8 @@ final class LocalBridgeTest {
             Path java = Path.of(System.getProperty("java.home"), "bin",
                     System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
             Path classes = Path.of(StdioBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            Process process = new ProcessBuilder(java.toString(), "-cp", classes.toString(),
-                    StdioBridge.class.getName(), descriptor.toString()).start();
+            Process process = new ProcessBuilder(java.toString(), "-Xmx96m", "-XX:ActiveProcessorCount=2",
+                    "-cp", classes.toString(), StdioBridge.class.getName(), descriptor.toString()).start();
             try {
                 try (OutputStream standardInput = process.getOutputStream()) {
                     standardInput.write("request\n".getBytes(StandardCharsets.UTF_8));
