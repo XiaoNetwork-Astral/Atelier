@@ -34,15 +34,16 @@ final class NbtDifferences {
         this.start = start;
     }
 
-    static boolean paths(CompoundTag expected, CompoundTag actual, JsonArray paths) {
-        return walk(expected, actual, new JsonArray(), (path, left, right) -> {
-            if (paths.size() >= PAGE_FIELDS) {
-                return false;
-            }
-
+    static void paths(CompoundTag expected, CompoundTag actual, JsonObject result) {
+        var paths = new JsonArray();
+        walk(expected, actual, new JsonArray(), (path, left, right) -> {
             paths.add(path);
-            return true;
+            return paths.size() < PAGE_FIELDS;
         });
+
+        // A diff reports reaching the display limit. Only a repair page promises another field.
+        result.add("changedPaths", paths);
+        result.addProperty("pathLimitReached", paths.size() >= PAGE_FIELDS);
     }
 
     static Cursor page(CompoundTag expected, CompoundTag actual, JsonObject item, Cursor start) {
