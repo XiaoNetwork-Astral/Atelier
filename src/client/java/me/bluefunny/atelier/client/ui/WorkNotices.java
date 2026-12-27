@@ -14,12 +14,14 @@ import net.minecraft.util.FormattedCharSequence;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.protocol.BuildProgress;
 
 /** One queue per workspace. Time is charged only to cards that were painted. */
 public final class WorkNotices {
     private static final long LIFETIME = 5_000_000_000L;
     private final ArrayDeque<Toast> queue = new ArrayDeque<>();
     private final Workspace workspace;
+    private final BuildProgress progress = new BuildProgress();
     private long lastFrame;
     private WeakReference<Window> drawnIn = new WeakReference<>(null);
 
@@ -108,7 +110,12 @@ public final class WorkNotices {
         this.workspace = workspace;
     }
 
+    public BuildProgress progress() {
+        return progress;
+    }
+
     void clear() {
+        progress.clear();
         queue.clear();
         lastFrame = 0;
         drawnIn.clear();
@@ -149,7 +156,13 @@ public final class WorkNotices {
 
     private ScreenRectangle layout(GuiGraphics graphics, int width, int mx, int my) {
         var mc = Minecraft.getInstance();
-        if (queue.isEmpty() || mc.options.hideGui || mc.screen != null && !(mc.screen instanceof Window)) {
+        if (mc.options.hideGui || mc.screen != null && !(mc.screen instanceof Window)) {
+            return null;
+        }
+
+        var window = mc.screen instanceof Window current ? current : workspace.hudWindows(mc);
+        int first = construction(graphics, width, window);
+        if (queue.isEmpty()) {
             return null;
         }
 
@@ -181,7 +194,7 @@ public final class WorkNotices {
             var rows = toast.lines(width);
             int span = Math.max(widest, toast.width(width));
             int size = total + 25 + 11 * rows.size();
-            int candidate = mc.screen instanceof Window window ? window.noticeTop(width - span - 6, size) : 7;
+            int candidate = window == null ? first : window.noticeTop(width - span - 6, size, first);
             if (candidate < 0 || candidate + size > mc.getWindow().getGuiScaledHeight()) {
                 break;
             }
@@ -212,6 +225,70 @@ public final class WorkNotices {
         }
 
         return new ScreenRectangle(width - widest - 6, start, widest, total);
+    }
+
+    private int construction(GuiGraphics g, int width, Window window) {
+        long now = System.nanoTime();
+        var mc = Minecraft.getInstance();
+        int capacity = Math.clamp((mc.getWindow().getGuiScaledHeight() - 52) / 32, 1, workspace.toastLimit());
+        var view = progress.view(capacity, now);
+        if (view == null) {
+            return 7;
+        }
+
+        int span = Math.min(192, width - 12);
+        int x = width - span - 6;
+        int size = 32 * view.tasks().size() + (view.more() > 0 ? 16 : 0);
+        int y = window == null ? 7 : window.noticeTop(x, size, 7);
+        if (y < 0) {
+            y = 7;
+        }
+
+        if (g == null) {
+            return y + size;
+        }
+        var font = mc.font;
+        for (var task : view.tasks()) {
+            int ink = switch (task.phase()) {
+                case "complete" -> Anchors.tint("complete", false);
+                case "running" -> Panel.AQUA;
+                default -> Panel.WARN;
+            };
+            String label = switch (task.phase()) {
+                case "running" -> "atelier.region.building";
+                case "stopping" -> "atelier.stopping";
+                default -> "atelier.preview." + task.phase();
+            };
+
+            Panel.Shape.PANE.fill(g, x, y, span, 29, 0xeb0d1c29);
+            String state = Component.translatable(label).getString();
+            int title = x + 7 + font.width(state) + 6;
+            g.drawString(font, state, x + 7, y + 4, ink, false);
+            g.drawString(font, Panel.fit(font, task.label(), x + span - title - 6), title, y + 4, Panel.INK, false);
+            var count = task.count() + " / " + task.total();
+            g.drawString(font, count, x + 7, y + 15, Panel.MUTED, false);
+            int track = x + 14 + font.width(task.total() + " / " + task.total());
+            int end = x + span - 7;
+            if (end > track) {
+                g.fill(track, y + 18, end, y + 21, Panel.TONAL);
+                double fraction = task.fraction(now);
+                int filled = fraction >= 1 ? end : track + (int) ((end - track) * fraction);
+                if (filled > track) {
+                    g.fill(track, y + 18, filled, y + 21, ink);
+                }
+            }
+
+            y += 32;
+        }
+        if (view.more() > 0) {
+            var extra = Component.translatable("atelier.construction.more", view.more());
+            int w = Math.min(span, font.width(extra) + 12);
+            Panel.Shape.PANE.fill(g, x + span - w, y, w, 15, 0xeb0d1c29);
+            g.drawString(font, extra, x + span - w + 6, y + 3, 0xffacb7bf, false);
+            y += 16;
+        }
+
+        return y;
     }
 
     public boolean click(int width, double x, double y) {

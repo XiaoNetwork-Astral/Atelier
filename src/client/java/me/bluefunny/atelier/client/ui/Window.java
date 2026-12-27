@@ -76,22 +76,96 @@ abstract class Window extends Screen {
     final void hud(GuiGraphics g) {
         var page = activePage();
         boolean covered = !minecraft.options.hideGui && page != null;
-        for (var window : List.copyOf(windows)) {
+        var stack = new ArrayList<Window>();
+        for (var window : windows) {
             if (minecraft.options.hideGui && !(window instanceof AtelierScreen)
                     || window.embedded() && window != page) {
                 continue;
             }
 
             window.syncSize(g.guiWidth(), g.guiHeight());
-            window.coverBelow(g);
-            if (window instanceof AtelierScreen chat) {
-                chat.hudChat(g, covered);
+            stack.add(window);
+        }
+
+        for (int i = 0; i < stack.size(); i++) {
+            var window = stack.get(i);
+            var area = new ScreenRectangle(window.frameX, window.frameY, window.frameWidth,
+                    window.frameHeight + Panel.SHADOW_OFFSET);
+            var clips = visibleParts(area, stack, i + 1);
+            if (clips == null) {
+                window.drawHud(g, covered);
             } else {
-                window.dim(g, 0f);
+                for (var clip : clips) {
+                    g.enableScissor(clip.left(), clip.top(), clip.left() + clip.width(), clip.top() + clip.height());
+
+                    try {
+                        window.drawHud(g, covered);
+                    } finally {
+                        g.disableScissor();
+                    }
+                }
             }
 
             g.nextStratum();
         }
+    }
+
+    private void drawHud(GuiGraphics g, boolean covered) {
+        if (this instanceof AtelierScreen chat) {
+            chat.hudChat(g, covered);
+        } else {
+            dim(g, 0f);
+        }
+    }
+
+    // Cut holes in the lower layer. An opaque fill over the overlap would also hide the world.
+    static List<ScreenRectangle> visibleParts(ScreenRectangle frame, List<Window> stack, int next) {
+        List<ScreenRectangle> parts = null;
+        for (int i = next; i < stack.size(); i++) {
+            var upper = stack.get(i);
+            if (upper.embedded()) {
+                continue;
+            }
+
+            var cover = upper.frameBounds();
+            if (frame.intersection(cover) == null) {
+                continue;
+            }
+            var retained = new ArrayList<ScreenRectangle>();
+            for (var part : parts == null ? List.of(frame) : parts) {
+                var cut = part.intersection(cover);
+                if (cut == null) {
+                    retained.add(part);
+                    continue;
+                }
+
+                int left = part.left();
+                int top = part.top();
+                int right = left + part.width();
+                int bottom = top + part.height();
+                int x = cut.left() + cut.width();
+                int y = cut.top() + cut.height();
+                if (top < cut.top()) {
+                    retained.add(new ScreenRectangle(left, top, part.width(), cut.top() - top));
+                }
+
+                if (y < bottom) {
+                    retained.add(new ScreenRectangle(left, y, part.width(), bottom - y));
+                }
+                if (left < cut.left()) {
+                    retained.add(new ScreenRectangle(left, cut.top(), cut.left() - left, cut.height()));
+                }
+
+                if (x < right) {
+                    retained.add(new ScreenRectangle(x, cut.top(), right - x, cut.height()));
+                }
+
+                Panel.Shape.WINDOW.retainCorners(cover, cut, retained);
+            }
+            parts = retained;
+        }
+
+        return parts;
     }
 
     // Preserve the world through faded panels, but never show text from two stacked windows at once.
@@ -189,11 +263,14 @@ abstract class Window extends Screen {
     }
 
     final int noticeTop(int left, int stackHeight) {
+        return noticeTop(left, stackHeight, 7);
+    }
+
+    final int noticeTop(int left, int stackHeight, int top) {
         if (guiding() || menuOpen() || !closingMenu.isEmpty()) {
             return -1;
         }
         var page = activePage();
-        int top = 7;
         while (top + stackHeight <= height) {
             int next = top;
 

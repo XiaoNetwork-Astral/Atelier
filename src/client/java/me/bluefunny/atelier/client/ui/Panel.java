@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -8,12 +9,14 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.AtelierSession;
 
 public final class Panel {
+    static final int SHADOW_OFFSET = 3;
     static final int CANVAS = 0xff0e1b28;
     static final int SURFACE = 0xff182c3b;
     static final int FLOATING = 0xff223948;
@@ -62,6 +65,41 @@ public final class Panel {
             this.edge = edge;
         }
 
+        private int bandEnd(int row, int depth) {
+            int next = row + 1;
+            while (next < depth && edge[next] == edge[row]) {
+                next++;
+            }
+
+            return next;
+        }
+
+        // Only the unpainted corner pixels belong to the lower window. Match fill's exact row bands.
+        void retainCorners(ScreenRectangle frame, ScreenRectangle overlap, List<ScreenRectangle> visible) {
+            int depth = Math.min(edge.length, frame.height() / 2);
+            int bottom = frame.top() + frame.height();
+            int right = frame.left() + frame.width();
+            for (int row = 0; row < depth;) {
+                int next = bandEnd(row, depth);
+                int inset = Math.min(edge[row], (frame.width() - 1) / 2);
+                int height = next - row;
+                int top = frame.top() + row;
+
+                retain(visible, overlap, frame.left(), top, inset, height);
+                retain(visible, overlap, right - inset, top, inset, height);
+                retain(visible, overlap, frame.left(), bottom - next, inset, height);
+                retain(visible, overlap, right - inset, bottom - next, inset, height);
+                row = next;
+            }
+        }
+
+        private static void retain(List<ScreenRectangle> visible, ScreenRectangle overlap, int x, int y, int w, int h) {
+            var corner = overlap.intersection(new ScreenRectangle(x, y, w, h));
+            if (corner != null) {
+                visible.add(corner);
+            }
+        }
+
         void fill(GuiGraphics g, int x, int y, int w, int h, int color) {
             fill(g, x, y, w, h, color, true, true);
         }
@@ -73,11 +111,7 @@ public final class Panel {
             int depth = Math.min(edge.length, h / 2);
             for (int i = 0; i < depth;) {
                 int inset = Math.min(edge[i], (w - 1) / 2);
-                int next = i + 1;
-
-                while (next < depth && edge[next] == edge[i]) {
-                    next++;
-                }
+                int next = bandEnd(i, depth);
                 if (first) {
                     g.fill(x + inset, y + i, x + w - inset, y + next, color);
                 }
@@ -115,7 +149,7 @@ public final class Panel {
     }
 
     static void frame(GuiGraphics g, int x, int y, int w, int h, float opacity, int tone) {
-        Shape.WINDOW.fill(g, x, y + 3, w, h, alpha(0x50010810, opacity));
+        Shape.WINDOW.fill(g, x, y + SHADOW_OFFSET, w, h, alpha(0x50010810, opacity));
         Shape.WINDOW.fill(g, x, y, w, h, alpha(tone, opacity));
     }
 
