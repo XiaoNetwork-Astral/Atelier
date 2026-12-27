@@ -65,7 +65,9 @@ final class ScratchProbe {
             }
 
             default -> {
-                require(result.has("observedFields") && result.getAsJsonObject("observedFields").has("Items")
+                var fields = result.getAsJsonObject("observedFields");
+                require("list<codec>".equals(fields.get("Items").getAsString())
+                        && result.get("defaultDecoded").getAsBoolean()
                         && !result.get("canEdit").getAsBoolean(), result);
                 return true;
             }

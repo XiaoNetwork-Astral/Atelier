@@ -155,18 +155,30 @@ public final class PortSmoke implements ClientModInitializer {
             case 120 -> click(client, Button.class, "atelier.modes");
             case 132 -> click(client, Button.class, "atelier.api");
             case 144 -> click(client, Button.class, "atelier.advanced");
-            case 156 -> click(client, Button.class, "atelier.api.interface");
-            case 168 -> {
+            case 156 -> click(client, Button.class, "atelier.settings.admin");
+            case 166 -> capture(client, "admin");
+            case 168 -> click(client, Button.class, "atelier.scratch.perPlayer");
+            case 176 -> {
+                var screen = TestWorld.screen(client);
+                for (int i = 0; i < 20; i++) {
+                    screen.mouseScrolled(0, 0, 0, -1);
+                }
+                click(client, Button.class, "20");
+            }
+            case 184 -> TestWorld.screen(client).onClose();
+            case 196 -> click(client, Button.class, "atelier.api.interface");
+            case 208 -> {
                 var input = click(client, EditBox.class, "atelier.api.key");
                 require(input.isFocused() && input.getValue().isEmpty(), "Expected a fresh API profile");
                 TestWorld.type(TestWorld.screen(client), "port-test!");
                 require(input.getValue().equals("port-test"), "Failed to type or backspace in an API field");
                 LOGGER.info("Settings, mode change and text input passed");
+                LOGGER.info("API advanced settings, maximum draft quota and back navigation passed");
             }
 
-            case 180 -> capture(client, "endpoint");
+            case 220 -> capture(client, "endpoint");
         }
-        if (scratchComplete && edits.isDone() && edits.join() && ticks > 186 && !flightChecked && visit.tick(client)) {
+        if (scratchComplete && edits.isDone() && edits.join() && ticks > 226 && !flightChecked && visit.tick(client)) {
             flightChecked = true;
             feedback = new FeedbackProbe();
             LOGGER.info("Safe landing and creative flight passed");
