@@ -3,7 +3,7 @@
   "package": "me.bluefunny.atelier.test.mixin",
   "compatibilityLevel": "JAVA_21",
   "server": ["QueueAccessMixin"],
-  "client": ["PortWindowMixin", "TestSoundMixin"],
+  "client": ["PortWindowMixin", "TestCursorMixin", "TestSoundMixin"],
   "injectors": {
     "defaultRequire": 1
   }
