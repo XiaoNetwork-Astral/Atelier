@@ -186,8 +186,8 @@ final class Worksite {
                     if (edits.isEmpty()) {
                         return recoverDraft(player, args, boundary, cancelled);
                     }
-                    var action = new BuildAction(request, owner, "Player@" + conversation,
-                            args.has("compensate") ? "Rewind recovery" : "Rewind", 4096, edits, Map.of());
+                    var action = BuildAction.restoration(request, owner, "Player@" + conversation,
+                            args.has("compensate") ? "Rewind recovery" : "Rewind", 4096, edits);
                     return checkRewind(player, action, args, cancelled)
                             .whenComplete((v, error) -> {
                                 if (!history.contains(request)) {

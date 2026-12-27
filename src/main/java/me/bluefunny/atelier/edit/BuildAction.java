@@ -55,6 +55,7 @@ public final class BuildAction {
     private final String label;
     private final int pace;
     private final int interval;
+    private final boolean recordedOrder;
     private List<Edit> edits;
     private List<Edit> tail = new ArrayList<>();
     private HistoryStorage storage;
@@ -74,7 +75,7 @@ public final class BuildAction {
 
     public void persist() {
         if (pages() == null) {
-            edits = EditPages.store(edits);
+            edits = EditPages.store(edits, recordedOrder);
         }
     }
 
@@ -491,6 +492,20 @@ public final class BuildAction {
 
     public BuildAction(UUID id, UUID owner, String agent, String label, int pace, int interval, List<Edit> edits,
             Map<BlockPos, ObservedBlock> dependencies) {
+        this(id, owner, agent, label, pace, interval, edits, dependencies, false);
+    }
+
+    public static BuildAction restoration(UUID id, UUID owner, String agent, String label, int pace, List<Edit> edits) {
+        return new BuildAction(id, owner, agent, label, pace, 0, edits, Map.of(), true);
+    }
+
+    boolean recordedOrder() {
+        return recordedOrder;
+    }
+
+    private BuildAction(UUID id, UUID owner, String agent, String label, int pace, int interval, List<Edit> edits,
+            Map<BlockPos, ObservedBlock> dependencies, boolean recordedOrder) {
+        this.recordedOrder = recordedOrder;
         this.id = id;
         this.owner = owner;
         this.agent = agent;
@@ -773,7 +788,19 @@ public final class BuildAction {
         }
 
         edits.removeIf(edit -> BlockLinks.partner(edit) != null);
-        edits.sort(Comparator.comparing(Edit::pos, BuildOrder.POSITIONS));
+        if (recordedOrder) {
+            // Undo may deliberately run backwards. Group chunks without reordering their receipts.
+            var chunks = new LinkedHashMap<Long, List<Edit>>();
+            for (var edit : edits) {
+                chunks.computeIfAbsent(ChunkPos.pack(edit.pos()), ignored -> new ArrayList<>()).add(edit);
+            }
+
+            edits.clear();
+            chunks.values().forEach(edits::addAll);
+        } else {
+            edits.sort(Comparator.comparing(Edit::pos, BuildOrder.POSITIONS));
+        }
+
         ordinary = edits.size();
         snapshot = null;
     }
