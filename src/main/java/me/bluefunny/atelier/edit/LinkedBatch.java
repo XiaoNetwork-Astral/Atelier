@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedMap;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 
@@ -28,7 +29,9 @@ final class LinkedBatch {
     private final Map<BuildAction, List<Edit>> parts = new LinkedHashMap<>();
 
     static void prepare(List<BuildAction> actions) {
-        var linked = new TreeMap<BlockPos, Member>(BuildOrder.POSITIONS);
+        SequencedMap<BlockPos, Member> linked = actions.stream().anyMatch(BuildAction::recordedOrder)
+                ? new LinkedHashMap<>()
+                : new TreeMap<>(BuildOrder.POSITIONS);
         for (var action : actions) {
             for (var edit : action.linkedEdits()) {
                 if (BlockLinks.partner(edit) != null) {

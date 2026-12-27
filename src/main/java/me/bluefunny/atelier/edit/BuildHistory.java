@@ -224,7 +224,7 @@ public final class BuildHistory {
 
         verify.accept(edits);
         var label = (redo ? "Redo " : "Undo ") + original.label();
-        var inverse = add(new BuildAction(request, owner, agent, label, 256, edits, Map.of()));
+        var inverse = add(BuildAction.restoration(request, owner, agent, label, 256, edits));
         if (redo) {
             inverse.applyProtections(List.of(original));
         }
