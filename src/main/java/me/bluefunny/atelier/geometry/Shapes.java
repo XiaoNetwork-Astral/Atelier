@@ -2,13 +2,15 @@ package me.bluefunny.atelier.geometry;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import net.minecraft.core.BlockBox;
@@ -28,130 +30,11 @@ public final class Shapes {
     }
 
     public static void line(BlockPos a, BlockPos b, int width, int height, Consumer<BlockPos> out) {
-        Objects.requireNonNull(a, "a");
-        Objects.requireNonNull(b, "b");
-        Objects.requireNonNull(out, "out");
-        if (width <= 0 || height <= 0) {
-            throw new IllegalArgumentException("Width and height must be positive");
-        }
-
-        BlockPos start = compare(a, b) <= 0 ? a : b;
-        BlockPos end = start == a ? b : a;
-        long dx = (long) end.getX() - start.getX();
-        long dy = (long) end.getY() - start.getY();
-        long dz = (long) end.getZ() - start.getZ();
-        long steps = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
-        ensureBudget(1 + 3 * steps, width, height);
-
-        double perpendicularX;
-        double perpendicularZ;
-        double horizontalLength = Math.hypot((double) dx, (double) dz);
-        if (horizontalLength == 0) {
-            perpendicularX = 1;
-            perpendicularZ = 0;
-        } else {
-            perpendicularX = -dz / horizontalLength;
-            perpendicularZ = dx / horizontalLength;
-        }
-
-        long firstOffset = -((long) width - 1) / 2;
-        long lastOffset = firstOffset + width - 1L;
-        long minOffsetX = Math.min(Math.round(firstOffset * perpendicularX), Math.round(lastOffset * perpendicularX));
-        long maxOffsetX = Math.max(Math.round(firstOffset * perpendicularX), Math.round(lastOffset * perpendicularX));
-        long minOffsetZ = Math.min(Math.round(firstOffset * perpendicularZ), Math.round(lastOffset * perpendicularZ));
-        long maxOffsetZ = Math.max(Math.round(firstOffset * perpendicularZ), Math.round(lastOffset * perpendicularZ));
-        ensureInt((long) start.getX() + minOffsetX);
-        ensureInt((long) end.getX() + maxOffsetX);
-        ensureInt((long) Math.min(start.getZ(), end.getZ()) + minOffsetZ);
-        ensureInt((long) Math.max(start.getZ(), end.getZ()) + maxOffsetZ);
-        ensureInt((long) Math.max(start.getY(), end.getY()) + height - 1L);
-
-        boolean reverse = compare(a, b) > 0;
-        long sample = reverse ? steps : 0;
-        double fraction = steps == 0 ? 0 : sample / (double) steps;
-        int x = (int) (start.getX() + Math.round(dx * fraction));
-        int y = (int) (start.getY() + Math.round(dy * fraction));
-        int z = (int) (start.getZ() + Math.round(dz * fraction));
-        emitSection(x, y, z, firstOffset, lastOffset, perpendicularX, perpendicularZ, height, out);
-
-        for (long index = 0; index <= steps; index++) {
-            long nextSample = reverse ? steps - index - 1 : index + 1;
-            if (nextSample < 0 || nextSample > steps) {
-                continue;
-            }
-
-            fraction = steps == 0 ? 0 : nextSample / (double) steps;
-            int nextX = (int) (start.getX() + Math.round(dx * fraction));
-            int nextY = (int) (start.getY() + Math.round(dy * fraction));
-            int nextZ = (int) (start.getZ() + Math.round(dz * fraction));
-            for (int order = 0; order < 3; order++) {
-                int axis = reverse ? 2 - order : order;
-                if (axis == 0 && x != nextX) {
-                    x += Integer.signum(nextX - x);
-                } else if (axis == 1 && y != nextY) {
-                    y += Integer.signum(nextY - y);
-                } else if (axis == 2 && z != nextZ) {
-                    z += Integer.signum(nextZ - z);
-                } else {
-                    continue;
-                }
-
-                emitSection(x, y, z, firstOffset, lastOffset, perpendicularX, perpendicularZ, height, out);
-            }
-        }
+        Strokes.line(a, b, width, height, true).forEachRemaining(out);
     }
 
     public static void bezier(List<BlockPos> points, int width, int height, Consumer<BlockPos> out) {
-        Objects.requireNonNull(points, "points");
-        Objects.requireNonNull(out, "out");
-        if (points.size() != 3 && points.size() != 4) {
-            throw new IllegalArgumentException("A quadratic or cubic curve needs three or four control points");
-        }
-
-        for (BlockPos point : points) {
-            Objects.requireNonNull(point, "control point");
-        }
-        if (width <= 0 || height <= 0) {
-            throw new IllegalArgumentException("Width and height must be positive");
-        }
-
-        int minX = points.stream().mapToInt(BlockPos::getX).min().orElseThrow();
-        int maxX = points.stream().mapToInt(BlockPos::getX).max().orElseThrow();
-        int minY = points.stream().mapToInt(BlockPos::getY).min().orElseThrow();
-        int maxY = points.stream().mapToInt(BlockPos::getY).max().orElseThrow();
-        int minZ = points.stream().mapToInt(BlockPos::getZ).min().orElseThrow();
-        int maxZ = points.stream().mapToInt(BlockPos::getZ).max().orElseThrow();
-        long lateralMargin = width / 2L;
-        ensureInt((long) minX - lateralMargin);
-        ensureInt((long) maxX + lateralMargin);
-        ensureInt((long) minZ - lateralMargin);
-        ensureInt((long) maxZ + lateralMargin);
-        ensureInt((long) maxY + height - 1L);
-
-        boolean reverse = shouldReverse(points);
-        List<BlockPos> controls = new ArrayList<>(points);
-        if (reverse) {
-            Collections.reverse(controls);
-        }
-
-        long segments = 1;
-        for (int i = 1; i < controls.size(); i++) {
-            BlockPos previous = controls.get(i - 1);
-            BlockPos current = controls.get(i);
-            segments += Math.max(Math.abs((long) current.getX() - previous.getX()),
-                    Math.max(Math.abs((long) current.getY() - previous.getY()),
-                            Math.abs((long) current.getZ() - previous.getZ())));
-        }
-
-        ensureBudget(1 + 8 * segments, width, height);
-
-        BlockPos previous = evaluate(controls, reverse ? 1 : 0);
-        for (long index = 1; index <= segments; index++) {
-            long sample = reverse ? segments - index : index;
-            BlockPos current = evaluate(controls, sample / (double) segments);
-            line(previous, current, width, height, out);
-            previous = current;
-        }
+        Strokes.bezier(points, width, height, true).forEachRemaining(out);
     }
 
     /** Translates a world-aligned section along a connected polyline or Bezier curve. */
@@ -467,6 +350,44 @@ public final class Shapes {
         }
     }
 
+    /** Iterate without multiplying the side lengths. A sparse draft can address more than 2^31 cells. */
+    public static Iterator<BlockPos> positions(BlockBox box) {
+        return new Iterator<>() {
+            private int x = box.min().getX();
+            private int y = box.min().getY();
+            private int z = box.min().getZ();
+            private boolean finished;
+
+            @Override
+            public boolean hasNext() {
+                return !finished;
+            }
+
+            @Override
+            public BlockPos next() {
+                if (finished) {
+                    throw new NoSuchElementException();
+                }
+
+                var pos = new BlockPos(x, y, z);
+                if (x < box.max().getX()) {
+                    x++;
+                } else if (y < box.max().getY()) {
+                    x = box.min().getX();
+                    y++;
+                } else if (z < box.max().getZ()) {
+                    x = box.min().getX();
+                    y = box.min().getY();
+                    z++;
+                } else {
+                    finished = true;
+                }
+
+                return pos;
+            }
+        };
+    }
+
     public static List<BlockBox> boxRegions(BlockPos a, BlockPos b, int shell, BlockBox tile) {
         if (shell < 0) {
             throw new IllegalArgumentException("Shell thickness must be non-negative");
@@ -564,6 +485,14 @@ public final class Shapes {
      * monotone. Profiles are limited to 100,000 samples and 2,000,000 work/emission cells.
      */
     public static void revolve(BlockPos axis, List<BlockPos> points, int shell, Consumer<BlockPos> sink) {
+        var work = vertical(axis, points, shell, null, sink);
+        while (work.getAsBoolean()) {
+            // Immediate builds require a complete, preflighted raster.
+        }
+    }
+
+    static BooleanSupplier vertical(BlockPos axis, List<BlockPos> points, int shell, BlockBox bounds,
+            Consumer<BlockPos> sink) {
         Objects.requireNonNull(axis, "axis");
         Objects.requireNonNull(points, "points");
         Objects.requireNonNull(sink, "sink");
@@ -601,10 +530,13 @@ public final class Shapes {
         }
 
         long height = (long) maxY - minY + 1;
-        long sampleLimit = MAX_PROFILE_SAMPLES;
-        if (height > sampleLimit || !Double.isFinite(polygonLength)
-                || polygonLength > (MAX_PROFILE_SAMPLES - 1.0) / 4.0) {
+        boolean immediate = bounds == null;
+        if (immediate && (height > MAX_PROFILE_SAMPLES || !Double.isFinite(polygonLength)
+                || polygonLength > (MAX_PROFILE_SAMPLES - 1.0) / 4.0)) {
             throw new IllegalArgumentException("Profile exceeds the geometry work limit");
+        }
+        if (!immediate && (minY < bounds.min().getY() || maxY > bounds.max().getY())) {
+            throw new IllegalArgumentException("Shape crosses scratch boundary");
         }
 
         long radiusMargin = (long) Math.ceil(maxRadius);
@@ -613,107 +545,103 @@ public final class Shapes {
         ensureInt((long) axis.getZ() - radiusMargin);
         ensureInt((long) axis.getZ() + radiusMargin);
 
-        int sampleCount = Math.max(1, (int) Math.ceil(polygonLength * 4));
-        double[] outerRadii = new double[(int) height];
-        Arrays.fill(outerRadii, -1);
-        for (int sample = 0; sample <= sampleCount; sample++) {
-            double t = sample / (double) sampleCount;
-            double radius = evaluateProfile(radii, t);
-            double y = evaluateProfileY(points, t);
-            int row = (int) Math.round(y) - minY;
-            outerRadii[row] = Math.max(outerRadii[row], radius);
+        long sampleCount = Math.max(1, (long) Math.ceil(polygonLength * 4));
+        int baseY = minY;
+        double[] outer = new double[(int) height];
+        Arrays.fill(outer, -1);
+        double[] inner = new double[outer.length];
+        if (immediate) {
+            ensureBudget(height, 2 * radiusMargin + 1, 1);
+            ensureBudget(height, Math.min(height, 2L * shell + 1), 1);
         }
 
-        for (double radius : outerRadii) {
-            if (radius < 0) {
-                throw new IllegalArgumentException("Profile sampling left an uncovered Y slice");
-            }
-        }
+        return new BooleanSupplier() {
+            private long sample;
+            private int prepared;
+            private long estimated;
+            private int row;
+            private long dx;
+            private long dz;
+            private long outerSpan = -1;
+            private long innerSpan;
 
-        long maxDiameter = 2 * radiusMargin + 1;
-        ensureBudget(height, maxDiameter, 1);
-        double[] innerRadii = new double[outerRadii.length];
-        if (shell > 0) {
-            long window = Math.min(height, 2L * shell + 1);
-            ensureBudget(height, window, 1);
-            for (int row = 0; row < outerRadii.length; row++) {
-                if (row < shell || outerRadii.length - 1L - row < shell) {
-                    innerRadii[row] = -1;
-                    continue;
+            @Override
+            public boolean getAsBoolean() {
+                if (sample <= sampleCount) {
+                    double t = sample++ / (double) sampleCount;
+                    int index = (int) Math.round(evaluateProfileY(points, t)) - baseY;
+                    outer[index] = Math.max(outer[index], evaluateProfile(radii, t));
+                    return true;
                 }
-
-                double innerRadius = Double.POSITIVE_INFINITY;
-                int first = (int) Math.max(0, row - (long) shell);
-                int last = (int) Math.min(outerRadii.length - 1L, row + (long) shell);
-                for (int neighbor = first; neighbor <= last; neighbor++) {
-                    long deltaY = row - (long) neighbor;
-                    double remaining = (double) shell * shell - (double) deltaY * deltaY;
-                    innerRadius = Math.min(innerRadius, outerRadii[neighbor] - Math.sqrt(remaining));
-                }
-
-                innerRadii[row] = innerRadius;
-            }
-        } else {
-            Arrays.fill(innerRadii, -1);
-        }
-
-        long estimatedCells = 0;
-        for (int row = 0; row < outerRadii.length; row++) {
-            estimatedCells = countRevolveSlice(outerRadii[row], innerRadii[row], estimatedCells);
-        }
-        if (estimatedCells > MAX_GEOMETRY_CELLS) {
-            throw new IllegalArgumentException("Revolved shape exceeds the geometry emission limit");
-        }
-
-        for (int row = 0; row < outerRadii.length; row++) {
-            double outerRadius = outerRadii[row];
-            double innerRadius = innerRadii[row];
-            long outerSpan = (long) Math.floor(outerRadius + 1.0e-12);
-            long y = (long) minY + row;
-            for (long dx = -outerSpan; dx <= outerSpan; dx++) {
-                long outerZSpan = circleSpan(outerRadius, dx);
-                long innerZSpan = innerRadius < 0 ? -1 : strictCircleSpan(innerRadius, dx);
-                long firstZ = -outerZSpan;
-                long lastZ = outerZSpan;
-                if (innerZSpan >= 0) {
-                    for (long dz = firstZ; dz < -innerZSpan; dz++) {
-                        sink.accept(new BlockPos((int) (axis.getX() + dx), (int) y, (int) (axis.getZ() + dz)));
+                if (prepared < outer.length) {
+                    if (outer[prepared] < 0) {
+                        throw new IllegalArgumentException("Profile sampling left an uncovered Y slice");
                     }
 
-                    for (long dz = innerZSpan + 1; dz <= lastZ; dz++) {
-                        sink.accept(new BlockPos((int) (axis.getX() + dx), (int) y, (int) (axis.getZ() + dz)));
+                    inner[prepared] = innerRadius(outer, prepared, shell);
+                    if (immediate) {
+                        estimated = countRevolveSlice(outer[prepared], inner[prepared], estimated);
+                        if (estimated > MAX_GEOMETRY_CELLS) {
+                            throw new IllegalArgumentException("Revolved shape exceeds the geometry emission limit");
+                        }
                     }
-                } else {
-                    for (long dz = firstZ; dz <= lastZ; dz++) {
-                        sink.accept(new BlockPos((int) (axis.getX() + dx), (int) y, (int) (axis.getZ() + dz)));
+
+                    if (++prepared == outer.length) {
+                        dx = -radius();
+                    }
+                    return true;
+                }
+                if (row == outer.length) {
+                    return false;
+                }
+
+                if (outerSpan < 0) {
+                    outerSpan = circleSpan(outer[row], dx);
+                    innerSpan = inner[row] < 0 ? -1 : strictCircleSpan(inner[row], dx);
+                    dz = -outerSpan;
+                }
+
+                if (innerSpan >= 0 && dz >= -innerSpan && dz <= innerSpan) {
+                    dz = innerSpan + 1;
+                }
+                if (dz <= outerSpan) {
+                    sink.accept(new BlockPos((int) (axis.getX() + dx), baseY + row, (int) (axis.getZ() + dz)));
+                }
+
+                if (++dz > outerSpan) {
+                    outerSpan = -1;
+                    if (++dx > radius()) {
+                        row++;
+                        if (row < outer.length) {
+                            dx = -radius();
+                        }
                     }
                 }
+
+                return true;
             }
-        }
+
+            private long radius() {
+                return (long) Math.floor(outer[row] + 1.0e-12);
+            }
+        };
     }
 
-    private static BlockPos evaluate(List<BlockPos> points, double t) {
-        double[] xs = new double[points.size()];
-        double[] ys = new double[points.size()];
-        double[] zs = new double[points.size()];
-        for (int i = 0; i < points.size(); i++) {
-            xs[i] = points.get(i).getX();
-            ys[i] = points.get(i).getY();
-            zs[i] = points.get(i).getZ();
+    private static double innerRadius(double[] outer, int row, int shell) {
+        if (shell == 0 || row < shell || outer.length - 1L - row < shell) {
+            return -1;
+        }
+        double radius = Double.POSITIVE_INFINITY;
+        for (int neighbor = row - shell; neighbor <= row + shell; neighbor++) {
+            long dy = (long) row - neighbor;
+            double remaining = (double) shell * shell - (double) dy * dy;
+            radius = Math.min(radius, outer[neighbor] - Math.sqrt(remaining));
         }
 
-        for (int level = points.size() - 1; level > 0; level--) {
-            for (int i = 0; i < level; i++) {
-                xs[i] += (xs[i + 1] - xs[i]) * t;
-                ys[i] += (ys[i + 1] - ys[i]) * t;
-                zs[i] += (zs[i + 1] - zs[i]) * t;
-            }
-        }
-
-        return new BlockPos((int) Math.round(xs[0]), (int) Math.round(ys[0]), (int) Math.round(zs[0]));
+        return radius;
     }
 
-    private static boolean inside(long dx, long dy, long dz, int rx, int ry, int rz) {
+    static boolean inside(long dx, long dy, long dz, int rx, int ry, int rz) {
         return axisRatio(dx, rx) + axisRatio(dy, ry) + axisRatio(dz, rz) <= 1.0 + 1.0e-12;
     }
 
@@ -725,7 +653,7 @@ public final class Shapes {
         return ratio * ratio;
     }
 
-    private static int xSpan(int rx, long dy, int ry, long dz, int rz) {
+    static int xSpan(int rx, long dy, int ry, long dz, int rz) {
         double remaining = 1.0 - axisRatio(dy, ry) - axisRatio(dz, rz);
         if (remaining < -1.0e-12) {
             return -1;
@@ -777,7 +705,7 @@ public final class Shapes {
         return total;
     }
 
-    private static long circleSpan(double radius, long dx) {
+    static long circleSpan(double radius, long dx) {
         double remaining = radius * radius - (double) dx * dx;
         if (remaining < -1.0e-9) {
             return -1;
@@ -786,7 +714,7 @@ public final class Shapes {
         return (long) Math.floor(Math.sqrt(Math.max(0, remaining) + 1.0e-9));
     }
 
-    private static long strictCircleSpan(double radius, long dx) {
+    static long strictCircleSpan(double radius, long dx) {
         double remaining = radius * radius - (double) dx * dx;
         if (remaining <= 0) {
             return -1;
@@ -795,39 +723,7 @@ public final class Shapes {
         return (long) Math.ceil(Math.sqrt(remaining)) - 1;
     }
 
-    private static int compare(BlockPos a, BlockPos b) {
-        int x = Integer.compare(a.getX(), b.getX());
-        if (x != 0) {
-            return x;
-        }
-
-        int y = Integer.compare(a.getY(), b.getY());
-        return y != 0 ? y : Integer.compare(a.getZ(), b.getZ());
-    }
-
-    private static void emitSection(int x, int y, int z, long firstOffset, long lastOffset,
-            double perpendicularX, double perpendicularZ, int height, Consumer<BlockPos> out) {
-        for (long offset = firstOffset; offset <= lastOffset; offset++) {
-            long px = x + Math.round(offset * perpendicularX);
-            long pz = z + Math.round(offset * perpendicularZ);
-            for (int vertical = 0; vertical < height; vertical++) {
-                out.accept(new BlockPos((int) px, y + vertical, (int) pz));
-            }
-        }
-    }
-
-    private static boolean shouldReverse(List<BlockPos> points) {
-        for (int i = 0; i < points.size() / 2; i++) {
-            int comparison = compare(points.get(i), points.get(points.size() - 1 - i));
-            if (comparison != 0) {
-                return comparison > 0;
-            }
-        }
-
-        return false;
-    }
-
-    private static void ensureBudget(long a, long b, long c) {
+    static void ensureBudget(long a, long b, long c) {
         if (a <= 0 || b <= 0 || c <= 0 || a > MAX_GEOMETRY_CELLS / b
                 || a * b > MAX_GEOMETRY_CELLS / c) {
             throw new IllegalArgumentException("Shape exceeds the geometry work limit");
@@ -849,7 +745,7 @@ public final class Shapes {
         return a > MAX_GEOMETRY_CELLS - b ? MAX_GEOMETRY_CELLS + 1 : a + b;
     }
 
-    private static void ensureInt(long value) {
+    static void ensureInt(long value) {
         if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Shape exceeds the BlockPos coordinate range");
         }
