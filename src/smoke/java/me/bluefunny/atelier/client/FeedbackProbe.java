@@ -45,7 +45,8 @@ public final class FeedbackProbe implements ModelConnection {
     }
 
     public boolean notified() {
-        return prompt != null && prompt.contains("草稿维度") && prompt.contains("租约已失效");
+        return prompt != null && prompt.contains("草稿维度") && prompt.contains("已分地的租约已失效")
+                && prompt.contains("排队租约") && prompt.contains("read");
     }
 
     public static long quotaNotices() {

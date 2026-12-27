@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.port;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -47,8 +48,11 @@ final class SimulationProbe {
     private String second;
     private JsonObject limits;
     private int revision;
+    private long queuedTicks;
+    private String queuedDuringFailure;
     private Vec3 home;
     private int frame;
+    private int pollDelay;
     private int count;
     private int step;
 
@@ -60,13 +64,13 @@ final class SimulationProbe {
             large();
             mechanics();
             safeguards();
-            waitingList();
             capacity();
             plots();
             blockData();
             viewing();
             fault();
             disk();
+            waitingList();
         }
     }
 
@@ -79,6 +83,10 @@ final class SimulationProbe {
             var result = response.join();
             response = null;
             verify.accept(result);
+        }
+        if (pollDelay > 0) {
+            pollDelay--;
+            return false;
         }
         if (steps.isEmpty()) {
             return true;
@@ -286,6 +294,12 @@ final class SimulationProbe {
             require(r.get("overloads").getAsInt() == 1, r);
         });
 
+        expect("{'op':'write','parts':[{'block':'hopper','from':[0,0,0]}]}",
+                this::stillOverloaded);
+        expect("""
+                {'op':'write','parts':[{'block':'stone','from':[0,0,0]},{'block':'hopper','from':[0,0,0]}]}
+                """, this::stillOverloaded);
+        expect("{'op':'run','ticks':4}", r -> containsError(r, "revise"));
         configure("{'maxUpdates':2048}", this::settings);
         steps.add(() -> manage("resume", this::ok));
         expect("{'op':'run','ticks':4}", r -> require(r.get("resultReady").getAsBoolean(), r));
@@ -304,35 +318,104 @@ final class SimulationProbe {
         configure("{'perPlayer':4}", this::settings);
     }
 
+    private void stillOverloaded(JsonObject result) {
+        require(result.has("halted") && "frozen".equals(Values.required(result, "state")), result);
+    }
+
     private void waitingList() {
-        var waiting = new ArrayDeque<String>();
-        for (int i = 0; i < 130; i++) {
+        // Raise the rate only for this burst so the capacity check runs independently of client speed.
+        configure("{'perPlayer':20,'requestsPer100Ticks':100}", this::settings);
+        var waiting = new ArrayList<String>();
+        for (int i = 0; i < 40; i++) {
             expect("{'op':'allocate','preset':'small'}", r -> {
-                require((waiting.size() < 4 ? "ready" : "waiting_space").equals(state(r)), r);
+                boolean queued = waiting.size() >= 20;
+                require((queued ? "waiting_space" : "ready").equals(state(r)), r);
+                require(r.get("queued").getAsBoolean() == queued && r.get("leaseTicks").getAsLong() == 12000, r);
                 waiting.add(Values.required(r, "lease"));
             });
         }
 
+        expect("{'op':'allocate','preset':'small'}", r -> containsError(r, "Scratch queue full"));
+        steps.add(() -> manage(waiting.getLast(), "visit", r -> containsError(r, "Waiting for scratch space")));
         steps.add(() -> manage(waiting.getLast(), "freeze", r -> {
             ok(r);
             var rows = r.getAsJsonArray("entries");
             require(rows.size() == waiting.size(), r);
             var ids = waiting.iterator();
+            int index = 0;
             for (var row : rows) {
                 var entry = row.getAsJsonObject();
                 require(ids.next().equals(Values.required(entry, "lease")), entry);
                 require(entry.get("ambiguous").getAsBoolean(), entry);
+                require(entry.get("allocated").getAsBoolean() == (index < 20), entry);
+                require(entry.get("remaining").getAsInt() > 0, entry);
+                index++;
             }
 
-            require(Values.required(rows.get(129).getAsJsonObject(), "state").equals("frozen"), r);
-            LOGGER.info("Managed and disambiguated 130 leases through multiple list pages");
+            require(Values.required(rows.get(39).getAsJsonObject(), "state").equals("frozen"), r);
         }));
-        for (int i = 0; i < 130; i++) {
+        steps.add(() -> {
+            lease = waiting.getLast();
+            call("{'op':'read'}", r -> require("frozen".equals(state(r)) && r.get("queued").getAsBoolean(), r));
+        });
+        steps.add(() -> {
+            lease = waiting.get(20);
+            call("{'op':'read'}", r -> {
+                require("waiting_space".equals(state(r)), r);
+                queuedTicks = r.get("leaseTicks").getAsLong();
+            });
+        });
+        steps.add(() -> {
+            lease = waiting.removeFirst();
+            call("{'op':'release'}", this::ok);
+        });
+        steps.add(() -> {
+            lease = waiting.get(19);
+            call("{'op':'read'}", r -> {
+                allocated(r);
+                require(!r.get("queued").getAsBoolean(), r);
+                require(r.get("leaseTicks").getAsLong() > queuedTicks, r);
+                LOGGER.info("20 plots and 20 queued drafts, capacity, frozen status and renewed lifetime passed");
+            });
+        });
+        for (int i = 0; i < 39; i++) {
             steps.add(() -> {
                 lease = waiting.removeLast();
                 call("{'op':'release'}", this::ok);
             });
         }
+        exhaustedLand();
+        configure("{'perPlayer':4,'requestsPer100Ticks':20}", this::settings);
+    }
+
+    private void exhaustedLand() {
+        // Only reserve bounds. No blocks are mounted or simulated for these two plots.
+        String wide = "{'op':'allocate','size':[16000000,1,16000000]}";
+        expect(wide, this::allocated);
+        expect(wide, r -> {
+            require("waiting_space".equals(state(r)), r);
+            second = Values.required(r, "lease");
+        });
+        expect("{'op':'release'}", r -> {
+            ok(r);
+            lease = second;
+            attempts = 0;
+        });
+        expect("{'op':'read','from':[0,0,0]}", this::waitForLand);
+        expect("{'op':'release'}", this::ok);
+    }
+
+    private void waitForLand(JsonObject result) {
+        require(lease.equals(Values.required(result, "lease")), result);
+        if ("waiting_space".equals(state(result))) {
+            require(++attempts <= 20, result);
+            pollDelay = 40;
+            repeat("{'op':'read','from':[0,0,0]}", this::waitForLand);
+            return;
+        }
+
+        require(attempts > 0 && "ready".equals(state(result)), result);
+        LOGGER.info("Polling preserved idle disposal and promoted the same waiting lease");
     }
 
     private void settings(JsonObject r) {
@@ -359,6 +442,8 @@ final class SimulationProbe {
             require(r.get("maxEdge").getAsInt() == 0 && r.get("maxVolume").getAsLong() == 0
                     && r.get("maxDiskMiB").getAsInt() == 256 && r.get("usableHeight").getAsInt() == 382, r);
             require(r.getAsJsonObject("presets").size() == 8, r);
+            require(r.get("perPlayer").getAsInt() == 4 && !r.has("maxAreas"), r);
+            require(r.get("lifetimeMinutes").getAsInt() == 10 && r.get("requestsPer100Ticks").getAsInt() == 20, r);
         });
         expect("{'op':'allocate','size':[128,128,128]}", this::allocated);
         expect("{'op':'write','parts':[{'from':[0,0,0],'to':[127,127,127],'block':'stone'}]}", this::ok);
@@ -618,9 +703,13 @@ final class SimulationProbe {
             scope = lead.startTrial();
             notices = FeedbackProbe.quotaNotices();
         });
-        configure("{'maxDiskMiB':1}", this::settings);
+        configure("{'maxDiskMiB':1,'perPlayer':2}", this::settings);
         expect("{'op':'allocate','preset':'small'}", this::allocated);
         expect("{'op':'allocate','preset':'medium'}", r -> second = Values.required(r, "lease"));
+        expect("{'op':'allocate','preset':'small'}", r -> {
+            require("waiting_space".equals(state(r)), r);
+            queuedDuringFailure = Values.required(r, "lease");
+        });
         expect("{'op':'run','ticks':400,'async':true}", r -> require("running".equals(state(r)), r));
         steps.add(() -> {
             var server = Minecraft.getInstance().getSingleplayerServer();
@@ -635,9 +724,15 @@ final class SimulationProbe {
             containsError(r, "Invalid lease");
             lease = second;
         });
-        expect("{'op':'read'}", r -> containsError(r, "Invalid lease"));
-        configure("{'maxDiskMiB':256}", this::settings);
-        expect("{'op':'allocate','preset':'small'}", this::allocated);
+        expect("{'op':'read'}", r -> {
+            containsError(r, "Invalid lease");
+            lease = queuedDuringFailure;
+        });
+        expect("{'op':'read'}", r -> {
+            require("ready".equals(state(r)) && !r.get("queued").getAsBoolean(), r);
+            require(queuedDuringFailure.equals(Values.required(r, "lease")), r);
+        });
+        configure("{'maxDiskMiB':256,'perPlayer':4}", this::settings);
         expect("{'op':'run','ticks':1}", this::completed);
         steps.add(() -> observe(false, r -> {
             require(!failedDimension.equals(Values.required(r, "dimension")), r);
@@ -646,7 +741,8 @@ final class SimulationProbe {
 
         expect("{'op':'release'}", r -> {
             ok(r);
-            LOGGER.info("Per-owner disk quota stopped two leases, notified once, deleted sidecars and recreated level");
+            LOGGER.info("Per-owner disk quota stopped two leases, notified once, deleted sidecars "
+                    + "and promoted the waiting lease in the new level");
         });
     }
 
