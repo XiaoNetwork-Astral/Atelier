@@ -3,7 +3,6 @@ package me.bluefunny.atelier.server;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
@@ -91,11 +90,8 @@ final class NbtTools {
                     var result = new JsonObject();
                     result.add("at", first.description);
                     result.add("other", second.description);
-                    var paths = new JsonArray();
-                    boolean complete = NbtDifferences.paths(first.data, second.data, paths);
-                    result.add("changedPaths", paths);
+                    NbtDifferences.paths(first.data, second.data, result);
                     result.addProperty("same", first.state == second.state && first.data.equals(second.data));
-                    result.addProperty("pathLimitReached", !complete);
                     if (result.toString().length() > 180000) {
                         throw new IllegalArgumentException("Large NBT comparison, read each block separately");
                     }
