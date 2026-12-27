@@ -42,8 +42,13 @@ final class RoundTrip {
     private BlockPos west;
     private BuildHistory history;
     private BuildAction action;
+    private UUID original;
+    private InterruptedUndo interrupted;
 
-    boolean step(ServerLevel level, ServerPlayer player, BlockPos target, boolean allowUndo) {
+    boolean step(ServerLevel level, ServerPlayer player, BlockPos target, boolean observed) {
+        if (interrupted != null) {
+            return interrupted.tick(level, player);
+        }
         if (stage == 0) {
             require(WorldSurvey.canRead(player) && NativeBatch.canEdit(player), "Missing Axiom access");
             var point = player.blockPosition().offset(0, 1, 5);
@@ -57,7 +62,10 @@ final class RoundTrip {
                     .map(pos -> new Edit(pos, ObservedBlock.read(level.getChunkAt(pos), pos),
                             BlockImage.of(Blocks.GOLD_BLOCK.defaultBlockState())))
                     .toList();
-            action = start(player, edits, false);
+            original = UUID.randomUUID();
+            action = history.add(new BuildAction(original, player.getUUID(), "Player@owner", "port-test", 1, edits,
+                    Map.of()));
+            action.start(0);
             stage++;
         }
 
@@ -66,30 +74,39 @@ final class RoundTrip {
             return false;
         }
         require(action.changes().size() == 2, "Unexpected changes " + action.skipped());
-        if (stage == 1) {
-            if (!allowUndo) {
-                return false;
-            }
+        if (!observed) {
+            return false;
+        }
 
+        if (stage == 1 || stage == 3) {
             require(level.getBlockState(west).is(Blocks.GOLD_BLOCK)
-                    && level.getBlockState(west.east()).is(Blocks.GOLD_BLOCK), "Cross-chunk placement failed");
+                    && level.getBlockState(west.east()).is(Blocks.GOLD_BLOCK), "Cross-chunk placement or redo failed");
             var area = BlockBox.of(west, west.east());
             var view = WorldSurvey.read(player, area, false).getNow(null);
             require(view != null && view.state(west).is(Blocks.GOLD_BLOCK)
                     && view.state(west.east()).is(Blocks.GOLD_BLOCK), "Survey missed the construction");
-            var inverse = action.changes().stream()
-                    .map(c -> new Edit(c.pos(), c.after(), c.before().image())).toList();
-            var group = Map.of(inverse.getFirst().pos(), inverse.getFirst(), inverse.getLast().pos(),
-                    inverse.getLast());
-            require(inverse.stream().allMatch(e -> NativeBatch.canRestore(player, e, group)), "Cannot undo");
-            action = start(player, inverse, true);
-            stage++;
+        } else {
+            require(level.isEmptyBlock(west) && level.isEmptyBlock(west.east()), "Cross-chunk undo failed");
+        }
+        if (stage == 4) {
+            LOGGER.info("Axiom survey, cross-chunk placement and undo passed with redo and cleanup");
+            interrupted = new InterruptedUndo(level, player, west.above(6));
             return false;
         }
 
-        require(level.isEmptyBlock(west) && level.isEmptyBlock(west.east()), "Cross-chunk undo failed");
-        LOGGER.info("Axiom survey, cross-chunk placement and undo passed");
-        return true;
+        // Exercise the production receipt chain across both chunks, including a second undo after redo.
+        boolean redo = stage == 2;
+        var expected = history.get(original).changes().stream().map(NativeBatch.Change::pos).toList();
+        action = history.inverse(UUID.randomUUID(), original, redo, null, "Player@owner");
+        var inverse = action.edits();
+        var group = Map.of(inverse.getFirst().pos(), inverse.getFirst(), inverse.getLast().pos(), inverse.getLast());
+        require(inverse.stream().allMatch(e -> NativeBatch.canRestore(player, e, group)), "Cannot restore");
+        action.guardRestore(() -> true, () -> true);
+        action.start(0);
+        var actual = action.edits().stream().map(Edit::pos).toList();
+        require(actual.equals(redo ? expected : expected.reversed()), "Restoration reordered the receipts");
+        stage++;
+        return false;
     }
 
     private static void checkOrder() {
@@ -151,16 +168,5 @@ final class RoundTrip {
         cell.add(point.getZ());
         cell.add(Block.getId(Blocks.DIAMOND_BLOCK.defaultBlockState()));
         cells.add(cell);
-    }
-
-    private BuildAction start(ServerPlayer player, List<Edit> edits, boolean undo) {
-        var next = history.add(new BuildAction(UUID.randomUUID(), player.getUUID(), "Player@owner",
-                undo ? "undo" : "port-test", 1, edits, Map.of()));
-        if (undo) {
-            next.guardRestore(() -> true, () -> true);
-        }
-
-        next.start(0);
-        return next;
     }
 }
