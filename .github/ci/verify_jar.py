@@ -8,7 +8,7 @@ import sys
 from zipfile import ZipFile
 
 
-MINECRAFT = "26.2"
+MINECRAFT = "26.3"
 JAVA = 25
 NAMESPACE = "official"
 
@@ -51,7 +51,7 @@ def verify(path, number):
                 side = classes[owner]
             else:
                 require(name == manifest or name in resources, f"Unexpected resource: {name}")
-                require(name.endswith((".json", ".vsh", ".fsh", ".version")) or name == manifest,
+                require(name.endswith((".json", ".vsh", ".fsh", ".glsl", ".version")) or name == manifest,
                         f"Unreviewed resource type: {name}")
                 side = resources.get(name)
             if side == "client":
