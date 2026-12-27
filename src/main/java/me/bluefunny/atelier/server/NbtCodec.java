@@ -85,7 +85,8 @@ final class NbtCodec {
             var probe = new NbtFields(data.copy());
             entity.loadWithComponents(probe, lookup);
             result.add("observedFields", probe.fields());
-            result.addProperty("defaultDecoded", data.equals(save(entity, lookup)));
+            // Normalization on save is independent of whether the default fields decoded cleanly.
+            result.addProperty("defaultDecoded", probe.decoded());
             result.addProperty("partial", true);
             return result;
         } catch (Invalid failure) {
