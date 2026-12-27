@@ -2,7 +2,7 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.ArrayList;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -107,7 +107,8 @@ final class ConversationMenu {
         @Override
         public boolean keyPressed(KeyEvent event) {
             int key = event.key();
-            if (getFocused() instanceof Panel.Field && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
+            if (getFocused() instanceof Panel.Field
+                    && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
                 apply();
                 return true;
             }

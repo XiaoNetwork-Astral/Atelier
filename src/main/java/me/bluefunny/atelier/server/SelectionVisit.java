@@ -57,7 +57,7 @@ final class SelectionVisit {
             if (!level.getWorldBorder().isWithinBounds(side)) {
                 continue;
             }
-            for (var pos : BlockPos.withinManhattan(side, 2, 12, 2)) {
+            for (var pos : BlockPos.withinBoxByManhattanDistance(side, 2, 12, 2)) {
                 if (!safe(level, pos, hovering)) {
                     continue;
                 }

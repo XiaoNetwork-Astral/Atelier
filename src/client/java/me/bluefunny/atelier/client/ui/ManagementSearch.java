@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -41,7 +43,7 @@ final class ManagementSearch {
         public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
             double mx = event.x();
             double my = event.y();
-            if (event.button() == 0 && clearAt(mx, my)) {
+            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && clearAt(mx, my)) {
                 setValue("");
                 return true;
             }

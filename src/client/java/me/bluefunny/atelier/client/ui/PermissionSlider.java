@@ -2,7 +2,7 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.function.Consumer;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -69,8 +69,8 @@ final class PermissionSlider extends Button {
         if (!active) {
             return false;
         }
-        if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
-            int next = selected + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
+        if (key == InputConstants.KEY_LEFT || key == InputConstants.KEY_RIGHT) {
+            int next = selected + (key == InputConstants.KEY_LEFT ? -1 : 1);
             if (next >= 0 && next < STOPS.length) {
                 commit.accept(STOPS[next]);
             }

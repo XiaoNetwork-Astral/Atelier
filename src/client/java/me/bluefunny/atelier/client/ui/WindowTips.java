@@ -3,7 +3,7 @@ package me.bluefunny.atelier.client.ui;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -99,10 +99,11 @@ final class WindowTips {
             return false;
         }
         switch (key) {
-            case GLFW.GLFW_KEY_ESCAPE -> go(steps.size());
-            case GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_UP -> go(previous);
-            case GLFW.GLFW_KEY_PAGE_DOWN, GLFW.GLFW_KEY_RIGHT, GLFW.GLFW_KEY_DOWN, GLFW.GLFW_KEY_ENTER,
-                    GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_KEY_SPACE ->
+            case InputConstants.KEY_ESCAPE -> go(steps.size());
+            case InputConstants.KEY_PAGEUP, InputConstants.KEY_LEFT, InputConstants.KEY_UP -> go(previous);
+            case InputConstants.KEY_PAGEDOWN, InputConstants.KEY_RIGHT, InputConstants.KEY_DOWN,
+                    InputConstants.KEY_RETURN,
+                    InputConstants.KEY_NUMPADENTER, InputConstants.KEY_SPACE ->
                 go(following);
             default -> {
             }
@@ -131,7 +132,7 @@ final class WindowTips {
         if (!showing) {
             return false;
         }
-        if (button == 0) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT) {
             if (next.isMouseOver(mx, my)) {
                 next.onPress(event.buttonInfo());
             } else if (skip.visible && skip.isMouseOver(mx, my)) {

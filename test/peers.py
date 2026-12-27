@@ -14,7 +14,7 @@ import time
 import uuid
 
 
-MINECRAFT = "26.2"
+MINECRAFT = "26.3"
 ROLES = ("PortBuilder", "PortObserver")
 CLIENT_OPTIONS = """lang:zh_cn
 guiScale:2
@@ -62,6 +62,9 @@ enable-rcon=false
     operator = dict(uuid=offline_uuid(ROLES[0]), name=ROLES[0], level=4, bypassesPlayerLimit=False)
     (folder / "server.properties").write_text(properties, encoding="utf-8")
     (folder / "ops.json").write_text(json.dumps([operator]), encoding="utf-8")
+    # Minecraft 26.3 enables the allowlist by default. Only the builder gets operator permissions.
+    players = [dict(uuid=offline_uuid(role), name=role) for role in ROLES]
+    (folder / "whitelist.json").write_text(json.dumps(players), encoding="utf-8")
     # Give both players a single shared slot to exercise permission changes while waiting.
     (folder / "config").mkdir(exist_ok=True)
     (folder / "config/atelier-scratch.properties").write_text("perPlayer=1\nmaxAreas=1\n", encoding="utf-8")

@@ -8,15 +8,18 @@ import java.util.Map;
 import java.util.Optional;
 
 import com.google.gson.JsonObject;
-import com.mojang.blaze3d.pipeline.DepthStencilState;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.oit.OitPipelineSet;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.resources.language.I18n;
@@ -32,6 +35,14 @@ import me.bluefunny.atelier.network.ProjectionRange;
 import me.bluefunny.atelier.protocol.Values;
 
 final class RegionOverlay {
+    private static final Identifier LINE_SHADER = Identifier.fromNamespaceAndPath("atelier", "core/preview_lines");
+    private static final OitPipelineSet OIT_LINES = RenderPipelines.register(oitLines("atelier_lines").build());
+    private static final OitPipelineSet OIT_THROUGH_LINES = RenderPipelines.register(oitLines("atelier_through_lines")
+            .withoutDepthTest().build());
+    private static final OitPipelineSet OIT_THROUGH_FILL = RenderPipelines.register(OitPipelineSet
+            .builder("atelier_through_fill", RenderPipeline.builder(RenderPipelines.OIT_DEBUG_FILLED_SNIPPET))
+            .withoutDepthTest().build());
+
     private static final RenderType CONTRAST = outline("projection_contrast", true);
 
     void focus(PreviewFrame context, AABB cell, Vec3 camera) {
@@ -50,7 +61,8 @@ final class RegionOverlay {
     private static final RenderType THROUGH_FILL = RenderType.create("atelier_region_through",
             RenderSetup.builder(PreviewFrame.pipeline(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
                     .withLocation(Identifier.fromNamespaceAndPath("atelier", "region_through"))
-                    .withDepthStencilState(Optional.empty()).build())).sortOnUpload().createRenderSetup());
+                    .withDepthStencilState(Optional.empty()).build()))
+                    .setOitPipelines(OIT_THROUGH_FILL).sortOnUpload().createRenderSetup());
 
     static final RenderType HIDDEN_LINES = outline("occluded_lines", CompareOp.LESS_THAN);
     static final RenderType HIDDEN_FILL = RenderType.create("atelier_region_behind",
@@ -67,6 +79,11 @@ final class RegionOverlay {
         return type == THROUGH_FILL ? HIDDEN_FILL : HIDDEN_LINES;
     }
 
+    private static OitPipelineSet.Builder oitLines(String name) {
+        return OitPipelineSet.builder(name, RenderPipeline.builder(RenderPipelines.OIT_LINES_SNIPPET)
+                .withFragmentShader(LINE_SHADER));
+    }
+
     private static RenderType outline(String name, boolean through) {
         return outline(name, through ? null : CompareOp.GREATER_THAN_OR_EQUAL);
     }
@@ -74,10 +91,17 @@ final class RegionOverlay {
     private static RenderType outline(String name, CompareOp depth) {
         var pipeline = PreviewFrame.pipeline(RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
                 .withLocation(Identifier.fromNamespaceAndPath("atelier", name))
-                .withFragmentShader(Identifier.withDefaultNamespace("core/position_color"))
+                .withFragmentShader(LINE_SHADER)
+                .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
                 .withDepthStencilState(Optional.ofNullable(depth).map(op -> new DepthStencilState(op, false)))
                 .build());
-        return RenderType.create("atelier_" + name, RenderSetup.builder(pipeline).createRenderSetup());
+        var setup = RenderSetup.builder(pipeline);
+        // The occluded Iris pass is submitted as solid geometry and never enters the transparency passes.
+        if (depth != CompareOp.LESS_THAN) {
+            setup.setOitPipelines(depth == null ? OIT_THROUGH_LINES : OIT_LINES);
+        }
+
+        return RenderType.create("atelier_" + name, setup.createRenderSetup());
     }
 
     private record Outline(AABB box, int color, boolean active, AABB grid) {

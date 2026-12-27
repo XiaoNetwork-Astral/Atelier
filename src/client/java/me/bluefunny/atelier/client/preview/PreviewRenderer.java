@@ -7,15 +7,15 @@ import java.util.List;
 import java.util.Map;
 
 import com.google.gson.JsonObject;
-import com.mojang.blaze3d.pipeline.BlendFunction;
-import com.mojang.blaze3d.pipeline.ColorTargetState;
-import com.mojang.blaze3d.pipeline.DepthStencilState;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 
 import org.joml.Quaternionf;
 
@@ -25,6 +25,7 @@ import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.oit.OitPipelineSet;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
@@ -62,9 +63,10 @@ public final class PreviewRenderer {
     private double rangeSquared;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final DepthStencilState DEPTH = new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false);
+    private static final Identifier PREVIEW_MODEL = Identifier.fromNamespaceAndPath("atelier", "core/preview_model");
     private static final RenderPipeline MODEL_PIPELINE = PreviewFrame.pipeline(RenderPipeline.builder(
             RenderPipelines.ENTITY_SNIPPET).withLocation(Identifier.fromNamespaceAndPath("atelier", "preview_model"))
-            .withFragmentShader(Identifier.fromNamespaceAndPath("atelier", "core/preview_model"))
+            .withFragmentShader(PREVIEW_MODEL)
             .withShaderDefine("NO_OVERLAY")
             .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT)).withCull(true)
             .withDepthStencilState(DEPTH).build());
@@ -72,22 +74,37 @@ public final class PreviewRenderer {
             RenderPipelines.DEBUG_FILLED_SNIPPET)
             .withLocation(Identifier.fromNamespaceAndPath("atelier", "preview_color"))
             .withDepthStencilState(DEPTH).build());
+    private static final OitPipelineSet OIT_MODEL = RenderPipelines.register(OitPipelineSet
+            .builder("atelier_preview_model", RenderPipeline.builder(RenderPipelines.OIT_ENTITY_SNIPPET)
+                    .withFragmentShader(PREVIEW_MODEL).withShaderDefine("NO_OVERLAY").withCull(true))
+            .withAccumulateModifier(pass -> pass.withBindGroupLayout(BindGroupLayouts.SAMPLER2))
+            .build());
     private static final RenderType MODEL_TYPE = RenderType.create("atelier_preview_model",
-            RenderSetup.builder(MODEL_PIPELINE).withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS)
+            RenderSetup.builder(MODEL_PIPELINE).setOitPipelines(OIT_MODEL)
+                    .withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS)
                     .useLightmap().sortOnUpload().createRenderSetup());
     static final RenderType COLOR_TYPE = RenderType.create("atelier_preview_color",
-            RenderSetup.builder(COLOR_PIPELINE).sortOnUpload().createRenderSetup());
+            RenderSetup.builder(COLOR_PIPELINE).setOitPipelines(RenderPipelines.OIT_DEBUG_FILLED_BOX)
+                    .sortOnUpload().createRenderSetup());
     private static final Identifier MATERIALIZE = Identifier.fromNamespaceAndPath("atelier", "core/materialize");
     private static final RenderPipeline DISSOLVE = PreviewFrame
-            .pipeline(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+            .pipeline(materialize(RenderPipelines.DEBUG_FILLED_SNIPPET)
                     .withLocation(Identifier.fromNamespaceAndPath("atelier", "materialize"))
-                    .withVertexShader(MATERIALIZE).withFragmentShader(MATERIALIZE)
-                    .withBindGroupLayout(BindGroupLayouts.SAMPLER0)
-                    .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX_COLOR)
-                    .withCull(true).withDepthStencilState(DEPTH).build());
+                    .withDepthStencilState(DEPTH).build());
+    private static final OitPipelineSet OIT_DISSOLVE = RenderPipelines.register(OitPipelineSet
+            .builder("atelier_materialize", materialize(RenderPipelines.OIT_DEBUG_FILLED_SNIPPET)).build());
     private static final RenderType DISSOLVE_TYPE = RenderType.create("atelier_materialize",
-            RenderSetup.builder(DISSOLVE).withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS)
+            RenderSetup.builder(DISSOLVE).setOitPipelines(OIT_DISSOLVE)
+                    .withTexture("Sampler0", TextureAtlas.LOCATION_BLOCKS)
                     .sortOnUpload().createRenderSetup());
+
+    private static RenderPipeline.Builder materialize(RenderPipeline.Snippet base) {
+        return RenderPipeline.builder(base)
+                .withVertexShader(MATERIALIZE).withFragmentShader(MATERIALIZE)
+                .withBindGroupLayout(BindGroupLayouts.SAMPLER0)
+                .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX_COLOR)
+                .withCull(true);
+    }
 
     private final Anchors anchors;
     private final RegionOverlay overlay;
@@ -389,7 +406,7 @@ public final class PreviewRenderer {
                     .render(context, now);
         }
 
-        VertexConsumer lines = context.buffer(RenderTypes.linesTranslucent());
+        VertexConsumer lines = context.buffer(RenderTypes.linesTranslucentNoDepthWrite());
         int range = ProjectionRange.blocks(client.options.renderDistance().get());
         int overview = DistantView.overview();
         range = Math.max(range, overview);
@@ -758,7 +775,7 @@ public final class PreviewRenderer {
         poses.pushPose();
         poses.translate(cell.pos.getX() + .5, cell.pos.getY() + .5, cell.pos.getZ() + .5);
         // Face the viewer so an eye-level removal never collapses to an edge-on line.
-        poses.mulPose(orientation);
+        poses.rotate(orientation);
         ring(poses, buffer, radius + .019f, .016f, .28f, .72f, 1, alpha * .56f);
         ring(poses, buffer, radius, .034f, 1, .985f, .91f, alpha * .96f);
         poses.popPose();

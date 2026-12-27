@@ -7,10 +7,10 @@ plugins {
     id 'com.diffplug.spotless' version '8.1.0'
 }
 
-def minecraftVersion = '26.2'
+def minecraftVersion = '26.3'
 def javaRelease = 25
-def fabricVersion = '0.161.2+26.2'
-def axiomReleases = ['6.2.0': 'qoFbsbrX', '6.2.1': 'XIjHxoBk']
+def fabricVersion = '0.170.0+26.3'
+def axiomReleases = ['6.2.0': '6TeiqRRk', '6.2.1': 'B3UTri0l']
 
 group = 'me.bluefunny.atelier'
 base.archivesName = "atelier-mc${minecraftVersion}"
@@ -65,7 +65,7 @@ dependencies {
     })
 
     // Only the optional shader integration refers to Iris.
-    clientCompileOnly('maven.modrinth:iris:oaD6KQls') { transitive = false }
+    clientCompileOnly('maven.modrinth:iris:fvZhQOqk') { transitive = false }
 
     testImplementation platform('org.junit:junit-bom:5.14.5')
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -198,6 +198,9 @@ tasks.register('smokeClient', net.fabricmc.loom.task.prod.ClientProductionRunTas
     runDir = layout.buildDirectory.dir("smoke/client-$axiomVersion")
     mods.from(runtimeSmoke.flatMap { it.archiveFile })
     jvmArgs.addAll('-Datelier.portSmoke=true', '-Djava.awt.headless=true')
+    if (project.hasProperty('improvedTransparency')) {
+        jvmArgs.add('-Datelier.improvedTransparency=true')
+    }
     if (project.hasProperty('projectionStress')) {
         jvmArgs.add('-Datelier.projectionStress=true')
     }

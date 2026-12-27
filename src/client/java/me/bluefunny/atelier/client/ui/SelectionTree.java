@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -190,27 +190,27 @@ final class SelectionTree extends Button {
         }
 
         switch (key) {
-            case GLFW.GLFW_KEY_UP -> {
+            case InputConstants.KEY_UP -> {
                 if (cursor.parent != null) {
                     cursor = cursor.parent;
                 }
             }
 
-            case GLFW.GLFW_KEY_DOWN -> {
+            case InputConstants.KEY_DOWN -> {
                 if (!cursor.children.isEmpty()) {
                     cursor = cursor.children.getFirst();
                 }
             }
 
-            case GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_RIGHT -> {
+            case InputConstants.KEY_LEFT, InputConstants.KEY_RIGHT -> {
                 if (cursor.parent != null) {
                     var siblings = cursor.parent.children;
-                    int delta = key == GLFW.GLFW_KEY_LEFT ? -1 : 1;
+                    int delta = key == InputConstants.KEY_LEFT ? -1 : 1;
                     cursor = siblings.get(Math.clamp(siblings.indexOf(cursor) + delta, 0, siblings.size() - 1));
                 }
             }
 
-            case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER, GLFW.GLFW_KEY_SPACE -> {
+            case InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER, InputConstants.KEY_SPACE -> {
                 select.accept(cursor.node.id());
                 return true;
             }

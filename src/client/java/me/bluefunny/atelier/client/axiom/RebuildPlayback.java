@@ -122,7 +122,7 @@ final class RebuildPlayback {
             return;
         }
 
-        var lines = context.buffer(RenderTypes.linesTranslucent());
+        var lines = context.buffer(RenderTypes.linesTranslucentNoDepthWrite());
         var eye = context.camera.pos;
         for (int i = first; i < last; i += Math.max(1, (last - first + 511) / 512)) {
             var cell = path.get(i);

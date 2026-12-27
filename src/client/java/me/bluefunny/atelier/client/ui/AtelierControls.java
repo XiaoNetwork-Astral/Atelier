@@ -3,13 +3,12 @@ package me.bluefunny.atelier.client.ui;
 import java.util.List;
 
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.moulberry.axiom.Axiom;
 import com.moulberry.axiom.AxiomClient;
 import com.moulberry.axiom.ClientEvents;
 import com.moulberry.axiom.buildertools.BuilderToolManager;
 import com.moulberry.axiom.capabilities.Capability;
-
-import org.lwjgl.glfw.GLFW;
 
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -60,18 +59,18 @@ public final class AtelierControls {
         registered = true;
         // Minecraft persists custom bindings in options.txt under this original key.
         KeyMapping open = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.axiom_atelier.open",
-                GLFW.GLFW_KEY_Y, CATEGORY));
+                InputConstants.KEY_Y, CATEGORY));
         KeyMapping details = KeyMappingHelper
-                .registerKeyMapping(new KeyMapping("key.atelier.details", GLFW.GLFW_KEY_K, CATEGORY));
+                .registerKeyMapping(new KeyMapping("key.atelier.details", InputConstants.KEY_K, CATEGORY));
         KeyMapping focus = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.atelier.focus",
-                GLFW.GLFW_KEY_U, CATEGORY));
-        KeyMapping manager = key("manage", GLFW.GLFW_KEY_I);
-        KeyMapping regions = key("regions", GLFW.GLFW_KEY_B);
-        KeyMapping cards = key("cards", GLFW.GLFW_KEY_H);
-        KeyMapping show = key("projection", GLFW.GLFW_KEY_O);
-        KeyMapping up = key("layer_up", GLFW.GLFW_KEY_PAGE_UP);
-        KeyMapping down = key("layer_down", GLFW.GLFW_KEY_PAGE_DOWN);
-        KeyMapping all = key("layer_all", GLFW.GLFW_KEY_HOME);
+                InputConstants.KEY_U, CATEGORY));
+        KeyMapping manager = key("manage", InputConstants.KEY_I);
+        KeyMapping regions = key("regions", InputConstants.KEY_B);
+        KeyMapping cards = key("cards", InputConstants.KEY_H);
+        KeyMapping show = key("projection", InputConstants.KEY_O);
+        KeyMapping up = key("layer_up", InputConstants.KEY_PAGEUP);
+        KeyMapping down = key("layer_down", InputConstants.KEY_PAGEDOWN);
+        KeyMapping all = key("layer_all", InputConstants.KEY_HOME);
         session.workspace().register();
         Workspace.hud(VanillaHudElements.SUBTITLES,
                 Identifier.fromNamespaceAndPath("atelier", "scratch_keys"),

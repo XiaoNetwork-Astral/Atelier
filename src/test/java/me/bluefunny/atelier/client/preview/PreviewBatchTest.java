@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.renderpearl.api.vertex.VertexFormat;
 
 import org.junit.jupiter.api.Test;
 
@@ -94,6 +94,10 @@ final class PreviewBatchTest {
             assertEquals(888, v);
             lights++;
             return this;
+        }
+
+        public VertexConsumer setUv3(float u, float v) {
+            throw new AssertionError("Unexpected glint coordinates in preview");
         }
 
         public VertexConsumer setNormal(float x, float y, float z) {

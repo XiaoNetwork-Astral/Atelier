@@ -6,7 +6,7 @@ import java.util.Arrays;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.renderpearl.api.vertex.VertexFormat;
 
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.util.ARGB;
@@ -112,6 +112,12 @@ final class PreviewBatch implements VertexConsumer {
     @Override
     public VertexConsumer setUv2(int u, int v) {
         data[used - 4] = (u & 65535) | v << 16;
+        return this;
+    }
+
+    @Override
+    public VertexConsumer setUv3(float u, float v) {
+        // Only the special glint format uses UV3. None of the preview pipelines have that attribute.
         return this;
     }
 

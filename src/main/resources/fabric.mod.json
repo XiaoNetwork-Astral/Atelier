@@ -22,7 +22,7 @@
   },
   "depends": {
     "fabricloader": ">=0.17.2",
-    "minecraft": "26.2",
+    "minecraft": "26.3",
     "java": ">=25",
     "fabric-api": "*",
     "axiom": ["6.2.0", "6.2.1"]

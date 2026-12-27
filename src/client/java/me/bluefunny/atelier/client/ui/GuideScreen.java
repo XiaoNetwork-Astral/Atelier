@@ -3,7 +3,7 @@ package me.bluefunny.atelier.client.ui;
 import java.util.List;
 import java.util.Locale;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -108,13 +108,13 @@ public final class GuideScreen extends Window {
     public boolean keyPressed(KeyEvent event) {
         int key = event.key();
         switch (key) {
-            case GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_LEFT -> {
+            case InputConstants.KEY_PAGEUP, InputConstants.KEY_LEFT -> {
                 if (index > 0) {
                     turn(-1);
                 }
             }
 
-            case GLFW.GLFW_KEY_PAGE_DOWN, GLFW.GLFW_KEY_RIGHT -> turn(1);
+            case InputConstants.KEY_PAGEDOWN, InputConstants.KEY_RIGHT -> turn(1);
             default -> {
                 return super.keyPressed(event);
             }

@@ -84,6 +84,9 @@ public final class PortSmoke implements ClientModInitializer {
             }
 
             started = true;
+            if (Boolean.getBoolean("atelier.improvedTransparency")) {
+                client.options.improvedTransparency().set(true);
+            }
             LOGGER.info("Creating disposable flat world");
             TestWorld.create(client, world);
             return;
@@ -121,6 +124,10 @@ public final class PortSmoke implements ClientModInitializer {
             return;
         }
         if (ticks == 32) {
+            if (Boolean.getBoolean("atelier.improvedTransparency")) {
+                require(client.gameRenderer.useImprovedTransparency(), "Improved transparency was not active");
+                LOGGER.info("Improved transparency is active");
+            }
             PreviewMotionChecks.run();
             var anchor = client.player.blockPosition().offset(-1, 0, 4);
             var anchors = AtelierClient.session().anchors();

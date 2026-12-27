@@ -736,8 +736,9 @@ final class SimulationProbe {
                         require(data.contains("ScrollValue:" + Values.required(field, "value")), r);
                     }
                     if (block.contains("sequenced_gearshift")) {
-                        require(data.contains("Instructions:[{Modifier:\"FORWARD\",Type:\"TURN_ANGLE\",Value:90},"
-                                + "{Modifier:\"FORWARD\",Type:\"END\",Value:1}]"), r);
+                        // Create Fly for 26.3 serializes sequencer identifiers in lower case.
+                        require(data.contains("Instructions:[{Modifier:\"forward\",Type:\"turn_angle\",Value:90},"
+                                + "{Modifier:\"forward\",Type:\"end\",Value:1}]"), r);
                     }
 
                     if (live && !block.contains("bearing")) {

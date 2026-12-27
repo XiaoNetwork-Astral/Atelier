@@ -12,8 +12,6 @@ import com.moulberry.axiom.buildertools.BuilderToolManager;
 import com.moulberry.axiom.render.AxiomWorldRenderContext;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
-import org.lwjgl.glfw.GLFW;
-
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -179,11 +177,11 @@ public final class SelectionTool implements BuilderTool {
 
     static String airKey() {
         var menu = ClientEvents.contextMenuKeyBind;
-        if (menu.matches(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_LEFT_ALT))) {
+        if (menu.matches(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_LALT))) {
             return I18n.get("key.keyboard.right.alt");
         }
 
-        if (menu.matches(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_RIGHT_ALT))) {
+        if (menu.matches(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_RALT))) {
             return I18n.get("key.keyboard.left.alt");
         }
         return "Alt";
@@ -388,9 +386,9 @@ public final class SelectionTool implements BuilderTool {
             var binding = KeyMappingHelper.getBoundKeyOf(mapping);
             var image = binding.getType() == InputConstants.Type.MOUSE
                     ? switch (binding.getValue()) {
-                        case 0 -> BuilderTool.MOUSE_LEFT;
-                        case 1 -> BuilderTool.MOUSE_RIGHT;
-                        case 2 -> BuilderTool.MOUSE_SCROLL;
+                        case InputConstants.MOUSE_BUTTON_LEFT -> BuilderTool.MOUSE_LEFT;
+                        case InputConstants.MOUSE_BUTTON_RIGHT -> BuilderTool.MOUSE_RIGHT;
+                        case InputConstants.MOUSE_BUTTON_MIDDLE -> BuilderTool.MOUSE_SCROLL;
                         default -> null;
                     }
 

@@ -205,7 +205,7 @@ final class Landscape {
     }
 
     private static BlockState closest(Canvas c, BlockPos p, int radius) {
-        for (var q : BlockPos.withinManhattan(p, radius, radius, radius)) {
+        for (var q : BlockPos.withinBoxByManhattanDistance(p, radius, radius, radius)) {
             c.cost(1);
             if (!p.equals(q) && !c.at(q).isAir()) {
                 return c.at(q);

@@ -10,7 +10,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -1232,7 +1232,7 @@ public final class AtelierScreen extends Window {
             return super.keyPressed(event);
         }
 
-        if (key == GLFW.GLFW_KEY_ESCAPE) {
+        if (key == InputConstants.KEY_ESCAPE) {
             if (edit != null) {
                 if (!editingQueue()) {
                     fold(true);
@@ -1257,17 +1257,17 @@ public final class AtelierScreen extends Window {
             return true;
         }
         if (input != null && getFocused() == input && session.ready()) {
-            if ((key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN)
-                    && (mods & (GLFW.GLFW_MOD_SHIFT | GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_ALT
-                            | GLFW.GLFW_MOD_SUPER)) == 0
-                    && navigateQueue(key == GLFW.GLFW_KEY_UP ? -1 : 1)) {
+            if ((key == InputConstants.KEY_UP || key == InputConstants.KEY_DOWN)
+                    && (mods & (InputConstants.MOD_SHIFT | InputConstants.MOD_CONTROL | InputConstants.MOD_ALT
+                            | InputConstants.MOD_SUPER)) == 0
+                    && navigateQueue(key == InputConstants.KEY_UP ? -1 : 1)) {
                 return true;
             }
-            if (key == GLFW.GLFW_KEY_I && Minecraft.getInstance().hasControlDown()) {
+            if (key == InputConstants.KEY_I && Minecraft.getInstance().hasControlDown()) {
                 open(new SelectionScreen(this, anchors, this::insert));
                 return true;
             }
-            if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+            if (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER) {
                 send();
                 return true;
             }

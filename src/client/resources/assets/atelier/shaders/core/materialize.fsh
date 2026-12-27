@@ -1,9 +1,12 @@
 #version 330
+#extension GL_ARB_separate_shader_objects : require
+
+#include <atelier:preview_output.glsl>
 
 uniform sampler2D Sampler0;
-in vec4 surface;
-in vec2 texCoord;
-out vec4 fragColor;
+
+layout(location = 0) in vec2 texCoord;
+layout(location = 1) in vec4 surface;
 
 float hash(vec2 p) {
     vec3 a = fract(p.xyx * vec3(.1031, .1137, .0973));
@@ -38,5 +41,5 @@ void main() {
     float alpha = max(white*.96, halo*.38 + .29*rim);
     vec3 color = mix(vec3(.76,.91,1.0), vec3(.22,.67,1.0), rim);
     color = mix(color, vec3(1.0,.991,.935), white);
-    fragColor = vec4(color, alpha * surface.w * texel.a);
+    writePreviewColor(vec4(color, alpha * surface.w * texel.a));
 }

@@ -2,7 +2,7 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.ArrayDeque;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -95,13 +95,13 @@ final class DraftField extends Panel.Field {
     public boolean keyPressed(KeyEvent event) {
         int key = event.key();
         int mods = event.modifiers();
-        if ((key != GLFW.GLFW_KEY_Z && key != GLFW.GLFW_KEY_Y) ||
-                ((mods & GLFW.GLFW_MOD_CONTROL) == 0 && !Minecraft.getInstance().hasControlDown())
+        if ((key != InputConstants.KEY_Z && key != InputConstants.KEY_Y) ||
+                ((mods & InputConstants.MOD_CONTROL) == 0 && !Minecraft.getInstance().hasControlDown())
                 || !isFocused()) {
             return super.keyPressed(event);
         }
 
-        boolean redo = key == GLFW.GLFW_KEY_Y || (mods & GLFW.GLFW_MOD_SHIFT) != 0;
+        boolean redo = key == InputConstants.KEY_Y || (mods & InputConstants.MOD_SHIFT) != 0;
         var from = redo ? history.redo : history.undo;
         if (!from.isEmpty()) {
             (redo ? history.undo : history.redo).addLast(capture());

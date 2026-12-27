@@ -1,17 +1,23 @@
 #version 330
+#extension GL_ARB_separate_shader_objects : require
 
-#moj_import <minecraft:dynamictransforms.glsl>
+#include <atelier:preview_output.glsl>
+#include <minecraft:dynamictransforms.glsl>
 
 uniform sampler2D Sampler0;
 
-in vec4 vertexColor;
-in vec4 lightMapColor;
-in vec2 texCoord0;
-
-out vec4 fragColor;
+layout(location = 2) in vec4 vertexColor;
+#ifndef OIT_ALPHA_ONLY
+layout(location = 4) in vec4 lightMapColor;
+#endif
+layout(location = 6) in vec2 texCoord0;
 
 void main() {
     vec4 texel = texture(Sampler0, texCoord0);
     if (texel.a < 0.1) discard;
-    fragColor = texel * vertexColor * lightMapColor * ColorModulator;
+    vec4 color = texel * vertexColor * ColorModulator;
+#ifndef OIT_ALPHA_ONLY
+    color *= lightMapColor;
+#endif
+    writePreviewColor(color);
 }

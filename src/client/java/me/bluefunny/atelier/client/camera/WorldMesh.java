@@ -216,7 +216,8 @@ public final class WorldMesh {
             int tint = quad.materialInfo().isTinted()
                     ? blockColors.getTintSource(state, quad.materialInfo().tintIndex()).colorInWorld(state, level, pos)
                     : -1;
-            float shade = quad.materialInfo().shade() ? level.cardinalLighting().byFace(quad.direction()) : 1f;
+            var override = quad.materialInfo().shadeDirectionOverride();
+            float shade = level.cardinalLighting().byFace(override != null ? override : quad.direction());
             var vertices = new RasterCamera.Vertex[4];
             for (int i = 0; i < vertices.length; i++) {
                 var p = quad.position(i);

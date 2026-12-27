@@ -4,8 +4,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
-
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -501,16 +500,16 @@ final class SelectionDetails extends Window {
             return super.keyPressed(event);
         }
 
-        if (treeOnly && key == GLFW.GLFW_KEY_ESCAPE) {
+        if (treeOnly && key == InputConstants.KEY_ESCAPE) {
             toggleTree();
             return true;
         }
         if (editing && field != null && getFocused() == field
-                && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
+                && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
             save();
             return true;
         }
-        if ((editing || confirming) && key == GLFW.GLFW_KEY_ESCAPE) {
+        if ((editing || confirming) && key == InputConstants.KEY_ESCAPE) {
             cancel();
             return true;
         }

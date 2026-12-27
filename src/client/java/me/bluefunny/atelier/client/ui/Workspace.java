@@ -7,6 +7,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -432,7 +434,8 @@ public final class Workspace {
             });
 
             ScreenMouseEvents.allowMouseClick(screen)
-                    .register((view, event) -> client.gui.hud.isHidden() || event.button() != 0
+                    .register((view, event) -> client.gui.hud.isHidden()
+                            || event.button() != InputConstants.MOUSE_BUTTON_LEFT
                             || client.gui.screen() != view
                             || client.level == null
                             || !notices.click(view.width, event.x(), event.y()));

@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -676,9 +676,9 @@ abstract class Window extends Screen {
         if (guiding() && tips.key(key)) {
             return true;
         }
-        if (menu == null && key == GLFW.GLFW_KEY_F
-                && (mods & (GLFW.GLFW_MOD_ALT | GLFW.GLFW_MOD_SHIFT)) == 0
-                && ((mods & GLFW.GLFW_MOD_CONTROL) != 0
+        if (menu == null && key == InputConstants.KEY_F
+                && (mods & (InputConstants.MOD_ALT | InputConstants.MOD_SHIFT)) == 0
+                && ((mods & InputConstants.MOD_CONTROL) != 0
                         || Minecraft.getInstance().hasControlDown())) {
             for (var child : children()) {
                 if (child instanceof ManagementSearch.Input search && search.visible && search.active) {
@@ -691,11 +691,11 @@ abstract class Window extends Screen {
         }
 
         if (menu != null) {
-            if (key == GLFW.GLFW_KEY_ESCAPE) {
+            if (key == InputConstants.KEY_ESCAPE) {
                 return closeMenu();
             }
-            if (key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) {
-                int next = Math.clamp(menu.indexOf(getFocused()) + (key == GLFW.GLFW_KEY_UP ? -1 : 1),
+            if (key == InputConstants.KEY_UP || key == InputConstants.KEY_DOWN) {
+                int next = Math.clamp(menu.indexOf(getFocused()) + (key == InputConstants.KEY_UP ? -1 : 1),
                         0, menu.size() - 1);
                 moveMenu(Math.clamp(menuStart, next - menuRows + 1, next));
                 setFocused(menu.get(next));
@@ -750,13 +750,13 @@ abstract class Window extends Screen {
             for (int i = windows.size() - 2; i >= 0; i--) {
                 var target = windows.get(i);
                 if ((!target.embedded() || target == page) && target.contains(x, y)) {
-                    if (embedded() && target instanceof AtelierScreen && button == 0
+                    if (embedded() && target instanceof AtelierScreen && button == InputConstants.MOUSE_BUTTON_LEFT
                             && y < target.frameY + target.grip() && target.getChildAt(x, y).isEmpty()) {
                         dragParent = target;
                         return target.mouseClicked(event, doubleClick);
                     }
 
-                    if (button == 0 && this instanceof ConversationManager manager
+                    if (button == InputConstants.MOUSE_BUTTON_LEFT && this instanceof ConversationManager manager
                             && target instanceof AtelierScreen chat
                             && chat.clickManager(manager, x, y)) {
                         return true;
@@ -769,20 +769,22 @@ abstract class Window extends Screen {
                     return target.mouseClicked(event, doubleClick);
                 }
             }
-            if (button == 0) {
+            if (button == InputConstants.MOUSE_BUTTON_LEFT) {
                 outside();
             }
 
             return true;
         }
-        if (button == 0 && !embedded() && y < frameY + grip() && getChildAt(x, y).isEmpty()) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT && !embedded() && y < frameY + grip()
+                && getChildAt(x, y).isEmpty()) {
             dragging = true;
             grabX = x - frameX;
             grabY = y - frameY;
             return true;
         }
 
-        return button == 0 && contentClick(x, y) || button == 1 && contextClick(x, y)
+        return button == InputConstants.MOUSE_BUTTON_LEFT && contentClick(x, y)
+                || button == InputConstants.MOUSE_BUTTON_RIGHT && contextClick(x, y)
                 || super.mouseClicked(event, doubleClick);
     }
 

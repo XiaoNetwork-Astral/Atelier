@@ -3,6 +3,6 @@
   "package": "me.bluefunny.atelier.port.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": ["QueueAccessMixin"],
-  "client": ["HideWindow", "SkipShow", "Mute"],
+  "client": ["HideWindow", "IsolateMouse", "Mute"],
   "injectors": {"defaultRequire": 1}
 }

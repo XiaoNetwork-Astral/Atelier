@@ -2,9 +2,8 @@ package me.bluefunny.atelier.port;
 
 import java.util.function.Consumer;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
-
-import org.lwjgl.glfw.GLFW;
 
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
 import net.minecraft.client.Minecraft;
@@ -55,7 +54,7 @@ final class TestWorld {
     }
 
     static boolean click(Screen screen, int x, int y) {
-        var event = new MouseButtonEvent(x, y, new MouseButtonInfo(0, 0));
+        var event = new MouseButtonEvent(x, y, new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
         boolean accepted = screen.mouseClicked(event, false);
         screen.mouseReleased(event);
         return accepted;
@@ -65,7 +64,7 @@ final class TestWorld {
         for (char value : text.toCharArray()) {
             screen.charTyped(new CharacterEvent(value));
         }
-        screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_BACKSPACE, 0, 0));
+        screen.keyPressed(new KeyEvent(InputConstants.KEY_BACKSPACE, InputConstants.KEYCODE_BACKSPACE, 0));
     }
 
     static void show(Minecraft client, Screen screen) {

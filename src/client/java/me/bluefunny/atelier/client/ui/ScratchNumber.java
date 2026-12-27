@@ -2,7 +2,7 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.function.LongConsumer;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.input.KeyEvent;
@@ -82,7 +82,8 @@ final class ScratchNumber extends Window {
     @Override
     public boolean keyPressed(KeyEvent event) {
         int key = event.key();
-        if (getFocused() instanceof Panel.Field && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (getFocused() instanceof Panel.Field
+                && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
             apply(parse(text));
             return true;
         }
