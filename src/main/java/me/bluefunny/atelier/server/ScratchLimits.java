@@ -5,6 +5,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.Properties;
 
@@ -16,37 +17,46 @@ import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.protocol.Values;
 
-record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, boolean nbtEdit, boolean acknowledged,
-        int maxUpdates, int cpuMillis, int maxDiskMiB) {
+record ScratchLimits(int perPlayer, int lifetimeMinutes, int requestsPer100Ticks, int maxEdge, long maxVolume,
+        boolean nbtEdit, boolean acknowledged, int maxUpdates, int cpuMillis, int maxDiskMiB) {
 
-    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 128);
+    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 0, 0);
     private static final Map<String, Integer> PRESETS = Map.of(
             "small", 8, "medium", 16, "large", 32, "huge", 64,
             "128", 128, "256", 256, "512", 512, "1024", 1024);
 
-    ScratchLimits(int perPlayer, int maxAreas) {
-        this(perPlayer, maxAreas, 0, 0, false, false);
-    }
-
-    ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, boolean nbtEdit, boolean acknowledged) {
-        this(perPlayer, maxAreas, maxEdge, maxVolume, nbtEdit, acknowledged, 2048, 4, 256);
+    ScratchLimits(int perPlayer, int maxEdge, long maxVolume) {
+        this(perPlayer, 10, 20, maxEdge, maxVolume, false, false, 2048, 4, 256);
     }
 
     ScratchLimits {
-        if (perPlayer < 1 || perPlayer > 8 || maxAreas < 0 || maxAreas > 256 || maxEdge < 0 || maxVolume < 0
-                || nbtEdit && !acknowledged || maxUpdates < 1 || cpuMillis < 1 || cpuMillis > 50 || maxDiskMiB < 1) {
+        if (perPlayer < 0 || perPlayer > 20 || lifetimeMinutes < 1 || requestsPer100Ticks < 1
+                || maxEdge < 0 || maxVolume < 0 || nbtEdit && !acknowledged || maxUpdates < 1
+                || cpuMillis < 1 || cpuMillis > 50 || maxDiskMiB < 1) {
             throw new IllegalArgumentException("Invalid scratch limits");
         }
     }
 
-    int capacity(int online) {
-        return (int) Math.min(maxAreas, (long) Math.max(0, online) * perPlayer);
+    long deadline(long now) {
+        return now + lifetimeMinutes * 1200L;
+    }
+
+    void request(ArrayDeque<Long> recent, long now) {
+        while (!recent.isEmpty() && recent.peekFirst() <= now - 100) {
+            recent.removeFirst();
+        }
+        if (recent.size() >= requestsPer100Ticks) {
+            throw new IllegalStateException("Scratch request rate exceeded. Wait before allocating again.");
+        }
+
+        recent.addLast(now);
     }
 
     JsonObject data() {
         var json = new JsonObject();
         json.addProperty("perPlayer", perPlayer);
-        json.addProperty("maxAreas", maxAreas);
+        json.addProperty("lifetimeMinutes", lifetimeMinutes);
+        json.addProperty("requestsPer100Ticks", requestsPer100Ticks);
         json.addProperty("maxEdge", maxEdge);
         json.addProperty("maxVolume", maxVolume);
         json.addProperty("nbtEdit", nbtEdit);
@@ -69,8 +79,9 @@ record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, b
             throw new IllegalStateException("Confirm the NBT editing risks first");
         }
 
-        return new ScratchLimits(Values.integer(request, "perPlayer", -1, 1, 8),
-                Values.integer(request, "maxAreas", -1, 0, 256),
+        return new ScratchLimits(Values.integer(request, "perPlayer", -1, 0, 20),
+                Values.integer(request, "lifetimeMinutes", lifetimeMinutes, 1, Integer.MAX_VALUE),
+                Values.integer(request, "requestsPer100Ticks", requestsPer100Ticks, 1, Integer.MAX_VALUE),
                 Values.integer(request, "maxEdge", maxEdge, 0, Integer.MAX_VALUE),
                 Values.whole(request, "maxVolume", maxVolume), enable, acknowledged || enable,
                 Values.integer(request, "maxUpdates", maxUpdates, 1, Integer.MAX_VALUE),
@@ -91,19 +102,15 @@ record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, b
     }
 
     JsonObject options(int height) {
-        var result = new JsonObject();
-        result.addProperty("maxEdge", maxEdge);
-        result.addProperty("maxVolume", maxVolume);
+        var result = data();
+        result.remove("nbtEdit");
         result.addProperty("usableHeight", height);
-        result.addProperty("enabled", maxAreas > 0);
-        result.addProperty("maxUpdates", maxUpdates);
-        result.addProperty("cpuMillis", cpuMillis);
-        result.addProperty("maxDiskMiB", maxDiskMiB);
+        result.addProperty("enabled", perPlayer > 0);
         var available = new JsonObject();
         PRESETS.entrySet().stream().sorted(Map.Entry.comparingByValue()).forEach(entry -> {
             int edge = entry.getValue();
             int tall = Math.min(edge, height);
-            if (maxAreas > 0 && allowed(edge, tall, edge)) {
+            if (perPlayer > 0 && allowed(edge, tall, edge)) {
                 available.add(entry.getKey(), Values.point(new BlockPos(edge, tall, edge)));
             }
         });
@@ -141,10 +148,12 @@ record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, b
         try {
             Files.writeString(temporary,
                     """
-                            # One temporary dimension per player. Active lease capacity = min(maxAreas, online * perPlayer).
-                            # Set maxAreas to zero to stop new allocations. Use the admin panel for live changes.
+                            # Each player may have this many occupied plots and as many waiting drafts.
+                            # Set to zero to stop new allocations.
                             perPlayer=%d
-                            maxAreas=%d
+                            # Queueing and allocation each start a fresh lifetime in game minutes.
+                            lifetimeMinutes=%d
+                            requestsPer100Ticks=%d
                             # Zero disables the optional dimension or volume cap. Keep this marker on explicit settings.
                             sizePolicy=2
                             maxEdge=%d
@@ -158,8 +167,8 @@ record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, b
                             nbtEdit=%s
                             nbtRiskAcknowledged=%s
                             """
-                            .formatted(perPlayer, maxAreas, maxEdge, maxVolume, maxDiskMiB, maxUpdates, cpuMillis,
-                                    nbtEdit, acknowledged));
+                            .formatted(perPlayer, lifetimeMinutes, requestsPer100Ticks, maxEdge, maxVolume,
+                                    maxDiskMiB, maxUpdates, cpuMillis, nbtEdit, acknowledged));
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ex) {
@@ -189,16 +198,19 @@ record ScratchLimits(int perPlayer, int maxAreas, int maxEdge, long maxVolume, b
                 edge = 0;
                 volume = 0;
             }
-            return new ScratchLimits(Integer.parseInt(properties.getProperty("perPlayer", "4").strip()),
-                    Integer.parseInt(properties.getProperty("maxAreas", "128").strip()),
-                    edge, volume,
+            // The old global zero was also the administrator's off switch.
+            boolean disabled = properties.getProperty("maxAreas", "").strip().matches("[+-]?0+");
+            int perPlayer = disabled ? 0 : Integer.parseInt(properties.getProperty("perPlayer", "4").strip());
+            return new ScratchLimits(perPlayer,
+                    Integer.parseInt(properties.getProperty("lifetimeMinutes", "10").strip()),
+                    Integer.parseInt(properties.getProperty("requestsPer100Ticks", "20").strip()), edge, volume,
                     acknowledged && "true".equals(properties.getProperty("nbtEdit", "false").strip()), acknowledged,
                     Integer.parseInt(properties.getProperty("maxUpdates", "2048").strip()),
                     Integer.parseInt(properties.getProperty("cpuMillis", "4").strip()),
                     Integer.parseInt(properties.getProperty("maxDiskMiB", "256").strip()));
         } catch (IOException | IllegalArgumentException failure) {
             LoggerFactory.getLogger("Atelier").warn("Invalid scratch configuration, disabling trials", failure);
-            return new ScratchLimits(4, 0);
+            return new ScratchLimits(0, 0, 0);
         }
     }
 }

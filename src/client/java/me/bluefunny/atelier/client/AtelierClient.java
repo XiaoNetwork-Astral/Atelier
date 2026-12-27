@@ -119,10 +119,14 @@ public final class AtelierClient implements ClientModInitializer {
 
                 return;
             }
-            if (change.has("scratchReset")) {
+            if (change.has("scratchReset") || change.has("scratchUnavailable")) {
                 var session = SESSION.conversations().recipient(change);
                 if (session != null) {
-                    session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
+                    if (change.has("scratchUnavailable")) {
+                        session.scratchUnavailable();
+                    } else {
+                        session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
+                    }
                 }
 
                 return;

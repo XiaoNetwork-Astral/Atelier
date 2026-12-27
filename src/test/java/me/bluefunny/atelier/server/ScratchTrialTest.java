@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -24,8 +25,17 @@ final class ScratchTrialTest {
     }
 
     private static ScratchTrial unmountedTrial() {
-        var owner = new ScratchTrial.Owner(UUID.randomUUID(), "transfer-test", 1);
-        return new ScratchTrial(owner, null, new BlockPos(8, 8, 8));
+        var owner = new ScratchTrial.Owner(UUID.randomUUID(), "transfer-test");
+        return new ScratchTrial(owner, null, new BlockPos(8, 8, 8), 12000);
+    }
+
+    @Test
+    void aFailedDimensionOpenDoesNotLeakPathsOrRepeatTheSameNoticeWhenPolled() {
+        var trial = unmountedTrial();
+        var failure = new ScratchLevel.Unavailable(new IOException("private world path"));
+        assertFalse(failure.getMessage().contains("private world path"));
+        assertTrue(trial.unavailable(failure));
+        assertFalse(trial.unavailable(failure));
     }
 
     @Test

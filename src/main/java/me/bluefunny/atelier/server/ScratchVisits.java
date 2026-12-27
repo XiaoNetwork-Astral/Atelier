@@ -38,6 +38,10 @@ import me.bluefunny.atelier.protocol.Values;
 /** The viewing copy is sent only to the visitor. It cannot tick or affect an adjacent test. */
 final class ScratchVisits {
     record Scene(List<ScratchDisplay.Plot> plots, JsonObject layout) {
+        boolean inRange(Vec3 position) {
+            // A large plot can extend beyond the old distance from the entry point.
+            return plots.stream().anyMatch(plot -> plot.bounds().aabb().distanceToSqr(position) < 1200 * 1200);
+        }
     }
 
     private record Return(ResourceKey<Level> level, Vec3 pos, float yaw, float pitch, GameType mode, boolean flying) {
@@ -282,7 +286,7 @@ final class ScratchVisits {
 
             var layout = scene.layout();
             // Live simulations, validation samples and their block entity packets stay outside visitor range.
-            if (p.getZ() > -512) {
+            if (p.getZ() > -512 || !scene.inRange(p.position())) {
                 back(p);
                 continue;
             }

@@ -131,10 +131,6 @@ final class ToolArguments {
                         if (!Set.of("design", "result").contains(Values.text(args, "source", "result"))) {
                             invalid("scratch.read", "source");
                         }
-
-                        if (args.has("to") && !args.has("from")) {
-                            invalid("scratch.read", "to without from");
-                        }
                     }
                     case "write" -> {
                         fields("scratch.write", args, "op", "lease", "parts");
@@ -144,10 +140,6 @@ final class ToolArguments {
                     case "import", "export" -> {
                         fields("scratch." + op, args, "op", "lease", "from", "to", "target", "source", "includeAir",
                                 "contents");
-                        if (op.equals("import") && args.has("includeAir")) {
-                            invalid("scratch.import", "includeAir");
-                        }
-
                         String source = Values.text(args, "source", "design");
                         if (!source.equals("design") && !source.equals(op.equals("import") ? "world" : "result")) {
                             invalid("scratch." + op, "source=" + source);

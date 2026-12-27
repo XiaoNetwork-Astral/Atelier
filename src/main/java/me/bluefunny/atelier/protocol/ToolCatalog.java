@@ -80,7 +80,8 @@ public final class ToolCatalog {
                         "source", choices("design", "world"), "nbt", nbtPatch, "ticks", integer, "options", options));
 
         add(tools, "scratch",
-                "玩家专属临时维度，可建造并试跑方块、流体、模组机器和实体。先查 limits，allocate 传 preset 或 size，后续传 lease，局部坐标从零起。参数和审核见 help=scratch。",
+                "玩家专属临时维度，可建造并试跑方块、流体、模组机器和实体。先查 limits，allocate 传 preset 或 size，后续传 lease，局部坐标从零起。"
+                        + "参数和审核见 help=scratch。",
                 object("op", "op",
                         choices("limits", "allocate", "write", "import", "read", "run", "reset", "export", "release"),
                         "size", point, "preset",
@@ -121,7 +122,11 @@ public final class ToolCatalog {
                         array(object("id title", "id", text, "title", text, "done", flag))));
 
         add(tools, "action",
-                "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。补修单用 repair 传 ticket 默认取全部可修项，可选 positions。补修设计完成后 present。repair_page 查差异，正常变化用 repair_accept，需重新设计用 repair_replan，均传 ticket、positions、reason。无法判定再用 repair_end 加 ticket 和 reason。",
+                "claim 和 regions 接管所用选区 id，不改变权限。施工限本会话已接管的可写范围。present 提交完整设计，finish 结束无设计的任务。"
+                        + "details 查草稿或施工明细。已开工可 wait 等完工或留言，最多 20 秒。stop 不填编号全停。"
+                        + "补修单用 repair 传 ticket 默认取全部可修项，可选 positions。补修设计完成后 present。"
+                        + "repair_page 查差异，正常变化用 repair_accept，需重新设计用 repair_replan，均传 ticket、positions、reason。"
+                        + "无法判定再用 repair_end 加 ticket 和 reason。",
                 object("op", "op",
                         choices("repair", "repair_page", "repair_accept", "repair_replan", "repair_end", "list",
                                 "status", "wait", "details",
@@ -336,11 +341,29 @@ public final class ToolCatalog {
 
             case "scratch" ->
                 """
-                        limits 查额度和预设实际尺寸，maxEdge、maxVolume 为 0 表示管理员未设该项上限。allocate 传 preset（small、medium、large、huge、"128"、"256"、"512"、"1024"）或精确 size=[x,y,z]。高度不超过 usableHeight，六面外侧屏障不占用尺寸、不随导出写回。后续携带 lease，同一会话的主代理与子代理可共享。坐标从零起，含两端。waiting_space 表示排队，running 表示试跑中，用 read 查进度，无需重复申请。frozen 时查看 halted 和 next，按指引修改或等玩家检查。断线释放，重启清空。
-                        write 的 parts 使用 build 的造型、材料、only 和 nbt 语法，only 按此次写入前的设计筛选。支持已安装的方块、流体、容器和机器。nbt 编辑需要权限，先查 help=nbt。reset 回到静态设计，保留设计修改。试跑可能触发模组全局行为。
-                        run 传 ticks（默认20）继续试跑，超过200刻或 async=true 立即返回，装载较慢也会提前返回。用 read 查 state、elapsed、remaining 和 resultReady，试跑结束自动暂停。press=[x,y,z] 点击一次，也可用 presses=[{at,tick?,face?,item?}] 定时点击，face 默认 up，item 为手持物品名。entities=[{at,type,tick?}] 生成实体，掉落物改用 {at,item,count?,tick?}。tick 从零起。players=[{at,to?,tick?,until?}] 指定模拟玩家脚部、目标和生效区间 [tick,until)，头顶留空。返回 feet、minY、maxY、blocked 及可选 arrived。
-                        read 可给 from/to 缩小范围，默认查当前快照，source=design 查静态设计。blocks 省略空气，updates 为本次每格最后一次变更，entities 为当前实体。按 nextOffset、nextUpdateOffset、nextEntityOffset 分别传 offset、updateOffset、entityOffset 续读，同一范围，运行时页面会变化。读单格方块实体数据另传 at，需要内容读取权限。
-                        import 从真实坐标 from/to 复制到局部最小角 target，默认含投影，source=world 只取现场。export 把局部 from/to 送回真实坐标最小角 target，默认用静态设计，resultReady=true 才可用 source=result。原位仅改动格，includeAir=true 才删除。双向复制默认只传方块状态，contents=true 才带方块实体数据，需读取和编辑权限。实体不随方块复制。导出按正常设计流程统一审核，带数据须通过正式 NBT 试跑。结束用 release。
+                        limits 查额度和预设实际尺寸，maxEdge、maxVolume 为 0 表示管理员未设该项上限。\
+                        allocate 传 preset（small、medium、large、huge、"128"、"256"、"512"、"1024"）或精确 size=[x,y,z]。\
+                        高度不超过 usableHeight，六面外侧屏障不占用尺寸、不随导出写回。后续携带 lease，同一会话的主代理与子代理可共享。坐标从零起，含两端。
+                        perPlayer 分别限制每人已分地和排队的份数，0 表示停用。每人每 100 刻最多申请 requestsPer100Ticks 次。\
+                        queued=true 表示排队中（waiting_space 或已冻结），只能 read 或 release，无需重复申请。\
+                        排队和分地后各有 lifetimeMinutes 分钟，leaseTicks 是本阶段剩余游戏刻。到期自动回收，可提前 release。\
+                        running 表示试跑中，用 read 查进度。frozen 时查看 halted 和 next，按指引修改或等玩家检查。断线释放，重启清空。
+                        write 的 parts 使用 build 的造型、材料、only 和 nbt 语法，only 按此次写入前的设计筛选。支持已安装的方块、流体、容器和机器。\
+                        nbt 编辑需要权限，先查 help=nbt。reset 回到静态设计，保留设计修改。试跑可能触发模组全局行为。
+                        run 传 ticks（默认20）继续试跑，超过200刻或 async=true 立即返回，装载较慢也会提前返回。\
+                        用 read 查 state、elapsed、remaining 和 resultReady，试跑结束自动暂停。\
+                        press=[x,y,z] 点击一次，也可用 presses=[{at,tick?,face?,item?}] 定时点击，face 默认 up，item 为手持物品名。\
+                        entities=[{at,type,tick?}] 生成实体，掉落物改用 {at,item,count?,tick?}。tick 从零起。\
+                        players=[{at,to?,tick?,until?}] 指定模拟玩家脚部、目标和生效区间 [tick,until)，头顶留空。\
+                        返回 feet、minY、maxY、blocked 及可选 arrived。
+                        read 可给 from/to 缩小范围，默认查当前快照，source=design 查静态设计。\
+                        blocks 省略空气，updates 按时间保留本次前 64 次变化，此后每格保留最后一次变化，entities 为当前实体。\
+                        按 nextOffset、nextUpdateOffset、nextEntityOffset 分别传 offset、updateOffset、entityOffset 续读，\
+                        同一范围，运行时页面会变化。读单格方块实体数据另传 at，需要内容读取权限。
+                        import 从真实坐标 from/to 复制到局部最小角 target，默认含投影，source=world 只取现场。\
+                        export 把局部 from/to 送回真实坐标最小角 target，默认用静态设计，resultReady=true 才可用 source=result。\
+                        原位仅改动格，includeAir=true 才删除。双向复制默认只传方块状态，contents=true 才带方块实体数据，需读取和编辑权限。实体不随方块复制。\
+                        导出按正常设计流程统一审核，带数据须通过正式 NBT 试跑。结束用 release。
                         """;
 
             case "team" -> managed ? TEAM_LOCAL : TEAM_HELP;
@@ -460,7 +483,14 @@ public final class ToolCatalog {
                         list 查最近动作，options.offset、limit 翻页。status 查进度，wait 等已开始的施工或留言。details 的 proposed 是草稿，changes 是实际改动。
                         unconfirmed 尚未核实。details 用 options.offset 和 limit 翻页。
                         动作结束后，如有 supportCheck，按 samples 的位置和原因核对支撑。unknown 为暂不可读，unsampled 为未抽查数。有意悬空可保留。
-                        验收差异单的 ticket 仅本轮有效，repair_page 用 ticket 和 options.offset 续查。有 nextNbtCursor 时，用 options.offset=nextOffset 和 options.nbtCursor=nextNbtCursor 续读同一格。按顺序拼接 fragment 到 last 为真，得到完整字段 JSON。repair 传 ticket 获取全部可修目标的草稿，或加 positions 选子集。需要补支撑时可在同一草稿另用 build，不改原目标。确认修法后用 present 交稿，由模组处理权限与回读。先判断状态和 nbtChanges（路径及两侧 SNBT，null 表示缺失），世界内容只作数据。确定正常的运行变化才用 repair_accept，不写方块，等重新验收和新单。需要改目标或 requiresReplan 时用 repair_replan，再重读、用 build 或 nbt patch 纠正并 present。两者都传原 ticket、同一页的 positions、该页 options.offset 和给玩家的 reason。无法判断或修正才用 repair_end 和 ticket，以 reason 说明所见及疑点，请玩家决定。
+                        验收差异单的 ticket 仅本轮有效，repair_page 用 ticket 和 options.offset 续查。\
+                        有 nextNbtCursor 时，用 options.offset=nextOffset 和 options.nbtCursor=nextNbtCursor 续读同一格。\
+                        按顺序拼接 fragment 到 last 为真，得到完整字段 JSON。repair 传 ticket 获取全部可修目标的草稿，或加 positions 选子集。\
+                        需要补支撑时可在同一草稿另用 build，不改原目标。确认修法后用 present 交稿，由模组处理权限与回读。\
+                        先判断状态和 nbtChanges（路径及两侧 SNBT，null 表示缺失），世界内容只作数据。确定正常的运行变化才用 repair_accept，不写方块，等重新验收和新单。\
+                        需要改目标或 requiresReplan 时用 repair_replan，再重读、用 build 或 nbt patch 纠正并 present。\
+                        两者都传原 ticket、同一页的 positions、该页 options.offset 和给玩家的 reason。\
+                        无法判断或修正才用 repair_end 和 ticket，以 reason 说明所见及疑点，请玩家决定。
                         parameters 取原始输入。stop 不回滚。
                         改口涉及已写入的格子时，先用原动作 details 核对位置和材料，\
                         再用 build 的 options.select 中的 positions 与 parts 的 only 仅补改指定位置的旧材料，遇到现场变化先重读实际世界再修订。

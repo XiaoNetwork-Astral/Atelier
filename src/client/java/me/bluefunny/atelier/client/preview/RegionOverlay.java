@@ -145,7 +145,7 @@ final class RegionOverlay {
                     DraftLabel.fit(item, Minecraft.getInstance().font,
                             148),
                     Values.required(item, "size"), Values.required(item, "state"),
-                    DRAFT_COLORS[Math.floorMod(n - 1, DRAFT_COLORS.length)]));
+                    DRAFT_COLORS[(drafts.size() - 1) % DRAFT_COLORS.length]));
         }
 
         cards.keySet().removeIf(id -> drafts.stream().noneMatch(d -> d.number == id));
@@ -183,9 +183,6 @@ final class RegionOverlay {
         }
 
         for (var d : drafts) {
-            if (d.box.distanceToSqr(camera) > 256 * 256) {
-                continue;
-            }
             boolean outer = d.number == 0;
             boolean hover = d == target || outer && target == null && d.box.clip(camera, end).isPresent();
             var local = d.box.move(-camera.x, -camera.y, -camera.z);

@@ -98,8 +98,7 @@ final class ScratchLevel extends ServerLevel {
         } catch (IOException | RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
             DISPOSABLE.remove(key);
             discard(root, storage);
-            throw new IllegalStateException(
-                    "Could not create private scratch level (" + ex.getClass().getSimpleName() + ")");
+            throw new Unavailable(ex);
         }
     }
 
@@ -128,6 +127,12 @@ final class ScratchLevel extends ServerLevel {
         registered = true;
     }
 
+    static final class Unavailable extends IllegalStateException {
+        Unavailable(Throwable cause) {
+            super("Could not create private scratch level (" + cause.getClass().getSimpleName() + ")");
+        }
+    }
+
     static final class Reset extends IllegalStateException {
         private final Set<String> notified;
         private final int diskMiB;
@@ -140,19 +145,22 @@ final class ScratchLevel extends ServerLevel {
         }
 
         void notifyLead(ServerPlayer player, String session) {
-            if (player == null || session.isBlank() || !notified.add(session)
-                    || !ServerPlayNetworking.canSend(player,
-                            AtelierPackets.DISPLAY_TYPE)) {
-                return;
+            if (notified.add(session)) {
+                sendFailure(player, session, "scratchReset", diskMiB);
             }
-
-            var event = new JsonObject();
-            event.addProperty("agent", "scratch@" + session);
-            event.addProperty("scratchReset", true);
-            event.addProperty("diskMiB", diskMiB);
-            ServerPlayNetworking.send(player,
-                    new AtelierPackets.Display(event.toString()));
         }
+    }
+
+    static void sendFailure(ServerPlayer player, String session, String eventType, int diskMiB) {
+        if (player == null || session.isBlank() || !ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
+            return;
+        }
+
+        var event = new JsonObject();
+        event.addProperty("agent", "scratch@" + session);
+        event.addProperty(eventType, true);
+        event.addProperty("diskMiB", diskMiB);
+        ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
     }
 
     void fault(String phase, Throwable cause) {

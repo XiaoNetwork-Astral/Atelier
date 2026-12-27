@@ -28,12 +28,17 @@ final class ScratchDisplay {
 
     void send(ServerPlayer player, List<Plot> plots, int ticks) {
         var center = SectionPos.of(player.blockPosition());
+        var tracking = player.getChunkTrackingView();
         var nearby = new LinkedHashSet<SectionPos>();
         for (var plot : plots) {
             var min = SectionPos.of(plot.bounds.min());
             var max = SectionPos.of(plot.bounds.max());
             for (int x = Math.max(center.x() - 4, min.x()); x <= Math.min(center.x() + 4, max.x()); ++x) {
                 for (int z = Math.max(center.z() - 4, min.z()); z <= Math.min(center.z() + 4, max.z()); ++z) {
+                    if (!tracking.contains(x, z)) {
+                        continue;
+                    }
+
                     for (int y = min.y(); y <= max.y(); ++y) {
                         var section = SectionPos.of(x, y, z);
                         if (plot.cells.overlapsSection(section.origin().subtract(plot.bounds.min()))) {
@@ -44,8 +49,8 @@ final class ScratchDisplay {
             }
         }
 
-        // Repaint a removed plot with air while its chunks are still visible.
-        shown.keySet().removeIf(s -> Math.abs(s.x() - center.x()) > 4 || Math.abs(s.z() - center.z()) > 4);
+        // A client can retain chunks beyond the scan radius. Repaint deletions there until vanilla unloads them.
+        shown.keySet().removeIf(section -> !tracking.contains(section.x(), section.z()));
         nearby.addAll(shown.keySet());
         pending.retainAll(nearby);
         nearby.stream().filter(section -> !pending.contains(section))
