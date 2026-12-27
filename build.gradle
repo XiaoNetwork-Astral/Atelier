@@ -108,7 +108,9 @@ def smokeWindowJar = tasks.register('smokeWindowJar', Jar) {
     archiveClassifier = 'smoke-window-dev'
     destinationDirectory = layout.buildDirectory.dir('smoke/support')
     from(sourceSets.gametest.output.classesDirs) {
-        include 'me/bluefunny/atelier/test/mixin/TestWindowMixin.class', 'me/bluefunny/atelier/test/mixin/TestSoundMixin.class'
+        include 'me/bluefunny/atelier/test/mixin/TestWindowMixin.class',
+                'me/bluefunny/atelier/test/mixin/TestCursorMixin.class',
+                'me/bluefunny/atelier/test/mixin/TestSoundMixin.class'
     }
     from 'src/smoke/resources'
 }
