@@ -46,6 +46,74 @@ final class CodexChatTest {
     private static final String THREAD = "thread-selected";
 
     @Test
+    void showsCompactionForTheSelectedTurnOnlyAndNeverRunsATool() {
+        var h = new Harness();
+        var events = new ArrayList<String>();
+        h.chat.onCompacted(() -> events.add("compacted"));
+        h.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        var item = object("{\"type\":\"contextCompaction\",\"id\":\"c1\"}");
+        var start = itemEvent(THREAD, item);
+        start.addProperty("method", "item/started");
+        h.chat.event(start);
+        assertTrue(h.chat.compacting());
+        h.chat.event(itemEvent("other", item));
+        h.chat.event(itemEvent(THREAD, item, "old"));
+        assertTrue(h.chat.compacting());
+        assertTrue(events.isEmpty());
+        h.chat.event(itemEvent(THREAD, item));
+        h.chat.event(itemEvent(THREAD, item));
+        h.chat.event(start);
+        assertFalse(h.chat.compacting());
+        item.addProperty("id", "c2");
+        h.chat.event(itemEvent(THREAD, item));
+        assertEquals(List.of("compacted", "compacted"), events);
+        assertTrue(h.chat.busy());
+        assertTrue(h.requests.isEmpty() && h.displayed.isEmpty());
+        h.chat.history(object("""
+                {"turns":[{"id":"turn-1","status":"completed","items":[
+                {"id":"c1","type":"contextCompaction"},{"id":"c2","type":"contextCompaction"}]}]}
+                """));
+        assertEquals(2, events.size());
+    }
+
+    @Test
+    void compactionFailureAndInterruptClearTheActivityWithoutSuccess() {
+        var h = new Harness();
+        var events = new ArrayList<String>();
+        h.chat.onCompacted(() -> events.add("compacted"));
+        h.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        var item = object("{\"type\":\"contextCompaction\",\"id\":\"c1\"}");
+        var start = itemEvent(THREAD, item);
+        start.addProperty("method", "item/started");
+        h.chat.event(start);
+        var failure = item.deepCopy();
+        failure.addProperty("status", "failed");
+        h.chat.event(itemEvent(THREAD, failure));
+        assertFalse(h.chat.compacting());
+        h.chat.event(start);
+        h.chat.interrupt();
+        h.chat.event(itemEvent(THREAD, item));
+        assertFalse(h.chat.compacting());
+        assertTrue(events.isEmpty());
+    }
+
+    @Test
+    void compactionHistoryRespectsTheStoredWatermarkAndReattachment() {
+        var h = new Harness();
+        var events = new ArrayList<String>();
+        h.chat.onCompacted(() -> events.add("compacted"));
+        var history = object("""
+                {"turns":[{"id":"1","status":"completed","items":[{"type":"contextCompaction","id":"c1"}]},
+                          {"id":"2","status":"completed","items":[{"type":"contextCompaction","id":"c2"}]},
+                          {"id":"3","status":"failed","items":[{"type":"contextCompaction","id":"c3"}]}]}
+                """);
+        assertTrue(h.transcript.rememberThrough(history, "1"));
+        h.chat.history(history);
+        h.chat.history(history);
+        assertEquals(List.of("compacted"), events);
+    }
+
+    @Test
     void distinguishesUpstreamFailuresFromAuthenticationWithoutEchoingErrorDetails() {
         for (int status : List.of(401, 429, 503)) {
             var h = new Harness();

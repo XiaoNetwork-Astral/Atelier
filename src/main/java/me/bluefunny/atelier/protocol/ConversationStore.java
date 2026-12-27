@@ -39,7 +39,8 @@ public final class ConversationStore {
                 throw new IllegalArgumentException("Only answers can end a turn");
             }
             if (!card.isEmpty()
-                    && (player || !Set.of("answered", "skipped", "decision", "plan").contains(card))) {
+                    && (player || !Set.of("answered", "skipped", "decision", "plan", "compacted")
+                            .contains(card))) {
                 throw new IllegalArgumentException("Invalid conversation receipt");
             }
 

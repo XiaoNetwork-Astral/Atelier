@@ -186,6 +186,18 @@ public final class CodexChat {
         answered = listener;
     }
 
+    private String compacting;
+    private Runnable compacted = () -> {
+    };
+
+    public boolean compacting() {
+        return compacting != null;
+    }
+
+    public void onCompacted(Runnable listener) {
+        compacted = listener;
+    }
+
     public void history(JsonObject history) {
         models.attached(history);
         turnModel = models.model();
@@ -205,7 +217,7 @@ public final class CodexChat {
             }
         }
 
-        transcript.history(history, entry -> show(entry, true), answered);
+        transcript.history(history, entry -> show(entry, true), answered, compacted);
     }
 
     public void event(JsonObject event) {
@@ -258,6 +270,15 @@ public final class CodexChat {
 
             case "item/started" -> {
                 var item = params.getAsJsonObject("item");
+                if ("contextCompaction".equals(text(item, "type"))) {
+                    String id = text(item, "id");
+                    if (text(params, "turnId").equals(turn) && !turn.equals(interruptedTurn)
+                            && transcript.pendingCompaction(id)) {
+                        compacting = id;
+                    }
+
+                    return;
+                }
                 if (isTool(text(item, "type")) && text(params, "turnId").equals(turn)) {
                     if (inbox != null) {
                         inbox.item(item, true);
@@ -268,6 +289,18 @@ public final class CodexChat {
             }
             case "item/completed" -> {
                 var item = params.getAsJsonObject("item");
+                if ("contextCompaction".equals(text(item, "type"))) {
+                    if (text(params, "turnId").equals(turn) && !turn.equals(interruptedTurn)) {
+                        if (text(item, "id").equals(compacting)) {
+                            compacting = null;
+                        }
+
+                        if (transcript.completeCompaction(item)) {
+                            compacted.run();
+                        }
+                    }
+                    return;
+                }
                 if (inbox != null && text(params, "turnId").equals(turn)) {
                     inbox.item(item, false);
                 }
@@ -484,6 +517,7 @@ public final class CodexChat {
         if (inbox != null) {
             inbox.expireExcept(null);
         }
+        compacting = null;
         interruptedTurn = interrupted;
         interruptingTurn = interrupted;
         var params = threadParams();
@@ -502,6 +536,7 @@ public final class CodexChat {
     }
 
     private void endTurn() {
+        compacting = null;
         replyTurn = null;
         if (inbox != null) {
             inbox.expireExcept(null);

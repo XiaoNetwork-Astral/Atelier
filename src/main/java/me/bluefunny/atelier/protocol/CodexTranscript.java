@@ -163,12 +163,13 @@ public final class CodexTranscript {
     public List<Entry> history(JsonObject thread) {
         List<Entry> entries = new ArrayList<>();
         history(thread, entries::add, ignored -> {
+        }, () -> {
         });
         return List.copyOf(entries);
     }
 
     void history(JsonObject thread, Consumer<Entry> output,
-            Consumer<String> answered) {
+            Consumer<String> answered, Runnable compacted) {
         JsonArray turns = array(thread, "turns");
         if (turns == null) {
             return;
@@ -191,7 +192,15 @@ public final class CodexTranscript {
                     continue;
                 }
 
-                var entry = accept(itemElement.getAsJsonObject(), model);
+                var item = itemElement.getAsJsonObject();
+                if ("contextCompaction".equals(string(item, "type"))) {
+                    if ("completed".equals(string(turn, "status")) && completeCompaction(item)) {
+                        compacted.run();
+                    }
+
+                    continue;
+                }
+                var entry = accept(item, model);
                 if (entry.isPresent()) {
                     output.accept(entry.get());
                     reply = !entry.get().user();
@@ -202,6 +211,17 @@ public final class CodexTranscript {
                 answered.accept(string(turn, "id"));
             }
         }
+    }
+
+    boolean pendingCompaction(String id) {
+        return id != null && !id.isBlank() && !seenIds.contains(id);
+    }
+
+    boolean completeCompaction(JsonObject item) {
+        var status = string(item, "status");
+        var id = string(item, "id");
+        return (status == null || status.equals("completed")) && (!item.has("error") || item.get("error").isJsonNull())
+                && pendingCompaction(id) && seenIds.add(id);
     }
 
     /** A resumed thread can coalesce steers. Keep the player's exact lines through the last completed turn. */

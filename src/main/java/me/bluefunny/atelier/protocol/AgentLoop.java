@@ -69,7 +69,7 @@ public final class AgentLoop {
             throw new IllegalStateException("Conversation already started");
         }
         for (var entry : messages) {
-            if (entry.card().equals("decision") || entry.card().equals("plan")) {
+            if (entry.card().equals("decision") || entry.card().equals("plan") || entry.card().equals("compacted")) {
                 continue;
             }
             if (!entry.card().isEmpty()) {
