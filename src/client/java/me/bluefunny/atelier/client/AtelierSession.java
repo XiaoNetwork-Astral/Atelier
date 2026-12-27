@@ -3678,16 +3678,22 @@ public final class AtelierSession {
         return content(Values.error(description));
     }
 
+    void scratchUnavailable() {
+        event(I18n.get("atelier.scratch.unavailable"), 0, 0);
+        continueQuestion("[Atelier] 临时草稿维度创建失败，请检查服务器存储及模组。草稿仍在排队，稍后用 read 重试或用 release 释放");
+    }
+
     void scratchReset(int diskMiB) {
+        String leases = "故障维度中已分地的租约已失效，原排队租约可用 read 核对当前状态";
         if (diskMiB > 0) {
             event(I18n.get("atelier.scratch.diskReset", diskMiB), 0, 0);
             continueQuestion("[Atelier] 草稿维度临时文件总量超过 " + diskMiB
-                    + " MiB，已停止并回收此玩家的临时维度，原租约已失效，请核对任务状态并减少写盘");
+                    + " MiB，已停跑并回收临时维度，请减少写盘。" + leases);
             return;
         }
 
         event(I18n.get("atelier.scratch.reset"), 0, 0);
-        continueQuestion("[Atelier] 草稿维度试跑异常，已停止并重置此玩家的临时草稿，原租约已失效，请核对任务状态后调整方案");
+        continueQuestion("[Atelier] 草稿维度试跑异常，已停止并重置临时维度，请核对任务状态后调整方案。" + leases);
     }
 
     private static JsonObject content(JsonObject data) {

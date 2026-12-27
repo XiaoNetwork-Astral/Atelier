@@ -146,6 +146,14 @@ public final class ApiScreen extends ConnectionForm {
         return page == Page.HOME;
     }
 
+    boolean advanced() {
+        return page == Page.ADVANCED;
+    }
+
+    void showAdvanced() {
+        show(Page.ADVANCED);
+    }
+
     void back() {
         show(page == Page.AGENTS || page == Page.ENDPOINT ? Page.ADVANCED : Page.HOME);
     }
@@ -266,6 +274,9 @@ public final class ApiScreen extends ConnectionForm {
                     rebuildWidgets();
                 }).toggle(vision);
                 group(Page.AGENTS, "");
+                if (host.canConfigureServer()) {
+                    action("atelier.settings.admin", host::openAdmin).arrow();
+                }
                 var auto = Component.translatable("atelier.model.auto");
                 field("atelier.api.temperature", temperature, 12, auto, value -> temperature = value);
                 field("atelier.api.top_p", topP, 12, auto, value -> topP = value);

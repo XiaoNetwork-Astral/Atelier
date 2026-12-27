@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.server;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
 
@@ -21,6 +22,10 @@ final class ScratchReport {
     private record Change(int tick, BlockState state) {
     }
 
+    private record Entry<T>(BlockPos pos, T value) {
+    }
+
+    private final List<Entry<Change>> trace = new ArrayList<>();
     private final ScratchCells<Change> changes;
 
     ScratchReport(BlockBox bounds) {
@@ -28,12 +33,19 @@ final class ScratchReport {
     }
 
     void clear() {
+        trace.clear();
         changes.clear();
     }
 
     void changed(BlockPos pos, int tick, BlockState state) {
-        // A clock can run indefinitely. Retain its latest transition per cell, not one string per tick.
-        changes.put(pos, new Change(tick, state));
+        // Preserve short pulses in the original 64-event trace. Beyond it a clock can run indefinitely,
+        // so keep only the most recent change per cell for the rest of this run.
+        var change = new Change(tick, state);
+        if (trace.size() < 64) {
+            trace.add(new Entry<>(pos.immutable(), change));
+        } else {
+            changes.put(pos, change);
+        }
     }
 
     static long offset(JsonObject args, String key) {
@@ -41,24 +53,45 @@ final class ScratchReport {
     }
 
     void updates(JsonObject result, BlockBox area, long offset) {
-        page(result, "updates", "nextUpdateOffset", changes, area, offset,
+        page(result, "updates", "nextUpdateOffset", trace, changes, area, offset,
                 (pos, change) -> change.tick + " " + line(pos, change.state));
     }
 
     static void blocks(JsonObject result, ScratchCells<BlockState> states, BlockBox area, long offset) {
-        page(result, "blocks", "nextOffset", states, area, offset, ScratchReport::line);
+        page(result, "blocks", "nextOffset", List.of(), states, area, offset, ScratchReport::line);
     }
 
     private static String line(BlockPos pos, BlockState state) {
         return pos.toShortString() + " " + BlockStateParser.serialize(state);
     }
 
-    private static <T> void page(JsonObject result, String field, String next, ScratchCells<T> cells, BlockBox area,
+    private static <T> void page(JsonObject result, String field, String next, List<Entry<T>> trace,
+            ScratchCells<T> cells, BlockBox area,
             long offset, BiFunction<BlockPos, T, String> format) {
         var page = new JsonArray();
         int length = 0;
 
-        for (var pos : cells.matching(area, offset)) {
+        long skip = offset;
+        for (var entry : trace) {
+            if (!area.contains(entry.pos())) {
+                continue;
+            }
+            if (skip > 0) {
+                skip--;
+                continue;
+            }
+
+            var line = format.apply(entry.pos(), entry.value());
+            if (!page.isEmpty() && length + line.length() > 16_000) {
+                result.addProperty(next, offset + page.size());
+                result.add(field, page);
+                return;
+            }
+            length += line.length();
+            page.add(line);
+        }
+
+        for (var pos : cells.matching(area, skip)) {
             var line = format.apply(pos, cells.get(pos));
             if (!page.isEmpty() && (length + line.length() > 16_000 || page.size() >= 256)) {
                 result.addProperty(next, offset + page.size());

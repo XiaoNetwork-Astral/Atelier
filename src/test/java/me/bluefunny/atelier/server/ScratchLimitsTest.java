@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,25 +18,69 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class ScratchLimitsTest {
     @Test
-    void scalesWithPlayersAndIgnoresLegacyParallelSetting(@TempDir Path dir) throws Exception {
+    void migratesOnlyTheLegacyOffSwitchAndDropsTheGlobalQuota(@TempDir Path dir) throws Exception {
         var file = dir.resolve("atelier-scratch.properties");
-        var limits = ScratchLimits.read(file);
-        assertEquals(0, limits.capacity(0));
-        assertEquals(4, limits.perPlayer());
-        assertEquals(76, limits.capacity(19));
-        assertEquals(128, limits.capacity(500));
-        assertEquals(false, limits.data().has("parallel"));
-        Files.writeString(file, "perPlayer=2\nmaxAreas=13\nparallel=1\n");
+        var defaults = ScratchLimits.read(file);
+        assertEquals(4, defaults.perPlayer());
+        assertEquals(10, defaults.lifetimeMinutes());
+        assertEquals(20, defaults.requestsPer100Ticks());
+        assertEquals(12025L, defaults.deadline(25));
+        assertEquals(false, defaults.options(382).has("maxAreas"));
+
+        Files.writeString(file, "perPlayer=20\nmaxAreas=1\nparallel=1\n");
         var custom = ScratchLimits.read(file);
-        assertEquals(10, custom.capacity(5));
-        assertEquals(13, custom.capacity(17));
+        assertEquals(20, custom.perPlayer());
         assertEquals(false, custom.data().has("parallel"));
-        limits.store(file);
-        assertEquals(limits, ScratchLimits.read(file));
+        assertEquals(false, custom.data().has("maxAreas"));
         assertEquals(custom, ScratchLimits.parse(custom.data()));
-        Assertions.assertThrows(IllegalArgumentException.class, () -> new ScratchLimits(9, 0));
-        Files.writeString(file, "maxAreas=0\n");
-        assertEquals(0, ScratchLimits.read(file).capacity(7));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new ScratchLimits(21, 0, 0));
+
+        Files.writeString(file, "perPlayer=4\nmaxAreas=0\n");
+        var disabled = ScratchLimits.read(file);
+        assertEquals(0, disabled.perPlayer());
+        disabled.store(file);
+        assertEquals(false, Files.readString(file).contains("maxAreas"));
+        assertEquals(disabled, ScratchLimits.read(file));
+        Files.writeString(file, "perPlayer=4\nmaxAreas=00\n");
+        assertEquals(0, ScratchLimits.read(file).perPlayer());
+        for (String obsolete : List.of("", "invalid", "999999999999")) {
+            Files.writeString(file, "perPlayer=7\nmaxDiskMiB=128\nmaxAreas=" + obsolete + "\n");
+            var valid = ScratchLimits.read(file);
+            assertEquals(7, valid.perPlayer());
+            assertEquals(128, valid.maxDiskMiB());
+        }
+        Files.writeString(file, "perPlayer=-1\n");
+        assertEquals(0, ScratchLimits.read(file).perPlayer());
+    }
+
+    @Test
+    void appliesRollingRequestWindowsAndAnIndependentLifetime(@TempDir Path dir) throws Exception {
+        var defaults = new ScratchLimits(4, 0, 0);
+        var recent = new ArrayDeque<Long>();
+        for (int i = 0; i < 20; i++) {
+            defaults.request(recent, i);
+        }
+        Assertions.assertThrows(IllegalStateException.class, () -> defaults.request(recent, 99));
+        defaults.request(recent, 100);
+        Assertions.assertThrows(IllegalStateException.class, () -> defaults.request(recent, 100));
+        defaults.request(new ArrayDeque<>(), 100);
+
+        var args = defaults.data();
+        args.addProperty("perPlayer", 20);
+        args.addProperty("requestsPer100Ticks", 2);
+        args.addProperty("lifetimeMinutes", 5);
+        var changed = defaults.update(args, false);
+        var file = dir.resolve("limits.properties");
+        changed.store(file);
+        assertEquals(changed, ScratchLimits.read(file));
+        assertEquals(20, changed.options(382).get("perPlayer").getAsInt());
+        assertEquals(2, changed.options(382).get("requestsPer100Ticks").getAsInt());
+        assertEquals(5, changed.options(382).get("lifetimeMinutes").getAsInt());
+        assertEquals(6001, changed.deadline(1));
+        Assertions.assertThrows(IllegalStateException.class, () -> changed.request(recent, 101));
+        changed.request(recent, 200);
+        args.addProperty("lifetimeMinutes", Integer.MAX_VALUE);
+        assertEquals(1200L * Integer.MAX_VALUE, defaults.update(args, false).deadline(0));
     }
 
     @Test
@@ -63,17 +108,17 @@ final class ScratchLimitsTest {
 
     @Test
     void advertisedPresetsRespectBothCaps() {
-        var limits = new ScratchLimits(1, 3, 32, 4096, false, false);
+        var limits = new ScratchLimits(1, 32, 4096);
         var presets = limits.options(382).getAsJsonObject("presets");
         assertEquals(Set.of("small", "medium"), presets.keySet());
-        var tiny = new ScratchLimits(1, 3, 7, 262144, false, false);
+        var tiny = new ScratchLimits(1, 7, 262144);
         assertEquals(true, tiny.options(382).getAsJsonObject("presets").isEmpty());
-        assertEquals(false, new ScratchLimits(1, 0).options(382).get("enabled").getAsBoolean());
+        assertEquals(false, new ScratchLimits(0, 0, 0).options(382).get("enabled").getAsBoolean());
     }
 
     @Test
     void limitsAreEnforcedBeforeAllocatingAnything() {
-        var limits = new ScratchLimits(2, 10, 20, 512, false, false);
+        var limits = new ScratchLimits(2, 20, 512);
         limits.check(8, 8, 8);
         limits.check(20, 1, 10);
         for (var size : new int[][]{{0, 1, 1}, {1, 1, -1}, {1, 21, 1}, {8, 8, 9}, {Integer.MAX_VALUE, 10, 10}}) {
@@ -102,7 +147,7 @@ final class ScratchLimitsTest {
         assertEquals(64, custom.maxEdge());
         assertEquals(100000L, custom.maxVolume());
 
-        var explicit = new ScratchLimits(2, 128, 64, 262144, false, false);
+        var explicit = new ScratchLimits(2, 64, 262144);
         explicit.store(file);
         assertEquals(explicit, ScratchLimits.read(file));
         var request = initial.data();
@@ -120,7 +165,7 @@ final class ScratchLimitsTest {
 
     @Test
     void presetsUseTheRealBuildHeightAndReserveBothBarriers() {
-        var defaults = new ScratchLimits(4, 128);
+        var defaults = new ScratchLimits(4, 0, 0);
         var presets = defaults.options(382).getAsJsonObject("presets");
         assertEquals(8, presets.size());
         assertEquals("[1024,382,1024]", presets.get("1024").toString());
@@ -158,7 +203,7 @@ final class ScratchLimitsTest {
 
     @Test
     void configuredTickLimitsRoundTripAndApplyDuringTheNextTick(@TempDir Path dir) throws Exception {
-        var defaults = new ScratchLimits(4, 128);
+        var defaults = new ScratchLimits(4, 0, 0);
         var edits = defaults.data();
         edits.addProperty("maxUpdates", 64);
         edits.addProperty("cpuMillis", 2);
@@ -185,7 +230,8 @@ final class ScratchLimitsTest {
         budget.begin(false);
         assertEquals(false, budget.exceeded(65, false));
 
-        for (var key : List.of("maxUpdates", "cpuMillis", "maxDiskMiB")) {
+        var fields = List.of("maxUpdates", "cpuMillis", "maxDiskMiB", "lifetimeMinutes", "requestsPer100Ticks");
+        for (var key : fields) {
             for (var value : new int[]{0, -1}) {
                 var invalid = edits.deepCopy();
                 invalid.addProperty(key, value);
