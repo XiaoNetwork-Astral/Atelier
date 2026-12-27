@@ -5,6 +5,8 @@ import static me.bluefunny.atelier.port.PortChecks.OBSERVER;
 import static me.bluefunny.atelier.port.PortChecks.WEST;
 import static me.bluefunny.atelier.port.PortChecks.require;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -47,8 +49,21 @@ public final class PortServer implements DedicatedServerModInitializer {
         require(builder != null && observer != null, "Peer disconnected");
         require(AtelierPermission.SELECTION_CONFIGURE.allowed(builder)
                 && !AtelierPermission.SELECTION_CONFIGURE.allowed(observer), "Unexpected operator grants");
-        if (trip.step(server.overworld(), builder, WEST, both("placed"))) {
+        boolean observed = switch (trip.stage) {
+            case 1 -> both("placed");
+            case 2 -> both("reverted");
+            case 3 -> both("redone");
+            default -> trip.stage > 3;
+        };
+        if (trip.step(server.overworld(), builder, WEST, observed)) {
             ScratchQueueProbe.check(builder, observer);
+            // Keep both clients online until the last receipt and both permission checks arrive.
+            try {
+                Files.createFile(Path.of(BUILDER, "verified"));
+                Files.createFile(Path.of(OBSERVER, "verified"));
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
             done = true;
             LoggerFactory.getLogger("AtelierPortServer").info("Dedicated server round trip and permissions passed");
         }
