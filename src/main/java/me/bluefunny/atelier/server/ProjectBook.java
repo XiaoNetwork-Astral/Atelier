@@ -38,7 +38,7 @@ public final class ProjectBook extends SavedData {
     private static final int RECENT_LIMIT = 8;
     private static final int PAGE_SIZE = 16;
     private static final Set<String> FINISHED_PHASES = Set.of("complete", "stopped", "conflict");
-    private static final Codec<ProjectBook> CODEC = Codec.unboundedMap(Codec.STRING, Codec.STRING)
+    static final Codec<ProjectBook> CODEC = ProjectRecords.CODEC
             .xmap(ProjectBook::new, book -> Map.copyOf(book.records)).fieldOf("records").codec();
     private final Map<String, String> records;
     private final Map<String, List<UUID>> actions = new HashMap<>();
