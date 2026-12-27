@@ -47,7 +47,7 @@ final class RewindPlan {
 
             return CompletableFuture.completedFuture(all);
         }
-        var writer = new EditPages.Writer();
+        var writer = EditPages.Writer.forHistory();
         return slices.<List<Edit>>run(() -> {
             if (cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Rewind cancelled");
