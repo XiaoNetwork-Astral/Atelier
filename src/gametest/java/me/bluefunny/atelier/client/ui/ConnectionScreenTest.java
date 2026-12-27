@@ -586,6 +586,37 @@ public final class ConnectionScreenTest {
         require(!session.ready(), "MCP bridge reported ready before peer handshake");
     }
 
+    public static void apiAdministration(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            client.setScreen(new ConnectionScreen(null, AtelierClient.session()));
+            press(client, "atelier.modes");
+            press(client, "atelier.api");
+            press(client, "atelier.advanced");
+        });
+        context.waitFor(client -> visibleButton(client, "atelier.settings.admin"), 160);
+        context.runOnClient(client -> {
+            var timeout = field(client, "atelier.api.timeout");
+            var original = timeout.getValue();
+            timeout.setValue("231");
+            press(client, "atelier.settings.admin");
+            require(visibleButton(client, "atelier.management.limit")
+                    && visibleButton(client, "atelier.scratch.lifetimeMinutes")
+                    && visibleButton(client, "atelier.scratch.requestsPer100Ticks"), "Incomplete admin settings");
+            press(client, "atelier.scratch.perPlayer");
+            press(client, "20");
+            client.screen.onClose();
+            require(field(client, "atelier.api.timeout").getValue().equals("231"),
+                    "The admin page lost an unapplied API field");
+            field(client, "atelier.api.timeout").setValue(original);
+            press(client, "atelier.settings.admin");
+            press(client, "atelier.scratch.perPlayer");
+            press(client, "4");
+            client.screen.onClose();
+            client.screen.onClose();
+            client.setScreen(null);
+        });
+    }
+
     public static void run(ClientGameTestContext context) {
         interfaceChecks(context);
         context.runOnClient(client -> {
@@ -1609,7 +1640,7 @@ public final class ConnectionScreenTest {
         }
     }
 
-    private static boolean visibleButton(Minecraft client, String key) {
+    public static boolean visibleButton(Minecraft client, String key) {
         return client.screen.children().stream()
                 .anyMatch(child -> child instanceof Button b && b.getMessage().equals(Component.translatable(key)));
     }

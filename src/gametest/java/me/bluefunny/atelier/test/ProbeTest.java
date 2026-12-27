@@ -52,24 +52,36 @@ final class ProbeTest {
     }
 
     private static void overload(ClientGameTestContext context) {
-        var heavy = new ProbeTest(context, "[10,10,10]");
-        heavy.place("""
-                {"from":[0,0,0],"to":[9,9,9],"block":"redstone_block"}
-                """);
-        var first = heavy.call("\"op\":\"run\",\"ticks\":2");
-        require(first.get("overloads").getAsInt() == 1 && first.get("state").getAsString().equals("frozen")
-                && first.has("halted") && first.has("next"), first);
-        require(ScratchTest.await(context, heavy.submit("\"op\":\"reset\"")).has("error"), "Reset bypassed overload");
-        context.waitTicks(21);
-        heavy.place("{\"from\":[0,0,0],\"block\":\"stone\"}");
-        var again = heavy.call("\"op\":\"run\",\"ticks\":2");
-        require(again.get("overloads").getAsInt() == 2 && again.get("state").getAsString().equals("frozen")
-                && again.get("next").getAsString().contains("player"), again);
-        require(ScratchTest.await(context, heavy.submit("\"op\":\"release\"")).has("error"),
-                "Bypassed player inspection");
-        require(heavy.read().has("blocks"), "Frozen state not inspectable");
-        ScratchTest.admin(context, "destroy", heavy.lease, null);
-        System.out.println("Atelier scratch overload: two distinct trips, manual inspection and reset guard passed");
+        ScratchTest.setting(context, "maxUpdates", 64);
+        try {
+            var heavy = new ProbeTest(context, "[10,10,10]");
+            heavy.place("""
+                    {"from":[0,0,0],"to":[9,0,9],"block":"hopper"}
+                    """);
+            var first = heavy.call("\"op\":\"run\",\"ticks\":2");
+            require(first.get("overloads").getAsInt() == 1 && first.get("state").getAsString().equals("frozen")
+                    && first.has("halted") && first.has("next"), first);
+            require(ScratchTest.await(context, heavy.submit("\"op\":\"reset\"")).has("error"),
+                    "Reset bypassed overload");
+            heavy.place("""
+                    {"from":[0,0,0],"block":"stone"},{"from":[0,0,0],"block":"hopper"}
+                    """);
+            require(ScratchTest.await(context, heavy.submit("\"op\":\"run\"")).has("error"),
+                    "An unchanged design bypassed overload");
+            heavy.place("{\"from\":[0,0,0],\"block\":\"stone\"}");
+            var again = heavy.call("\"op\":\"run\",\"ticks\":2");
+            require(again.get("overloads").getAsInt() == 2 && again.get("state").getAsString().equals("frozen")
+                    && again.get("next").getAsString().contains("player"), again);
+            require(ScratchTest.await(context, heavy.submit("\"op\":\"run\"")).has("error"),
+                    "Bypassed player inspection");
+            require(heavy.read().has("blocks"), "Frozen state not inspectable");
+            heavy.close();
+            require(ScratchTest.await(context, heavy.submit("\"op\":\"read\"")).has("error"),
+                    "Overloaded lease remained after early release");
+        } finally {
+            ScratchTest.setting(context, "maxUpdates", 2048);
+        }
+        System.out.println("Atelier scratch overload: two trips, manual inspection, reset guard and release passed");
     }
 
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
@@ -133,7 +145,11 @@ final class ProbeTest {
 
         var boundary = new ProbeTest(context, "[1,3,1]");
         var fallen = boundary.call("\"op\":\"run\",\"ticks\":12,\"players\":[{\"at\":[0,0,0]}]");
-        require(fallen.has("halted") && fallen.get("halted").getAsString().contains("boundary"), fallen);
+        require(!fallen.has("halted")
+                && fallen.getAsJsonArray("players").get(0).getAsJsonObject().get("minY").getAsDouble() >= 0, fallen);
+        require(ScratchTest.await(context, boundary.submit("""
+                "op":"run","ticks":1,"players":[{"at":[0,2,0]}]
+                """)).has("error"), "Accepted a probe outside the ceiling");
         require(fallen.get("overloads").getAsInt() == 0, fallen);
         boundary.close();
         overload(context);

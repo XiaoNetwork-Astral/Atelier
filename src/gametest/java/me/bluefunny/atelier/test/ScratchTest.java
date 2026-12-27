@@ -19,6 +19,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.util.TriState;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -38,6 +39,7 @@ import me.bluefunny.atelier.client.ui.ConnectionScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.client.ui.SelectionTool;
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.ScratchLeaseTest;
 import me.bluefunny.atelier.server.ScratchSpace;
 
@@ -46,6 +48,24 @@ final class ScratchTest {
         if (!ok) {
             throw new AssertionError(value);
         }
+    }
+
+    private static void visitTargets(ClientGameTestContext context, JsonObject entry, boolean enabled) {
+        context.runOnClient(client -> {
+            var search = client.screen.children().stream().filter(EditBox.class::isInstance)
+                    .map(EditBox.class::cast).findFirst().orElseThrow();
+            var name = I18n.get("atelier.scratch.name", entry.get("number").getAsInt());
+            search.setValue(name);
+            var buttons = client.screen.children().stream().filter(Button.class::isInstance)
+                    .map(Button.class::cast).filter(button -> button.visible).toList();
+            var row = buttons.stream().filter(button -> button.getMessage().getString().startsWith(name + " "))
+                    .findFirst().orElseThrow();
+            var jump = buttons.stream()
+                    .filter(button -> button.getMessage().getString().equals(I18n.get("atelier.jump")))
+                    .findFirst().orElseThrow();
+            require(row.active == enabled && jump.active == enabled, entry);
+            search.setValue("");
+        });
     }
 
     private static String waitRequest(String lease) {
@@ -184,6 +204,30 @@ final class ScratchTest {
         }
     }
 
+    private static void exhaustedLand(ClientGameTestContext context) {
+        // Only reserve bounds. No blocks are mounted or simulated for these two plots.
+        String wide = "{\"op\":\"allocate\",\"size\":[16000000,1,16000000]}";
+        var first = capacityCall(context, wide);
+        var second = capacityCall(context, wide);
+        require("ready".equals(Values.required(first, "state")), first);
+        require("waiting_space".equals(Values.required(second, "state")), second);
+        admin(context, "destroy", Values.required(first, "lease"), null);
+        String lease = Values.required(second, "lease");
+        for (int poll = 0; poll < 20; poll++) {
+            context.waitTicks(40);
+            var current = capacityCall(context, waitRequest(lease));
+            require(lease.equals(Values.required(current, "lease")), current);
+            if (!current.get("queued").getAsBoolean()) {
+                require(poll > 0 && "ready".equals(Values.required(current, "state")), current);
+                admin(context, "destroy", lease, null);
+                System.out.println("Atelier scratch: polling preserved idle disposal and promoted the same lease");
+                return;
+            }
+        }
+
+        throw new AssertionError("Polling kept an exhausted dimension alive");
+    }
+
     private static void freezeRunning(ClientGameTestContext context) {
         var allocated = await(context, trial(context, "isolated", "{\"op\":\"allocate\",\"size\":[1,1,1]}"));
         var lease = allocated.get("lease").getAsString();
@@ -206,11 +250,11 @@ final class ScratchTest {
         admin(context, "destroy", lease, null);
     }
 
-    private static JsonObject serverLimit(ClientGameTestContext context, int limit) {
+    static JsonObject setting(ClientGameTestContext context, String field, int limit) {
         var current = admin(context, "get", null, null);
         var settings = current.getAsJsonObject("limits").deepCopy();
         settings.add("revision", current.get("revision"));
-        settings.addProperty("maxAreas", limit);
+        settings.addProperty(field, limit);
         var reply = admin(context, "save", null, settings);
         require(reply.has("limits") && !reply.getAsJsonObject("limits").has("parallel"), reply);
         return reply;
@@ -239,10 +283,10 @@ final class ScratchTest {
             }
 
             ctx.waitTicks(2);
-            var rejected = capacityCall(ctx, key + """
+            var extra = capacityCall(ctx, key + """
                     "op":"write","parts":[{"from":[0,4,0],"block":"stone"}]}
                     """);
-            require(rejected.has("error") && rejected.toString().contains("4096"), rejected);
+            require(!extra.has("error"), extra);
             ctx.waitTicks(2);
             var loading = trial(ctx, "capacity", run);
             ctx.waitTicks(5);
@@ -264,12 +308,21 @@ final class ScratchTest {
             }
 
             require(result.get("resultReady").getAsBoolean() && result.get("elapsed").getAsInt() == 2, result);
-            for (int y = 0; y < 4; y++) {
+            int total = 0;
+            while (true) {
                 var slice = capacityCall(ctx, key + """
-                        "op":"read","from":[0,%d,0],"to":[31,%d,31]}
-                        """.formatted(y, y));
-                require(slice.getAsJsonArray("blocks").size() == 1024, "Lost part of a frozen draft");
+                        "op":"read","offset":%d}
+                        """.formatted(total));
+                int count = slice.getAsJsonArray("blocks").size();
+                require(count > 0 && count <= 256, slice);
+                total += count;
+                if (!slice.has("nextOffset")) {
+                    break;
+                }
+                require(total == slice.get("nextOffset").getAsInt() && total < 4097, slice);
             }
+            require(total == 4097, "Lost part of a frozen draft: " + total);
+            slab(ctx, key, 4, "air");
             ctx.waitTicks(20);
             for (int y = 0; y < 4; y++) {
                 slab(ctx, key, y, "air");
@@ -283,19 +336,9 @@ final class ScratchTest {
             require(moved.get("resultReady").getAsBoolean() && moved.get("elapsed").getAsInt() == 4, moved);
             ctx.waitTicks(20);
             slab(ctx, key, 4, "redstone_block");
-            ctx.waitTicks(2);
-            var cut = capacityCall(ctx, run);
-            require(!cut.get("resultReady").getAsBoolean() && cut.get("overloads").getAsInt() == 1
-                    && cut.get("halted").getAsString().contains("budget"), cut);
-            require(capacityCall(ctx, run).has("error"), "Overload did not require a correction");
-            ctx.waitTicks(20);
-            slab(ctx, key, 4, "stone");
-            ctx.waitTicks(2);
-
-            var fixed = capacityCall(ctx, run);
-            require(fixed.get("resultReady").getAsBoolean() && fixed.get("ticks").getAsInt() == 2, fixed);
-            System.out.println(
-                    "Atelier scratch: 4096 blocks, 4097 rejected, freeze during loading, clear, move and circuit overload recovery passed");
+            var loaded = capacityCall(ctx, run);
+            require(loaded.get("resultReady").getAsBoolean() && loaded.get("overloads").getAsInt() == 0, loaded);
+            System.out.println("Atelier scratch: 4097 blocks, paged read, freeze during loading and move passed");
         } finally {
             admin(ctx, "destroy", lease, null);
         }
@@ -334,7 +377,7 @@ final class ScratchTest {
         require(running.getAsJsonArray("entries").asList().stream()
                 .filter(v -> "running".equals(v.getAsJsonObject().get("state").getAsString())).count() == 3, running);
         admin(context, "freeze", leases.getFirst(), null);
-        serverLimit(context, 0);
+        setting(context, "perPlayer", 0);
         var stopped = await(context, jobs.getFirst());
         int frozen = stopped.get("elapsed").getAsInt();
         require("frozen".equals(stopped.get("state").getAsString()) && frozen > 0 && frozen < 70, stopped);
@@ -353,7 +396,7 @@ final class ScratchTest {
         require(!admin(context, "resume", leases.getFirst(), null).has("error"),
                 "Manual resume failed under reduced quota");
         context.waitTicks(73);
-        serverLimit(context, 128);
+        setting(context, "perPlayer", 4);
 
         for (int i = 0; i < 3; i++) {
             var done = await(context, trial(context, "trial" + i, waitRequest(leases.get(i))));
@@ -381,6 +424,7 @@ final class ScratchTest {
         context.waitFor(c -> c.getOverlay() == null, 400);
         context.runOnClient(
                 c -> require("zh_cn".equals(c.getLanguageManager().getSelected()), "Expected Chinese scratch UI"));
+        ConnectionScreenTest.apiAdministration(context);
         var session = AtelierClient.session();
         var path = context.computeOnClient(c -> {
             try {
@@ -393,15 +437,20 @@ final class ScratchTest {
 
         try (var mcp = new StdioClient(context, path)) {
             mcp.call("context", "{}");
-            require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[65,64,64]}").has("isError"), "Volume limit");
+            var large = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[65,64,64]}");
+            require("ready".equals(Values.required(large, "state")), large);
+            mcp.call("scratch", "{\"op\":\"release\",\"lease\":\"" + Values.required(large, "lease") + "\"}");
+            require(mcp.raw("scratch", "{\"op\":\"allocate\",\"preset\":\"small\",\"ticks\":1}").has("isError"),
+                    "The model may not request a lifetime");
             var permission = new AtomicReference<>(
                     TriState.DEFAULT);
-            var configure = new AtomicReference<>(
-                    TriState.FALSE);
+            var configure = new AtomicReference<>(TriState.FALSE);
+            var visitor = new AtomicReference<>(TriState.DEFAULT);
             PermissionCheckEvent.EVENT
                     .register((source, node) -> switch (node) {
                         case "atelier.scratch.manage" -> permission.get();
                         case "atelier.scratch.configure" -> configure.get();
+                        case "atelier.scratch.visit" -> visitor.get();
                         default -> TriState.DEFAULT;
                     });
 
@@ -419,8 +468,9 @@ final class ScratchTest {
 
             var limits = access.getAsJsonObject("limits");
             limits.addProperty("revision", access.get("revision").getAsInt());
-            limits.addProperty("perPlayer", 4);
-            limits.addProperty("maxAreas", 128);
+            require(!limits.has("maxAreas") && limits.get("lifetimeMinutes").getAsInt() == 10
+                    && limits.get("requestsPer100Ticks").getAsInt() == 20, limits);
+            limits.addProperty("perPlayer", 3);
             var saved = admin(context, "save", null, limits);
             require(saved.has("limits"), saved);
             require(admin(context, "save", null, limits).has("error"), "Stale save accepted");
@@ -434,25 +484,35 @@ final class ScratchTest {
             var wait = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[12,7,12]}");
             require(wait.get("state").getAsString().equals("waiting_space"), wait);
             var waiting = wait.get("lease").getAsString();
+            require(wait.get("queued").getAsBoolean() && wait.get("leaseTicks").getAsLong() == 12000, wait);
+            require(admin(context, "visit", waiting, null).has("error"), "Visited a queued draft");
+            var list = admin(context, "list", null, null);
+            require(list.get("mayVisit").getAsBoolean(), list);
+            var ready = list.getAsJsonArray("entries").get(1).getAsJsonObject();
+            var queue = list.getAsJsonArray("entries").get(3).getAsJsonObject();
+            require(!queue.get("allocated").getAsBoolean() && Values.required(queue, "state").equals("waiting_space"),
+                    queue);
             require(admin(context, "freeze", lease, null).has("entries"), "freeze");
             require(mcp.call("scratch", token + "\"op\":\"read\"}").get("state").getAsString().equals("frozen"),
                     "resume bypass");
             require(mcp.raw("scratch", token + "\"op\":\"run\"}").has("isError"), "frozen trial ran");
             context.runOnClient(c -> c.setScreen(new ConnectionScreen(null, session)));
             context.waitTicks(12);
-            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.tab"));
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.advanced"));
+            context.waitTicks(6);
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.settings.admin"));
             context.waitTicks(8);
             context.waitFor(c -> c.getOverlay() == null, 400);
             context.waitTicks(6);
             context.takeScreenshot("atelier-scratch-settings");
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
-                ConnectionScreenTest.press(c, "5");
+                ConnectionScreenTest.press(c, "2");
             });
 
             var concurrent = saved.getAsJsonObject("limits").deepCopy();
             concurrent.addProperty("revision", saved.get("revision").getAsInt());
-            concurrent.addProperty("maxAreas", 127);
+            concurrent.addProperty("requestsPer100Ticks", 21);
             require(admin(context, "save", null, concurrent).has("limits"), "Concurrent settings save failed");
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.apply");
@@ -464,28 +524,45 @@ final class ScratchTest {
 
             context.waitTicks(10);
             var rejected = admin(context, "get", null, null).getAsJsonObject("limits");
-            require(rejected.get("perPlayer").getAsInt() == 4 && rejected.get("maxAreas").getAsInt() == 127,
+            require(rejected.get("perPlayer").getAsInt() == 3 && rejected.get("requestsPer100Ticks").getAsInt() == 21,
                     "Stale settings may not overwrite a concurrent edit");
             context.takeScreenshot("atelier-settings-conflict");
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.apply"));
             context.waitTicks(6);
             var immediate = admin(context, "get", null, null);
-            require(immediate.getAsJsonObject("limits").get("perPlayer").getAsInt() == 5
-                    && immediate.getAsJsonObject("limits").get("maxAreas").getAsInt() == 127, immediate);
+            require(immediate.getAsJsonObject("limits").get("perPlayer").getAsInt() == 2
+                    && immediate.getAsJsonObject("limits").get("requestsPer100Ticks").getAsInt() == 21, immediate);
             context.runOnClient(c -> {
                 ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
-                ConnectionScreenTest.press(c, "4");
-                ConnectionScreenTest.press(c, "atelier.scratch.maxAreas");
-                ConnectionScreenTest.press(c, "128");
+                ConnectionScreenTest.press(c, "3");
                 ConnectionScreenTest.press(c, "atelier.apply");
             });
 
             context.waitTicks(5);
-            require(admin(context, "get", null, null).getAsJsonObject("limits").get("perPlayer").getAsInt() == 4,
+            require(admin(context, "get", null, null).getAsJsonObject("limits").get("perPlayer").getAsInt() == 3,
                     "Setting was not restored");
+
+            context.runOnClient(c -> {
+                ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
+                ConnectionScreenTest.press(c, "20");
+                configure.set(TriState.FALSE);
+                ConnectionScreenTest.press(c, "atelier.apply");
+            });
+
+            context.waitFor(c -> !ConnectionScreenTest.visibleButton(c, "atelier.scratch.perPlayer"), 120);
+            context.runOnClient(c -> {
+                require(ConnectionScreenTest.visibleButton(c, "atelier.management.limit"),
+                        "Scratch revocation hid unrelated selection settings");
+                ConnectionScreenTest.press(c, "atelier.scratch.tab");
+            });
+            context.waitTicks(6);
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-manage");
+            visitTargets(context, queue, false);
+            visitTargets(context, ready, true);
+            visitor.set(TriState.FALSE);
+            require(admin(context, "visit", full.get("lease").getAsString(), null).has("error"), "Revoked visit");
             permission.set(TriState.FALSE);
             configure.set(TriState.FALSE);
             var otherOwner = new JsonObject();
@@ -510,6 +587,8 @@ final class ScratchTest {
             context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.scratch.manage"));
             context.waitTicks(8);
             context.takeScreenshot("atelier-scratch-own");
+            visitTargets(context, ready, false);
+            visitor.set(TriState.DEFAULT);
             permission.set(TriState.TRUE);
             configure.set(TriState.TRUE);
             require(admin(context, "get", null, null).has("limits"), "Node grant");
@@ -522,11 +601,14 @@ final class ScratchTest {
                     "Not granted");
             admin(context, "destroy", waiting, null);
             require(mcp.raw("scratch", waitRequest(waiting)).has("isError"), "Destroyed lease remained");
+            setting(context, "perPlayer", 4);
+            setting(context, "requestsPer100Ticks", 20);
             freezeRunning(context);
             capacity(context);
             simultaneous(context);
-            require(mcp.raw("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"tnt\",\"from\":[0,0,0]}]}")
-                    .has("isError"), "TNT");
+            mcp.call("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"tnt\",\"from\":[0,0,0]}]}");
+            require(mcp.call("scratch", waitRequest(lease)).toString().contains("minecraft:tnt"), "Filtered TNT");
+            mcp.call("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"air\",\"from\":[0,0,0]}]}");
             context.waitTicks(2);
             require(mcp.raw("scratch", token + "\"op\":\"write\",\"parts\":[{\"block\":\"stone\",\"from\":[8,0,0]}]}")
                     .has("isError"), "Out of bounds");
@@ -563,8 +645,9 @@ final class ScratchTest {
             world.getServer().runOnServer(server -> {
                 var scratch = StreamSupport.stream(server.getAllLevels().spliterator(), false)
                         .filter(ScratchSpace::temporary).findFirst().orElseThrow();
-                require(scratch != null && scratch.getBlockState(new BlockPos(2051, 65, 2051)).isAir(), "Scratch leak");
-                require(!scratch.setBlock(new BlockPos(2051, 65, 2051), Blocks.TNT.defaultBlockState(), 3),
+                var unowned = new BlockPos(1024, 65, 1024);
+                require(scratch.getBlockState(unowned).isAir(), "Scratch leak");
+                require(!scratch.setBlock(unowned, Blocks.TNT.defaultBlockState(), 3),
                         "Unowned write");
                 server.overworld().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
             });
@@ -604,6 +687,11 @@ final class ScratchTest {
                     && renamed.asList().stream()
                             .anyMatch(v -> v.getAsJsonObject().get("title").getAsString().equals("载人测试")),
                     renamed);
+            var display = Values.box(renamed.get(0).getAsJsonObject()).min();
+            var companion = renamed.get(1).getAsJsonObject();
+            var nextDisplay = Values.box(companion).min();
+            require(!display.closerThan(nextDisplay, 64), "Draft plots packed together");
+            var nextName = I18n.get("atelier.scratch.name", companion.get("number").getAsInt());
             var before = context.computeOnClient(c -> c.player.position());
             var mode = context.computeOnClient(c -> c.gameMode.getPlayerMode());
             context.runOnClient(c -> {
@@ -616,7 +704,7 @@ final class ScratchTest {
             context.waitFor(
                     c -> c.level != null && ScratchSpace.isScratch(c.level.dimension()) && c.player.isSpectator(),
                     150);
-            context.waitFor(c -> c.level.getBlockState(new BlockPos(-4094, 64, -4094)).is(Blocks.GLASS), 160);
+            context.waitFor(c -> c.level.getBlockState(display).is(Blocks.GLASS), 160);
             world.getServer().runOnServer(server -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
                 var output = TagValueOutput
@@ -631,7 +719,6 @@ final class ScratchTest {
                 System.out.println("Atelier scratch: saved the visitor's permanent position, mode and dimension");
             });
 
-            context.waitFor(c -> c.level.getBlockState(new BlockPos(-4085, 64, -4093)).is(Blocks.IRON_BLOCK), 160);
             context.waitTicks(85);
             context.runOnClient(c -> require(SelectionTool.hintBounds() != null,
                     "Visit hints expired"));
@@ -651,12 +738,11 @@ final class ScratchTest {
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-return");
             context.runOnClient(c -> c.screen.children().stream()
-                    .filter(v -> v instanceof Button b
-                            && b.getMessage().getString().startsWith("草稿 ")
-                            && !b.getMessage().getString().startsWith("草稿 1 "))
+                    .filter(v -> v instanceof Button b && b.getMessage().getString().startsWith(nextName + " "))
                     .map(Button.class::cast)
                     .findFirst().orElseThrow().onPress());
-            context.waitFor(c -> c.screen == null && c.player.getX() > -4086, 80);
+            context.waitFor(c -> c.screen == null && c.player.blockPosition().closerThan(nextDisplay, 24)
+                    && c.level.getBlockState(nextDisplay.offset(1, 0, 1)).is(Blocks.IRON_BLOCK), 160);
             context.waitTicks(12);
             context.takeScreenshot("atelier-scratch-companion");
             context.getInput().pressKey(ConnectionScreenTest.binding(context, "key.axiom_atelier.open"));
@@ -703,10 +789,11 @@ final class ScratchTest {
             require(!reviewed.has("error") && session.design().ready(), reviewed);
             mcp.call("scratch", token + "\"op\":\"release\"}");
             require(mcp.raw("scratch", token + "\"op\":\"read\"}").has("isError"), "Expired lease");
-            serverLimit(context, 0);
+            setting(context, "perPlayer", 0);
             require(admin(context, "list", null, null).getAsJsonArray("entries").isEmpty(),
                     "Released draft remained");
-            serverLimit(context, 128);
+            setting(context, "perPlayer", 4);
+            exhaustedLand(context);
             ProbeTest.run(context, world);
             world.getServer().runOnServer(server -> ScratchLeaseTest
                     .run(server.getPlayerList().getPlayers().getFirst()));

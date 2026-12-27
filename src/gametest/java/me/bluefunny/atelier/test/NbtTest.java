@@ -212,27 +212,29 @@ final class NbtTest {
     }
 
     private static void sizes(ClientGameTestContext ctx, StdioClient mcp, TestSingleplayerContext world) {
-        require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[65,1,1]}").has("isError"), "Oversize accepted");
+        require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[1,383,1]}").has("isError"),
+                "A plot must leave room for its floor and ceiling");
         require(mcp.raw("scratch", "{\"op\":\"allocate\",\"size\":[1,1,1],\"preset\":\"small\"}").has("isError"),
                 "Ambiguous dimensions");
-        var huge = mcp.call("scratch", "{\"op\":\"allocate\",\"preset\":\"huge\"}");
-        require(huge.get("to").toString().equals("[63,63,63]"), huge);
+        var huge = mcp.call("scratch", "{\"op\":\"allocate\",\"preset\":\"1024\"}");
+        require(huge.get("to").toString().equals("[1023,381,1023]"), huge);
         String key = "\"lease\":\"" + huge.get("lease").getAsString() + "\"";
         contextWait(ctx);
-        mcp.call("scratch", "{" + key + ",\"op\":\"write\",\"parts\":[{\"from\":[63,63,63],\"block\":\"glass\"}]}");
+        mcp.call("scratch",
+                "{" + key + ",\"op\":\"write\",\"parts\":[{\"from\":[1023,381,1023],\"block\":\"glass\"}]}");
         contextWait(ctx);
         var run = mcp.call("scratch", "{" + key + ",\"op\":\"run\",\"ticks\":2}");
         require(run.get("resultReady").getAsBoolean(), run);
 
         var blocks = mcp.call("scratch", "{" + key + ",\"op\":\"read\"}").getAsJsonArray("blocks");
-        require(blocks.size() == 1 && blocks.toString().contains("63, 63, 63"), blocks);
+        require(blocks.size() == 1 && blocks.toString().contains("1023, 381, 1023"), blocks);
         world.getServer().runOnServer(server -> {
             long count = StreamSupport.stream(server.getAllLevels().spliterator(), false)
                     .filter(ScratchSpace::temporary).count();
             require(count == 1, "Expected one private level: " + count);
         });
         mcp.call("scratch", "{" + key + ",\"op\":\"release\"}");
-        System.out.println("Atelier NBT: private sparse 64 cubed scratch, exact bounds and distant corner passed");
+        System.out.println("Atelier NBT: private sparse 1024-wide scratch, exact bounds and distant corner passed");
     }
 
     private static void contextWait(ClientGameTestContext ctx) {
@@ -301,10 +303,37 @@ final class NbtTest {
         ctx.waitTicks(8);
     }
 
-    private static void enable(ClientGameTestContext ctx) {
+    private static void lostPermission(ClientGameTestContext ctx, AtomicReference<TriState> config) {
+        ctx.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "atelier.scratch.perPlayer");
+            ConnectionScreenTest.press(c, "20");
+            ConnectionScreenTest.press(c, "atelier.scratch.nbtEdit");
+            config.set(TriState.FALSE);
+            ConnectionScreenTest.press(c, "atelier.apply");
+        });
+
+        try {
+            ctx.waitFor(c -> !ConnectionScreenTest.visibleButton(c, "atelier.scratch.nbtEdit"), 120);
+            var denied = ScratchTest.admin(ctx, "get", null, null).getAsJsonObject("limits");
+            require(denied.get("nbtEdit").getAsBoolean() && denied.get("perPlayer").getAsInt() == 4, denied);
+            click(ctx, "atelier.apply");
+            var retained = ScratchTest.admin(ctx, "get", null, null).getAsJsonObject("limits");
+            require(retained.get("nbtEdit").getAsBoolean() && retained.get("perPlayer").getAsInt() == 20, retained);
+        } finally {
+            config.set(TriState.DEFAULT);
+        }
+
+        click(ctx, "atelier.scratch.perPlayer");
+        click(ctx, "4");
+        click(ctx, "atelier.apply");
+        ctx.waitFor(c -> ConnectionScreenTest.visibleButton(c, "atelier.scratch.nbtEdit"), 500);
+    }
+
+    private static void enable(ClientGameTestContext ctx, AtomicReference<TriState> config) {
         ctx.runOnClient(c -> c.setScreen(new ConnectionScreen(null, AtelierClient.session())));
         ctx.waitTicks(12);
-        click(ctx, "atelier.scratch.tab");
+        click(ctx, "atelier.advanced");
+        click(ctx, "atelier.settings.admin");
         click(ctx, "atelier.scratch.nbtEdit");
         ctx.takeScreenshot("atelier-scratch-nbt-risk");
         click(ctx, "gui.cancel");
@@ -320,12 +349,13 @@ final class NbtTest {
         require(saved.get("nbtAcknowledged").getAsBoolean()
                 && saved.getAsJsonObject("limits").get("nbtEdit").getAsBoolean(), saved);
         ctx.takeScreenshot("atelier-scratch-nbt-enabled");
+        lostPermission(ctx, config);
         click(ctx, "atelier.scratch.nbtEdit");
         click(ctx, "atelier.apply");
         click(ctx, "atelier.scratch.nbtEdit");
         ctx.runOnClient(c -> require(c.screen instanceof ConnectionScreen, "Prompt repeated after consent"));
         click(ctx, "atelier.apply");
-        ctx.runOnClient(c -> c.screen.onClose());
+        click(ctx, "screen.atelier.close");
         ctx.waitTicks(8);
         System.out.println(
                 "Atelier NBT: first-use risk dialog, cancellation, staged consent, save and repeat enable passed");
@@ -358,11 +388,15 @@ final class NbtTest {
             mcp.call("context", "{}");
             require(mcp.published("nbt"), "NBT tool missing");
             var caps = mcp.call("scratch", "{\"op\":\"limits\"}");
-            require(caps.getAsJsonObject("presets").get("huge").getAsInt() == 64
-                    && caps.get("maxVolume").getAsInt() == 262144, caps);
+            var presets = caps.getAsJsonObject("presets");
+            require(presets.get("huge").toString().equals("[64,64,64]")
+                    && presets.get("1024").toString().equals("[1024,382,1024]")
+                    && caps.get("maxVolume").getAsLong() == 0 && caps.get("maxEdge").getAsInt() == 0, caps);
             sizes(ctx, mcp, world);
             var info = mcp.call("nbt", "{\"op\":\"inspect\",\"block\":\"barrel\"}");
-            require(info.getAsJsonObject("observedFields").has("Items") && !info.get("canEdit").getAsBoolean(), info);
+            var fields = info.getAsJsonObject("observedFields");
+            require("list<codec>".equals(fields.get("Items").getAsString()) && info.get("defaultDecoded").getAsBoolean()
+                    && !info.get("canEdit").getAsBoolean(), info);
             require(mcp.raw("nbt", SIMULATE).has("isError"), "Unprivileged simulation");
             require(mcp.raw("build", BUILD).has("isError"), "Disabled NBT via build");
 
@@ -373,7 +407,7 @@ final class NbtTest {
             config.set(TriState.FALSE);
             require(settings(ctx, true, true).has("error"), "Permission override ignored");
             config.set(TriState.DEFAULT);
-            enable(ctx);
+            enable(ctx, config);
 
             try {
                 require(settings(ctx, false, false).get("nbtAcknowledged").getAsBoolean(), "Consent forgotten");
