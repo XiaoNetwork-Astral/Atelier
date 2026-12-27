@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import com.google.gson.JsonObject;
@@ -22,6 +23,7 @@ final class ScratchScreen extends ManagementPage {
     private long refresh;
     private String confirming = "";
     private boolean pending;
+    private boolean mayVisit;
     private boolean failed;
 
     ScratchScreen(Screen parent) {
@@ -79,11 +81,13 @@ final class ScratchScreen extends ManagementPage {
                     failed = error != null || response == null || !response.has("entries");
                     if (!failed) {
                         admin = Values.flag(response, "admin", false);
+                        mayVisit = Values.flag(response, "mayVisit", true);
                         var next = new ArrayList<JsonObject>();
                         for (var item : response.getAsJsonArray("entries")) {
                             next.add(item.getAsJsonObject());
                         }
 
+                        next.sort(Comparator.comparingInt(row -> row.get("group").getAsInt()));
                         entries = next;
                     } else if (response != null && response.has("allowed")
                             && !Values.flag(response, "allowed", false)) {
@@ -135,10 +139,10 @@ final class ScratchScreen extends ManagementPage {
                 coordinates.measure(font, box.min(), box.max());
             }
 
-            addRenderableWidget(
-                    new Row(entry, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET))).active = allocated;
+            var row = new Row(entry, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET));
+            addRenderableWidget(row).active = allocated && mayVisit;
             var jump = Panel.action(Component.translatable("atelier.jump"), b -> request("visit", id));
-            jump.active = allocated;
+            jump.active = row.active;
             boolean frozen = state.equals("frozen");
             String op = frozen ? "resume" : "freeze";
             var edit = Panel.icon(0, 0, "atelier.scratch." + op, frozen ? Panel.Icon.PLAY : Panel.Icon.PAUSE,
@@ -202,17 +206,20 @@ final class ScratchScreen extends ManagementPage {
     private final class Row extends Button {
         private final JsonObject entry;
         private final String label;
-        private final String remaining;
         private final String link;
+        private final String queue;
 
         Row(JsonObject entry, int left, int top, int width) {
             super(left, top, width, Panel.ITEM, Component.literal(name(entry)),
                     btn -> request("visit", Values.required(entry, "lease")), DEFAULT_NARRATION);
             this.entry = entry;
             label = Component.translatable("atelier.scratch." + Values.required(entry, "state")).getString();
-            remaining = "~" + entry.get("remaining").getAsInt() + "s";
             link = DraftLabel.fit(entry, font, Integer.MAX_VALUE);
-            measureStatus(label, remaining);
+            boolean waiting = !Values.flag(entry, "allocated", false);
+            queue = waiting && "frozen".equals(Values.required(entry, "state"))
+                    ? Component.translatable("atelier.scratch.waiting_space").getString()
+                    : "";
+            measureStatus(label, queue);
         }
 
         @Override
@@ -231,10 +238,10 @@ final class ScratchScreen extends ManagementPage {
             listItem(g, this, armed, state.equals("ready") ? 0 : accent);
             int end = armed
                     ? prompt(g, this, "atelier.scratch.confirm")
-                    : metadata(g, this, mx, my, accent, label, remaining, link, entry);
+                    : metadata(g, this, mx, my, accent, label, queue, link, entry);
             int space = Math.max(1, end - left - 14);
             rowName(g, this, name(entry), end, mx, my);
-            if (active) {
+            if (Values.flag(entry, "allocated", false)) {
                 var box = Values.box(entry);
                 coordinates.draw(g, font, box.min(), box.max(), left + 7, top + 15, space, opacity);
             } else {

@@ -10,14 +10,19 @@ import java.util.OptionalDouble;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.DepthTestFunction;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
 
+import org.joml.Matrix4f;
+
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.renderer.PerspectiveProjectionMatrixBuffer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
@@ -35,9 +40,48 @@ import me.bluefunny.atelier.network.ProjectionRange;
 import me.bluefunny.atelier.protocol.Values;
 
 final class RegionOverlay {
+    private static final boolean IRIS = FabricLoader.getInstance().isModLoaded("iris");
+    private static final DepthTestFunction THROUGH_DEPTH = IRIS
+            ? DepthTestFunction.LEQUAL_DEPTH_TEST
+            : DepthTestFunction.NO_DEPTH_TEST;
     private static final RenderType CONTRAST = outline("projection_contrast", 7, true);
 
-    void focus(AABB cell, Vec3 camera) {
+    private PerspectiveProjectionMatrixBuffer xray;
+
+    void close() {
+        if (xray != null) {
+            xray.close();
+            xray = null;
+        }
+    }
+
+    private void project(WorldRenderContext context, boolean through, Runnable draw) {
+        if (!IRIS || !through) {
+            draw.run();
+            return;
+        }
+
+        // Iris has already drawn the hand at the middle of clip depth. Keep the overlay behind it,
+        // but in front of terrain, without modifying the game's own projection buffer.
+        if (xray == null) {
+            xray = new PerspectiveProjectionMatrixBuffer("Atelier region projection");
+        }
+        var previous = RenderSystem.getProjectionMatrixBuffer();
+        var type = RenderSystem.getProjectionType();
+        var matrix = new Matrix4f().translation(0, 0, .32f).scale(1, 1, .12f).mul(context.projectionMatrix());
+        RenderSystem.setProjectionMatrix(xray.getBuffer(matrix), type);
+        try {
+            draw.run();
+        } finally {
+            RenderSystem.setProjectionMatrix(previous, type);
+        }
+    }
+
+    void focus(WorldRenderContext context, AABB cell) {
+        project(context, true, () -> focus(cell, context.camera().getPosition()));
+    }
+
+    private void focus(AABB cell, Vec3 camera) {
         var buffers = Minecraft.getInstance().renderBuffers().bufferSource();
         var box = cell.inflate(.017).move(-camera.x, -camera.y, -camera.z);
         var poses = new PoseStack();
@@ -57,7 +101,7 @@ final class RegionOverlay {
             RenderPipelines.register(RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
                     .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", "region_through"))
                     .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS)
-                    .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                    .withDepthTestFunction(THROUGH_DEPTH)
                     .withCull(false).withDepthWrite(false).build()),
             RenderType.CompositeState.builder().createCompositeState(false));
 
@@ -66,7 +110,7 @@ final class RegionOverlay {
                 .withLocation(ResourceLocation.fromNamespaceAndPath("atelier", name))
                 // Environmental fog can erase lines even after a successful depth test.
                 .withFragmentShader(ResourceLocation.withDefaultNamespace("core/position_color"))
-                .withDepthTestFunction(through ? DepthTestFunction.NO_DEPTH_TEST : DepthTestFunction.LEQUAL_DEPTH_TEST)
+                .withDepthTestFunction(through ? THROUGH_DEPTH : DepthTestFunction.LEQUAL_DEPTH_TEST)
                 .withDepthWrite(false).build());
         return RenderType.create("atelier_" + name, 1536, false, false, pipeline,
                 RenderType.CompositeState.builder()
@@ -118,6 +162,7 @@ final class RegionOverlay {
         var origin = Vec3.atLowerCornerOf(Values.point(layout, "scratchPlot"));
         String player = Values.required(layout, "player");
         drafts.add(new Draft(0, Values.box(layout).aabb().move(origin).inflate(.035), player, "", "", "", 0xff60e7cb));
+        DraftLabel.disambiguate(layout.getAsJsonArray("drafts"));
         for (var value : layout.getAsJsonArray("drafts")) {
             var item = value.getAsJsonObject();
             int n = item.get("number").getAsInt();
@@ -183,12 +228,13 @@ final class RegionOverlay {
             if (hover && client.screen == null && !d.box.contains(camera)) {
                 var card = cards.computeIfAbsent(d.number, unused -> new RegionCallout());
                 card.conversation = d.title.isEmpty() ? "" : I18n.get("atelier.conversation.linked", d.title);
-                card.update(context, d.box, outer
+                var name = outer
                         ? I18n.get("atelier.scratch.plot", d.player)
-                        : I18n.get("atelier.scratch.name", d.number), I18n.get("atelier.owner", d.player),
-                        outer ? I18n.get("atelier.scratch.count", drafts.size() - 1) : d.size,
-                        outer ? I18n.get("atelier.scratch.viewing") : I18n.get("atelier.scratch." + d.state), d.color,
-                        through, now);
+                        : I18n.get("atelier.scratch.name", d.number);
+                var size = outer ? I18n.get("atelier.scratch.count", drafts.size() - 1) : d.size;
+                var state = outer ? I18n.get("atelier.scratch.viewing") : I18n.get("atelier.scratch." + d.state);
+                card.update(context, d.box, name, I18n.get("atelier.owner", d.player), size, state, d.color, through,
+                        now);
             }
         }
 
@@ -228,9 +274,13 @@ final class RegionOverlay {
         var camera = context.camera().getPosition();
         double far = client.gameRenderer.getDepthFar();
         gridRange = ProjectionRange.blocks(client.options.renderDistance().get());
+        int overview = DistantView.overview();
+        gridRange = Math.max(gridRange, overview);
+        far = Math.max(far, overview);
         var sight = camera.add(client.player.getViewVector(1).scale(gridRange));
         var live = new HashSet<Integer>();
         var pointed = new HashSet<>(hits);
+
         for (var a : entries) {
             boolean invalid = anchors.dragging(a) && anchors.rejectedDrag() != null;
             var geometry = invalid ? anchors.rejectedDrag() : a;
@@ -252,7 +302,7 @@ final class RegionOverlay {
             visible.add(new Outline(box.move(-camera.x, -camera.y, -camera.z), color,
                     hover || (!inside && anchors.dragging(a)),
                     (hover || inside || anchors.dragging(a)
-                            || SelectionTool.active(client) && target.clip(camera, sight).isPresent())
+                            || (SelectionTool.active(client) || overview > 0) && target.clip(camera, sight).isPresent())
                                     ? box.move(-camera.x, -camera.y, -camera.z)
                                     : null));
             if (!invalid && anchors.editable(a) && SelectionTool.active(client)) {
@@ -347,9 +397,12 @@ final class RegionOverlay {
     }
 
     void render(WorldRenderContext context, RenderType depthTestedFill) {
-        if (visible.isEmpty()) {
-            return;
+        if (!visible.isEmpty()) {
+            project(context, through, () -> drawRegions(depthTestedFill));
         }
+    }
+
+    private void drawRegions(RenderType depthTestedFill) {
         var poses = new PoseStack();
         var renderer = Minecraft.getInstance();
         var buffers = renderer.renderBuffers().bufferSource();

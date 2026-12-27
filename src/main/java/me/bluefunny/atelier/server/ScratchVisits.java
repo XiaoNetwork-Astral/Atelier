@@ -16,9 +16,9 @@ import com.google.gson.JsonObject;
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -26,8 +26,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -39,7 +37,11 @@ import me.bluefunny.atelier.protocol.Values;
 
 /** The viewing copy is sent only to the visitor. It cannot tick or affect an adjacent test. */
 final class ScratchVisits {
-    record Scene(Map<BlockPos, BlockState> states, JsonObject layout) {
+    record Scene(List<ScratchDisplay.Plot> plots, JsonObject layout) {
+        boolean inRange(Vec3 position) {
+            // A large plot can extend beyond the old distance from the entry point.
+            return plots.stream().anyMatch(plot -> plot.bounds().aabb().distanceToSqr(position) < 1200 * 1200);
+        }
     }
 
     private record Return(ResourceKey<Level> level, Vec3 pos, float yaw, float pitch, GameType mode, boolean flying) {
@@ -77,15 +79,13 @@ final class ScratchVisits {
     private static final class View {
         final Return home;
         final UUID lease;
-        final BlockPos base;
-        final Map<BlockPos, BlockState> shown = new HashMap<>();
+        ScratchDisplay display = new ScratchDisplay();
         int ticks;
         String sent = "";
 
-        View(Return home, UUID lease, BlockPos base) {
+        View(Return home, UUID lease) {
             this.home = home;
             this.lease = lease;
-            this.base = base;
         }
     }
 
@@ -102,6 +102,12 @@ final class ScratchVisits {
 
     boolean watching(ServerPlayer player) {
         return visitors.containsKey(player.getUUID());
+    }
+
+    boolean creativeOrigin(ServerPlayer player) {
+        var view = visitors.get(player.getUUID());
+        return view != null && view.home.mode == GameType.CREATIVE && player.isSpectator()
+                && ScratchSpace.temporary(player.level());
     }
 
     void clear() {
@@ -139,7 +145,7 @@ final class ScratchVisits {
             home = fallback(p, p.level().getServer().getDefaultGameType());
         }
 
-        visitors.put(p.getUUID(), new View(home, null, BlockPos.ZERO));
+        visitors.put(p.getUUID(), new View(home, null));
         back(p);
     }
 
@@ -153,13 +159,21 @@ final class ScratchVisits {
         }
     }
 
-    void enter(ServerPlayer p, ScratchLevel world, UUID lease, int slot, BlockPos offset, BlockPos size) {
+    void enter(ServerPlayer p, ScratchLevel world, UUID lease, BlockPos offset, BlockBox box, ScratchCells<?> cells) {
+        var size = new BlockPos(box.sizeX(), box.sizeY(), box.sizeZ());
+        // Start near actual work instead of aiming at the empty centre of a large plot.
+        if (box.sizeX() > 48 || box.sizeZ() > 48 || box.sizeY() > 48) {
+            var focus = cells.isEmpty() ? BlockPos.ZERO : cells.iterator().next();
+            offset = offset.offset(focus).offset(-8, -8, -4);
+            size = new BlockPos(16, 16, 16);
+        }
+
         if (world != null && p.level() == world && watching(p)) {
             var previous = visitors.get(p.getUUID());
-            var view = new View(previous.home, lease, previous.base);
-            view.shown.putAll(previous.shown);
+            var view = new View(previous.home, lease);
+            view.display = previous.display;
             visitors.put(p.getUUID(), view);
-            if (!teleport(p, world, view.base.offset(offset), size)) {
+            if (!teleport(p, world, offset, size)) {
                 visitors.put(p.getUUID(), previous);
                 throw new IllegalStateException("Cannot teleport");
             }
@@ -171,7 +185,6 @@ final class ScratchVisits {
             throw new IllegalStateException("Visit unavailable");
         }
 
-        var base = new BlockPos(-4094 - slot * 2048, 64, -4094);
         var home = Return.capture(p);
         try {
             Files.createDirectories(ticket(p).getParent());
@@ -188,12 +201,12 @@ final class ScratchVisits {
 
         world.origins.put(p.getUUID(),
                 new Origin(home, p.gameMode.getPreviousGameModeForPlayer(), p.getAbilities().pack()));
-        visitors.put(p.getUUID(), new View(home, lease, base));
+        visitors.put(p.getUUID(), new View(home, lease));
         try {
             if (!p.isSpectator() && !p.setGameMode(GameType.SPECTATOR)) {
                 throw new IllegalStateException("Spectator unavailable");
             }
-            if (!teleport(p, world, base.offset(offset), size)) {
+            if (!teleport(p, world, offset, size)) {
                 throw new IllegalStateException("Cannot teleport");
             }
 
@@ -209,7 +222,7 @@ final class ScratchVisits {
     }
 
     private static boolean teleport(ServerPlayer p, ServerLevel world, BlockPos at, BlockPos size) {
-        double distance = Math.max(6, Math.max(size.getX() * .75, size.getY() * .9));
+        double distance = Math.min(24, Math.max(6, Math.max(size.getX() * .75, size.getY() * .9)));
         double height = size.getY() * .75 + 2;
         float pitch = (float) Math.toDegrees(Math.atan2(height + p.getEyeHeight() - size.getY() * .5,
                 distance + size.getZ() * .5));
@@ -256,7 +269,7 @@ final class ScratchVisits {
                 visitors.remove(id);
                 continue;
             }
-            if (!ScratchSpace.temporary(p.level()) || !p.isSpectator() || !p.blockPosition().closerThan(view.base, 1200)
+            if (!ScratchSpace.temporary(p.level()) || !p.isSpectator()
                     || view.lease == null) {
                 back(p);
                 continue;
@@ -271,35 +284,20 @@ final class ScratchVisits {
                 continue;
             }
 
-            var states = scene.states();
             var layout = scene.layout();
-            layout.add("scratchPlot", Values.point(view.base));
+            // Live simulations, validation samples and their block entity packets stay outside visitor range.
+            if (p.getZ() > -512 || !scene.inRange(p.position())) {
+                back(p);
+                continue;
+            }
+            layout.add("scratchPlot", Values.point(BlockPos.ZERO));
             String json = layout.toString();
             if (!view.sent.equals(json) || view.ticks == 12) {
                 ServerPlayNetworking.send(p, new AtelierPackets.Display(json));
                 view.sent = json;
             }
 
-            for (var pos : Set.copyOf(view.shown.keySet())) {
-                if (!states.containsKey(pos)) {
-                    p.connection.send(
-                            new ClientboundBlockUpdatePacket(view.base.offset(pos), Blocks.AIR.defaultBlockState()));
-                    view.shown.remove(pos);
-                }
-            }
-
-            for (var entry : states.entrySet()) {
-                var state = entry.getValue();
-                var pos = entry.getKey();
-                if (state.isAir() && !view.shown.containsKey(pos)) {
-                    continue;
-                }
-
-                var prior = view.shown.put(pos, state);
-                if (state != prior || view.ticks == 12 || view.ticks % 80 == 0) {
-                    p.connection.send(new ClientboundBlockUpdatePacket(view.base.offset(pos), state));
-                }
-            }
+            view.display.send(p, scene.plots(), view.ticks);
         }
     }
 }

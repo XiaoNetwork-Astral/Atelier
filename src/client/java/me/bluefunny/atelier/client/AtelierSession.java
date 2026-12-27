@@ -161,7 +161,8 @@ public final class AtelierSession {
     private static boolean archivable(Line line) {
         if (line.event()) {
             return line.status().equals("answered") || line.status().equals("skipped")
-                    || line.status().equals("decision") || line.status().equals("plan");
+                    || line.status().equals("decision") || line.status().equals("plan")
+                    || line.status().equals("compacted");
         }
 
         return line.delivered() && !line.author().equals("Atelier");
@@ -426,7 +427,8 @@ public final class AtelierSession {
                 0xff66ccff),
         COMPLETE("complete",
                 0xff57efa5),
-        INTERRUPTED("interrupted", 0xffff6574);
+        INTERRUPTED("interrupted", 0xffff6574),
+        PAUSED("paused", 0xffffa097);
 
         private final String key;
         public final int color;
@@ -459,7 +461,7 @@ public final class AtelierSession {
                 || tasks.running()) {
             return RunState.WORKING;
         }
-        return outcome;
+        return tasks.paused() ? RunState.PAUSED : outcome;
     }
 
     public void viewed() {
@@ -1020,7 +1022,7 @@ public final class AtelierSession {
         }
 
         if (busy()) {
-            return I18n.get("atelier.thinking");
+            return I18n.get(codex != null && codex.compacting() ? "atelier.compacting" : "atelier.thinking");
         }
         return "";
     }
@@ -1640,6 +1642,7 @@ public final class AtelierSession {
                     prompt -> (assignment == null ? team : assignment.ownerTeam()).codexPrompt(prompt, assignment),
                     socket::respond));
             codex.answered(this::answered);
+            codex.onCompacted(() -> event(I18n.get("atelier.compacted"), 0, 0, "compacted"));
             codex.history(thread);
             if (this == root) {
                 conversations.attached(Mode.CODEX.name(), id);
@@ -2238,6 +2241,10 @@ public final class AtelierSession {
         link.wake();
         deliver();
         return true;
+    }
+
+    void explainRepair(String reason) {
+        append(new Line(speaker(), reason, ""));
     }
 
     private void append(Line line) {
@@ -3141,378 +3148,392 @@ public final class AtelierSession {
                     .completedFuture(error("Construction paused. Wait for a new player message in this conversation."));
         }
 
-        if (tool.equals("atelier_agent_reply")) {
-            if (worker != null || codex == null || !ready() || design.reviewing() && !design.canReview()) {
-                throw new IllegalStateException("No active Codex lead.");
-            }
-            return CompletableFuture.completedFuture(content(team.answerNative(args)));
+        return switch (tool) {
+            case "atelier_agent_reply" -> answerAgent(args, worker);
+            case "atelier_team" -> invokeTeam(args, worker);
+            case "atelier_task" -> updateSchedule(args, worker);
+            case "atelier_action" -> invokeAction(tool, args, worker);
+            case "atelier_context" -> invokeContext(args, worker);
+            case "atelier_mark" -> markSelection(args, worker);
+            case "atelier_message" -> displayMessage(args);
+            case "atelier_capture" -> captureImage(args);
+            case "atelier_axiom" -> link.call(tool, args).thenApply(AtelierSession::content);
+            case "atelier_axiom_query" -> queryAxiom(args, worker);
+            case "atelier_scratch" -> invokeScratch(tool, args, worker);
+            case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain",
+                    "atelier_structure", "atelier_nbt" ->
+                invokeEdit(tool, args, worker);
+            case "atelier_section", "atelier_survey" -> invokeSurvey(tool, args);
+            case "atelier_project" -> invokeProject(tool, args);
+            default -> throw new IllegalArgumentException("Unknown Atelier tool");
+        };
+    }
+
+    private CompletableFuture<JsonObject> answerAgent(JsonObject args, Team.Agent worker) {
+        if (worker != null || codex == null || !ready() || design.reviewing() && !design.canReview()) {
+            throw new IllegalStateException("No active Codex lead.");
+        }
+        return CompletableFuture.completedFuture(content(team.answerNative(args)));
+    }
+
+    private CompletableFuture<JsonObject> invokeTeam(JsonObject args, Team.Agent worker) {
+        if ((design.reviewing() && !design.canReview())
+                && !Set.of("resize", "stash").contains(Values.text(args, "op", ""))) {
+            throw new IllegalStateException("Wait for the player.");
         }
 
-        if (tool.equals("atelier_team")) {
-            if ((design.reviewing() && !design.canReview())
-                    && !Set.of("resize", "stash").contains(Values.text(args, "op", ""))) {
-                throw new IllegalStateException("Wait for the player.");
-            }
+        return team.call(worker, args).thenApply(AtelierSession::content);
+    }
 
-            return team.call(worker, args).thenApply(AtelierSession::content);
+    private CompletableFuture<JsonObject> updateSchedule(JsonObject args, Team.Agent worker) {
+        if (worker != null) {
+            throw new IllegalStateException("Only the lead manages the schedule.");
+        }
+        if (results.building() && !tasks.awaitingVerification() && "set".equals(Values.text(args, "op", ""))) {
+            throw new IllegalStateException(
+                    "Wait for unplanned construction to settle before attaching a new schedule.");
         }
 
-        if (tool.equals("atelier_task")) {
-            if (worker != null) {
-                throw new IllegalStateException("Only the lead manages the schedule.");
+        var previous = tasks.steps();
+        var schedule = tasks.update(args);
+        if (!previous.equals(tasks.steps())) {
+            taskProgress(previous.isEmpty());
+        }
+
+        return CompletableFuture.completedFuture(content(schedule));
+    }
+
+    private CompletableFuture<JsonObject> invokeAction(String tool, JsonObject args, Team.Agent worker) {
+        String op = Values.text(args, "op", "");
+        if (Set.of("repair", "repair_page", "repair_accept", "repair_replan", "repair_end").contains(op)) {
+            if (worker != null || constructionPaused || !access.isDone() || access.isCompletedExceptionally()) {
+                throw new IllegalStateException("Repair unavailable");
             }
-            if (results.building() && !tasks.awaitingVerification() && "set".equals(Values.text(args, "op", ""))) {
+
+            return results.repair(args).thenApply(AtelierSession::content);
+        }
+        if (op.equals("claim")) {
+            if (constructionPaused || design.reviewing() && !design.canReview()) {
+                return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
+            }
+
+            String claimingScope = scope;
+            return results.claim(args).thenApply(receipt -> {
+                if (scope.equals(claimingScope)) {
+                    hadClaims = true;
+                }
+
+                for (var id : receipt.getAsJsonArray("regions")) {
+                    team.claimed(id.getAsInt());
+                }
+                return content(receipt);
+            });
+        }
+
+        if ((op.equals("present") || op.equals("finish")) && team.working()) {
+            return CompletableFuture.completedFuture(error("Finish delegated work and questions first."));
+        }
+        if (op.equals("present")) {
+            return design.submitComplete().thenApply(AtelierSession::content);
+        }
+
+        if (op.equals("finish")) {
+            if (design.hasDraft() && !design.reviewing()) {
+                if (design.size() > 0) {
+                    return CompletableFuture.completedFuture(error("Submit the design with action present."));
+                }
+
+                if (!design.locked()) {
+                    design.discard();
+                }
+            }
+            if (!managedModel()) {
+                answered("local");
+                finishRun(true);
+            }
+
+            if (!design.hasDraft()) {
+                results.seal();
+            }
+            return CompletableFuture.completedFuture(content(new JsonObject()));
+        }
+
+        if (changesWorld(tool, args)) {
+            return CompletableFuture.completedFuture(
+                    error("Only the player can change live work. Submit the complete design with action present."));
+        }
+
+        return invokeEdit(tool, args, worker);
+    }
+
+    private CompletableFuture<JsonObject> invokeContext(JsonObject args, Team.Agent worker) {
+        if (args.has("help")) {
+            String topic = Values.required(args, "help").replaceFirst("^atelier_", "");
+            if (worker != null && !worker.role().allows("atelier_" + topic, null)) {
+                throw new IllegalArgumentException("That operation belongs to the main agent.");
+            }
+
+            return CompletableFuture.completedFuture(
+                    content(ToolCatalog.help(Values.required(args, "help"), vision(),
+                            managedModel())));
+        }
+
+        if (args.has("message_id")) {
+            if (anchors.hasHidden()) {
                 throw new IllegalStateException(
-                        "Wait for unplanned construction to settle before attaching a new schedule.");
+                        "Saved selections are unavailable while private regions are active");
             }
 
-            var previous = tasks.steps();
-            var schedule = tasks.update(args);
-            if (!previous.equals(tasks.steps())) {
-                taskProgress(previous.isEmpty());
+            if (codex == null) {
+                String context = claudeChannel
+                        ? "Use selection from the player channel event."
+                        : api == null
+                                ? "Use context from the corresponding playerMessages entry."
+                                : "Use selection from the player input.";
+                return CompletableFuture.completedFuture(error("message_id is only for Codex. " + context));
             }
 
-            return CompletableFuture.completedFuture(content(schedule));
+            var selection = new JsonObject();
+            codex.addSelection(selection, Values.required(args, "message_id"));
+            return CompletableFuture.completedFuture(selection.has("submitted")
+                    ? content(selection)
+                    : error("No saved selection for that message. Check selection in the original input or "
+                            + "submittedMessages in atelier_context."));
+        }
+        // Add the pause state when the reply's player-message delivery is known.
+        var snapshot = contextSnapshot();
+        if (worker != null) {
+            worker.describe(snapshot);
+        }
+        return CompletableFuture.completedFuture(snapshot);
+    }
+
+    private CompletableFuture<JsonObject> markSelection(JsonObject args, Team.Agent worker) {
+        var mark = anchors.mark(Minecraft.getInstance(), args);
+        String owner = scope;
+        return root.access.thenApply(ignored -> {
+            if (owner.equals(scope) && worker == null && managedModel()) {
+                progress(I18n.get("atelier.progress.mark", mark.get("label").getAsString()),
+                        "selection", mark.get("id").getAsInt());
+            }
+
+            return content(mark);
+        });
+    }
+
+    private CompletableFuture<JsonObject> displayMessage(JsonObject args) {
+        if (codex != null) {
+            return CompletableFuture.completedFuture(error("Reply directly in the connected Codex thread."));
         }
 
-        if (tool.equals("atelier_action")) {
-            String op = Values.text(args, "op", "");
-            if (Set.of("repair", "repair_page", "repair_end").contains(op)) {
-                if (worker != null || constructionPaused || !access.isDone() || access.isCompletedExceptionally()) {
-                    throw new IllegalStateException("Repair unavailable");
-                }
-
-                return results.repair(args).thenApply(AtelierSession::content);
-            }
-            if (op.equals("claim")) {
-                if (constructionPaused || design.reviewing() && !design.canReview()) {
-                    return CompletableFuture.completedFuture(error("Wait for the player's next instruction."));
-                }
-
-                String claimingScope = scope;
-                return results.claim(args).thenApply(receipt -> {
-                    if (scope.equals(claimingScope)) {
-                        hadClaims = true;
-                    }
-
-                    for (var id : receipt.getAsJsonArray("regions")) {
-                        team.claimed(id.getAsInt());
-                    }
-                    return content(receipt);
-                });
-            }
-
-            if ((op.equals("present") || op.equals("finish")) && team.working()) {
-                return CompletableFuture.completedFuture(error("Finish delegated work and questions first."));
-            }
-            if (op.equals("present")) {
-                return design.submitComplete().thenApply(AtelierSession::content);
-            }
-
-            if (op.equals("finish")) {
-                if (design.hasDraft() && !design.reviewing()) {
-                    if (design.size() > 0) {
-                        return CompletableFuture.completedFuture(error("Submit the design with action present."));
-                    }
-
-                    if (!design.locked()) {
-                        design.discard();
-                    }
-                }
-                if (!managedModel()) {
-                    answered("local");
-                    finishRun(true);
-                }
-
-                if (!design.hasDraft()) {
-                    results.seal();
-                }
-                return CompletableFuture.completedFuture(content(new JsonObject()));
-            }
-
-            if (changesWorld(tool, args)) {
-                return CompletableFuture.completedFuture(
-                        error("Only the player can change live work. Submit the complete design with action present."));
-            }
+        var text = Values.required(args, "text");
+        if (text.length() > 8192) {
+            throw new IllegalArgumentException("Send a shorter message");
+        }
+        append(new Line(speaker(), text, ""));
+        if (!managedModel()) {
+            answered("local");
+            finishRun(true);
         }
 
-        switch (tool) {
-            case "atelier_context" -> {
-                if (args.has("help")) {
-                    String topic = Values.required(args, "help").replaceFirst("^atelier_", "");
-                    if (worker != null && !worker.role().allows("atelier_" + topic, null)) {
-                        throw new IllegalArgumentException("That operation belongs to the main agent.");
-                    }
+        var reply = new JsonObject();
+        reply.addProperty("displayed", true);
+        return CompletableFuture.completedFuture(content(reply));
+    }
 
-                    return CompletableFuture.completedFuture(
-                            content(ToolCatalog.help(Values.required(args, "help"), vision(),
-                                    managedModel())));
-                }
+    private CompletableFuture<JsonObject> captureImage(JsonObject args) {
+        if (!vision()) {
+            throw new IllegalArgumentException("Images disabled. Use survey map or section.");
+        }
 
-                if (args.has("message_id")) {
-                    if (anchors.hasHidden()) {
-                        throw new IllegalStateException(
-                                "Saved selections are unavailable while private regions are active");
-                    }
+        return pictures.capture(args, design.readVersion(args));
+    }
 
-                    if (codex == null) {
-                        String context = claudeChannel
-                                ? "Use selection from the player channel event."
-                                : api == null
-                                        ? "Use context from the corresponding playerMessages entry."
-                                        : "Use selection from the player input.";
-                        return CompletableFuture.completedFuture(error("message_id is only for Codex. " + context));
-                    }
+    private CompletableFuture<JsonObject> queryAxiom(JsonObject args, Team.Agent worker) {
+        String version = design.readVersion(args);
+        if (version != null) {
+            args.addProperty("review", version);
+        }
 
-                    var selection = new JsonObject();
-                    codex.addSelection(selection, Values.required(args, "message_id"));
-                    return CompletableFuture.completedFuture(selection.has("submitted")
-                            ? content(selection)
-                            : error("No saved selection for that message. Check selection in the original input or "
-                                    + "submittedMessages in atelier_context."));
-                }
-                // Add the pause state when the reply's player-message delivery is known.
-                var snapshot = contextSnapshot();
-                if (worker != null) {
-                    worker.describe(snapshot);
-                }
-                return CompletableFuture.completedFuture(snapshot);
-            }
+        args.addProperty("conversation", scope);
+        long grant = authorization;
+        return AxiomRunner
+                .query(link, args, overlays,
+                        () -> grant == authorization && ready() && (worker == null || worker.active()))
+                .thenApply(AtelierSession::content);
+    }
 
-            case "atelier_mark" -> {
-                var mark = anchors.mark(Minecraft.getInstance(), args);
-                String owner = scope;
-                return root.access.thenApply(ignored -> {
-                    if (owner.equals(scope) && worker == null && managedModel()) {
-                        progress(I18n.get("atelier.progress.mark", mark.get("label").getAsString()),
-                                "selection", mark.get("id").getAsInt());
-                    }
+    private CompletableFuture<JsonObject> invokeScratch(String tool, JsonObject args, Team.Agent worker) {
+        args.addProperty("conversationTitle", title());
+        args.addProperty("conversation", scope);
+        args.addProperty("operator", worker == null ? 0 : worker.id());
+        if (worker != null) {
+            args.addProperty("operatorName", worker.name());
+        }
 
-                    return content(mark);
-                });
-            }
-            case "atelier_message" -> {
-                if (codex != null) {
-                    return CompletableFuture.completedFuture(error("Reply directly in the connected Codex thread."));
-                }
-
-                var text = Values.required(args, "text");
-                if (text.length() > 8192) {
-                    throw new IllegalArgumentException("Send a shorter message");
-                }
-                append(new Line(speaker(), text, ""));
-                if (!managedModel()) {
-                    answered("local");
-                    finishRun(true);
-                }
-
-                var reply = new JsonObject();
-                reply.addProperty("displayed", true);
-                return CompletableFuture.completedFuture(content(reply));
-            }
-            case "atelier_capture" -> {
-                if (!vision()) {
-                    throw new IllegalArgumentException("Images disabled. Use survey map or section.");
-                }
-
-                return pictures.capture(args, design.readVersion(args));
-            }
-            case "atelier_axiom" -> {
-                return link.call(tool, args).thenApply(AtelierSession::content);
-            }
-
-            case "atelier_axiom_query" -> {
-                String version = design.readVersion(args);
-                if (version != null) {
-                    args.addProperty("review", version);
-                }
-
-                args.addProperty("conversation", scope);
-                long grant = authorization;
-                return AxiomRunner
-                        .query(link, args, overlays,
-                                () -> grant == authorization && ready() && (worker == null || worker.active()))
-                        .thenApply(AtelierSession::content);
-            }
-
-            case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_action", "atelier_shape",
-                    "atelier_terrain",
-                    "atelier_structure", "atelier_nbt" -> {
-                if (tool.equals("atelier_nbt") && !changesWorld(tool, args)) {
-                    var version = design.readVersion(args);
-                    if (version != null) {
-                        args.addProperty("review", version);
-                    }
-
-                    args.addProperty("conversation", scope);
-                    return link.call(tool, args).thenApply(data -> toolResult(worker, data));
-                }
-                if (tool.equals("atelier_action") && "resume".equals(Values.text(args, "op", ""))) {
-                    if (codex != null || api != null) {
-                        return CompletableFuture
-                                .completedFuture(error("Submit a new player message to resume construction."));
-                    }
-
-                    var resumed = new JsonObject();
-                    resumed.addProperty("constructionPaused", false);
-                    return CompletableFuture.completedFuture(content(resumed));
-                }
-                if (tool.equals("atelier_action") && "wait".equals(Values.text(args, "op", ""))) {
-                    return link.waitForAction(Values.id(args, "action").toString()).thenApply(AtelierSession::content);
-                }
-
-                if (tool.equals("atelier_shape")) {
-                    var part = new JsonObject();
-                    part.addProperty("shape", "native");
-                    part.addProperty("block", Values.required(args, "block"));
-                    part.addProperty("only", Values.text(args, "only", "all"));
-                    args.remove("only");
-                    part.add("mask", ShapeMask.encode(NativeShape.calculate(args)));
-                    var parts = new JsonArray();
-                    parts.add(part);
-                    args.add("parts", parts);
-                    tool = "atelier_build";
-                }
-
-                if (!args.has("request")) {
-                    args.addProperty("request", UUID.randomUUID().toString());
-                }
-                String mode = codex != null ? "Codex" : api != null ? apiMode() : claudeChannel ? "Claude" : "MCP";
-                presets.attach(args);
-                args.addProperty("agent",
-                        mode + "-" + authorization + (worker == null ? "" : "/worker-" + worker.id()) + "@" + scope);
-                args.addProperty("conversation", scope);
-                if (changesWorld(tool, args)) {
-                    team.guard(worker, args);
-                }
-
-                // File dialogs can outlive both the current grant and the world that opened them.
-                long fileLease = authorization;
-                var fileWorld = Minecraft.getInstance().level;
-                BooleanSupplier liveFile = () -> fileLease == authorization
-                        && Minecraft.getInstance().level == fileWorld && ready() && (worker == null || worker.active());
-                if (!tool.equals("atelier_action") && changesWorld(tool, args)) {
-                    String operation = tool;
-                    return design
-                            .submit(args,
-                                    () -> operation.equals("atelier_axiom_edit")
-                                            ? AxiomRunner.exchange(link, args, true,
-                                                    () -> liveFile.getAsBoolean() && !constructionPaused)
-                                            : operation.equals("atelier_structure")
-                                                    ? StructureFiles.exchange(FabricLoader.getInstance().getGameDir(),
-                                                            link,
-                                                            args, liveFile)
-                                                    : link.call(operation, args))
-                            .thenApply(data -> toolResult(worker, data));
-                }
-
-                if (tool.equals("atelier_structure")) {
-                    return StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link, args, liveFile)
-                            .thenApply(AtelierSession::content);
-                }
-            }
-
-            case "atelier_scratch" -> {
-                args.addProperty("conversationTitle", title());
-                if (worker != null) {
-                    args.addProperty("operatorName", worker.name());
-                }
-
-                args.addProperty("conversation", scope);
-                args.addProperty("operator", worker == null ? 0 : worker.id());
-                if (Values.required(args, "op").equals("import")) {
-                    var version = design.readVersion(args);
-                    if (version != null) {
-                        args.addProperty("review", version);
-                    }
-                }
-
-                if (Values.required(args, "op").equals("export")) {
-                    return link.call(tool, args).thenCompose(reply -> {
-                        if (reply.has("error")) {
-                            return CompletableFuture.completedFuture(content(reply));
-                        }
-
-                        ToolCatalog.checkBuildParts(reply);
-                        return invoke("atelier_build", reply, worker);
-                    });
-                }
-                return (ScratchSpace.local(args)
-                        ? AtelierClient.trial(args)
-                        : link.call(tool, args))
-                        .thenApply(data -> toolResult(worker, data));
-            }
-
-            case "atelier_section", "atelier_survey" -> {
-                if (tool.equals("atelier_section")) {
-                    args.addProperty("mode", "section");
-                }
-                args.addProperty("conversation", scope);
-                if ("distance".equals(Values.text(args, "mode", ""))) {
-                    var span = Anchors.pointSpan(Values.point(args, "from"), Values.point(args, "to"));
-                    span.remove("survey");
-                    span.addProperty("source", "coordinates");
-                    return CompletableFuture.completedFuture(content(span));
-                }
-
-                boolean mapImage = (vision())
-                        && "map".equals(Values.text(args, "mode", "")) && Values.flag(args, "image", false);
-                if (args.has("area") && !"walk".equals(Values.text(args, "mode", ""))) {
-                    var bounds = args.remove("area").getAsJsonObject();
-                    if (args.has("from") || args.has("to")) {
-                        throw new IllegalArgumentException("Use area or from/to");
-                    }
-
-                    args.add("from", bounds.get(bounds.has("from") ? "from" : "min"));
-                    args.add("to", bounds.get(bounds.has("to") ? "to" : "max"));
-                }
+        if (!changesWorld(tool, args)) {
+            if ("import".equals(Values.required(args, "op"))) {
                 var version = design.readVersion(args);
                 if (version != null) {
                     args.addProperty("review", version);
                 }
-
-                return link.call("atelier_survey", args).thenApply(result -> {
-                    result.addProperty("source", version == null ? "world" : "design");
-                    var reply = content(result);
-                    if (mapImage && result.has("rows")) {
-                        var picture = SurveyMap.image(result);
-                        if (!Values.flag(args, "detail", false)) {
-                            result.remove("rows");
-                        }
-
-                        reply = content(result);
-                        reply.getAsJsonArray("content").add(picture);
-                    }
-                    return reply;
-                });
             }
 
-            case "atelier_project" -> {
-                args.remove("projectRoots");
-                args.remove("protectionVersion");
-                args.addProperty("conversation", scope);
-                String origin = scope;
-                long lease = authorization;
-                return link.call(tool, args).thenCompose(result -> {
-                    if (!result.has("protectionVersion")) {
-                        return CompletableFuture.completedFuture(result);
-                    }
-
-                    return team.confirmProtection(Values.required(args, "name"), result, () -> {
-                        if (lease != authorization || constructionPaused || !origin.equals(scope)) {
-                            return CompletableFuture.completedFuture(Values
-                                    .error("Protection unchanged. Do not repeat without a new player instruction."));
-                        }
-
-                        args.add("protectionVersion", result.get("protectionVersion"));
-                        return link.call("atelier_project", args);
-                    });
-                }).thenApply(AtelierSession::content);
-            }
-
-            default -> throw new IllegalArgumentException("Unknown Atelier tool");
+            return (ScratchSpace.local(args)
+                    ? AtelierClient.trial(args)
+                    : link.call(tool, args)).thenApply(AtelierSession::content);
         }
+
+        // Exports pass through the same review and permission checks as other edits.
+        return invokeEdit(tool, args, worker);
+    }
+
+    private CompletableFuture<JsonObject> invokeEdit(String tool, JsonObject args, Team.Agent worker) {
+        if (tool.equals("atelier_nbt") && !changesWorld(tool, args)) {
+            var version = design.readVersion(args);
+            if (version != null) {
+                args.addProperty("review", version);
+            }
+
+            args.addProperty("conversation", scope);
+            return link.call(tool, args).thenApply(AtelierSession::content);
+        }
+        if (tool.equals("atelier_action") && "resume".equals(Values.text(args, "op", ""))) {
+            if (codex != null || api != null) {
+                return CompletableFuture
+                        .completedFuture(error("Submit a new player message to resume construction."));
+            }
+
+            var resumed = new JsonObject();
+            resumed.addProperty("constructionPaused", false);
+            return CompletableFuture.completedFuture(content(resumed));
+        }
+        if (tool.equals("atelier_action") && "wait".equals(Values.text(args, "op", ""))) {
+            return link.waitForAction(Values.id(args, "action").toString()).thenApply(AtelierSession::content);
+        }
+
+        if (tool.equals("atelier_shape")) {
+            var part = new JsonObject();
+            part.addProperty("shape", "native");
+            part.addProperty("block", Values.required(args, "block"));
+            part.addProperty("only", Values.text(args, "only", "all"));
+            args.remove("only");
+            part.add("mask", ShapeMask.encode(NativeShape.calculate(args)));
+            var parts = new JsonArray();
+            parts.add(part);
+            args.add("parts", parts);
+            tool = "atelier_build";
+        }
+
+        if (!args.has("request")) {
+            args.addProperty("request", UUID.randomUUID().toString());
+        }
+        String mode = codex != null ? "Codex" : api != null ? apiMode() : claudeChannel ? "Claude" : "MCP";
+        if (!tool.equals("atelier_scratch")) {
+            presets.attach(args);
+        }
+
+        args.addProperty("agent",
+                mode + "-" + authorization + (worker == null ? "" : "/worker-" + worker.id()) + "@" + scope);
+        args.addProperty("conversation", scope);
+        if (changesWorld(tool, args)) {
+            team.guard(worker, args);
+        }
+
+        // File dialogs can outlive both the current grant and the world that opened them.
+        long fileLease = authorization;
+        var fileWorld = Minecraft.getInstance().level;
+        BooleanSupplier liveFile = () -> fileLease == authorization
+                && Minecraft.getInstance().level == fileWorld && ready() && (worker == null || worker.active());
+        if (!tool.equals("atelier_action") && changesWorld(tool, args)) {
+            String operation = tool;
+            return design.submit(args, () -> exchangeEdit(operation, args, liveFile))
+                    .thenApply(AtelierSession::content);
+        }
+
+        if (tool.equals("atelier_structure")) {
+            return StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link, args, liveFile)
+                    .thenApply(AtelierSession::content);
+        }
+
         return link.call(tool, args).thenApply(AtelierSession::content);
+    }
+
+    private CompletableFuture<JsonObject> exchangeEdit(String tool, JsonObject args, BooleanSupplier liveFile) {
+        return switch (tool) {
+            case "atelier_axiom_edit" -> AxiomRunner.exchange(link, args, true,
+                    () -> liveFile.getAsBoolean() && !constructionPaused);
+            case "atelier_structure" -> StructureFiles.exchange(FabricLoader.getInstance().getGameDir(), link,
+                    args, liveFile);
+            default -> link.call(tool, args);
+        };
+    }
+
+    private CompletableFuture<JsonObject> invokeSurvey(String tool, JsonObject args) {
+        if (tool.equals("atelier_section")) {
+            args.addProperty("mode", "section");
+        }
+        args.addProperty("conversation", scope);
+        if ("distance".equals(Values.text(args, "mode", ""))) {
+            var span = Anchors.pointSpan(Values.point(args, "from"), Values.point(args, "to"));
+            span.remove("survey");
+            span.addProperty("source", "coordinates");
+            return CompletableFuture.completedFuture(content(span));
+        }
+
+        boolean mapImage = vision()
+                && "map".equals(Values.text(args, "mode", "")) && Values.flag(args, "image", false);
+        if (args.has("area") && !"walk".equals(Values.text(args, "mode", ""))) {
+            var bounds = args.remove("area").getAsJsonObject();
+            if (args.has("from") || args.has("to")) {
+                throw new IllegalArgumentException("Use area or from/to");
+            }
+
+            args.add("from", bounds.get(bounds.has("from") ? "from" : "min"));
+            args.add("to", bounds.get(bounds.has("to") ? "to" : "max"));
+        }
+        var version = design.readVersion(args);
+        if (version != null) {
+            args.addProperty("review", version);
+        }
+
+        return link.call("atelier_survey", args).thenApply(result -> {
+            result.addProperty("source", version == null ? "world" : "design");
+            var reply = content(result);
+            if (mapImage && result.has("rows")) {
+                var picture = SurveyMap.image(result);
+                if (!Values.flag(args, "detail", false)) {
+                    result.remove("rows");
+                }
+
+                reply = content(result);
+                reply.getAsJsonArray("content").add(picture);
+            }
+            return reply;
+        });
+    }
+
+    private CompletableFuture<JsonObject> invokeProject(String tool, JsonObject args) {
+        args.remove("projectRoots");
+        args.remove("protectionVersion");
+        args.addProperty("conversation", scope);
+        String origin = scope;
+        long lease = authorization;
+        return link.call(tool, args).thenCompose(result -> {
+            if (!result.has("protectionVersion")) {
+                return CompletableFuture.completedFuture(result);
+            }
+
+            return team.confirmProtection(Values.required(args, "name"), result, () -> {
+                if (lease != authorization || constructionPaused || !origin.equals(scope)) {
+                    return CompletableFuture.completedFuture(Values
+                            .error("Protection unchanged. Do not repeat without a new player instruction."));
+                }
+
+                args.add("protectionVersion", result.get("protectionVersion"));
+                return link.call("atelier_project", args);
+            });
+        }).thenApply(AtelierSession::content);
     }
 
     private JsonObject contextSnapshot() {
@@ -3555,6 +3576,7 @@ public final class AtelierSession {
         return switch (tool) {
             case "atelier_axiom_edit", "atelier_build", "atelier_stamp", "atelier_shape", "atelier_terrain" -> true;
             case "atelier_structure" -> "import".equals(op);
+            case "atelier_scratch" -> "export".equals(op);
             case "atelier_nbt" -> "patch".equals(op);
             case "atelier_action" -> switch (op) {
                 case "start", "replace_remaining", "undo", "redo" -> true;
@@ -3656,13 +3678,22 @@ public final class AtelierSession {
         return content(Values.error(description));
     }
 
-    private JsonObject toolResult(Team.Agent worker, JsonObject data) {
-        if (worker != null && worker.active() && data.has("error")
-                && "scratch_reset".equals(Values.text(data, "code", ""))) {
-            continueQuestion("[Atelier] 子代理 " + worker.id() + " 的草稿试验异常，此玩家的临时草稿维度已重置，原租约已失效，请先核对任务状态再调整方案");
+    void scratchUnavailable() {
+        event(I18n.get("atelier.scratch.unavailable"), 0, 0);
+        continueQuestion("[Atelier] 临时草稿维度创建失败，请检查服务器存储及模组。草稿仍在排队，稍后用 read 重试或用 release 释放");
+    }
+
+    void scratchReset(int diskMiB) {
+        String leases = "故障维度中已分地的租约已失效，原排队租约可用 read 核对当前状态";
+        if (diskMiB > 0) {
+            event(I18n.get("atelier.scratch.diskReset", diskMiB), 0, 0);
+            continueQuestion("[Atelier] 草稿维度临时文件总量超过 " + diskMiB
+                    + " MiB，已停跑并回收临时维度，请减少写盘。" + leases);
+            return;
         }
 
-        return content(data);
+        event(I18n.get("atelier.scratch.reset"), 0, 0);
+        continueQuestion("[Atelier] 草稿维度试跑异常，已停止并重置临时维度，请核对任务状态后调整方案。" + leases);
     }
 
     private static JsonObject content(JsonObject data) {

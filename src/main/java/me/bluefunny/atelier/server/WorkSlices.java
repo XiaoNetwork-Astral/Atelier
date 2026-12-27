@@ -26,12 +26,12 @@ final class WorkSlices {
                         } else {
                             try {
                                 result.complete(finish.get());
-                            } catch (RuntimeException failure) {
+                            } catch (RuntimeException | LinkageError | AssertionError | StackOverflowError failure) {
                                 result.completeExceptionally(failure);
                             }
                         }
                     });
-                } catch (RuntimeException failure) {
+                } catch (RuntimeException | LinkageError | AssertionError | StackOverflowError failure) {
                     result.completeExceptionally(failure);
                 }
             }

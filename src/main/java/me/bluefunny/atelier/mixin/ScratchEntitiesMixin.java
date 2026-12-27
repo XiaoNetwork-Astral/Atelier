@@ -16,7 +16,7 @@ import net.minecraft.world.phys.AABB;
 
 import me.bluefunny.atelier.server.ScratchSpace;
 
-/** Only the current trial can see its probes. They never join a level or the player list. */
+/** The active lease sees its own entities and probes, never real spectators or other leases. */
 @Mixin(Level.class)
 abstract class ScratchEntitiesMixin {
     @Inject(method = "getEntities(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;)Ljava/util/List;", at = @At("HEAD"), cancellable = true)

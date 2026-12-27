@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,6 +65,16 @@ public final class BuildMaterials {
 
     static Material direct(ServerLevel level, String specification) {
         return PlacementRules.resolve(level, specification, null, new JsonObject());
+    }
+
+    public static BiFunction<BlockPos, BlockState, BlockState> scratch(ServerLevel level, JsonObject part) {
+        if (!part.has("palette") && !part.has("seed") && !part.has("waxed")) {
+            var state = Values.state(level, Values.required(part, "block"));
+            return (pos, before) -> state;
+        }
+
+        var material = read(level, part, null, new HashMap<>());
+        return (pos, before) -> material.apply(pos, before).state();
     }
 
     static BiFunction<BlockPos, BlockState, BlockImage> read(ServerLevel level, JsonObject part, JsonObject rules,

@@ -1,19 +1,14 @@
 package me.bluefunny.atelier.server;
 
 import java.util.List;
-import java.util.Objects;
-import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -32,7 +27,7 @@ final class NbtTools {
     private record Image(BlockPos pos, BlockState state, CompoundTag data, JsonObject description) {
     }
 
-    private static void requireRead(ServerPlayer player) {
+    static void requireRead(ServerPlayer player) {
         if (!WorldSurvey.canRead(player) || !Structures.canReadContents(player)) {
             throw new IllegalStateException(
                     "Reading block entities requires creative mode, contents and Axiom permissions");
@@ -95,11 +90,8 @@ final class NbtTools {
                     var result = new JsonObject();
                     result.add("at", first.description);
                     result.add("other", second.description);
-                    var paths = new JsonArray();
-                    diff(first.data, second.data, new JsonArray(), paths);
-                    result.add("changedPaths", paths);
+                    NbtDifferences.paths(first.data, second.data, result);
                     result.addProperty("same", first.state == second.state && first.data.equals(second.data));
-                    result.addProperty("pathLimitReached", paths.size() >= 128);
                     if (result.toString().length() > 180000) {
                         throw new IllegalArgumentException("Large NBT comparison, read each block separately");
                     }
@@ -160,33 +152,26 @@ final class NbtTools {
                     if (args.has("at")) {
                         access.checkRead(before.pos);
                     }
-                });
+                }, null);
     }
 
-    private static void diff(Tag first, Tag second, JsonArray path, JsonArray paths) {
-        if (paths.size() >= 128 || Objects.equals(first, second)) {
-            return;
+    /** Include only changed fields. Permission is evaluated again for every page and decision. */
+    static boolean canReadChanges(ServerPlayer player, BlockImage target, BlockImage actual) {
+        if (target.data() == null || target.data().equals(actual.data())) {
+            return true;
         }
-        if (first instanceof CompoundTag a && second instanceof CompoundTag b) {
-            var names = new TreeSet<>(a.keySet());
-            names.addAll(b.keySet());
+        try {
+            requireRead(player);
+            NbtCodec.check(player, target.state());
+            NbtPatch.check(target.data());
+            if (actual.data() != null) {
+                NbtCodec.check(player, actual.state());
+                NbtPatch.check(actual.data());
+            }
+        } catch (IllegalStateException | IllegalArgumentException denied) {
+            return false;
+        }
 
-            for (var name : names) {
-                if (paths.size() >= 128) {
-                    break;
-                }
-                var nested = path.deepCopy();
-                nested.add(name);
-                diff(a.get(name), b.get(name), nested, paths);
-            }
-        } else if (first instanceof ListTag a && second instanceof ListTag b) {
-            for (int i = 0; i < Math.max(a.size(), b.size()) && paths.size() < 128; i++) {
-                var nested = path.deepCopy();
-                nested.add(Integer.toString(i));
-                diff(i < a.size() ? a.get(i) : null, i < b.size() ? b.get(i) : null, nested, paths);
-            }
-        } else {
-            paths.add(path);
-        }
+        return true;
     }
 }

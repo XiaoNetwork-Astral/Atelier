@@ -35,6 +35,7 @@ import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.ScratchSpace;
 
 /** A single user's intent, independent of how many native dispatches it needs. Server thread only. */
 public final class BuildAction {
@@ -287,6 +288,7 @@ public final class BuildAction {
     public void applyProtections(List<BuildAction> original) {
         for (var source : original) {
             instruments.addAll(source.instruments);
+            scratchAccess |= source.scratchAccess;
             if (source.nbtAccess != null) {
                 requireNbt(source.nbtAccess);
             }
@@ -908,6 +910,12 @@ public final class BuildAction {
     }
 
     private final EnumSet<AxiomTool> instruments = EnumSet.noneOf(AxiomTool.class);
+    private boolean scratchAccess;
+
+    public void requireScratch() {
+        scratchAccess = true;
+    }
+
     private Predicate<ServerPlayer> nbtAccess;
 
     public boolean requiresNbt() {
@@ -936,12 +944,17 @@ public final class BuildAction {
 
     public void checkInstruments(ServerPlayer player) {
         checkNbt(player);
+        if (scratchAccess && !ScratchSpace.canUse(player)) {
+            throw new IllegalStateException("Scratch access revoked");
+        }
+
         importAccess.require(player);
         instruments.forEach(t -> t.require(player));
     }
 
     private boolean toolsAllowed(ServerPlayer player) {
-        return player != null && (nbtAccess == null || nbtAccess.test(player)) && importAccess.allowed(player)
+        return player != null && (!scratchAccess || ScratchSpace.canUse(player))
+                && (nbtAccess == null || nbtAccess.test(player)) && importAccess.allowed(player)
                 && instruments.stream().allMatch(t -> t.allowed(player));
     }
 
@@ -949,7 +962,8 @@ public final class BuildAction {
         if (phase != Phase.RUNNING) {
             return false;
         }
-        if ((nbtAccess != null || !instruments.isEmpty() || importAccess != Structures.ImportAccess.NONE)
+        if ((scratchAccess || nbtAccess != null || !instruments.isEmpty()
+                || importAccess != Structures.ImportAccess.NONE)
                 && !toolsAllowed(level.getServer().getPlayerList().getPlayer(owner))) {
             markStopping("Tool or import permission revoked");
             return false;

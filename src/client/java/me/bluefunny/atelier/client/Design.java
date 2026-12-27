@@ -297,6 +297,10 @@ public final class Design {
         }
     }
 
+    boolean canAbandonRepair(String original) {
+        return original.equals(repair) && !reviewing() && pending == 0 && !approving && !restoring;
+    }
+
     public void discard() {
         if (version == null || approving) {
             return;
@@ -364,6 +368,27 @@ public final class Design {
                                 : ready && !automatic
                                         ? "awaiting_player"
                                         : automatic ? "auto_on_present" : "player_on_present");
+    }
+
+    CompletableFuture<JsonObject> replan(String original, JsonObject request) {
+        if (version != null) {
+            throw new IllegalStateException("A design is already pending");
+        }
+        String current = UUID.randomUUID().toString();
+        request.addProperty("review", current);
+        repair = original;
+        version = current;
+        pending++;
+        return session.link().call("repair_replan", request).whenComplete((result, error) -> {
+            if (!current.equals(version)) {
+                return;
+            }
+
+            pending--;
+            if (error != null || !Values.flag(result, "replan", false)) {
+                reset();
+            }
+        });
     }
 
     CompletableFuture<JsonObject> repair(String original, JsonObject request) {

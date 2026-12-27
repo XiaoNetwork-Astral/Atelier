@@ -91,6 +91,12 @@ public final class AtelierPackets {
         return remaining.isEmpty();
     }
 
+    /** These controls transfer the visitor before the server can return the receipt. */
+    public static boolean visit(JsonObject args) {
+        var op = args.get("op");
+        return op != null && op.isJsonPrimitive() && Set.of("visit", "back").contains(op.getAsString());
+    }
+
     // Unknown operations must never be retried as reads.
     public static boolean readOnly(String tool, JsonObject args) {
         String op = args.has("op") && args.get("op").isJsonPrimitive() ? args.get("op").getAsString() : "";
@@ -98,6 +104,7 @@ public final class AtelierPackets {
             case "atelier_axiom", "axiom_scene", "repair_page", "receipt_lookup", "selection_masks", "scene",
                     "atelier_survey", "structure_export" ->
                 true;
+            case "atelier_scratch" -> Set.of("read", "limits").contains(op);
             case "atelier_nbt" -> Set.of("read", "diff", "inspect", "simulate").contains(op);
             case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait").contains(op);
             case "atelier_project" -> Set.of("", "resume", "list", "history", "projects", "get").contains(op);

@@ -412,7 +412,7 @@ final class NbtTrial {
 
         if (error != null && (cancelled || !diagnostic || level.failed())) {
             receipt.completeExceptionally(
-                    level.failed() ? new ScratchLevel.Reset(level.failure()) : new IllegalStateException(error));
+                    level.failed() ? new ScratchLevel.Reset(level) : new IllegalStateException(error));
             return;
         }
 

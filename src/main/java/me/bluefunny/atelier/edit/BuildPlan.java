@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
@@ -195,6 +196,41 @@ public final class BuildPlan {
 
         plan.checkTargets();
         return plan;
+    }
+
+    // A draft stays on the server. Its cells share the same section index, preview and approval as normal builds.
+    private BiConsumer<BlockPos, BlockImage> checkSource;
+    private Runnable scratchAccess;
+
+    public static BuildPlan scratch(JsonObject args, Runnable access,
+            BiConsumer<BlockPos, BlockImage> checkSource) {
+        var plan = new BuildPlan();
+        plan.constraints(args);
+        plan.raster = new ShapePages<>();
+        plan.scratchAccess = access;
+        plan.checkSource = checkSource;
+        return plan;
+    }
+
+    public void checkScratchAccess() {
+        if (scratchAccess != null) {
+            scratchAccess.run();
+        }
+    }
+
+    public boolean fromScratch() {
+        return scratchAccess != null;
+    }
+
+    public BiConsumer<BlockPos, BlockImage> scratchWriter() {
+        var palette = new HashMap<BlockImage, Part>();
+        return (pos, image) -> {
+            if (image.data() != null && nbt == null) {
+                nbt = new NbtBatch();
+            }
+
+            raster.add(palette.computeIfAbsent(image, Part::new), pos);
+        };
     }
 
     public boolean paged() {
@@ -416,16 +452,6 @@ public final class BuildPlan {
         return value.getAsJsonArray();
     }
 
-    private static List<BlockPos> points(JsonObject part, String key) {
-        var result = new ArrayList<BlockPos>();
-        if (!part.has(key) || !part.get(key).isJsonArray()) {
-            throw new IllegalArgumentException("Provide a list of coordinates in " + key);
-        }
-
-        part.getAsJsonArray(key).forEach(point -> result.add(Values.point(point, key)));
-        return result;
-    }
-
     private void emit(JsonObject part, int index, boolean fastBoxBatches, Consumer<BlockPos> sink) {
         int shell = Values.integer(part, "shell", 0, 0, 128);
         int width = Values.integer(part, "width", 1, 1, 256);
@@ -441,12 +467,12 @@ public final class BuildPlan {
             }
 
             case "line" -> Shapes.line(Values.point(part, "from"), Values.point(part, "to"), width, height, sink);
-            case "sweep" -> Shapes.sweep(points(part, "points"), points(part, "section"),
+            case "sweep" -> Shapes.sweep(Values.points(part, "points"), Values.points(part, "section"),
                     Values.flag(part, "bezier", false), sink);
-            case "bezier" -> Shapes.bezier(points(part, "points"), width, height, sink);
+            case "bezier" -> Shapes.bezier(Values.points(part, "points"), width, height, sink);
             case "revolve" -> {
                 var center = Values.point(part, "center");
-                var controls = points(part, "points");
+                var controls = Values.points(part, "points");
                 if (part.has("axisDirection") || part.has("tolerance")) {
                     var axis = part.has("axisDirection") ? Values.point(part, "axisDirection") : new BlockPos(0, 1, 0);
                     if (part.has("tolerance") && (!part.get("tolerance").isJsonPrimitive()
@@ -679,6 +705,10 @@ public final class BuildPlan {
 
             var chunk = currentChunk(level, view, pos, checkedChunks);
             var before = BlockImage.read(chunk, pos);
+            if (checkSource != null) {
+                checkSource.accept(pos, before);
+            }
+
             var visible = view.state(pos);
             if (keep.stream().anyMatch(test -> test.test(before.state()) || test.test(visible))) {
                 excluded.put(pos, "protected material");
@@ -746,6 +776,8 @@ public final class BuildPlan {
                 if (target.matches(before) && prior == null) {
                     continue;
                 }
+            } else if (fromScratch() && target.data() != null) {
+                target = nbt.track(target);
             } else if (carry) {
                 // Resample a changed state before it can replace a staged block entity.
                 if (nbt == null) {

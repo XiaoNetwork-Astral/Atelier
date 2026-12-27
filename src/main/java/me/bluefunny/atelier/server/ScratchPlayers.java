@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -12,10 +13,14 @@ import com.mojang.authlib.GameProfile;
 import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.mixin.ScratchPlayerData;
@@ -42,6 +47,16 @@ final class ScratchPlayers {
         }
     }
 
+    static void interact(ServerLevel level, BlockPos pos, Direction face,
+            ItemStack held) {
+        var probe = new Probe(level);
+        probe.setPos(Vec3.atBottomCenterOf(pos.relative(face)));
+        var hit = new BlockHitResult(Vec3.atCenterOf(pos), face, pos, false);
+        var hand = InteractionHand.MAIN_HAND;
+        probe.setItemInHand(hand, held);
+        probe.gameMode.useItemOn(probe, level, held, hand, hit);
+    }
+
     private static final class Route {
         final Vec3 target;
         int start;
@@ -61,10 +76,6 @@ final class ScratchPlayers {
             end = Values.integer(item, "until", ticks, start + 1, ticks);
             feet = point(item, "at", box);
             target = item.has("to") ? point(item, "to", box) : null;
-            if (target != null && target.y != feet.y) {
-                throw new IllegalArgumentException("Walk on the horizontal plane or omit to for a passenger");
-            }
-
             low = high = feet.y;
         }
 
@@ -82,7 +93,7 @@ final class ScratchPlayers {
                 probe = new Probe(world);
                 probe.setPos(origin.add(feet));
                 if (!world.noCollision(probe, probe.getBoundingBox())) {
-                    throw new IllegalArgumentException("Player starts inside a solid block");
+                    throw new ScratchInput.Invalid("Player starts inside a solid block");
                 }
 
                 probe.setDeltaMovement(velocity);
@@ -90,7 +101,8 @@ final class ScratchPlayers {
             var direction = target == null ? Vec3.ZERO : target.subtract(feet).multiply(1, 0, 1);
             var step = direction.scale(1 / Math.max(1, direction.length() / 0.2));
             var motion = probe.getDeltaMovement();
-            var delta = step.add(motion.x, Math.max(-3.9, motion.y - 0.08), motion.z);
+            boolean jump = target != null && target.y > feet.y + 0.1 && probe.onGround();
+            var delta = step.add(motion.x, jump ? 0.42 : Math.max(-3.9, motion.y - 0.08), motion.z);
             probe.setDeltaMovement(delta);
             probe.move(MoverType.SELF, delta);
             blocked |= probe.horizontalCollision;
@@ -106,7 +118,7 @@ final class ScratchPlayers {
             var bounds = probe.getBoundingBox().move(origin.scale(-1));
             if (bounds.minX < 0 || bounds.minY < 0 || bounds.minZ < 0 ||
                     bounds.maxX > box.sizeX() || bounds.maxY > box.sizeY() || bounds.maxZ > box.sizeZ()) {
-                throw new IllegalArgumentException(
+                throw new ScratchInput.Invalid(
                         "Player crossed scratch boundary at " + BlockPos.containing(feet).toShortString());
             }
         }
@@ -123,7 +135,7 @@ final class ScratchPlayers {
             item.addProperty("maxY", high);
             item.addProperty("blocked", blocked);
             if (target != null) {
-                item.addProperty("arrived", feet.subtract(target).horizontalDistance() < 0.01);
+                item.addProperty("arrived", feet.distanceTo(target) < 0.01);
             }
 
             return item;
@@ -137,11 +149,13 @@ final class ScratchPlayers {
         this.box = box;
         if (args.has("players")) {
             var list = args.getAsJsonArray("players");
-            if (list.size() > 4) {
-                throw new IllegalArgumentException("Use at most four test players");
-            }
-
             list.forEach(v -> routes.add(new Route(v.getAsJsonObject(), box, ticks)));
+        }
+    }
+
+    void prepare(Consumer<BlockPos> hold) {
+        for (var route : routes) {
+            hold.accept(BlockPos.containing(route.feet));
         }
     }
 

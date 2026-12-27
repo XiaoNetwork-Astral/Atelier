@@ -412,6 +412,14 @@ public final class Workspace {
 
     void register() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            var hud = hudWindows(client);
+            if (hud != null) {
+                var selections = hud.find(SelectionScreen.class);
+                if (selections != null) {
+                    selections.update();
+                }
+            }
+
             if (exit != null && System.nanoTime() - exit.start() >= Motion.CLOSE) {
                 exit = null;
             }

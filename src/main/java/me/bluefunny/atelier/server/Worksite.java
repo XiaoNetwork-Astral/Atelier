@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -538,6 +540,12 @@ final class Worksite {
                 }
             }
 
+            for (var cycle : repairs.values()) {
+                if (id.equals(cycle.staged) && conversation.equals(cycle.conversation)) {
+                    cycle.staged = null;
+                }
+            }
+
             report.addProperty("discarded", true);
             return report;
         }
@@ -583,6 +591,10 @@ final class Worksite {
         if (source != null && (retry == null || !id.equals(retry.staged) || retry.project != history
                 || !conversation.equals(retry.conversation))) {
             throw new IllegalStateException("Repair expired");
+        }
+        if (retry != null) {
+            retry.checkRead(access());
+            retry.checkRevision(occupied);
         }
 
         boolean presenting = operation.equals("design_present");
@@ -722,8 +734,8 @@ final class Worksite {
         }
     }
 
-    private record PendingPlan(JsonObject arguments, String agent, String label,
-            CompletableFuture<JsonObject> receipt) {
+    private record PendingPlan(UUID request, JsonObject arguments, String agent, String label, int pace, int interval,
+            UUID design, boolean preview, CompletableFuture<JsonObject> receipt) {
     }
 
     private final HistoryStorage storage;
@@ -1054,7 +1066,7 @@ final class Worksite {
                             throw new IllegalStateException("World changed during verification. Retry the check.");
                         }
 
-                        var result = r.finish();
+                        var result = r.finish(player);
                         if (r.clean()) {
                             repairs.remove(id, r);
                         } else {
@@ -1092,7 +1104,21 @@ final class Worksite {
             return r.extend();
         }
 
-        return r.page(Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE), Values.flag(args, "points", false));
+        if (operation.equals("repair_accept")) {
+            return r.decide(player, args, null);
+        }
+        if (operation.equals("repair_replan")) {
+            var version = Values.id(args, "review");
+            if (repairs.containsKey(version) || reviews.containsKey(version) || revisions.containsKey(version)
+                    || repairs.values().stream().anyMatch(c -> version.equals(c.staged))
+                    || history.pending().stream().anyMatch(a -> version.equals(a.design()))) {
+                throw new IllegalArgumentException("Use a fresh design for a correction");
+            }
+
+            return r.decide(player, args, version);
+        }
+        return r.page(player, Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE),
+                Values.flag(args, "points", false), Values.text(args, "nbtCursor", ""));
     }
 
     CompletableFuture<JsonObject> repair(ServerPlayer player, JsonObject args) {
@@ -1152,6 +1178,19 @@ final class Worksite {
         }
     }
 
+    <T> CompletableFuture<T> copyArea(Iterator<BlockPos> positions, Runnable check,
+            Consumer<BlockPos> copy,
+            Supplier<T> finish) {
+        return slices.run(() -> {
+            check.run();
+            for (int i = 0; i < 4096 && positions.hasNext(); ++i) {
+                copy.accept(positions.next());
+            }
+
+            return CompletableFuture.completedFuture(positions.hasNext());
+        }, finish);
+    }
+
     CompletableFuture<JsonObject> submit(ServerPlayer player, JsonObject args,
             Supplier<CompletableFuture<BuildPlan>> make) {
         UUID request = requestId(args);
@@ -1200,170 +1239,186 @@ final class Worksite {
         int interval = Values.integer(args, "interval", 0, 0, 200);
 
         var receipt = new CompletableFuture<JsonObject>();
-        var pending = new PendingPlan(args, agent, label, receipt);
+        var pending = new PendingPlan(request, args, agent, label, pace, interval, design, preview, receipt);
         planning.put(request, pending);
         try {
-            make.get().thenCompose(plan -> {
-                if (receipt.isDone()) {
-                    throw new IllegalStateException("Cancelled before survey");
-                }
-                if (plan.nbt() != null) {
-                    if (scratch == null || !preview) {
-                        throw new IllegalStateException("Use a reviewed design for NBT edits");
-                    }
-
-                    scratch.requireNbt(player);
-                    plan.nbt().bind(state -> scratch.defaults(player, state));
-                }
-
-                var revision = design == null ? null : revisions.get(design);
-                var overlay = projection(args);
-                var protections = book.protections();
-                var rules = access();
-                var links = args.has("parts") || args.has("instrument")
-                        ? new Connections.Plan(level, pos -> !rules.hiddenCell(pos), overlay::find,
-                                neighbors(player, args, plan))
-                        : null;
-                var assembled = new DraftAssembly(plan.paged(), links);
-                var reader = Values.text(args, "conversation", "");
-
-                // Permissions, protections and the reviewed version can change between survey pages.
-                Runnable guard = () -> {
-                    requireBuild(player);
-                    plan.importAccess().require(player);
-                    if (plan.requiresNbt()) {
-                        if (!preview || scratch == null) {
-                            throw new IllegalStateException("Use a reviewed design for NBT edits");
-                        }
-
-                        scratch.requireNbt(player);
-                    }
-                    if (receipt.isDone() || design != null && revision != revisions.get(design)
-                            || !rules.equals(access()) || !protections.equals(book.protections())) {
-                        throw new IllegalStateException(
-                                "Plan, permissions or protections changed during preparation. Retry.");
-                    }
-                };
-
-                Supplier<CompletableFuture<Boolean>> step = () -> {
-                    guard.run();
-                    if (plan.paged()) {
-                        if (!plan.nextPage()) {
-                            return CompletableFuture.completedFuture(false);
-                        }
-
-                        if (plan.targets().isEmpty()) {
-                            return CompletableFuture.completedFuture(true);
-                        }
-                    }
-                    return plan.survey(player, receipt::isDone).thenApply(view -> {
-                        guard.run();
-                        var positions = new SectionCells();
-                        positions.addAll(plan.observedReferences());
-                        positions.addAll(plan.targets());
-                        positions.sections((id, cells) -> {
-                            assembled.observed.add(id, cells);
-                            if (plan.paged()) {
-                                var pos = SectionPos.of(id)
-                                        .relativeToBlockPos((short) cells.nextSetBit(0));
-                                marks.watch(scope, view.chunk(pos), id, cells);
-                            }
-                        });
-
-                        if (!marks.stale(scope, reader, positions).isEmpty()) {
-                            return false;
-                        }
-                        var part = plan.prepare(player, view.withProjection(overlay), protections);
-                        assembled.append(plan, part);
-                        return plan.paged();
-                    });
-                };
-                Supplier<CompletableFuture<JsonObject>> finish = () -> {
-                    guard.run();
-                    var changes = marks.stale(scope, reader, assembled.observed);
-                    if (!changes.isEmpty()) {
-                        return CompletableFuture.completedFuture(reread(changes));
-                    }
-
-                    var draft = assembled.finish(plan);
-                    var neighbors = assembled.updates();
-                    var replaced = assembled.replaced;
-                    changes = marks.stale(scope, reader, assembled.observed);
-                    if (!changes.isEmpty()) {
-                        return CompletableFuture.completedFuture(reread(changes));
-                    }
-
-                    checkAssignment(args, draft.edits());
-                    if (!preview || plan.requiresNbt()) {
-                        checkConstruction(reader, draft.edits());
-                    }
-
-                    if (plan.nbt() != null && !draft.edits().isEmpty()) {
-                        var samples = plan.nbt().samples(draft.edits());
-                        if (!samples.isEmpty()) {
-                            return scratch.validate(player, samples, NbtTrial.MIN_TICKS, false, guard)
-                                    .thenApply(report -> {
-                                        guard.run();
-
-                                        // The NBT trial advances the server clock. Check the observations again before
-                                        // accepting.
-                                        var stale = marks.stale(scope, reader, assembled.observed);
-                                        if (!stale.isEmpty()) {
-                                            return reread(stale);
-                                        }
-                                        checkConstruction(reader, draft.edits());
-                                        plan.feedback().add("nbtTrial", report);
-                                        return accept(player, args, request, agent, label, pace, interval, design, true,
-                                                plan, draft, neighbors, replaced, assembled);
-                                    });
-                        }
-                    }
-
-                    return CompletableFuture.completedFuture(
-                            accept(player, args, request, agent, label, pace, interval, design, preview,
-                                    plan, draft, neighbors, replaced, assembled));
-                };
-                receipt.whenComplete((ignored, failure) -> assembled.close());
-                if (plan.paged()) {
-                    return slices.run(step, finish).thenCompose(future -> future);
-                }
-
-                return step.get().thenCompose(last -> finish.get());
-            }).whenComplete((result, failure) -> {
-                planning.remove(request, pending);
-                releaseRevision(design);
-                if (failure == null) {
-                    receipt.complete(result);
-                } else {
-                    receipt.completeExceptionally(failure);
-                }
-            });
+            make.get().thenCompose(plan -> preparePlan(player, pending, plan))
+                    .whenComplete((result, failure) -> completePlan(pending, result, failure));
         } catch (RuntimeException failure) {
-            planning.remove(request, pending);
-            releaseRevision(design);
-            receipt.completeExceptionally(failure);
+            completePlan(pending, null, failure);
         }
 
         return receipt;
     }
 
-    private JsonObject accept(ServerPlayer player, JsonObject args, UUID request, String agent, String label,
-            int pace, int interval, UUID design, boolean preview, BuildPlan plan, BuildPlan.Draft draft,
+    private void completePlan(PendingPlan pending, JsonObject result, Throwable failure) {
+        planning.remove(pending.request(), pending);
+        releaseRevision(pending.design());
+        if (failure == null) {
+            pending.receipt().complete(result);
+        } else {
+            pending.receipt().completeExceptionally(failure);
+        }
+    }
+
+    private CompletableFuture<JsonObject> preparePlan(ServerPlayer player, PendingPlan pending, BuildPlan plan) {
+        var receipt = pending.receipt();
+        var args = pending.arguments();
+        var design = pending.design();
+        boolean preview = pending.preview();
+        if (receipt.isDone()) {
+            throw new IllegalStateException("Cancelled before survey");
+        }
+        if (plan.nbt() != null) {
+            if (scratch == null || !preview) {
+                throw new IllegalStateException("Use a reviewed design for NBT edits");
+            }
+
+            scratch.requireNbt(player);
+            plan.nbt().bind(state -> scratch.defaults(player, state));
+        }
+
+        var revision = design == null ? null : revisions.get(design);
+        var overlay = projection(args);
+        var protections = book.protections();
+        var rules = access();
+        var links = args.has("parts") || args.has("instrument") || plan.fromScratch()
+                ? new Connections.Plan(level, pos -> !rules.hiddenCell(pos), overlay::find,
+                        neighbors(player, args, plan))
+                : null;
+        var assembled = new DraftAssembly(plan.paged(), links);
+        var reader = Values.text(args, "conversation", "");
+
+        // Permissions, protections and the reviewed version can change between survey pages.
+        Runnable guard = () -> {
+            requireBuild(player);
+            plan.checkScratchAccess();
+            plan.importAccess().require(player);
+            if (plan.requiresNbt()) {
+                if (!preview || scratch == null) {
+                    throw new IllegalStateException("Use a reviewed design for NBT edits");
+                }
+
+                scratch.requireNbt(player);
+            }
+            if (receipt.isDone() || design != null && revision != revisions.get(design)
+                    || !rules.equals(access()) || !protections.equals(book.protections())) {
+                throw new IllegalStateException(
+                        "Plan, permissions or protections changed during preparation. Retry.");
+            }
+        };
+
+        Supplier<CompletableFuture<Boolean>> step = () -> {
+            guard.run();
+            if (plan.paged()) {
+                if (!plan.nextPage()) {
+                    return CompletableFuture.completedFuture(false);
+                }
+
+                if (plan.targets().isEmpty()) {
+                    return CompletableFuture.completedFuture(true);
+                }
+            }
+            return plan.survey(player, receipt::isDone).thenApply(view -> {
+                guard.run();
+                var positions = new SectionCells();
+                positions.addAll(plan.observedReferences());
+                positions.addAll(plan.targets());
+                positions.sections((id, cells) -> {
+                    assembled.observed.add(id, cells);
+                    if (plan.paged()) {
+                        var pos = SectionPos.of(id)
+                                .relativeToBlockPos((short) cells.nextSetBit(0));
+                        marks.watch(scope, view.chunk(pos), id, cells);
+                    }
+                });
+
+                if (!marks.stale(scope, reader, positions).isEmpty()) {
+                    return false;
+                }
+                var part = plan.prepare(player, view.withProjection(overlay), protections);
+                assembled.append(plan, part);
+                return plan.paged();
+            });
+        };
+
+        Supplier<CompletableFuture<JsonObject>> finish = () -> finishPlan(player, pending, plan, assembled, reader,
+                guard);
+        receipt.whenComplete((ignored, failure) -> assembled.close());
+        if (plan.paged()) {
+            return slices.run(step, finish).thenCompose(future -> future);
+        }
+
+        return step.get().thenCompose(last -> finish.get());
+    }
+
+    private CompletableFuture<JsonObject> finishPlan(ServerPlayer player, PendingPlan pending, BuildPlan plan,
+            DraftAssembly assembled, String reader, Runnable guard) {
+        var args = pending.arguments();
+        guard.run();
+        var changes = marks.stale(scope, reader, assembled.observed);
+        if (!changes.isEmpty()) {
+            return CompletableFuture.completedFuture(reread(changes));
+        }
+
+        var draft = assembled.finish(plan);
+        var neighbors = assembled.updates();
+        var replaced = assembled.replaced;
+        changes = marks.stale(scope, reader, assembled.observed);
+        if (!changes.isEmpty()) {
+            return CompletableFuture.completedFuture(reread(changes));
+        }
+
+        checkAssignment(args, draft.edits());
+        if (!pending.preview() || plan.requiresNbt()) {
+            checkConstruction(reader, draft.edits());
+        }
+
+        if (plan.nbt() != null && !draft.edits().isEmpty()) {
+            var samples = plan.nbt().samples(draft.edits());
+            if (!samples.isEmpty()) {
+                return scratch.validate(player, samples, NbtTrial.MIN_TICKS, false, guard,
+                        plan.fromScratch() ? Values.id(args, "lease") : null)
+                        .thenApply(report -> {
+                            guard.run();
+
+                            // The NBT trial advances the server clock. Check the observations again before accepting.
+                            var stale = marks.stale(scope, reader, assembled.observed);
+                            if (!stale.isEmpty()) {
+                                return reread(stale);
+                            }
+                            checkConstruction(reader, draft.edits());
+                            plan.feedback().add("nbtTrial", report);
+                            return accept(player, pending, plan, draft, neighbors, replaced, assembled);
+                        });
+            }
+        }
+
+        return CompletableFuture.completedFuture(
+                accept(player, pending, plan, draft, neighbors, replaced, assembled));
+    }
+
+    private JsonObject accept(ServerPlayer player, PendingPlan pending, BuildPlan plan, BuildPlan.Draft draft,
             Map<BlockPos, NativeBatch.Edit> neighbors, SectionCells replaced, DraftAssembly assembled) {
-        var action = new BuildAction(request, owner, agent, label, pace, interval,
-                draft.edits(), draft.dependencies());
+        var args = pending.arguments();
+        var design = pending.design();
+        var action = new BuildAction(pending.request(), owner, pending.agent(), pending.label(), pending.pace(),
+                pending.interval(), draft.edits(), draft.dependencies());
         if (design != null) {
             action.stage(design);
         }
 
         action.requireImport(plan.importAccess());
+        if (plan.fromScratch()) {
+            action.requireScratch();
+        }
         if (plan.requiresNbt()) {
             action.requireNbt(scratch::canEditNbt);
         }
+
         if (args.has("instrument")) {
             action.instruments(AxiomCanvas.tools(args));
         }
-
         action.checkInstruments(player);
         action.recordPlan(draft, plan.feedback());
         access().checkRead(action);
@@ -1391,9 +1446,18 @@ final class Worksite {
                 access().checkRead(old);
             }
 
-            for (var cycle : repairs.values()) {
-                if (design.equals(cycle.staged)) {
-                    cycle.checkAddition(action, replaced);
+            for (var entry : repairs.entrySet()) {
+                var cycle = entry.getValue();
+                if (!design.equals(cycle.staged)) {
+                    continue;
+                }
+                if (!cycle.conversation.equals(action.conversation()) || cycle.project != history) {
+                    throw new IllegalStateException("Repair belongs to another conversation");
+                }
+
+                cycle.checkAddition(action, replaced);
+                if (cycle.replanning()) {
+                    action.stageRepair(design, entry.getKey());
                 }
             }
 
@@ -1420,7 +1484,7 @@ final class Worksite {
             }
         }
 
-        if (!preview) {
+        if (!pending.preview()) {
             action.start(level.getGameTime() + 1);
         }
         book.accept(action, args);

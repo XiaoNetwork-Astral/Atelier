@@ -407,6 +407,9 @@ public final class ServerLink {
             }
 
             return switch (tool) {
+                case "atelier_scratch" -> "export".equals(text(args, "op"))
+                        ? newAction(args, scope)
+                        : new ReceiptCheck(null, null, false, scope);
                 case "atelier_nbt" -> "patch".equals(text(args, "op"))
                         ? newAction(args, scope)
                         : new ReceiptCheck(null, null, false, scope);

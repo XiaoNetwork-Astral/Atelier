@@ -44,10 +44,13 @@ final class SelectionVisit {
         var center = box.aabb().getCenter();
         int x = (int) Math.floor(center.x);
         int z = (int) Math.floor(center.z);
-        var sides = List.of(new BlockPos(x, box.min().getY(), box.min().getZ() - 3),
-                new BlockPos(x, box.min().getY(), box.max().getZ() + 3),
-                new BlockPos(box.min().getX() - 3, box.min().getY(), z),
-                new BlockPos(box.max().getX() + 3, box.min().getY(), z),
+        var abilities = player.getAbilities();
+        boolean hovering = player.isCreative() && abilities.mayfly && abilities.flying;
+        int y = hovering ? (int) Math.floor(center.y) : box.min().getY();
+        var sides = List.of(new BlockPos(x, y, box.min().getZ() - 3),
+                new BlockPos(x, y, box.max().getZ() + 3),
+                new BlockPos(box.min().getX() - 3, y, z),
+                new BlockPos(box.max().getX() + 3, y, z),
                 new BlockPos(x, box.max().getY() + 1, z));
 
         for (var side : sides) {
@@ -55,7 +58,7 @@ final class SelectionVisit {
                 continue;
             }
             for (var pos : BlockPos.withinManhattan(side, 2, 12, 2)) {
-                if (!safe(level, pos)) {
+                if (!safe(level, pos, hovering)) {
                     continue;
                 }
 
@@ -70,6 +73,11 @@ final class SelectionVisit {
 
                 player.resetFallDistance();
                 player.setDeltaMovement(0, 0, 0);
+                if (hovering && !abilities.flying && abilities.mayfly) {
+                    abilities.flying = true;
+                    player.onUpdateAbilities();
+                }
+
                 var reply = new JsonObject();
                 reply.addProperty("visited", true);
                 return reply;
@@ -79,7 +87,7 @@ final class SelectionVisit {
         throw new IllegalStateException("unsafe");
     }
 
-    private static boolean safe(ServerLevel level, BlockPos feet) {
+    private static boolean safe(ServerLevel level, BlockPos feet, boolean hovering) {
         var below = feet.below();
         var above = feet.above();
         if (!level.isInWorldBounds(below) || !level.isInWorldBounds(above)
@@ -88,7 +96,7 @@ final class SelectionVisit {
         }
 
         var floor = level.getBlockState(below);
-        if (!floor.isFaceSturdy(level, below, Direction.UP) || !floor.getFluidState().isEmpty()
+        if ((!hovering && !floor.isFaceSturdy(level, below, Direction.UP)) || !floor.getFluidState().isEmpty()
                 || floor.is(Blocks.MAGMA_BLOCK) || floor.is(Blocks.CACTUS) || floor.is(Blocks.CAMPFIRE)
                 || floor.is(Blocks.SOUL_CAMPFIRE)
                 || floor.is(Blocks.POWDER_SNOW) || floor.is(Blocks.POINTED_DRIPSTONE)) {

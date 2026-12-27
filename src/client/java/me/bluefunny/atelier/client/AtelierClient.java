@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents;
@@ -39,7 +40,43 @@ public final class AtelierClient implements ClientModInitializer {
 
     public static CompletableFuture<JsonObject> scratch(
             JsonObject args) {
-        return ADMIN.call("scratch_settings", args);
+        var link = AtelierPackets.visit(args) ? TRIALS : ADMIN;
+        return link.call("scratch_settings", args).thenCompose(reply -> scratchPages(args, reply, 0));
+    }
+
+    private static CompletableFuture<JsonObject> scratchPages(JsonObject args, JsonObject reply, int previous) {
+        if (!reply.has("entries")) {
+            return CompletableFuture.completedFuture(reply);
+        }
+        var rows = reply.getAsJsonArray("entries");
+        if (!reply.has("after")) {
+            DraftLabel.disambiguate(rows);
+            return CompletableFuture.completedFuture(reply);
+        }
+
+        int after = reply.remove("after").getAsInt();
+        int until = reply.remove("until").getAsInt();
+        if (after <= previous || after > until) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Invalid scratch list cursor"));
+        }
+        // A freeze, destroy or resume also returns the first page. Never replay the original action.
+        var next = new JsonObject();
+        next.addProperty("op", "list");
+        if (args.has("owner")) {
+            next.add("owner", args.get("owner"));
+        }
+
+        next.addProperty("after", after);
+        next.addProperty("until", until);
+        return ADMIN.call("scratch_settings", next).thenCompose(page -> {
+            if (!page.has("entries")) {
+                return CompletableFuture.completedFuture(page);
+            }
+
+            rows.addAll(page.getAsJsonArray("entries"));
+            page.add("entries", rows);
+            return scratchPages(args, page, after);
+        });
     }
 
     public static AtelierSession session() {
@@ -77,6 +114,19 @@ public final class AtelierClient implements ClientModInitializer {
                 SESSION.usage(allowed, change.get("accessGeneration").getAsLong());
                 if (!allowed) {
                     previews.clear();
+                    SESSION.workspace().notices().progress().clear();
+                }
+
+                return;
+            }
+            if (change.has("scratchReset") || change.has("scratchUnavailable")) {
+                var session = SESSION.conversations().recipient(change);
+                if (session != null) {
+                    if (change.has("scratchUnavailable")) {
+                        session.scratchUnavailable();
+                    } else {
+                        session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
+                    }
                 }
 
                 return;
@@ -90,6 +140,7 @@ public final class AtelierClient implements ClientModInitializer {
                 return;
             }
 
+            SESSION.workspace().notices().progress().receive(change, System.nanoTime());
             var session = SESSION.conversations().recipient(change);
             if (session == null) {
                 previews.receive(change);
@@ -104,7 +155,14 @@ public final class AtelierClient implements ClientModInitializer {
             session.historyProgress(change);
             previews.receive(change);
         });
+        ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            if (ScratchSpace.isScratch(level.dimension())) {
+                // Virtual blocks can arrive before vanilla drains its light queue for the empty visitor chunk.
+                level.getLightEngine().setLightEnabled(chunk.getPos(), true);
+            }
+        });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
+            SESSION.workspace().notices().progress().clear();
             previews.scratch(null);
             TRIALS.followVisit(world);
             if (ScratchSpace.isScratch(world.dimension())) {

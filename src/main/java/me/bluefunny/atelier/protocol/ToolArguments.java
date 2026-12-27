@@ -83,7 +83,9 @@ final class ToolArguments {
                     case "claim" -> Set.of("regions");
                     case "status", "wait", "details", "parameters", "stop" -> Set.of("action");
                     case "repair" -> Set.of("ticket", "positions");
-                    case "repair_page", "repair_end", "resume" -> Set.of("ticket");
+                    case "repair_accept", "repair_replan" -> Set.of("ticket", "positions", "reason");
+                    case "repair_end" -> Set.of("ticket", "reason");
+                    case "repair_page", "resume" -> Set.of("ticket");
                     case "list", "finish", "present" -> Set.<String>of();
                     case "start", "undo", "redo", "replace_remaining" -> throw new IllegalArgumentException(
                             "Only the player can change live work. Submit the complete design with action present.");
@@ -123,14 +125,21 @@ final class ToolArguments {
                         }
                     }
 
-                    case "read" -> fields("scratch.read", args, "op", "lease", "from", "to");
+                    case "read" -> {
+                        fields("scratch.read", args, "op", "lease", "from", "to", "at", "source",
+                                "offset", "updateOffset", "entityOffset");
+                        if (!Set.of("design", "result").contains(Values.text(args, "source", "result"))) {
+                            invalid("scratch.read", "source");
+                        }
+                    }
                     case "write" -> {
                         fields("scratch.write", args, "op", "lease", "parts");
                         ToolCatalog.checkBuildParts(args);
                     }
 
                     case "import", "export" -> {
-                        fields("scratch." + op, args, "op", "lease", "from", "to", "target", "source", "includeAir");
+                        fields("scratch." + op, args, "op", "lease", "from", "to", "target", "source", "includeAir",
+                                "contents");
                         String source = Values.text(args, "source", "design");
                         if (!source.equals("design") && !source.equals(op.equals("import") ? "world" : "result")) {
                             invalid("scratch." + op, "source=" + source);
@@ -138,11 +147,29 @@ final class ToolArguments {
                     }
 
                     case "reset", "release" -> fields("scratch." + op, args, "op", "lease");
-                    case "run" -> fields("scratch.run", args, "op", "lease", "ticks", "press", "presses", "players");
+                    case "run" -> {
+                        fields("scratch.run", args, "op", "lease", "ticks", "async", "press", "presses",
+                                "players", "entities");
+                        if (args.has("presses")) {
+                            for (var value : args.getAsJsonArray("presses")) {
+                                fields("scratch.run.presses", value.getAsJsonObject(), "at", "tick", "face", "item");
+                            }
+                        }
+
+                        if (args.has("entities")) {
+                            for (var value : args.getAsJsonArray("entities")) {
+                                var actor = value.getAsJsonObject();
+                                fields("scratch.run.entities", actor, "at", "tick", "type", "item", "count");
+                                if (actor.has("type") == actor.has("item") || actor.has("type") && actor.has("count")) {
+                                    invalid("scratch.run.entities", "choose an entity type or an item with count");
+                                }
+                            }
+                        }
+                    }
+
                     default -> throw new IllegalArgumentException("Unknown scratch op");
                 }
             }
-
             case "agent_reply" -> {
                 Values.required(args, "request");
                 if ("deny".equals(op)) {
@@ -197,7 +224,8 @@ final class ToolArguments {
                             "width", "height", "anchors", "fov");
             case "action" -> switch (op) {
                 case "list", "details" -> Set.of("offset", "limit");
-                case "repair_page" -> Set.of("offset");
+                case "repair_page" -> Set.of("offset", "nbtCursor");
+                case "repair_accept", "repair_replan" -> Set.of("offset");
                 default -> Set.of();
             };
 

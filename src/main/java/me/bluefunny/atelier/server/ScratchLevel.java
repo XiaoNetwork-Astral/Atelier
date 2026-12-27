@@ -4,20 +4,31 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+
+import com.google.gson.JsonObject;
 
 import org.slf4j.LoggerFactory;
 
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.progress.ChunkProgressListener;
 import net.minecraft.util.ProgressListener;
 import net.minecraft.world.level.ChunkPos;
@@ -26,6 +37,7 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
@@ -36,6 +48,7 @@ import net.minecraft.world.level.storage.LevelStorageSource;
 import net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess;
 
 import me.bluefunny.atelier.mixin.ScratchServerAccess;
+import me.bluefunny.atelier.network.AtelierPackets;
 
 /** A disposable, owner-scoped level. Never open a storage root from an earlier run. */
 final class ScratchLevel extends ServerLevel {
@@ -53,21 +66,43 @@ final class ScratchLevel extends ServerLevel {
         }
     };
 
-    private final Path directory;
+    // Region workers use this set off-thread. Keep entries alive until the workers are closed.
+    static final Set<ResourceKey<Level>> DISPOSABLE = ConcurrentHashMap.newKeySet();
+    final Path directory;
+    private final ScratchDisk disk;
+    private int exceededMiB;
+    private boolean warned;
     private final LevelStorageAccess storage;
     private boolean registered;
     private boolean disposed;
     private String failure;
+    private final Set<String> notified = new HashSet<>();
     final UUID owner;
     final Map<UUID, ScratchVisits.Origin> origins = new HashMap<>();
     int idleSince = -1;
+    final ScratchPlots plots = new ScratchPlots();
+
+    BlockPos allocate(BlockBox box) {
+        return plots.allocate(box, getMinY(), getHeight());
+    }
+
+    static void loaded(ServerLevel level, LevelChunk chunk) {
+        if (level instanceof ScratchLevel trial && !trial.failed()) {
+            try {
+                trial.plots.enclose(chunk);
+            } catch (RuntimeException | StackOverflowError | AssertionError | LinkageError failure) {
+                trial.fault("plot barriers", failure);
+            }
+        }
+    }
 
     static ScratchLevel create(MinecraftServer server, UUID owner) {
         Path root = null;
         LevelStorageAccess storage = null;
+        var key = ResourceKey.create(Registries.DIMENSION,
+                ResourceLocation.fromNamespaceAndPath("atelier", "scratch/" + UUID.randomUUID()));
+        DISPOSABLE.add(key);
         try {
-            var key = ResourceKey.create(Registries.DIMENSION,
-                    ResourceLocation.fromNamespaceAndPath("atelier", "scratch/" + UUID.randomUUID()));
             var biome = server.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.THE_VOID);
             var settings = new FlatLevelGeneratorSettings(Optional.of(HolderSet.direct(List.of())), biome, List.of());
             settings.getLayersInfo().add(new FlatLayerInfo(1, Blocks.AIR));
@@ -77,9 +112,9 @@ final class ScratchLevel extends ServerLevel {
             storage = LevelStorageSource.createDefault(root).createAccess("void");
             return new ScratchLevel(server, key, storage, stem, root, owner);
         } catch (IOException | RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
+            DISPOSABLE.remove(key);
             discard(root, storage);
-            throw new IllegalStateException(
-                    "Could not create private scratch level (" + ex.getClass().getSimpleName() + ")");
+            throw new Unavailable(ex);
         }
     }
 
@@ -90,6 +125,7 @@ final class ScratchLevel extends ServerLevel {
                 stem, SILENT, false, 0L, List.of(), false, null);
         this.owner = owner;
         this.directory = root;
+        disk = new ScratchDisk(root);
         this.storage = storage;
         noSave = true;
         getChunkSource().setViewDistance(3);
@@ -107,15 +143,72 @@ final class ScratchLevel extends ServerLevel {
         registered = true;
     }
 
-    static final class Reset extends IllegalStateException {
-        Reset(String phase) {
-            super("Scratch level reset after " + phase);
+    static final class Unavailable extends IllegalStateException {
+        Unavailable(Throwable cause) {
+            super("Could not create private scratch level (" + cause.getClass().getSimpleName() + ")");
         }
+    }
+
+    static final class Reset extends IllegalStateException {
+        private final Set<String> notified;
+        private final int diskMiB;
+
+        Reset(ScratchLevel world) {
+            super("Scratch level reset after " + world.failure());
+            // All jobs in this dimension share a notification record. Do not retain the closed world.
+            notified = world.notified;
+            diskMiB = world.exceededMiB;
+        }
+
+        void notifyLead(ServerPlayer player, String session) {
+            if (notified.add(session)) {
+                sendFailure(player, session, "scratchReset", diskMiB);
+            }
+        }
+    }
+
+    static void sendFailure(ServerPlayer player, String session, String eventType, int diskMiB) {
+        if (player == null || session.isBlank() || !ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
+            return;
+        }
+
+        var event = new JsonObject();
+        event.addProperty("agent", "scratch@" + session);
+        event.addProperty(eventType, true);
+        event.addProperty("diskMiB", diskMiB);
+        ServerPlayNetworking.send(player, new AtelierPackets.Display(event.toString()));
     }
 
     void fault(String phase, Throwable cause) {
         if (failure == null) {
             failure = phase + " (" + cause.getClass().getSimpleName() + ")";
+        }
+    }
+
+    void checkDisk(int tick, int limitMiB) {
+        if (failed() || disposed) {
+            return;
+        }
+        try {
+            if (disk.exceeded(tick, limitMiB)) {
+                exceededMiB = limitMiB;
+                failure = "temporary storage exceeded " + limitMiB + " MiB";
+            }
+        } catch (RuntimeException failure) {
+            fault("temporary storage measurement", failure);
+        }
+    }
+
+    int exceededMiB() {
+        return exceededMiB;
+    }
+
+    void warnOwner() {
+        var player = getServer().getPlayerList().getPlayer(owner);
+        if (exceededMiB > 0 && !warned && player != null) {
+            warned = true;
+            player.sendSystemMessage(Component.translatable(
+                    "atelier.scratch.diskReset", exceededMiB).withStyle(ChatFormatting.GOLD));
         }
     }
 
@@ -179,6 +272,7 @@ final class ScratchLevel extends ServerLevel {
             LoggerFactory.getLogger("Atelier").warn("Could not close a temporary scratch level ({})",
                     ex.getClass().getSimpleName());
         } finally {
+            DISPOSABLE.remove(dimension());
             discard(directory, storage);
         }
     }
@@ -186,15 +280,11 @@ final class ScratchLevel extends ServerLevel {
     private static void discard(Path directory, LevelStorageAccess storage) {
         try {
             if (storage != null) {
-                try {
-                    storage.deleteLevel();
-                } finally {
-                    storage.close();
-                }
+                storage.close();
             }
 
-            if (directory != null) {
-                Files.deleteIfExists(directory);
+            if (directory != null && Files.exists(directory)) {
+                ScratchDisk.discard(directory);
             }
         } catch (IOException | RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
             LoggerFactory.getLogger("Atelier").warn("Unused temporary scratch files left for OS cleanup ({})",

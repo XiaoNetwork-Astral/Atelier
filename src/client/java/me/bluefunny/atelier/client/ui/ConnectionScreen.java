@@ -172,7 +172,7 @@ public final class ConnectionScreen extends Window {
 
                         if (error != null || result == null || !result.has("selectionLimit") || !result.has("revision")
                                 || result.get("selectionLimit").getAsInt() != draftLimit) {
-                            refreshFailedEdit(false);
+                            refreshSettings(false, true);
                             return;
                         }
 
@@ -208,7 +208,7 @@ public final class ConnectionScreen extends Window {
                     }
                     if (error != null || result == null || !result.has("limits") || !result.has("revision") ||
                             !result.getAsJsonObject("limits").equals(draftScratch)) {
-                        refreshFailedEdit(true);
+                        refreshSettings(true, true);
                         return;
                     }
 
@@ -221,49 +221,127 @@ public final class ConnectionScreen extends Window {
                 }));
     }
 
-    // Rebase only the fields the player edited. Never retry a rejected write automatically.
-    private void refreshFailedEdit(boolean areas) {
-        saving = true;
+    // A permission change does not advance the settings revision. Keep edits to unrelated fields.
+    private boolean discardRevoked(boolean areas, JsonObject current) {
+        if (current.has("allowed") && !current.get("allowed").getAsBoolean()) {
+            if (!areas) {
+                boolean edited = draftLimit != null;
+                draftLimit = null;
+                selectionLimit = -1;
+                return edited;
+            }
+
+            boolean edited = draftScratch != null;
+            draftScratch = null;
+            scratch = null;
+            nbtConfigure = false;
+            nbtAccepted = false;
+            return edited;
+        }
+        if (!areas || !current.has("limits") || !current.has("revision")
+                || current.get("revision").getAsInt() < scratchRevision) {
+            return false;
+        }
+
+        scratchPermissions(current);
+        if (nbtConfigure) {
+            return false;
+        }
+
+        nbtAccepted = false;
+        if (draftScratch == null || draftScratch.get("nbtEdit").equals(scratch.get("nbtEdit"))) {
+            return false;
+        }
+
+        draftScratch.add("nbtEdit", scratch.get("nbtEdit"));
+        if (draftScratch.equals(scratch)) {
+            draftScratch = null;
+        }
+
+        return true;
+    }
+
+    // On a rejected save, rebase only edited fields. The player must review and retry the write.
+    private void refreshSettings(boolean areas, boolean rejected) {
+        if (rejected) {
+            saving = true;
+        }
+
         var query = new JsonObject();
         query.addProperty("op", "get");
-        var request = areas
-                ? AtelierClient.scratch(query)
-                : AtelierClient.management(query);
+        var request = areas ? AtelierClient.scratch(query) : AtelierClient.management(query);
         request.whenComplete((current, error) -> minecraft.execute(() -> {
-            saving = false;
-            if (!present()) {
+            if (rejected) {
+                saving = false;
+            }
+            if (!present() || saving) {
+                return;
+            }
+            if (!rejected && (minecraft.screen != this || menuOpen())) {
+                checked = false;
+                return;
+            }
+            if (error != null || current == null) {
+                if (rejected) {
+                    failedSave("atelier.settings.failed");
+                }
                 return;
             }
 
-            boolean conflict = false;
-            if (error == null && current != null && current.has("revision")) {
-                int revision = current.get("revision").getAsInt();
-                if (areas && current.has("limits") && revision > scratchRevision) {
-                    var updated = current.getAsJsonObject("limits");
-                    var merged = updated.deepCopy();
-                    draftScratch.entrySet().forEach(entry -> {
-                        if (!entry.getValue().equals(scratch.get(entry.getKey()))) {
-                            merged.add(entry.getKey(), entry.getValue());
-                        }
-                    });
-
-                    scratchPermissions(current);
-                    scratch = updated;
-                    scratchRevision = revision;
-                    draftScratch = merged.equals(scratch) ? null : merged;
-                    conflict = true;
-                } else if (!areas && current.has("selectionLimit") && revision > selectionRevision) {
-                    selectionLimit = current.get("selectionLimit").getAsInt();
-                    selectionRevision = revision;
-                    if (draftLimit == selectionLimit) {
-                        draftLimit = null;
-                    }
-
-                    conflict = true;
-                }
+            boolean hadScratch = scratch != null;
+            boolean hadNbt = nbtConfigure;
+            int prior = selectionLimit;
+            int revision = scratchRevision;
+            boolean revoked = discardRevoked(areas, current);
+            boolean conflict = syncSettings(areas, current, rejected);
+            if (view == View.ADMIN && !canConfigureServer()) {
+                onClose();
             }
-            failedSave(conflict ? "atelier.settings.conflict" : "atelier.settings.failed");
+            if (revoked) {
+                failedSave("atelier.settings.revoked");
+            } else if (rejected) {
+                failedSave(conflict ? "atelier.settings.conflict" : "atelier.settings.failed");
+            } else if (adminPage() && (prior != selectionLimit || hadScratch != (scratch != null)
+                    || hadNbt != nbtConfigure || revision != scratchRevision)) {
+                rebuildWidgets();
+            }
         }));
+    }
+
+    private boolean syncSettings(boolean areas, JsonObject current, boolean rejected) {
+        if (!current.has("revision")) {
+            return false;
+        }
+
+        int revision = current.get("revision").getAsInt();
+        if (!areas && current.has("selectionLimit") && revision >= selectionRevision
+                && (draftLimit == null || rejected && revision > selectionRevision)) {
+            selectionLimit = current.get("selectionLimit").getAsInt();
+            selectionRevision = revision;
+            if (draftLimit != null && draftLimit == selectionLimit) {
+                draftLimit = null;
+            }
+            return true;
+        }
+        if (!areas || !current.has("limits") || revision < scratchRevision
+                || scratch != null && revision == scratchRevision || draftScratch != null && !rejected) {
+            return false;
+        }
+
+        var updated = current.getAsJsonObject("limits");
+        if (draftScratch != null) {
+            var merged = updated.deepCopy();
+            draftScratch.entrySet().forEach(entry -> {
+                if (!entry.getValue().equals(scratch.get(entry.getKey()))) {
+                    merged.add(entry.getKey(), entry.getValue());
+                }
+            });
+            draftScratch = merged.equals(updated) ? null : merged;
+        }
+
+        scratch = updated;
+        scratchRevision = revision;
+        return true;
     }
 
     private void failedSave(String key) {
@@ -455,6 +533,37 @@ public final class ConnectionScreen extends Window {
     private int selectionLimit = -1;
     private int selectionRevision;
 
+    boolean canConfigureServer() {
+        return selectionLimit >= 0 || scratch != null;
+    }
+
+    void openAdmin() {
+        show(View.ADMIN);
+    }
+
+    private boolean adminPage() {
+        return view == View.ADVANCED || view == View.ADMIN || form instanceof ApiScreen api && api.advanced();
+    }
+
+    private void adminSettings() {
+        if (selectionLimit >= 0) {
+            selectionSetting();
+        }
+        if (scratch != null) {
+            scratchSetting("perPlayer", 0, 20);
+            scratchNumber("lifetimeMinutes", false);
+            scratchNumber("requestsPer100Ticks", false);
+            scratchNumber("maxEdge", true);
+            scratchNumber("maxVolume", true);
+            scratchNumber("maxDiskMiB", false);
+            scratchNumber("maxUpdates", false);
+            scratchSetting("cpuMillis", 1, 50);
+            if (nbtConfigure) {
+                nbtSetting();
+            }
+        }
+    }
+
     private void selectionSetting() {
         var labels = IntStream.rangeClosed(0, 256)
                 .mapToObj(n -> (Component) Component.literal(Integer.toString(n))).toList();
@@ -462,29 +571,6 @@ public final class ConnectionScreen extends Window {
         addRow(Panel.action(Component.translatable("atelier.management.limit"),
                 source -> choices(source, labels, current, next -> draftLimit = next == selectionLimit ? null : next))
                 .value(Integer.toString(current)).aligned().dropdown()).active &= !saving;
-    }
-
-    private void selections() {
-        var args = new JsonObject();
-        args.addProperty("op", "get");
-        AtelierClient.management(args)
-                .whenComplete((result, error) -> minecraft.execute(() -> {
-                    if (!present() || saving || draftLimit != null) {
-                        return;
-                    }
-
-                    int prior = selectionLimit;
-                    if (error != null || result == null || !result.has("selectionLimit")) {
-                        selectionLimit = -1;
-                    } else if (result.get("revision").getAsInt() >= selectionRevision) {
-                        selectionLimit = result.get("selectionLimit").getAsInt();
-                        selectionRevision = result.get("revision").getAsInt();
-                    }
-
-                    if (page == 1 && prior != selectionLimit && !menuOpen()) {
-                        rebuildWidgets();
-                    }
-                }));
     }
 
     private void permission() {
@@ -497,30 +583,8 @@ public final class ConnectionScreen extends Window {
 
         checked = true;
         nextPermission = System.nanoTime() + 5_000_000_000L;
-        selections();
-        AtelierClient.scratch(new JsonObject())
-                .whenComplete((result, error) -> minecraft.execute(() -> {
-                    if (minecraft.screen != this || draftScratch != null || saving) {
-                        return;
-                    }
-                    if (error == null && result != null && result.has("limits")) {
-                        if (!saving && (scratch == null || result.get("revision").getAsInt() > scratchRevision
-                                || result.has("nbtConfigure")
-                                        && result.get("nbtConfigure").getAsBoolean() != nbtConfigure)) {
-                            scratchPermissions(result);
-                            scratch = result.getAsJsonObject("limits");
-                            scratchRevision = result.get("revision").getAsInt();
-                            if (page == 4 && !menuOpen()) {
-                                rebuildWidgets();
-                            }
-                        }
-                    } else if (scratch != null) {
-                        scratch = null;
-                        if (page == 4 && !menuOpen()) {
-                            rebuildWidgets();
-                        }
-                    }
-                }));
+        refreshSettings(false, false);
+        refreshSettings(true, false);
     }
 
     private void scratchSetting(String field, int min, int max) {
@@ -535,16 +599,20 @@ public final class ConnectionScreen extends Window {
                 })).value(Integer.toString(value)).aligned().dropdown()).active &= !saving;
     }
 
-    private void scratchVolume() {
-        String key = "maxVolume";
-        int current = (draftScratch == null ? scratch : draftScratch).get(key).getAsInt();
-        var sizes = IntStream
-                .of(64, 512, 1024, 4096, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152, current)
-                .distinct().sorted().boxed().toList();
-        var labels = sizes.stream().map(n -> (Component) Component.literal(n.toString())).toList();
-        addRow(Panel.action(Component.translatable("atelier.scratch.maxVolume"),
-                src -> choices(src, labels, sizes.indexOf(current), i -> saveScratch(key, sizes.get(i))))
-                .value(Integer.toString(current)).aligned().dropdown()).active &= !saving;
+    private void scratchNumber(String key, boolean optional) {
+        if (!scratch.has(key)) {
+            return;
+        }
+        long value = (draftScratch == null ? scratch : draftScratch).get(key).getAsLong();
+        var title = Component.translatable("atelier.scratch." + key);
+        var label = optional && value == 0
+                ? Component.translatable("atelier.scratch.unlimited").getString()
+                : Long.toString(value);
+        long max = key.equals("maxVolume") ? Long.MAX_VALUE : Integer.MAX_VALUE;
+        addRow(Panel.action(title, source -> open(new ScratchNumber(this, title, value, optional, max, next -> {
+            saveScratch(key, next);
+            rebuildWidgets();
+        }))).value(label).aligned().arrow()).active &= !saving;
     }
 
     private void nbtSetting() {
@@ -575,7 +643,7 @@ public final class ConnectionScreen extends Window {
         }).toggle(enabled).active &= !saving;
     }
 
-    private void saveScratch(String field, int value) {
+    private void saveScratch(String field, long value) {
         if (saving || scratch == null) {
             return;
         }
@@ -607,6 +675,7 @@ public final class ConnectionScreen extends Window {
         HARNESS,
         EXPERIMENTAL,
         ADVANCED,
+        ADMIN,
         AGENTS,
         MODELS
     }
@@ -732,25 +801,8 @@ public final class ConnectionScreen extends Window {
                     .action(Component.translatable("atelier.display.toasts"),
                             source -> choices(source, counts, count - 1, i -> draft.toastLimit(i + 1)))
                     .value(Integer.toString(count)).aligned().dropdown());
-            if (selectionLimit >= 0) {
-                selectionSetting();
-            }
         } else if (page == 4) {
             option("atelier.scratch.manage", () -> open(new ScratchScreen(this))).arrow();
-            if (scratch != null) {
-                scratchSetting("perPlayer", 1, 8);
-                scratchSetting("maxAreas", 0, 256);
-                if (scratch.has("maxEdge")) {
-                    scratchSetting("maxEdge", 1, 128);
-                }
-
-                if (scratch.has("maxVolume")) {
-                    scratchVolume();
-                }
-                if (nbtConfigure) {
-                    nbtSetting();
-                }
-            }
         } else if (page == 3) {
             option("atelier.rules.manage", () -> {
                 resetRules = false;
@@ -879,8 +931,12 @@ public final class ConnectionScreen extends Window {
                 agentLimit(false);
                 agentLimit(true);
             }
+            case ADMIN -> adminSettings();
             case ADVANCED -> {
                 option("atelier.agent.settings", () -> show(View.AGENTS)).arrow();
+                if (canConfigureServer()) {
+                    option("atelier.settings.admin", this::openAdmin).arrow();
+                }
                 if (mode == null) {
                     return;
                 }
@@ -1194,6 +1250,7 @@ public final class ConnectionScreen extends Window {
             case EXPERIMENTAL -> "atelier.experimental";
             case MODELS -> "atelier.model.settings";
             case ADVANCED -> "atelier.advanced";
+            case ADMIN -> "atelier.settings.admin";
             case AGENTS -> "atelier.agent.settings";
         };
 
@@ -1283,8 +1340,15 @@ public final class ConnectionScreen extends Window {
             show(view);
             return;
         }
+        if (view == View.ADMIN && apiEditor != null && session.workspace().mode == Mode.API) {
+            // The API editor owns its advanced page and any unapplied profile fields.
+            view = View.HOME;
+            form = apiEditor;
+            apiEditor.showAdvanced();
+            return;
+        }
         if (view != View.HOME) {
-            show(view == View.AGENTS
+            show(view == View.AGENTS || view == View.ADMIN
                     ? View.ADVANCED
                     : view == View.HARNESS || view == View.EXPERIMENTAL ? View.MODES : View.HOME);
         } else {

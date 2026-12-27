@@ -127,7 +127,8 @@ public final class SelectionScreen extends ManagementPage {
             rebuildWidgets();
         }
 
-        if (minecraft.screen != this || loading || submitting || System.nanoTime() < refresh) {
+        if ((!delegated() && minecraft.screen != this) || !present() || loading || submitting
+                || System.nanoTime() < refresh) {
             return;
         }
         int version = generation;

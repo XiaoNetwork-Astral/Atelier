@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.server;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -17,6 +18,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.edit.BlockLinks;
 import me.bluefunny.atelier.edit.BuildAction;
@@ -43,6 +45,13 @@ final class RepairCycle {
     private long section;
     private final Set<BlockPos> blocked = new SectionCells();
     private final Map<BlockPos, Edit> linked = new HashMap<>();
+    // An accepted deviation is tied to one exact observation, never to a block type or field name.
+    private final Map<BlockPos, ObservedBlock> accepted = new HashMap<>();
+    private final Map<BlockPos, BuildAction> corrections = new HashMap<>();
+    private final SectionCells shown = new SectionCells();
+    private final Map<BlockPos, NbtDifferences.Cursor> cursors = new HashMap<>();
+    private Set<BlockPos> revising = Set.of();
+    private int confirmed;
     private UUID ticket;
     private int rounds;
     private int limit = GROUP;
@@ -64,6 +73,8 @@ final class RepairCycle {
         if (!targets.subtract(later)) {
             return false;
         }
+        accepted.keySet().removeIf(later::contains);
+        corrections.keySet().removeIf(later::contains);
         if (ticket != null) {
             staged = null;
             clear();
@@ -74,10 +85,21 @@ final class RepairCycle {
 
     void start(List<BuildAction> actions, Map<BlockPos, ObservedBlock> refs, SectionCells occupied) {
         occupied.sections(targets::add);
-        if (actions.size() > 1) {
+        if (!revising.isEmpty()) {
+            for (var action : actions) {
+                for (var pos : revising) {
+                    if (action.pages() != null ? action.pages().find(pos) != null : action.intersects(Set.of(pos))) {
+                        corrections.put(pos, action);
+                        accepted.remove(pos);
+                    }
+                }
+            }
+        }
+
+        if (actions.size() > 1 || !revising.isEmpty()) {
             var combined = new ArrayList<>(goals);
             for (var a : actions) {
-                if (a.repair() == null && !a.edits().isEmpty()) {
+                if ((replanning() || a.repair() == null) && !a.edits().isEmpty()) {
                     combined.add(a);
                 }
             }
@@ -103,6 +125,10 @@ final class RepairCycle {
         }
         ticket = null;
         differences = new ArrayList<>();
+        shown.clear();
+        cursors.clear();
+        revising = Set.of();
+        confirmed = 0;
         linked.clear();
         blocked.clear();
     }
@@ -138,7 +164,7 @@ final class RepairCycle {
                 .anyMatch(e -> !e.getValue().equals(ObservedBlock.read(view.chunk(e.getKey()), e.getKey())));
         for (var e : range) {
             var pos = e.pos();
-            if (!targets.contains(pos)) {
+            if (!targets.contains(pos) || corrections.getOrDefault(pos, goal) != goal) {
                 continue;
             }
 
@@ -155,6 +181,12 @@ final class RepairCycle {
             if (!reshaped.contains(pos) && e.target().matches(current.image())) {
                 continue;
             }
+            if (!reshaped.contains(pos) && current.equals(accepted.get(pos))) {
+                confirmed++;
+                continue;
+            }
+
+            accepted.remove(pos);
             var retry = new Edit(pos, current, e.target(), e.support(), e.pinned());
             if (BlockLinks.partner(retry) != null) {
                 linked.put(retry.pos(), retry);
@@ -172,7 +204,7 @@ final class RepairCycle {
         }
     }
 
-    JsonObject finish() {
+    JsonObject finish(ServerPlayer player) {
         // Report a broken pair to the model. A partial repair is never promoted
         // to a complete structure merely because its other half was not selected.
         if (spool != null || differences.size() > EditPages.THRESHOLD) {
@@ -194,7 +226,7 @@ final class RepairCycle {
         if (!differences.isEmpty()) {
             ticket = UUID.randomUUID();
         }
-        return page(0, false);
+        return page(player, 0, false, "");
     }
 
     private void expandPairs(Set<BlockPos> positions) {
@@ -231,12 +263,18 @@ final class RepairCycle {
         }
     }
 
-    JsonObject page(int offset, boolean points) {
+    JsonObject page(ServerPlayer player, int offset, boolean points, String cursor) {
+        if (!cursor.isEmpty() && (points || offset == differences.size())) {
+            throw new IllegalArgumentException("Expected a difference for NBT continuation");
+        }
         if (offset < 0 || offset > differences.size()) {
             throw new IllegalArgumentException("Invalid difference offset");
         }
+
         var report = new JsonObject();
         report.addProperty("remaining", differences.size());
+        report.addProperty("accepted", confirmed);
+        report.addProperty("offset", offset);
         report.addProperty("blocked", blocked.size());
         report.addProperty("rounds", rounds);
         report.addProperty("roundsLeft", limit - rounds);
@@ -245,7 +283,8 @@ final class RepairCycle {
         }
 
         var list = new JsonArray();
-        int end = Math.min(differences.size(), offset + (points ? 2048 : 64));
+        int bytes = 0;
+        int end = offset + Math.min(differences.size() - offset, points ? 2048 : 64);
         for (int i = offset; i < end; i++) {
             var edit = differences.get(i);
             if (points) {
@@ -265,7 +304,41 @@ final class RepairCycle {
             if (blocked.contains(edit.pos())) {
                 item.addProperty("requiresReplan", true);
             }
+            var actual = edit.before().image();
+            var start = NbtDifferences.Cursor.START;
+            if (i == offset && !cursor.isEmpty()) {
+                start = cursors.get(edit.pos());
+                if (start == null || !start.token().equals(cursor)) {
+                    throw new IllegalArgumentException("Read the previous NBT page for this position first");
+                }
+            }
+
+            boolean readable = NbtTools.canReadChanges(player, edit.target(), actual);
+            NbtDifferences.Cursor next = null;
+            if (!readable) {
+                item.addProperty("nbtUnavailable", true);
+            } else if (edit.target().data() != null && !edit.target().data().equals(actual.data())) {
+                next = NbtDifferences.page(edit.target().data(), actual.data(), item, start);
+            }
+
+            bytes += item.toString().getBytes(StandardCharsets.UTF_8).length;
+            if (i > offset && bytes > 32768) {
+                end = i;
+                break;
+            }
+
             list.add(item);
+            if (next != null) {
+                cursors.put(edit.pos(), next);
+                report.addProperty("nextNbtCursor", next.token());
+                end = i;
+                break;
+            }
+
+            cursors.remove(edit.pos());
+            if (readable) {
+                shown.add(edit.pos());
+            }
         }
 
         report.add(points ? "points" : "differences", list);
@@ -275,8 +348,72 @@ final class RepairCycle {
         return report;
     }
 
+    JsonObject decide(ServerPlayer player, JsonObject args, UUID revision) {
+        authorize(args);
+        if (staged != null || revision != null && rounds >= limit) {
+            throw new IllegalStateException("Wait for review or player permission");
+        }
+        if (Values.required(args, "reason").length() > 2048) {
+            throw new IllegalArgumentException("Decision reason too long");
+        }
+
+        var points = args.getAsJsonArray("positions");
+        if (points == null || points.isEmpty() || points.size() > 64) {
+            throw new IllegalArgumentException("Specify 1 to 64 positions from one difference page");
+        }
+        var requested = new HashSet<BlockPos>();
+        for (var entry : points) {
+            if (!requested.add(Values.point(entry, "positions"))) {
+                throw new IllegalArgumentException("Duplicate decision position");
+            }
+        }
+
+        int offset = Values.integer(args, "offset", 0, 0, differences.size());
+        var chosen = new HashMap<BlockPos, ObservedBlock>();
+        int end = offset + Math.min(64, differences.size() - offset);
+        for (int i = offset; i < end; i++) {
+            var edit = differences.get(i);
+            if (!requested.contains(edit.pos())) {
+                continue;
+            }
+            if (revision == null && (!shown.contains(edit.pos()) || !NbtTools.canReadChanges(player, edit.target(),
+                    edit.before().image()))) {
+                throw new IllegalArgumentException("Read the full authorized evidence before accepting a difference");
+            }
+
+            chosen.put(edit.pos(), edit.before());
+        }
+        if (chosen.size() != requested.size()) {
+            throw new IllegalArgumentException("Select only positions from the specified page");
+        }
+
+        var result = new JsonObject();
+        if (revision == null) {
+            accepted.putAll(chosen);
+            result.addProperty("pendingVerification", chosen.size());
+            // Invalidate this ticket. The same world scan used after construction must confirm each decision.
+            clear();
+        } else {
+            revising = Set.copyOf(chosen.keySet());
+            staged = revision;
+            result.addProperty("replan", true);
+        }
+
+        return result;
+    }
+
+    boolean replanning() {
+        return !revising.isEmpty();
+    }
+
+    void checkRevision(SectionCells occupied) {
+        if (replanning() && !occupied.containsAll(revising)) {
+            throw new IllegalArgumentException("The revised design must address each selected difference");
+        }
+    }
+
     JsonObject extend() {
-        if (staged != null || rounds < limit || blocked.size() == differences.size()) {
+        if (staged != null || rounds < limit) {
             throw new IllegalStateException("No active renewal request");
         }
         limit = Math.addExact(limit, GROUP);
@@ -289,8 +426,9 @@ final class RepairCycle {
 
     void checkAddition(BuildAction action, Set<BlockPos> replaced) {
         for (var original : goals) {
-            if (original.intersects(replaced)) {
-                throw new IllegalStateException("Original targets cannot be replaced during repair");
+            if (original.intersects(replaced) && (revising.isEmpty()
+                    || replaced.stream().anyMatch(pos -> targets.contains(pos) && !revising.contains(pos)))) {
+                throw new IllegalStateException("Original targets require explicit replan positions");
             }
 
             for (var edit : action.edits()) {

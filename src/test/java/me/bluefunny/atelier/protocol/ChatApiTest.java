@@ -484,6 +484,23 @@ final class ChatApiTest {
     }
 
     @Test
+    void scratchOwnersCannotPickLeaseDurationAndLegacyCopyArgumentsStillWork() {
+        for (String request : List.of(
+                "{'op':'read','lease':'a','to':[3,3,3]}",
+                "{'op':'import','lease':'a','includeAir':true}",
+                "{'op':'import','lease':'a','includeAir':false}")) {
+            ToolCatalog.expandOptions("atelier_scratch", JsonParser.parseString(request).getAsJsonObject());
+        }
+
+        for (String field : List.of("lifetimeMinutes", "duration", "ticks", "leaseTicks")) {
+            var input = JsonParser.parseString("{'op':'allocate','preset':'small'}").getAsJsonObject();
+            input.addProperty(field, 1);
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_scratch", input));
+        }
+    }
+
+    @Test
     void rejectAmbiguousAndUnknownFieldsBeforeDispatch() {
         for (String call : List.of(
                 "survey {'mode':'section'}", "survey {'mode':'terrain','options':{'image':true}}",

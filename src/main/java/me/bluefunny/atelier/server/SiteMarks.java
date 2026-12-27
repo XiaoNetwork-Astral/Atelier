@@ -205,24 +205,31 @@ final class SiteMarks extends SavedData {
     }
 
     static void loaded(ServerLevel level, LevelChunk chunk) {
+        if (ScratchSpace.temporary(level)) {
+            return;
+        }
         var marks = get(level);
         long key = chunk.getPos().toLong();
         marks.loadedChunks.put(key, chunk);
+
         for (var saved = marks.unloadedRevisions.remove(key); saved != null; saved = saved.next()) {
             var section = (BlockRevisions) chunk.getSection(saved.index());
             section.atelier$restoreRevisions(saved.revisions());
         }
-
         if (!marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()) {
             marks.listen(chunk);
         }
     }
 
     static void unloaded(ServerLevel level, LevelChunk chunk) {
+        if (ScratchSpace.temporary(level)) {
+            return;
+        }
         var marks = get(level);
         long key = chunk.getPos().toLong();
         boolean current = marks.loadedChunks.remove(key, chunk);
         UnloadedSection saved = null;
+
         for (int i = 0; i < chunk.getSectionsCount(); i++) {
             var section = (BlockRevisions) chunk.getSection(i);
             var revisions = section.atelier$detachRevisions();

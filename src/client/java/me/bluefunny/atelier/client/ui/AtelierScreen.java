@@ -927,20 +927,28 @@ public final class AtelierScreen extends Window {
     private int queueStart;
 
     private int queueRows() {
-        if (worker != null || showGuide || !ready || input == null || (prompt != null || review) && !collapsed) {
+        return queueRows(false);
+    }
+
+    private int queueRows(boolean passive) {
+        if (worker != null || showGuide
+                || !passive && (!ready || input == null || (prompt != null || review) && !collapsed)) {
             return 0;
         }
-        int available = panelHeight - footer - HISTORY - 20;
+
+        int available = panelHeight - (passive ? 9 : footer) - HISTORY - 20;
         return Math.min(session.queued().size(), Math.max(available >= 13 ? 1 : 0, (available - 50) / 13));
     }
 
     private int queueHeight() {
-        int rows = queueRows();
+        return queueHeight(queueRows());
+    }
+
+    private static int queueHeight(int rows) {
         return rows == 0 ? 0 : rows * 13 + 20;
     }
 
-    private void drawQueue(GuiGraphics g, int y, int mx, int my, float opacity) {
-        int rows = queueRows();
+    private void drawQueue(GuiGraphics g, int y, int mx, int my, float opacity, int rows, int left, int end) {
         var queue = session.queued();
         if (rows == 0) {
             queueStart = 0;
@@ -957,9 +965,10 @@ public final class AtelierScreen extends Window {
         }
 
         queueStart = Math.clamp(queueStart, 0, queue.size() - rows);
-        int x = bodyLeft() + Panel.INSET;
-        int right = bodyRight() - Panel.INSET;
-        Panel.Shape.PANE.fill(g, x, y, right - x, queueHeight() - 3, Panel.alpha(Panel.CANVAS, opacity));
+        int x = left + Panel.INSET;
+        int right = end - Panel.INSET;
+        int gutter = queue.size() > 1 ? font.width(Integer.toString(queue.size())) + 8 : 0;
+        Panel.Shape.PANE.fill(g, x, y, right - x, queueHeight(rows) - 3, Panel.alpha(Panel.CANVAS, opacity));
         String label = Component.translatable("atelier.waiting_send", queue.size()).getString();
         g.drawString(font, Panel.fit(font, label, right - x - 14), x + 6, y + 4, Panel.alpha(Panel.AQUA, opacity),
                 false);
@@ -968,14 +977,20 @@ public final class AtelierScreen extends Window {
             var line = queue.get(queueStart + i);
             var text = edit == null ? line.text() : edit.text(line);
             int top = y + 17 + 13 * i;
-            String number = (queueStart + i + 1) + "  ";
-            int width = right - x - 14 - font.width(number);
+            int width = right - x - 14 - gutter;
             String fitted = Panel.fit(font, text, width);
             if (line == selected) {
                 Panel.surface(g, x + 3, top - 2, right - x - 6, 12, Panel.alpha(Panel.SELECTED, opacity));
             }
 
-            g.drawString(font, number + fitted, x + 6, top,
+            if (gutter > 0) {
+                String number = Integer.toString(queueStart + i + 1);
+                g.drawString(font, number, x + 6 + gutter - 8 - font.width(number), top,
+                        Panel.alpha(Panel.AQUA, opacity),
+                        false);
+            }
+
+            g.drawString(font, fitted, x + 6 + gutter, top,
                     Panel.alpha(line == selected ? Panel.AQUA : Panel.INK, opacity), false);
             if (!fitted.equals(text) && mx >= x && mx < right && my >= top && my < top + 13) {
                 Panel.tooltip(g, font, Component.literal(text), mx, my);
@@ -1549,14 +1564,13 @@ public final class AtelierScreen extends Window {
             }
 
             int startY = top + HISTORY;
-            int limit = bottom - (passive ? 9 : footer + queueHeight());
-            if (!passive) {
-                drawQueue(g, limit, mx, my, opacity);
-            }
-
+            int queuedRows = queueRows(passive);
+            int limit = bottom - (passive ? 9 : footer) - queueHeight(queuedRows);
+            drawQueue(g, limit, mx, my, opacity, queuedRows, body, right);
             if (limit - startY < 12) {
                 return;
             }
+
             int visibleRows = Math.max(1, (limit - startY) / 12);
             maxScroll = Math.max(0, wrappedRows.size() - visibleRows);
             scroll = Math.clamp(scroll, 0, maxScroll);
