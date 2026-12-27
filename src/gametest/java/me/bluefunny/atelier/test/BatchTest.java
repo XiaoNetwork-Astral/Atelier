@@ -39,8 +39,23 @@ final class BatchTest {
     private record Group(BuildHistory history, BuildAction left, BuildAction right) {
     }
 
+    private static void interruptedUndo(ClientGameTestContext context, TestSingleplayerContext world) {
+        var server = world.getServer();
+        var test = server.computeOnServer(s -> new InterruptedUndo(s.overworld(),
+                s.getPlayerList().getPlayers().getFirst(), WEST.above(6)));
+        for (int i = 0; i < 200; i++) {
+            if (server.computeOnServer(s -> test.tick(s.overworld(), s.getPlayerList().getPlayers().getFirst()))) {
+                return;
+            }
+            context.waitTick();
+        }
+
+        throw new AssertionError("Timed out waiting for an interrupted undo");
+    }
+
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         DispatchTest.run(context, world);
+        interruptedUndo(context, world);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
             for (var pos : List.of(WEST, EAST)) {
