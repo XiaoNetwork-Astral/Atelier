@@ -45,7 +45,8 @@ final class StdioClient implements AutoCloseable {
         this.context = context;
         try {
             var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            var cli = new ProcessBuilder(java, "-jar", System.getProperty("atelier.test.jar"), descriptor.toString());
+            var cli = new ProcessBuilder(java, "-Xmx96m", "-XX:ActiveProcessorCount=2", "-jar",
+                    System.getProperty("atelier.test.jar"), descriptor.toString());
             if (id != null) {
                 cli.environment().put("CLAUDE_CODE_SESSION_ID", id);
             }
