@@ -7,11 +7,9 @@ Atelier 让你在 Minecraft Java 版里用自然语言委托 AI 建造。你可�
 
 ## 安装
 
-此分支适用于 **Minecraft 26.2** 和 Java 25。单人游戏安装在客户端。联机时，服务端和参与建造的客户端都要安装对应版本的模组。
+此分支适用于 **Minecraft 26.3**、Java 25 和 Fabric。单人游戏安装在客户端。联机时，服务端和参与建造的客户端都要安装对应版本的模组。
 
-使用 Fabric 时，将 Atelier、[Fabric API](https://modrinth.com/mod/fabric-api) 和 [Axiom](https://modrinth.com/mod/axiom) 放入 `mods` 目录。已验证的组合为 Fabric Loader 0.20.1、Fabric API 0.161.2+26.2，搭配 Axiom 6.2.0 或 6.2.1。
-
-使用 NeoForge 时，安装同一份 Atelier JAR。请搭配 NeoForge 26.2.0.95、Sinytra Connector 3.1.0-beta.3+26.2、Forgified Fabric API 0.161.0+26.2+4.0.2、Launchpad 1.10.2+26.2 和 **Axiom 6.2.0**。这个组合无法加载 Axiom 6.2.1。
+将 Atelier、[Fabric API](https://modrinth.com/mod/fabric-api/version/uim1dISX) 和 [Axiom](https://modrinth.com/mod/axiom/version/6TeiqRRk) 放入 `mods` 目录。推荐使用 Fabric Loader 0.20.1、Fabric API 0.170.0+26.3 和 Axiom 6.2.0。也支持 Axiom 6.2.1，但该版本在 26.3 上有部分方块标签加载失败，按标签选取方块时请优先使用 6.2.0。
 
 ## 开始建造
 
@@ -27,4 +25,6 @@ Atelier 让你在 Minecraft Java 版里用自然语言委托 AI 建造。你可�
 
 用 JDK 25 运行 Gradle。在本分支根目录执行 `./gradlew build`，Windows 使用 `.\gradlew.bat build`。构建会检查格式、运行单元测试并核验成品。安装包位于 `build/libs/`。
 
-运行 `smokeServer` 和 `smokeClient` 可以检查服务端入口和单人建造流程。客户端测试需要图形环境。要验证专服与两名玩家的同步，请先运行 `preparePeers`。在确认接受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后，使用 Python 3.10 或更高版本执行 `python test/peers.py --accept-eula`。测试只在本机创建临时世界。
+运行 `smokeServer` 和 `smokeClient` 可以检查服务端入口和单人建造流程。客户端测试需要图形环境，加上 `-PimprovedTransparency` 可以检查改进透明度模式。
+
+要验证专服与两名玩家的同步，请先运行 `preparePeers`。在确认接受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后，使用 Python 3.10 或更高版本执行 `python test/peers.py --accept-eula`。测试只在本机创建临时世界。
