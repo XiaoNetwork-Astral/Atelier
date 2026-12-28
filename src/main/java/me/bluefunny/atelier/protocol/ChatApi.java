@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -101,10 +102,29 @@ public final class ChatApi implements ModelConnection {
         }
         options = settings;
         vision = options.vision();
-        detected = !options.autoVision();
+        detected = !settings.autoVision() && capacities.containsKey(settings.model());
+        contextWindow = capacities.getOrDefault(settings.model(), 0);
     }
 
     private volatile boolean detected;
+    private volatile int contextWindow;
+    private final Map<String, Integer> capacities = new ConcurrentHashMap<>();
+
+    @Override
+    public int contextWindow() {
+        return contextWindow;
+    }
+
+    @Override
+    public int outputReserve() {
+        return options.maxTokens() == null ? 0 : options.maxTokens();
+    }
+
+    @Override
+    public boolean nativeCompaction() {
+        return options.format() == ApiOptions.Format.MESSAGES || options.format() == ApiOptions.Format.RESPONSES
+                && endpoint.getRawPath().endsWith("/responses");
+    }
 
     private ToolRole role = ToolRole.LEAD;
 
@@ -177,9 +197,14 @@ public final class ChatApi implements ModelConnection {
         return outputTokens;
     }
 
-    private HttpRequest request(JsonArray messages) throws InterruptedException {
+    private HttpRequest request(JsonArray messages, Purpose purpose) throws InterruptedException {
         if (!detected) {
-            vision = ModelImages.detect(http, endpoint, key, options);
+            var model = ModelImages.detect(http, endpoint, key, options);
+            if (options.autoVision()) {
+                vision = ModelImages.supports(model);
+            }
+            contextWindow = ModelChoice.contextWindow(model);
+            capacities.put(options.model(), contextWindow);
             detected = true;
         }
 
@@ -197,13 +222,30 @@ public final class ChatApi implements ModelConnection {
         }
 
         options.apply(request);
-        var builder = HttpRequest.newBuilder(endpoint)
+        boolean compact = purpose == Purpose.COMPACT;
+        URI target = endpoint;
+        if (purpose != Purpose.TURN) {
+            request.remove("tools");
+        }
+        if (compact && responses != null) {
+            target = URI.create(endpoint.toString() + "/compact");
+            request = responses.compact(options.model(), history);
+        } else if (compact && anthropic) {
+            var parameter = new JsonObject();
+            parameter.addProperty("type", "summarize");
+            request.add("compaction", parameter);
+            request.addProperty("stream", false);
+        }
+        var builder = HttpRequest.newBuilder(target)
                 .timeout(Duration.ofSeconds(options.timeoutSeconds()))
                 .header("Content-Type", "application/json")
-                .header("Accept", options.stream() ? "text/event-stream" : "application/json")
+                .header("Accept", options.stream() && !compact ? "text/event-stream" : "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(request.toString(), StandardCharsets.UTF_8));
         if (anthropic) {
             builder.header("anthropic-version", "2023-06-01");
+            if (compact || MessagesApi.hasSummary(history)) {
+                builder.header("anthropic-beta", "compact-2026-09-04");
+            }
         }
 
         if (!key.isEmpty()) {
@@ -214,9 +256,18 @@ public final class ChatApi implements ModelConnection {
 
     @Override
     public CompletableFuture<JsonObject> complete(JsonArray messages) {
+        return send(messages, Purpose.TURN);
+    }
+
+    @Override
+    public CompletableFuture<JsonObject> condense(JsonArray history, boolean nativeRequest) {
+        return send(history, nativeRequest ? Purpose.COMPACT : Purpose.SUMMARY);
+    }
+
+    private CompletableFuture<JsonObject> send(JsonArray messages, Purpose purpose) {
         var result = new CompletableFuture<JsonObject>();
         var progress = new LiveReply();
-        live = options.stream() ? progress : null;
+        live = purpose == Purpose.TURN && options.stream() ? progress : null;
         pending.add(result);
         calls++;
         var worker = Thread.ofVirtual().unstarted(() -> {
@@ -225,9 +276,9 @@ public final class ChatApi implements ModelConnection {
             }
 
             try {
-                var response = http.send(request(messages), HttpResponse.BodyHandlers.ofInputStream());
+                var response = http.send(request(messages, purpose), HttpResponse.BodyHandlers.ofInputStream());
                 try (var body = response.body()) {
-                    var answer = read(response, progress);
+                    var answer = read(response, progress, purpose);
                     status = response.statusCode();
                     result.complete(answer);
                 }
@@ -241,13 +292,16 @@ public final class ChatApi implements ModelConnection {
                         : -1;
                 if (error instanceof Problem problem) {
                     result.completeExceptionally(
-                            new ServiceError(error.getMessage(), ServiceError.clean(problem.detail(), key)));
+                            new ServiceError(error.getMessage(), ServiceError.clean(problem.detail(), key),
+                                    problem.retryAfter(), problem.transportFailure()));
+                } else if (error instanceof UnsupportedOperationException && purpose == Purpose.COMPACT) {
+                    result.completeExceptionally(new UnsupportedOperationException("Native compaction unsupported"));
+                } else if (error instanceof IOException transport) {
+                    result.completeExceptionally(ServiceError.transport(transport, key));
                 } else {
-                    String detail = error instanceof IOException
-                            ? ServiceError.local(error, key)
-                            : "Response length limit".equals(error.getMessage())
-                                    ? error.getMessage()
-                                    : "Invalid provider response (" + error.getClass().getSimpleName() + ")";
+                    String detail = "Response length limit".equals(error.getMessage())
+                            ? error.getMessage()
+                            : "Invalid provider response (" + error.getClass().getSimpleName() + ")";
                     result.completeExceptionally(new ServiceError("Invalid provider response", detail));
                 }
             }
@@ -300,7 +354,8 @@ public final class ChatApi implements ModelConnection {
         return messages;
     }
 
-    private JsonObject read(HttpResponse<InputStream> response, LiveReply progress) throws IOException {
+    private JsonObject read(HttpResponse<InputStream> response, LiveReply progress, Purpose purpose)
+            throws IOException {
         if (response.statusCode() != 200) {
             int status = response.statusCode();
             String detail = "HTTP " + status;
@@ -312,9 +367,10 @@ public final class ChatApi implements ModelConnection {
             } catch (IOException ignored) {
                 // A partial response still has a useful HTTP status.
             }
-            throw new ServiceError("HTTP " + status, detail);
+            throw new ServiceError("HTTP " + status, detail,
+                    ModelRequests.retryAfter(response.headers(), Instant.now()), false);
         }
-        if (options.stream()) {
+        if (options.stream() && purpose != Purpose.COMPACT) {
             if (responses != null) {
                 return ResponsesEvents.read(response.body(), responses, null, progress, key);
             }
@@ -324,10 +380,18 @@ public final class ChatApi implements ModelConnection {
         int maxBytes = 16 * 1024 * 1024;
         byte[] body = response.body().readNBytes(maxBytes + 1);
         if (body.length > maxBytes) {
-            throw new IOException("Response too large");
+            throw new ServiceError("Response too large", "Response too large");
         }
 
-        return readBody(new String(body, StandardCharsets.UTF_8));
+        String raw = new String(body, StandardCharsets.UTF_8);
+        if (purpose == Purpose.COMPACT) {
+            var result = JsonParser.parseString(raw).getAsJsonObject();
+            if (result.has("error") && !result.get("error").isJsonNull()) {
+                throw new ServiceError("Provider error", ServiceError.http(200, result, key));
+            }
+            return responses == null ? MessagesApi.compacted(result) : ResponsesJson.compacted(result);
+        }
+        return readBody(raw);
     }
 
     private JsonObject readBody(String raw) {

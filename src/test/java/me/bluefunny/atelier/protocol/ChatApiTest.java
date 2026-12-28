@@ -33,6 +33,23 @@ final class ChatApiTest {
     private static final String KEY = "synthetic-test-token";
 
     @Test
+    void playerQuestionSchemaAllowsFourChoicesInEitherCatalog() {
+        for (var catalog : List.of(ToolCatalog.tools(), ToolCatalog.managedTools(true))) {
+            boolean found = false;
+            for (var item : catalog) {
+                var tool = item.getAsJsonObject();
+                if ("atelier_team".equals(tool.get("name").getAsString())) {
+                    var fields = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+                    Assertions.assertEquals(4, fields.getAsJsonObject("choices").get("maxItems").getAsInt());
+                    Assertions.assertTrue(tool.get("description").getAsString().contains("最多 4 项"));
+                    found = true;
+                }
+            }
+            Assertions.assertTrue(found);
+        }
+    }
+
+    @Test
     void redirectIsNotFollowedAndServerErrorsDoNotExposeCredentials() throws Exception {
         AtomicInteger targetCalls = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -144,7 +161,7 @@ final class ChatApiTest {
     }
 
     @Test
-    void disconnectedProviderCanResumeWithoutReissuingCompletedTool() throws Exception {
+    void retriesDisconnectedInferenceWithoutReissuingCompletedTool() throws Exception {
         AtomicInteger received = new AtomicInteger();
         AtomicInteger calls = new AtomicInteger();
         AtomicBoolean broken = new AtomicBoolean(true);
@@ -158,7 +175,7 @@ final class ChatApiTest {
                 respond(exchange, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,"
                         + "\"tool_calls\":[{\"id\":\"build-1\",\"type\":\"function\","
                         + "\"function\":{\"name\":\"atelier_build\",\"arguments\":\"{}\"}}]}}]}");
-            } else if (broken.get()) {
+            } else if (broken.getAndSet(false)) {
                 exchange.close();
             } else {
                 resumed.set(body);
@@ -180,14 +197,13 @@ final class ChatApiTest {
                 return CompletableFuture.completedFuture(result);
             }, text -> done.countDown(), error -> failed.countDown());
             loop.submit(List.of(new Mailbox.Message(1, "Build", new JsonObject())));
-            assertTrue(failed.await(10, TimeUnit.SECONDS));
-            broken.set(false);
-            loop.submit(List.of(new Mailbox.Message(2, "Continue", new JsonObject())));
             assertTrue(done.await(10, TimeUnit.SECONDS));
+            assertEquals(1, failed.getCount());
+            assertEquals(3, received.get());
             assertEquals(1, calls.get());
             assertTrue(resumed.get().contains("synthetic-action"));
             assertTrue(resumed.get().contains("build-1"));
-            assertTrue(resumed.get().contains("Continue"));
+            assertTrue(resumed.get().contains("Build"));
         } finally {
             server.stop(0);
         }
@@ -343,7 +359,9 @@ final class ChatApiTest {
 
                 """;
         var display = new LiveReply();
-        assertThrows(IllegalArgumentException.class, () -> new EventStream(display).read(stream(chunks), false));
+        var interrupted = assertThrows(ServiceError.class,
+                () -> new EventStream(display).read(stream(chunks), false));
+        assertTrue(ModelRequests.temporary(interrupted));
         assertEquals("hello world", display.text());
         assertEquals(6, display.thinking());
         var result = new EventStream(new LiveReply()).read(stream(chunks + "data: [DONE]\n\n"), false);

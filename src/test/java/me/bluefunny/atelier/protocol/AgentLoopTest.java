@@ -257,7 +257,7 @@ final class AgentLoopTest {
     }
 
     @Test
-    void keepsOnlyTheTwoMostRecentImagesAndAllToolText() {
+    void keepsCompleteImageGroupsAndAllToolTextWhenTheyFit() {
         List<JsonArray> requests = new ArrayList<>();
         AtomicInteger count = new AtomicInteger();
         AgentLoop loop = new AgentLoop(Runnable::run, messages -> {
@@ -279,7 +279,7 @@ final class AgentLoopTest {
 
         loop.submit(List.of(message(1, "Capture")));
         String finalHistory = requests.getLast().toString();
-        assertFalse(finalHistory.contains("base64,image1"));
+        assertTrue(finalHistory.contains("base64,image1"));
         assertTrue(finalHistory.contains("base64,image2"));
         assertTrue(finalHistory.contains("base64,image3"));
         assertTrue(finalHistory.contains("capture text 1"));
@@ -551,8 +551,78 @@ final class AgentLoopTest {
                 ignored -> {
                 }, ignored -> {
                 });
+        var provider = new SmallWindow();
+        loop.context(() -> provider, () -> {
+        });
         loop.submit(List.of(message(1, "Original request")));
+        if (!padding.isEmpty()) {
+            assertTrue(provider.summaries > 0);
+            assertTrue(requests.getLast().toString().contains("compressed history"));
+        }
         return requests.getLast();
+    }
+
+    private static final class SmallWindow implements ModelConnection {
+        int summaries;
+
+        @Override
+        public int contextWindow() {
+            return 40_000;
+        }
+
+        @Override
+        public boolean nativeCompaction() {
+            return true;
+        }
+
+        @Override
+        public CompletableFuture<JsonObject> condense(JsonArray history, boolean nativeRequest) {
+            if (nativeRequest) {
+                return CompletableFuture.failedFuture(new ServiceError("HTTP 404", "No native endpoint"));
+            }
+            assertTrue(history.toString().contains("summary only"));
+            summaries++;
+            return CompletableFuture.completedFuture(reply("compressed history"));
+        }
+
+        @Override
+        public String provider() {
+            return "fixture";
+        }
+
+        @Override
+        public CompletableFuture<JsonObject> complete(JsonArray history) {
+            throw new AssertionError();
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    @Test
+    void reconnectRecallsGoalsAndDecisionsWithoutImportingActionRights() {
+        var requests = new ArrayList<JsonArray>();
+        var loop = new AgentLoop(Runnable::run, history -> {
+            requests.add(history);
+            return CompletableFuture.completedFuture(reply("Ready"));
+        }, (name, args) -> {
+            throw new AssertionError("Restore must not invoke a tool");
+        }, text -> {
+        }, error -> {
+            throw new AssertionError(error);
+        });
+        loop.restore(List.of(new ConversationStore.Message("confirmed", "blue walls", false, "decision"),
+                new ConversationStore.Message("plan", "add windows", false, "plan")),
+                List.of(new TaskPlan.Step("a", "roof", true, "obsolete receipt")));
+        assertTrue(requests.isEmpty());
+        loop.submit(List.of(message(1, "What was decided?")));
+        String history = requests.getFirst().toString();
+        assertTrue(history.contains("blue walls"));
+        assertTrue(history.contains("add windows"));
+        assertTrue(history.contains("roof"));
+        assertTrue(history.contains("not authorization"));
+        assertFalse(history.contains("obsolete receipt"));
     }
 
     private static Mailbox.Message message(long id, String text) {

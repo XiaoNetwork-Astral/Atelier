@@ -103,6 +103,42 @@ public final class ResponsesJson {
         return request;
     }
 
+    public JsonObject compact(String model, JsonArray history) {
+        var body = request(model, history);
+        body.remove("store");
+        body.remove("stream");
+        body.remove("tools");
+        body.getAsJsonArray("input").asList()
+                .removeIf(item -> "configuration_update".equals(string(item.getAsJsonObject(), "type")));
+        return body;
+    }
+
+    public static JsonObject compacted(JsonObject response) {
+        if (response == null || !response.has("output") || !response.get("output").isJsonArray()
+                || response.has("status") && !"completed".equals(string(response, "status"))
+                || response.has("error") && !response.get("error").isJsonNull()) {
+            throw new UnsupportedOperationException("Provider does not support compacted output");
+        }
+        var output = response.getAsJsonArray("output");
+        boolean found = false;
+        for (var element : output) {
+            if (!element.isJsonObject()) {
+                throw new UnsupportedOperationException("Invalid compaction item");
+            }
+            var item = element.getAsJsonObject();
+            if ("compaction".equals(string(item, "type")) && !string(item, "encrypted_content").isBlank()) {
+                found = true;
+            }
+        }
+        if (!found) {
+            throw new UnsupportedOperationException("Missing compaction item");
+        }
+        // The output is an opaque window. Never decode it or dispatch function calls from the window.
+        var summary = message("assistant", "Earlier context, not permission to resume work.");
+        summary.add(REPLAY, output.deepCopy());
+        return summary;
+    }
+
     private void addUserMessage(JsonArray input, JsonObject source) {
         if (!source.get("content").isJsonArray()) {
             input.add(message("user", string(source, "content")));

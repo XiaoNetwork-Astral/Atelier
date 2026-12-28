@@ -1,7 +1,9 @@
 package me.bluefunny.atelier.protocol;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.CompletionException;
 import java.util.regex.Pattern;
 
@@ -16,10 +18,33 @@ public final class ServiceError extends IllegalStateException implements ModelCo
                     + "[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;&]+|(?:sk-|oaiapp_|acct_|user[-_]|org[-_]|sess-|eyJ)[\\w./+=*-]+"
                     + "|(?!(?-i:[a-z_]{40,90})(?![a-z0-9_]))\\b[a-zA-Z0-9_+./=-]{40,}|[\\da-f]{8}(?:-[\\da-f]{4}){3}-[\\da-f]{12}");
     private final String detail;
+    private final Duration retryAfter;
+    private final boolean transportFailure;
 
     public ServiceError(String summary, String detail) {
+        this(summary, detail, Duration.ZERO, false);
+    }
+
+    public ServiceError(String summary, String detail, Duration retryAfter, boolean transportFailure) {
         super(summary);
         this.detail = detail;
+        this.retryAfter = retryAfter;
+        this.transportFailure = transportFailure;
+    }
+
+    public static ServiceError transport(IOException failure, String... secrets) {
+        return new ServiceError("Model request failed", local(failure, secrets), Duration.ZERO,
+                ModelRequests.temporary(failure));
+    }
+
+    @Override
+    public Duration retryAfter() {
+        return retryAfter;
+    }
+
+    @Override
+    public boolean transportFailure() {
+        return transportFailure;
     }
 
     @Override
