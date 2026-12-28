@@ -27,7 +27,7 @@ import me.bluefunny.atelier.protocol.Values;
 
 /** Emits explicit brush cells without using Axiom's editor or player state. */
 public final class NativeBrush {
-    private static final int MAX_RADIUS = 128;
+    static final int MAX_RADIUS = 128;
     private static final int MAX_HEIGHT = 128;
     private static final int MAX_PATH_POINTS = 64;
     private static final int MAX_PATH_CENTERS = 32_768;
@@ -112,6 +112,19 @@ public final class NativeBrush {
                 || cells.contains(new BlockPos(1, 1, 1))) {
             throw new IllegalStateException("Axiom sphere brush self-check failed");
         }
+    }
+
+    static boolean overflows(String name, int radius, int height) {
+        long squared = (long) radius * radius;
+        return switch (name) {
+            case "sphere" -> squared > Integer.MAX_VALUE / 3;
+            case "capsule" -> squared > Integer.MAX_VALUE / 3 || (long) height + radius > 46_340;
+            case "cylinder" -> squared + radius > Integer.MAX_VALUE || height > 46_340
+                    || height == 0 && squared > Integer.MAX_VALUE / 2;
+            case "disk" -> squared > Integer.MAX_VALUE / 2;
+            case "octahedron" -> radius > Integer.MAX_VALUE / 3;
+            default -> false;
+        };
     }
 
     public static BrushShape create(String name, int radius, int height) {
