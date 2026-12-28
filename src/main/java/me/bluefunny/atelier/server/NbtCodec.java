@@ -30,7 +30,7 @@ final class NbtCodec {
         if (!(state.getBlock() instanceof EntityBlock) || !state.hasBlockEntity()) {
             throw new Invalid("Expected a block with a block entity");
         }
-        if (state.getBlock() instanceof GameMasterBlock && !player.canUseGameMasterBlocks()) {
+        if (state.getBlock() instanceof GameMasterBlock && !WorkOrigin.canUseGameMasterBlocks(player)) {
             throw new Invalid("Restricted block");
         }
     }

@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -15,6 +16,8 @@ import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -22,10 +25,12 @@ import com.google.gson.JsonObject;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 
@@ -35,9 +40,11 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.geometry.NativeBrush;
 import me.bluefunny.atelier.geometry.ShapeMask;
+import me.bluefunny.atelier.geometry.ShapeSteps;
 import me.bluefunny.atelier.geometry.Shapes;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.SelectionAccess;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Resolves overlapping parts in one draft before a single block is written. */
@@ -49,6 +56,11 @@ public final class BuildPlan {
 
     private NbtBatch nbt;
     private boolean inheritsNbt;
+    private final SectionCells inheritedTargets = new SectionCells();
+
+    public SectionCells inheritedTargets() {
+        return inheritedTargets;
+    }
 
     public boolean requiresNbt() {
         return nbt != null || inheritsNbt;
@@ -108,24 +120,30 @@ public final class BuildPlan {
     private final Map<BlockPos, Part> targets = new LinkedHashMap<>();
     private final Map<BlockPos, NativeBatch.Support> supports = new HashMap<>();
     private final Map<BlockPos, NativeBatch.Support> stampAnchors = new HashMap<>();
-    private final List<BlockPos> workspaceChunks = new ArrayList<>();
-    private BlockBox workspace;
-    private String workspaceRevision;
     private final List<BlockPos> references = new ArrayList<>();
     private final BuildSelection protectedAreas = new BuildSelection();
     private final List<String> protectedMaterials = new ArrayList<>();
+    private List<Predicate<BlockState>> materialGuards;
     private final Map<BlockPos, String> initialExcluded = new LinkedHashMap<>();
     private final JsonObject feedback = new JsonObject();
     private BuildSelection selected;
+    private Predicate<BlockState> batchMask = state -> true;
     private BlockBox tile;
     private BlockBox bounds;
     private BlockBox inside;
     private int emitted;
     private ShapePages<Part> raster;
+    private Terrain.Pages terrain;
+    private boolean validationPage;
+    private boolean workspace;
+    private Rasterizer selectors;
     private int proposed;
     private final Set<String> protectedRecords = new LinkedHashSet<>();
     private boolean checkStampTargets;
     private Stamp.Footprint stampFootprint;
+    private Stamp.Tiles stampTiles;
+    private final SectionCells stampWrites = new SectionCells();
+    private final Set<BlockPos> groundSupports = new HashSet<>();
 
     /** A requested cadence is an upper bound. Without one the server schedules by load. */
     public static int pace(JsonObject args) {
@@ -133,20 +151,70 @@ public final class BuildPlan {
     }
 
     public static BuildPlan parse(ServerLevel level, JsonObject args) {
-        return parse(level, args, false);
+        var plan = new BuildPlan();
+        plan.parts(level, args, null);
+        plan.checkTargets();
+        return plan;
     }
 
     public static BuildPlan request(ServerLevel level, JsonObject args) {
-        return parse(level, args, true);
+        var task = rasterize(level, args);
+        while (task.advance()) {
+            // Synchronous entry for callers that already own their work budget.
+        }
+        return task.finish();
     }
 
-    private static BuildPlan parse(ServerLevel level, JsonObject args, boolean stream) {
-        var plan = new BuildPlan();
-        if (stream) {
-            plan.raster = new ShapePages<>();
+    public static Rasterizer rasterize(ServerLevel level, JsonObject args) {
+        var task = new Rasterizer();
+        task.plan.raster = new ShapePages<>();
+        task.plan.parts(level, args, task);
+        return task;
+    }
+
+    /** Keep a single material order and selection across all pages. Publish only a complete raster. */
+    public static final class Rasterizer {
+        private final BuildPlan plan = new BuildPlan();
+        private final ArrayDeque<Supplier<BooleanSupplier>> pending = new ArrayDeque<>();
+        private BooleanSupplier current;
+
+        public boolean advance() {
+            long end = System.nanoTime() + 500_000L;
+            for (int i = 0; i < 4096; i++) {
+                if (current == null) {
+                    if (pending.isEmpty()) {
+                        return false;
+                    }
+                    current = pending.remove().get();
+                }
+
+                if (!current.getAsBoolean()) {
+                    current = null;
+                }
+                if (System.nanoTime() >= end) {
+                    break;
+                }
+            }
+            return true;
         }
 
-        plan.constraints(args);
+        public BuildPlan finish() {
+            if (current != null || !pending.isEmpty()) {
+                throw new IllegalStateException("Shape computation is incomplete");
+            }
+            if (!plan.raster.large()) {
+                while (plan.raster.hasNext()) {
+                    plan.raster.next(plan::put);
+                }
+                plan.raster = null;
+                plan.checkTargets();
+            }
+            return plan;
+        }
+    }
+
+    private void parts(ServerLevel level, JsonObject args, Rasterizer task) {
+        constraints(args, task == null ? null : task.pending::add);
         var parts = args.getAsJsonArray("parts");
         if (parts == null || parts.isEmpty() || parts.size() > 128) {
             throw new IllegalArgumentException("Provide between 1 and 128 parts");
@@ -154,48 +222,37 @@ public final class BuildPlan {
 
         int pace = pace(args);
         boolean fastBoxBatches = pace > 32 && Values.integer(args, "interval", 0, 0, 200) == 0;
-        var batchMask = BuildMaterials.only(level, args.get("only"));
+        batchMask = BuildMaterials.only(level, args.get("only"));
         int index = 0;
         for (var item : parts) {
             var part = item.getAsJsonObject();
-            var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), plan.pins);
+            var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), pins);
             var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
-            var target = new Part(materials, (pos, state) -> mask.test(state), plan.patch(part));
-            if (stream && Values.text(part, "shape", part.has("width") ? "line" : "box").equals("box")) {
+            var target = new Part(materials, (pos, state) -> mask.test(state), patch(part));
+            int number = index++;
+            if (task == null) {
+                emit(part, number, fastBoxBatches, pos -> put(pos, target));
+                continue;
+            }
+
+            String shape = Values.text(part, "shape", part.has("width") ? "line" : "box");
+            if (shape.equals("box")) {
                 var from = Values.point(part, "from");
                 var to = part.has("to") ? Values.point(part, "to") : from;
-                int shell = Values.integer(part, "shell", 0, 0, 128);
-                Values.integer(part, "height", 1, 1, 512);
-                Values.integer(part, "width", 1, 1, 256);
-
-                for (var box : Shapes.boxRegions(from, to, shell, plan.tile)) {
-                    plan.raster.add(target, box);
+                int shell = Values.integer(part, "shell", 0, 0, Integer.MAX_VALUE);
+                Values.integer(part, "height", 1, 1, Integer.MAX_VALUE);
+                Values.integer(part, "width", 1, 1, Integer.MAX_VALUE);
+                for (var box : Shapes.boxRegions(from, to, shell, tile)) {
+                    task.pending.add(() -> raster.box(target, box));
                 }
             } else {
-                plan.emit(part, index, fastBoxBatches, pos -> {
-                    if (!stream) {
-                        plan.put(pos, target);
-                    } else if (plan.tile == null || plan.tile.contains(pos)) {
-                        plan.raster.add(target, pos);
+                task.pending.add(() -> ShapeSteps.plan(part, pos -> {
+                    if (tile == null || tile.contains(pos)) {
+                        raster.overlay(target, pos);
                     }
-                });
+                }, report -> profile(number, report)));
             }
-
-            index++;
         }
-        if (stream) {
-            if (plan.raster.large()) {
-                return plan;
-            }
-
-            while (plan.raster.hasNext()) {
-                plan.raster.next(plan::put);
-            }
-            plan.raster = null;
-        }
-
-        plan.checkTargets();
-        return plan;
     }
 
     // A draft stays on the server. Its cells share the same section index, preview and approval as normal builds.
@@ -218,6 +275,10 @@ public final class BuildPlan {
         }
     }
 
+    public boolean workspace() {
+        return workspace;
+    }
+
     public boolean fromScratch() {
         return scratchAccess != null;
     }
@@ -234,7 +295,32 @@ public final class BuildPlan {
     }
 
     public boolean paged() {
-        return raster != null;
+        return raster != null || terrain != null || stampTiles != null;
+    }
+
+    public boolean hasPage() {
+        return validationPage || !targets.isEmpty() || !initialExcluded.isEmpty();
+    }
+
+    boolean selecting() {
+        if (selectors == null) {
+            return false;
+        }
+        if (selectors.advance()) {
+            return true;
+        }
+
+        selectors = null;
+        return false;
+    }
+
+    public boolean scanningGround() {
+        return stampFootprint != null && stampFootprint.scanning();
+    }
+
+    public CompletableFuture<Boolean> scanGround(ServerPlayer player, Map<BlockPos, BlockState> overlay,
+            BooleanSupplier cancelled, Runnable guard) {
+        return stampFootprint.resume(player, overlay, cancelled, guard, feedback);
     }
 
     /** Only the current section owns expanded geometry and per-position material rules. */
@@ -244,8 +330,35 @@ public final class BuildPlan {
         emitted = 0;
         bounds = null;
         references.forEach(this::include);
-        if (!raster.hasNext()) {
-            if (proposed == 0) {
+        initialExcluded.clear();
+        supports.clear();
+        stampAnchors.clear();
+        if (selecting()) {
+            return true;
+        }
+        if (scanningGround()) {
+            stampFootprint.advance(feedback);
+            return true;
+        }
+
+        boolean hasData;
+        if (stampTiles != null) {
+            hasData = stampTiles.next(this);
+            stampAnchors.values().forEach(support -> include(support.pos()));
+        } else if (terrain != null) {
+            hasData = terrain.next(this);
+        } else {
+            hasData = raster.hasNext();
+        }
+        if (!hasData) {
+            if (terrain != null && !terrain.proposed() && !validationPage) {
+                // Even an unchanged surface must validate materials and all explicit dependencies.
+                validationPage = true;
+                include(terrain.bounds().min());
+                include(terrain.bounds().max());
+                return true;
+            }
+            if (proposed == 0 && (terrain == null || terrain.proposed())) {
                 checkTargets();
             }
 
@@ -255,7 +368,9 @@ public final class BuildPlan {
             return false;
         }
 
-        raster.next(this::put);
+        if (raster != null) {
+            raster.next(this::put);
+        }
         if (!targets.isEmpty()) {
             checkTargets();
             proposed = Math.addExact(proposed, targets.size());
@@ -264,29 +379,36 @@ public final class BuildPlan {
         return true;
     }
 
-    public static BuildPlan workspace(JsonObject args, String data, String revision) {
-        var area = Values.box(args);
-        var biome = switch (Values.required(args, "op")) {
-            case "biome_painter", "set_biome" -> BiomePatch.key(args);
-            default -> null;
-        };
-        var plan = stamp(biome == null
-                ? AxiomCanvas.decode(area, data)
-                : BiomePatch.decode(area, data, biome), args);
-        if (biome != null) {
-            plan.feedback.addProperty("biome", biome.location().toString());
-        }
+    /** The caller supplies verified, disjoint windows from a single Axiom operation. */
+    public static final class Workspace {
+        private final BuildPlan plan;
+        private final Map<BlockImage, Part> palette = new HashMap<>();
+        private final ResourceKey<Biome> biome;
 
-        plan.workspace = area;
-        plan.workspaceRevision = revision;
-        for (int x = area.min().getX() >> 4; x <= area.max().getX() >> 4; x++) {
-            for (int z = area.min().getZ() >> 4; z <= area.max().getZ() >> 4; z++) {
-                plan.workspaceChunks.add(new BlockPos(Math.max(area.min().getX(), x << 4), area.min().getY(),
-                        Math.max(area.min().getZ(), z << 4)));
+        public Workspace(JsonObject args) {
+            plan = stamping(args, false, null);
+            plan.raster = new ShapePages<>();
+            plan.workspace = true;
+            biome = switch (Values.required(args, "op")) {
+                case "biome_painter", "set_biome" -> BiomePatch.key(args);
+                default -> null;
+            };
+            if (biome != null) {
+                plan.feedback.addProperty("biome", biome.location().toString());
             }
         }
 
-        return plan;
+        public void append(BlockBox page, String data) {
+            var changes = biome == null ? AxiomCanvas.decode(page, data) : BiomePatch.decode(page, data, biome);
+            changes.forEach((pos, image) -> plan.raster.add(palette.computeIfAbsent(image, Part::new), pos));
+        }
+
+        public BuildPlan finish() {
+            if (!plan.raster.hasNext()) {
+                throw new IllegalArgumentException("No changes in the Axiom workspace");
+            }
+            return plan;
+        }
     }
 
     private Structures.ImportAccess importAccess = Structures.ImportAccess.NONE;
@@ -303,8 +425,15 @@ public final class BuildPlan {
 
     private static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
         var plan = stamping(args, false, null);
-        blocks.forEach((pos, image) -> plan.put(pos, new Part(image)));
-        plan.checkTargets();
+        if (!plan.selectors.pending.isEmpty()) {
+            // Apply masks before expanding even a one-cell clipboard. The selector itself can span many pages.
+            var input = new Import();
+            input.append(blocks);
+            plan.raster = input.raster;
+        } else {
+            blocks.forEach((pos, image) -> plan.put(pos, new Part(image)));
+            plan.checkTargets();
+        }
         return plan;
     }
 
@@ -331,7 +460,7 @@ public final class BuildPlan {
         BuildPlan finish(JsonObject args) {
             var plan = stamping(args, false, null);
             plan.importAccess = Structures.ImportAccess.of(args);
-            if (raster.large()) {
+            if (raster.large() || !plan.selectors.pending.isEmpty()) {
                 plan.raster = raster;
             } else {
                 while (raster.hasNext()) {
@@ -345,18 +474,21 @@ public final class BuildPlan {
     }
 
     static BuildPlan stamping(JsonObject args, boolean placed, Stamp.Footprint footprint) {
-        var plan = new BuildPlan();
-        plan.constraints(args);
+        var task = new Rasterizer();
+        var plan = task.plan;
+        plan.constraints(args, task.pending::add);
+        plan.selectors = task;
         plan.checkStampTargets = placed;
         plan.stampFootprint = footprint;
         return plan;
     }
 
+    void stampPages(Stamp.Tiles tiles) {
+        stampTiles = tiles;
+    }
+
     void putStamp(BlockPos pos, BlockImage image, NativeBatch.Support anchor) {
         putTarget(pos, new Part(image));
-        if (targets.size() > MAX_BLOCKS) {
-            throw new IllegalArgumentException("Split this action into smaller regions");
-        }
         if (anchor != null && !protectedAreas.contains(pos)) {
             stampAnchors.put(pos, anchor);
         }
@@ -365,6 +497,27 @@ public final class BuildPlan {
     void finishStamp() {
         stampAnchors.values().forEach(support -> include(support.pos()));
         checkTargets();
+    }
+
+    static BuildPlan terrain(JsonObject args, Terrain.Pages pages) {
+        var task = new Rasterizer();
+        var plan = task.plan;
+        plan.constraints(args, task.pending::add);
+        plan.selectors = task;
+        plan.terrain = pages;
+        return plan;
+    }
+
+    void terrainPage(Terrain.Changes changes, Map<BlockPos, String> excluded) {
+        initialExcluded.putAll(excluded);
+        excluded.keySet().forEach(this::include);
+        changes.blocks.forEach((pos, material) -> {
+            put(pos, new Part((cell, before) -> material.on(before), (cell, before) -> true));
+            var support = changes.supports.get(pos);
+            if (support != null && targets.containsKey(pos)) {
+                supports.put(pos, support);
+            }
+        });
     }
 
     static BuildPlan terrain(Map<BlockPos, BuildMaterials.Material> blocks, Map<BlockPos, NativeBatch.Support> supports,
@@ -401,6 +554,10 @@ public final class BuildPlan {
     }
 
     private void constraints(JsonObject args) {
+        constraints(args, null);
+    }
+
+    private void constraints(JsonObject args, Consumer<Supplier<BooleanSupplier>> schedule) {
         if (args.has("tile")) {
             tile = Values.box(args.getAsJsonObject("tile"));
         }
@@ -415,7 +572,7 @@ public final class BuildPlan {
                     throw new IllegalArgumentException("select requires spatial selection objects");
                 }
 
-                selected.add(selector.getAsJsonObject());
+                selected.add(selector.getAsJsonObject(), schedule);
             }
         }
         if (args.has("protect")) {
@@ -423,7 +580,7 @@ public final class BuildPlan {
                 if (area.isJsonPrimitive() && area.getAsJsonPrimitive().isString()) {
                     protectedMaterials.add(area.getAsString());
                 } else if (area.isJsonObject()) {
-                    protectedAreas.add(area.getAsJsonObject());
+                    protectedAreas.add(area.getAsJsonObject(), schedule);
                 } else {
                     throw new IllegalArgumentException("protect requires material names or spatial selection objects");
                 }
@@ -484,20 +641,7 @@ public final class BuildPlan {
                             ? part.get("tolerance").getAsDouble()
                             : Shapes.DEFAULT_REVOLUTION_TOLERANCE;
                     var report = Shapes.revolve(center, axis, controls, shell, tolerance, sink);
-                    var info = Values.box(BlockBox.of(report.min(), report.max()));
-                    info.addProperty("part", index);
-                    info.addProperty("blocks", report.blocks());
-                    info.addProperty("maxOuterDeviation", report.maxOuterDeviation());
-                    info.add("outerAt", Values.point(report.outerAt()));
-                    if (report.innerAt() != null) {
-                        info.addProperty("maxInnerDeviation", report.maxInnerDeviation());
-                        info.add("innerAt", Values.point(report.innerAt()));
-                    }
-
-                    if (!feedback.has("profiles")) {
-                        feedback.add("profiles", new JsonArray());
-                    }
-                    feedback.getAsJsonArray("profiles").add(info);
+                    profile(index, report);
                 } else {
                     Shapes.revolve(center, controls, shell, sink);
                 }
@@ -514,6 +658,23 @@ public final class BuildPlan {
             }
             default -> throw new IllegalArgumentException("Unknown shape: " + shape);
         }
+    }
+
+    private void profile(int index, Shapes.RevolutionReport report) {
+        var info = Values.box(BlockBox.of(report.min(), report.max()));
+        info.addProperty("part", index);
+        info.addProperty("blocks", report.blocks());
+        info.addProperty("maxOuterDeviation", report.maxOuterDeviation());
+        info.add("outerAt", Values.point(report.outerAt()));
+        if (report.innerAt() != null) {
+            info.addProperty("maxInnerDeviation", report.maxInnerDeviation());
+            info.add("innerAt", Values.point(report.innerAt()));
+        }
+
+        if (!feedback.has("profiles")) {
+            feedback.add("profiles", new JsonArray());
+        }
+        feedback.getAsJsonArray("profiles").add(info);
     }
 
     private void include(BlockPos pos) {
@@ -591,8 +752,25 @@ public final class BuildPlan {
 
     public boolean allowsNeighbor(ServerLevel level, BlockPos pos,
             BlockState state) {
-        return (inside == null || inside.contains(pos)) && !protectedAreas.contains(pos) &&
-                protectedMaterials.stream().noneMatch(name -> BuildMaterials.match(level, name).test(state));
+        return (inside == null || inside.contains(pos)) && (tile == null || tile.contains(pos))
+                && (selected == null || selected.contains(pos)) && !references.contains(pos)
+                && !protectedAreas.contains(pos) && batchMask.test(state) && !protectsMaterial(level, state);
+    }
+
+    public boolean protectsMaterial(ServerLevel level, BlockState state) {
+        for (var guard : materialGuards(level)) {
+            if (guard.test(state)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Predicate<BlockState>> materialGuards(ServerLevel level) {
+        if (materialGuards == null) {
+            materialGuards = protectedMaterials.stream().map(name -> BuildMaterials.match(level, name)).toList();
+        }
+        return materialGuards;
     }
 
     public Set<BlockPos> proposedPositions(Draft draft) {
@@ -609,6 +787,12 @@ public final class BuildPlan {
         return targets.keySet();
     }
 
+    public Collection<BlockPos> observedTargets() {
+        return checkStampTargets
+                ? targets.keySet().stream().filter(pos -> !protectedAreas.contains(pos)).toList()
+                : targets.keySet();
+    }
+
     public Set<BlockPos> observedReferences() {
         var points = new LinkedHashSet<>(references);
         supports.values().forEach(s -> points.add(s.pos()));
@@ -621,9 +805,7 @@ public final class BuildPlan {
     }
 
     public CompletableFuture<WorldSurvey> survey(ServerPlayer player, BooleanSupplier cancelled) {
-        Collection<BlockPos> cells = checkStampTargets
-                ? targets.keySet().stream().filter(pos -> !protectedAreas.contains(pos)).toList()
-                : targets.keySet();
+        var cells = observedTargets();
         var anchors = stampAnchors.values().stream().map(NativeBatch.Support::pos).distinct().toList();
         if (checkStampTargets || cells.isEmpty()) {
             return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
@@ -631,32 +813,31 @@ public final class BuildPlan {
 
         var fringe = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BlockPos>();
         var mask = SelectionAccess.current(player);
-        // A connection on a boundary can also depend on the cell behind that neighbor.
+        // Load the first cell over each boundary. The cell behind a readable neighbor may be private.
         for (var pos : cells) {
-            if ((pos.getX() & 15) <= 1) {
-                addMargin(fringe, mask, player, pos.west(2));
+            int x = pos.getX() & 15;
+            int z = pos.getZ() & 15;
+            if (x <= 1) {
+                addMargin(fringe, mask, player, pos.west(x + 1));
+            } else if (x >= 14) {
+                addMargin(fringe, mask, player, pos.east(16 - x));
             }
-            if ((pos.getX() & 15) >= 14) {
-                addMargin(fringe, mask, player, pos.east(2));
-            }
-
-            if ((pos.getZ() & 15) <= 1) {
-                addMargin(fringe, mask, player, pos.north(2));
-            }
-            if ((pos.getZ() & 15) >= 14) {
-                addMargin(fringe, mask, player, pos.south(2));
+            if (z <= 1) {
+                addMargin(fringe, mask, player, pos.north(z + 1));
+            } else if (z >= 14) {
+                addMargin(fringe, mask, player, pos.south(16 - z));
             }
         }
 
         return WorldSurvey.readWindow(player, bounds, cancelled, raster == null ? null : raster::upcoming,
-                cells, references, anchors, fringe.values(), workspaceChunks);
+                cells, references, anchors, fringe.values());
     }
 
     private static void addMargin(it.unimi.dsi.fastutil.longs.Long2ObjectMap<BlockPos> fringe,
             SelectionAccess mask, ServerPlayer player, BlockPos pos) {
         long key = ChunkPos.asLong(pos);
-        if (!fringe.containsKey(key) && !mask.hiddenCell(pos) && player.serverLevel().isInWorldBounds(pos)
-                && player.serverLevel().getWorldBorder().isWithinBounds(pos)) {
+        if (!fringe.containsKey(key) && !mask.hiddenCell(pos) && WorkOrigin.level(player).isInWorldBounds(pos)
+                && WorkOrigin.level(player).getWorldBorder().isWithinBounds(pos)) {
             fringe.put(key, pos);
         }
     }
@@ -666,20 +847,15 @@ public final class BuildPlan {
     }
 
     public Draft prepare(ServerPlayer player, WorldSurvey view, Map<String, BlockBox> projectProtections) {
-        if (workspace != null
-                && !workspaceRevision.equals(AxiomCanvas.revision(workspace, view))) {
-            throw new IllegalStateException("Axiom workspace changed during calculation. Re-read and retry.");
-        }
-
         feedback.remove("alreadyMatched");
-        var level = player.serverLevel();
+        var level = WorkOrigin.level(player);
         if (feedback.has("biome") && !level.registryAccess()
                 .registryOrThrow(Registries.BIOME)
                 .containsKey(ResourceLocation.parse(feedback.get("biome").getAsString()))) {
             throw new IllegalArgumentException("Unknown biome");
         }
 
-        var keep = protectedMaterials.stream().map(name -> BuildMaterials.match(level, name)).toList();
+        var keep = materialGuards(level);
         var checkedChunks = new LongOpenHashSet();
         var edits = new ArrayList<NativeBatch.Edit>();
         var excluded = new LinkedHashMap<>(initialExcluded);
@@ -717,6 +893,7 @@ public final class BuildPlan {
 
             var target = part.material.apply(pos, visible);
             var prior = view.planned(pos);
+            var inherited = target.biome() == null ? null : prior;
             boolean guarded = prior != null && prior.target().data() != null && !prior.onlyBiome()
                     && view.plannedNbt(pos);
             boolean carry = false;
@@ -740,7 +917,8 @@ public final class BuildPlan {
                         && target.state().getBlock() == prior.target().state().getBlock();
             }
             if (!carry && part.patch == null && target.matches(before) && part.mask.test(pos, visible)
-                    && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)) {
+                    && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)
+                    && (inherited == null || inherited.pinned() == null)) {
                 continue;
             }
             if (!part.mask.test(pos, visible)) {
@@ -786,13 +964,27 @@ public final class BuildPlan {
                 target = nbt.track(new BlockImage(target.state(), prior.target().data(), target.biome()));
             }
 
-            var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
-            edits.add(new NativeBatch.Edit(pos, new ObservedBlock(before, BlockRevisions.at(chunk, pos)), target,
-                    support, pins.get(pos)));
+            boolean layered = inherited != null || carry || prior != null && prior.changesBiome();
+            if (layered) {
+                inheritedTargets.add(pos);
+            }
+            // Re-reading a changed cell acknowledges the survey, not an overwrite of the old
+            // placement. Keep its original observation for approval and material protection.
+            var observed = layered ? prior.before() : new ObservedBlock(before, BlockRevisions.at(chunk, pos));
+            var support = inherited != null
+                    ? inherited.support()
+                    : checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
+            edits.add(new NativeBatch.Edit(pos, observed, target, support,
+                    inherited != null ? inherited.pinned() : pins.get(pos)));
         }
-        if (!stampAnchors.isEmpty()) {
-            var writes = new LongOpenHashSet();
-            edits.forEach(edit -> writes.add(edit.pos().asLong()));
+        if (checkStampTargets) {
+            for (var edit : edits) {
+                if (groundSupports.contains(edit.pos())) {
+                    throw new IllegalArgumentException("Placement overlaps ground support at "
+                            + edit.pos().toShortString());
+                }
+                stampWrites.add(edit.pos());
+            }
             var anchors = new HashMap<BlockPos, ObservedBlock>();
 
             for (var edit : edits) {
@@ -802,7 +994,8 @@ public final class BuildPlan {
                 }
 
                 var pos = support.pos();
-                if (writes.contains(pos.asLong())) {
+                groundSupports.add(pos);
+                if (stampWrites.contains(pos)) {
                     throw new IllegalArgumentException("Placement overlaps ground support at " + pos.toShortString());
                 }
                 var current = anchors.computeIfAbsent(pos, point -> ObservedBlock.read(
@@ -824,7 +1017,10 @@ public final class BuildPlan {
                 }
             }
 
-            feedback.add("footprint", stampFootprint.report(view, columns));
+            stampFootprint.include(view, columns, stampTiles == null || stampTiles.lastInColumn());
+            if (stampTiles == null) {
+                stampFootprint.advance(feedback);
+            }
         }
         reportProjectProtections(matchedProtections, projectProtections);
         if (!targets.isEmpty() && edits.isEmpty() && excluded.isEmpty()) {

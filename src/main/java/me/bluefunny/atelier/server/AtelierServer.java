@@ -30,14 +30,10 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 
 import me.bluefunny.atelier.Atelier;
-import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.axiom.AxiomTool;
-import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.HistoryStorage;
 import me.bluefunny.atelier.edit.NativeBatch;
-import me.bluefunny.atelier.edit.Stamp;
 import me.bluefunny.atelier.edit.Structures;
-import me.bluefunny.atelier.edit.Terrain;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
@@ -48,6 +44,7 @@ public final class AtelierServer {
 
     private final Map<ServerLevel, HistoryStorage> histories = new HashMap<>();
     private final ScratchSpace scratch = new ScratchSpace();
+    private final Set<UUID> persistentUndo = new HashSet<>();
     private final ManagementServer management = new ManagementServer();
     private final Map<UUID, LinkedHashMap<Long, Reply>> replies = new HashMap<>();
 
@@ -97,7 +94,7 @@ public final class AtelierServer {
 
     private void remember(ServerPlayer player, long id, SelectionAccess mask, Scope scope, String json) {
         var cache = replies.computeIfAbsent(player.getUUID(), ignored -> new LinkedHashMap<>());
-        cache.put(id, new Reply(player.level().dimension(), mask, scope, json));
+        cache.put(id, new Reply(WorkOrigin.level(player).dimension(), mask, scope, json));
         while (cache.size() > 64 || cache.values().stream().mapToInt(r -> r.json().length()).sum() > 1000000) {
             cache.pollFirstEntry();
         }
@@ -106,7 +103,7 @@ public final class AtelierServer {
     private JsonObject lookup(ServerPlayer player, JsonObject args) {
         var cache = replies.get(player.getUUID());
         var reply = cache == null ? null : cache.get(args.get("sequence").getAsLong());
-        if (reply != null && reply.dimension() == player.level().dimension()
+        if (reply != null && reply.dimension() == WorkOrigin.level(player).dimension()
                 && reply.access() == SelectionAccess.current(player)
                 && reply.scope().allows(player)) {
             return JsonParser.parseString(reply.json()).getAsJsonObject();
@@ -128,6 +125,9 @@ public final class AtelierServer {
         boolean allowed = Atelier.canUse(player);
         var old = access.get(id);
         if (old != null && old.allowed() == allowed) {
+            if (!allowed) {
+                WorkOrigin.stopped(player);
+            }
             return old;
         }
 
@@ -136,7 +136,11 @@ public final class AtelierServer {
         if (!allowed && old != null) {
             replies.remove(id);
             stopPlayer(id, "Owner left the world or lost permission");
+            WorkOrigin.revoke(player);
             scratch.revoke(id);
+        }
+        if (!allowed) {
+            WorkOrigin.stopped(player);
         }
 
         if (ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
@@ -175,13 +179,22 @@ public final class AtelierServer {
         ServerChunkEvents.CHUNK_LOAD.register(ScratchLevel::loaded);
         ServerChunkEvents.CHUNK_LOAD.register(SiteMarks::loaded);
         ServerChunkEvents.CHUNK_UNLOAD.register(SiteMarks::unloaded);
+        // Axiom reports personal and server licenses on the client. Trust that report only for
+        // this player's archive lifetime. It cannot grant access to a world, action or other owner.
+        ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.HISTORY_TYPE, (packet, context) -> {
+            var player = context.player();
+            if (!player.hasDisconnected()) {
+                historyPreference(player.getUUID(), packet.persistent());
+            }
+        });
         ServerPlayNetworking.registerGlobalReceiver(AtelierPackets.REQUEST_TYPE,
                 (packet, context) -> receive(context.player(), packet));
         ServerTickEvents.START_SERVER_TICK.register(server -> {
             management.tick(server);
             if (server.getTickCount() % 200 == 0) {
                 outstanding.removeIf(wait -> wait.player().hasDisconnected()
-                        || !wait.localTrial() && wait.player().level().dimension() != wait.dimension());
+                        || !wait.localTrial() && WorkOrigin.finishDeparture(wait.player())
+                                && WorkOrigin.level(wait.player()).dimension() != wait.dimension());
 
                 for (var wait : outstanding) {
                     ServerPlayNetworking.send(wait.player(),
@@ -190,8 +203,10 @@ public final class AtelierServer {
             }
 
             for (var player : server.getPlayerList().getPlayers()) {
-                if (access.containsKey(player.getUUID())
-                        || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
+                if ((access.containsKey(player.getUUID())
+                        || ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE))
+                        && WorkOrigin.finishDeparture(player)) {
+                    WorkOrigin.reconcile(player);
                     refresh(player);
                 }
             }
@@ -206,22 +221,23 @@ public final class AtelierServer {
                 var load = level.getServer().getCurrentSmoothedTickTime();
                 int cells = load >= 47 ? 256 : load >= 40 ? 1024 : load >= 32 ? 2048 : 4096;
                 long nanos = load >= 40 ? 1_500_000 : 4_000_000;
-                sites.forEach((owner, site) -> {
-                    if (!scratch.visiting(owner)) {
-                        site.tick((int) Math.max(1, cells / active), Math.max(100_000, nanos / active));
-                    }
-                });
+                for (var site : sites.values()) {
+                    site.tick((int) Math.max(1, cells / active), Math.max(100_000, nanos / active));
+                }
+                SiteMarks.get(level).maintain();
             }
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> scratch.join(handler.player));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             scratch.leave(handler.player.getUUID());
+            WorkOrigin.disconnect(handler.player);
             SelectionAccess.leave(handler.player.getUUID());
             outstanding.removeIf(wait -> wait.player() == handler.player);
             access.remove(handler.player.getUUID());
             replies.remove(handler.player.getUUID());
             stopPlayer(handler.player.getUUID(), "Disconnected");
+            historyPreference(handler.player.getUUID(), false);
         });
 
         ServerWorldEvents.UNLOAD.register((server, level) -> {
@@ -248,16 +264,18 @@ public final class AtelierServer {
     private final Set<Outstanding> outstanding = new HashSet<>();
 
     private void receive(ServerPlayer player, AtelierPackets.Request request) {
-        var level = player.serverLevel();
-        if (!level.getServer().isSameThread()) {
-            level.getServer().execute(() -> receive(player, request));
+        var server = player.level().getServer();
+        if (!server.isSameThread()) {
+            server.execute(() -> receive(player, request));
             return;
         }
         if (player.hasDisconnected()) {
             return;
         }
 
-        var grant = requiresAccess(request.tool()) ? refresh(player) : null;
+        boolean available = WorkOrigin.finishDeparture(player);
+        var level = WorkOrigin.level(player);
+        var grant = available && requiresAccess(request.tool()) ? refresh(player) : null;
         var mask = SelectionAccess.current(player);
         boolean write = false;
         boolean trial = false;
@@ -266,6 +284,9 @@ public final class AtelierServer {
         CompletableFuture<JsonObject> result;
 
         try {
+            if (!available) {
+                throw new IllegalStateException("Return to the original world is still pending. Retry.");
+            }
             if (!level.dimension().location().equals(request.dimension())) {
                 throw new IllegalStateException("Player changed dimension");
             }
@@ -312,7 +333,8 @@ public final class AtelierServer {
 
         result.whenComplete((reply, failure) -> {
             outstanding.remove(waiting);
-            if (player.hasDisconnected() || !localTrial && player.serverLevel() != level) {
+            if (player.hasDisconnected() || !localTrial && available
+                    && (!WorkOrigin.finishDeparture(player) || WorkOrigin.level(player) != level)) {
                 return;
             }
 
@@ -345,7 +367,7 @@ public final class AtelierServer {
                 }
             }
 
-            if (submitted && grant != null && !revoked && player.serverLevel() == level) {
+            if (submitted && grant != null && !revoked && WorkOrigin.level(player) == level) {
                 remember(player, request.id(), mask, required, json);
             }
             ServerPlayNetworking.send(player, new AtelierPackets.Reply(request.id(), json));
@@ -367,16 +389,16 @@ public final class AtelierServer {
             return scratch.call(player, null, args);
         }
 
-        if (ScratchSpace.isScratch(player.serverLevel().dimension())) {
-            throw new IllegalStateException("Return from the scratch area before using tools");
+        if (ScratchSpace.isScratch(WorkOrigin.level(player).dimension())) {
+            throw new IllegalStateException("Original world unavailable for this visitor");
         }
         return switch (tool) {
             case "repair_check" -> site(player).verify(player, args);
             case "repair_page", "repair_accept", "repair_replan", "repair_extend", "repair_close" ->
                 CompletableFuture.completedFuture(site(player).repairReport(player, tool, args));
             case "repair_apply" -> site(player).repair(player, args);
-            case "rewind_apply" -> site(player).prepareRewind(player, args);
-            case "rewind_check" -> CompletableFuture.completedFuture(site(player).checkRewindPoint(player, args));
+            case "rewind_apply" -> site(player).rewind(player, args, true);
+            case "rewind_check" -> site(player).rewind(player, args, false);
             case "rewind_mark" ->
                 CompletableFuture.completedFuture(site(player).markRewind(player, args));
             case "projection_view" -> CompletableFuture.completedFuture(site(player).design(player, tool, args));
@@ -388,17 +410,19 @@ public final class AtelierServer {
                 SelectionAccess.sendMasks(player);
 
                 var saved = Values.flag(args, "restore", false)
-                        ? ProjectBook.get(player.serverLevel(), player.getUUID()).stashedSelections()
+                        ? ProjectBook.get(WorkOrigin.level(player), player.getUUID())
+                                .restoreSelections(SelectionAccess.current(player))
                         : new JsonObject();
                 yield CompletableFuture.completedFuture(saved);
             }
 
             case "selection_stash" -> CompletableFuture.completedFuture(
-                    ProjectBook.get(player.serverLevel(), player.getUUID()).stash(player.serverLevel(), args));
+                    ProjectBook.get(WorkOrigin.level(player), player.getUUID()).stash(WorkOrigin.level(player), args));
             case "selection_restored" -> CompletableFuture.completedFuture(
-                    ProjectBook.get(player.serverLevel(), player.getUUID()).acknowledgeSelections(args));
+                    ProjectBook.get(WorkOrigin.level(player), player.getUUID())
+                            .acknowledgeSelections(args, SelectionAccess.current(player)));
             case "selection_access" -> {
-                var level = player.serverLevel();
+                var level = WorkOrigin.level(player);
                 if (args.has("dimension")) {
                     var id = ResourceLocation.parse(Values.required(args, "dimension"));
                     level = level.getServer().getLevel(ResourceKey
@@ -419,25 +443,9 @@ public final class AtelierServer {
             case "selection_visit" -> CompletableFuture.completedFuture(SelectionVisit.teleport(player, args));
             case "atelier_axiom" ->
                 CompletableFuture.completedFuture(AxiomTool.catalog(player, args));
-            case "axiom_scene" ->
-                AxiomCanvas.read(player, args, site(player).projection(args));
-            case "axiom_apply" -> {
-                var instrument = AxiomTool.check(args, true);
-                var data = Values.required(args, "data");
-                var revision = Values.required(args, "revision");
-                args.remove("data");
-                args.remove("revision");
-                if (args.toString().length() > AtelierPackets.MAX_ARGUMENTS_LENGTH) {
-                    throw new IllegalArgumentException("Too many Axiom parameters");
-                }
-
-                AxiomCanvas.tools(args).forEach(t -> t.require(player));
-                SelectionAccess.current(player).checkRead(Values.box(args));
-                args.addProperty("instrument", instrument.id());
-                yield site(player).submit(player, args,
-                        () -> CompletableFuture.completedFuture(BuildPlan.workspace(args, data, revision)));
-            }
-
+            case "axiom_scene" -> site(player).readCanvas(player, args);
+            case "axiom_buffer", "axiom_apply" ->
+                site(player).receiveCanvas(player, args, tool.equals("axiom_apply"));
             case "scene" -> SceneData.read(player, args, site(player).projection(args));
             case "atelier_nbt" -> NbtTools.call(player, site(player), scratch, args);
             case "atelier_scratch" -> scratch.call(player, site(player), args);
@@ -450,13 +458,10 @@ public final class AtelierServer {
                     args.addProperty("instrument", "shape");
                 }
 
-                yield site(player).submit(player, args,
-                        () -> CompletableFuture.completedFuture(BuildPlan.request(player.serverLevel(), args)));
+                yield site(player).build(player, args);
             }
-            case "atelier_stamp" ->
-                site(player).submit(player, args, () -> Stamp.plan(player, args, site(player).projection(args)));
-            case "atelier_terrain" ->
-                site(player).submit(player, args, () -> Terrain.plan(player, args, site(player).projection(args)));
+            case "atelier_stamp" -> site(player).stamp(player, args);
+            case "atelier_terrain" -> site(player).terrain(player, args);
             case "structure_export" -> Structures.export(player, args);
             case "structure_import" -> {
                 if (args.has("partIndex")) {
@@ -472,7 +477,7 @@ public final class AtelierServer {
                 yield site(player).submit(player, parameters,
                         () -> CompletableFuture.completedFuture(Structures.importPlan(player, args)));
             }
-            case "atelier_action" -> CompletableFuture.completedFuture(site(player).action(player, args));
+            case "atelier_action" -> site(player).actionRequest(player, args);
             case "atelier_project" -> {
                 if (!args.has("projectRoots") || args.has("project") || "select".equals(Values.text(args, "op", ""))) {
                     throw new IllegalArgumentException("Projects follow visible selections. Use projects and region.");
@@ -484,11 +489,26 @@ public final class AtelierServer {
         };
     }
 
+    private void historyPreference(UUID owner, boolean requested) {
+        if (requested ? persistentUndo.add(owner) : persistentUndo.remove(owner)) {
+            for (var sites : worlds.values()) {
+                var site = sites.get(owner);
+                if (site != null) {
+                    site.retainHistory(requested);
+                }
+            }
+        }
+    }
+
     private Worksite site(ServerPlayer player) {
-        var sites = worlds.computeIfAbsent(player.serverLevel(), level -> new HashMap<>());
-        var storage = histories.computeIfAbsent(player.serverLevel(),
+        var sites = worlds.computeIfAbsent(WorkOrigin.level(player), level -> new HashMap<>());
+        var storage = histories.computeIfAbsent(WorkOrigin.level(player),
                 ignored -> new HistoryStorage());
-        return sites.computeIfAbsent(player.getUUID(), ignored -> new Worksite(player, sites, storage, scratch));
+        return sites.computeIfAbsent(player.getUUID(), owner -> {
+            var site = new Worksite(player, sites, storage, scratch);
+            site.retainHistory(persistentUndo.contains(owner));
+            return site;
+        });
     }
 
     private static JsonObject failed(Throwable failure, ServerPlayer player, String session) {

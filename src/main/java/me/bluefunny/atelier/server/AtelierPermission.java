@@ -2,11 +2,17 @@ package me.bluefunny.atelier.server;
 
 import java.util.UUID;
 
+import com.moulberry.axiom.AxiomServer;
+import com.moulberry.axiom.restrictions.AxiomPermission;
+
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
 
 /** An explicit node overrides the vanilla fallback, never the underlying Axiom checks. */
 public enum AtelierPermission {
@@ -40,11 +46,11 @@ public enum AtelierPermission {
     }
 
     public boolean allowed(ServerPlayer player) {
-        if (player == null || player.hasDisconnected()) {
+        if (player == null || player.hasDisconnected() || !WorkOrigin.permits(player, this)) {
             return false;
         }
         try {
-            String result = Binding.CHECK.get(player, node);
+            String result = check(player, node, WorkOrigin.permissionContext(player));
             return decide(result, level == 0 || player.hasPermissions(level)
                     || player.level().getServer().isSingleplayerOwner(player.getGameProfile()));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
@@ -61,11 +67,63 @@ public enum AtelierPermission {
         return "TRUE".equals(result) || ("DEFAULT".equals(result) || "UNDEFINED".equals(result)) && vanilla;
     }
 
-    // Resolve optional API methods once. Always read the player's current context and grants.
+    private static final Object UNAVAILABLE = new Object();
+
+    static Object capture(ServerPlayer player) {
+        try {
+            return Binding.CHECK.context(player);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            return UNAVAILABLE;
+        }
+    }
+
+    private static String check(ServerPlayer player, String node, Object context) throws ReflectiveOperationException {
+        return context == UNAVAILABLE ? "FALSE" : Binding.CHECK.get(player, node, context);
+    }
+
+    static boolean gameMaster(ServerPlayer player) {
+        return player.hasPermissions(2);
+    }
+
+    static boolean allowsOriginal(ServerPlayer player, AxiomPermission permission, Object context) {
+        if (context == UNAVAILABLE) {
+            return false;
+        }
+        if (context == null) {
+            return AxiomServer.hasPermission(player, permission);
+        }
+        if (gameMaster(player)) {
+            return true;
+        }
+        try {
+            // Axiom caches permissions for the current dimension. Apply its inheritance rules at the work site.
+            if ("TRUE".equals(check(player, AxiomPermission.ALL.getPermissionNode(), context))) {
+                return true;
+            }
+            for (var key = permission; key != null; key = key.parent) {
+                String result = check(player, key.getPermissionNode(), context);
+                if ("FALSE".equals(result) || "TRUE".equals(result)) {
+                    return "TRUE".equals(result);
+                }
+            }
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            return false;
+        }
+    }
+
+    private record Place(ServerLevel level, Vec3 position) {
+    }
+
+    // Resolve optional API methods once. Keep the original context, never cached permission results.
     private interface Binding {
         Binding CHECK = connect();
 
-        String get(ServerPlayer player, String node) throws ReflectiveOperationException;
+        String get(ServerPlayer player, String node, Object context) throws ReflectiveOperationException;
+
+        default Object context(ServerPlayer player) throws ReflectiveOperationException {
+            return null;
+        }
 
         private static Binding connect() {
             var loader = FabricLoader.getInstance();
@@ -76,28 +134,62 @@ public enum AtelierPermission {
                     var manager = Class.forName(api + "LuckPerms").getMethod("getUserManager");
                     var find = Class.forName(api + "model.user.UserManager").getMethod("getUser", UUID.class);
                     var cache = Class.forName(api + "model.PermissionHolder").getMethod("getCachedData");
-                    var data = Class.forName(api + "cacheddata.CachedDataManager").getMethod("getPermissionData");
+                    var options = Class.forName(api + "model.PermissionHolder").getMethod("getQueryOptions");
+                    var data = Class.forName(api + "cacheddata.CachedDataManager")
+                            .getMethod("getPermissionData", Class.forName(api + "query.QueryOptions"));
                     var check = Class.forName(api + "cacheddata.CachedPermissionData")
                             .getMethod("checkPermission", String.class);
-                    return (player, node) -> {
-                        var user = find.invoke(manager.invoke(provider.invoke(null)), player.getUUID());
-                        if (user == null) {
-                            return "FALSE";
+                    return new Binding() {
+                        private Object user(ServerPlayer player) throws ReflectiveOperationException {
+                            return find.invoke(manager.invoke(provider.invoke(null)), player.getUUID());
                         }
 
-                        return ((Enum<?>) check.invoke(data.invoke(cache.invoke(user)), node)).name();
+                        @Override
+                        public Object context(ServerPlayer player) throws ReflectiveOperationException {
+                            var holder = user(player);
+                            return holder == null ? UNAVAILABLE : options.invoke(holder);
+                        }
+
+                        @Override
+                        public String get(ServerPlayer player, String node, Object context)
+                                throws ReflectiveOperationException {
+                            var holder = user(player);
+                            if (holder == null) {
+                                return "FALSE";
+                            }
+                            var query = context == null ? options.invoke(holder) : context;
+                            var permissions = data.invoke(cache.invoke(holder), query);
+                            return ((Enum<?>) check.invoke(permissions, node)).name();
+                        }
                     };
                 }
                 if (loader.isModLoaded("fabric-permissions-api-v0")) {
-                    var check = Class.forName("me.lucko.fabric.api.permissions.v0.Permissions")
-                            .getMethod("getPermissionValue", Entity.class, String.class);
-                    return (player, node) -> ((Enum<?>) check.invoke(null, player, node)).name();
+                    var permissions = Class.forName("me.lucko.fabric.api.permissions.v0.Permissions");
+                    var check = permissions.getMethod("getPermissionValue", Entity.class, String.class);
+                    var at = permissions.getMethod("getPermissionValue", SharedSuggestionProvider.class, String.class);
+                    return new Binding() {
+                        @Override
+                        public Object context(ServerPlayer player) {
+                            return new Place(WorkOrigin.level(player), player.position());
+                        }
+
+                        @Override
+                        public String get(ServerPlayer player, String node, Object context)
+                                throws ReflectiveOperationException {
+                            if (context instanceof Place home) {
+                                var source = player.createCommandSourceStack().withLevel(home.level())
+                                        .withPosition(home.position());
+                                return ((Enum<?>) at.invoke(null, source, node)).name();
+                            }
+                            return ((Enum<?>) check.invoke(null, player, node)).name();
+                        }
+                    };
                 }
 
-                return (player, node) -> "UNDEFINED";
+                return (player, node, context) -> "UNDEFINED";
             } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
                 LoggerFactory.getLogger("Atelier").warn("Permission provider unavailable", ex);
-                return (player, node) -> "FALSE";
+                return (player, node, context) -> "FALSE";
             }
         }
     }

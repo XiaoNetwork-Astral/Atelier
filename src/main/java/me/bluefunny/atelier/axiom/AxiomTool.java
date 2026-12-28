@@ -8,13 +8,13 @@ import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.moulberry.axiom.AxiomServer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** One authoritative mapping for discovery, input validation and server-side permissions. */
@@ -207,7 +207,7 @@ public enum AxiomTool {
 
     public boolean allowed(ServerPlayer player) {
         for (var permission : nativePermissions()) {
-            if (!AxiomServer.canUseAxiom(player, permission)) {
+            if (!WorkOrigin.canUseAxiom(player, permission)) {
                 return false;
             }
         }

@@ -3,7 +3,9 @@
   "package": "me.bluefunny.atelier.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "AxiomActivationMixin",
     "AxiomBatchMixin",
+    "AxiomLoadTaskMixin",
     "AxiomPlayerEditMixin",
     "BlockItemPlacementMixin",
     "BucketItemMixin",
@@ -12,6 +14,7 @@
     "SectionRevisionMixin",
     "WallShape",
     "ScratchPlayerData",
+    "ScratchGameMode",
     "ScratchVisitorSave",
     "ScratchServerAccess",
     "ScratchChunkSave",

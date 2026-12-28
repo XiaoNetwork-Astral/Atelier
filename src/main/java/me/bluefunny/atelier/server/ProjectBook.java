@@ -13,6 +13,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.Codec;
@@ -30,6 +31,8 @@ import net.minecraft.world.phys.Vec3;
 import me.bluefunny.atelier.edit.ActionReport;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.edit.HistoryExceptions;
+import me.bluefunny.atelier.protocol.HistoryAreas;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.Values;
@@ -46,9 +49,23 @@ public final class ProjectBook extends SavedData {
     private final Map<String, List<UnresolvedReceipt>> unresolved = new HashMap<>();
     private final Set<String> entries = new TreeSet<>();
     private String selected;
+    private final ProjectUndo undo;
+    private Delivery delivery;
+
+    private record Delivery(UUID ticket, String version, Set<String> keys) {
+    }
+
+    ProjectUndo undo() {
+        return undo;
+    }
+
+    List<UUID> actionOrder() {
+        return actions.getOrDefault(selected, List.of());
+    }
 
     private ProjectBook(Map<String, String> records) {
         this.records = new LinkedHashMap<>(records);
+        undo = new ProjectUndo(this.records);
         selected = records.getOrDefault("current", "default");
         var ordered = new ArrayList<JsonObject>();
         for (var key : records.keySet()) {
@@ -126,6 +143,7 @@ public final class ProjectBook extends SavedData {
             throw new IllegalStateException("Selection stash is full");
         }
 
+        delivery = null;
         records.put("selectionStash", saved.toString());
         setDirty();
         var result = new JsonObject();
@@ -134,13 +152,66 @@ public final class ProjectBook extends SavedData {
         return result;
     }
 
-    JsonObject acknowledgeSelections(JsonObject args) {
-        var current = stashedSelections();
-        if (Values.id(args, "version").toString().equals(Values.text(current, "version", ""))) {
-            records.remove("selectionStash");
-            setDirty();
+    // Keep the original stash until this connection confirms the entries it actually received.
+    JsonObject restoreSelections(SelectionAccess access) {
+        delivery = null;
+        var saved = stashedSelections();
+        var result = new JsonObject();
+        if (!saved.has("entries") || !saved.has("version")) {
+            return result;
         }
 
+        var visible = new JsonObject();
+        for (var item : saved.getAsJsonObject("entries").entrySet()) {
+            if (canRestore(item.getKey(), item.getValue(), access)) {
+                visible.add(item.getKey(), item.getValue());
+            }
+        }
+        if (!visible.isEmpty()) {
+            delivery = new Delivery(UUID.randomUUID(), Values.required(saved, "version"), Set.copyOf(visible.keySet()));
+            result.addProperty("version", delivery.ticket().toString());
+            result.add("entries", visible);
+        }
+        return result;
+    }
+
+    private static boolean canRestore(String key, JsonElement entry, SelectionAccess access) {
+        try {
+            UUID.fromString(key);
+            var selection = entry.getAsJsonObject();
+            var from = Values.point(selection, "from");
+            var to = Values.point(selection, "to");
+            return (from.equals(to) || Values.flag(selection, "box", false))
+                    && !access.privateArea(BlockBox.of(from, to));
+        } catch (RuntimeException invalid) {
+            // A damaged or unknown record stays in storage without disclosing its coordinates.
+            return false;
+        }
+    }
+
+    JsonObject acknowledgeSelections(JsonObject args, SelectionAccess access) {
+        var sent = delivery;
+        if (sent == null || !sent.ticket().equals(Values.id(args, "version"))) {
+            return new JsonObject();
+        }
+        delivery = null;
+        var saved = stashedSelections();
+        if (!sent.version().equals(Values.text(saved, "version", ""))) {
+            return new JsonObject();
+        }
+
+        var entries = saved.getAsJsonObject("entries");
+        boolean removed = entries.entrySet().removeIf(item -> sent.keys().contains(item.getKey())
+                && canRestore(item.getKey(), item.getValue(), access));
+        if (removed) {
+            if (entries.isEmpty()) {
+                records.remove("selectionStash");
+            } else {
+                saved.addProperty("version", UUID.randomUUID().toString());
+                records.put("selectionStash", saved.toString());
+            }
+            setDirty();
+        }
         return new JsonObject();
     }
 
@@ -436,13 +507,9 @@ public final class ProjectBook extends SavedData {
 
             for (var id : page.getValue()) {
                 var receipt = read("receipt/" + id);
-                if (!receipt.has("bounds")) {
-                    continue;
-                }
-
-                var bounds = Values.box(receipt.getAsJsonObject("bounds"));
-                if (!access.privateArea(bounds)
-                        && (group == null || ActionFootprint.matches(records, id, group, bounds))) {
+                if (ActionFootprint.readable(records, id, receipt, access)
+                        && (group == null || receipt.has("bounds") && ActionFootprint.matches(records, id, group,
+                                Values.box(receipt.getAsJsonObject("bounds"))))) {
                     matches.add(receipt);
                 }
             }
@@ -614,6 +681,7 @@ public final class ProjectBook extends SavedData {
         ActionFootprint.save(records, action);
         saveExceptions(action.id(), "excluded", action.excluded());
         records.put("parameters/" + action.id(), parameters.toString());
+        undo.accept(action.id());
         setDirty();
     }
 
@@ -625,6 +693,9 @@ public final class ProjectBook extends SavedData {
         value.add("sequence", old.get("sequence"));
         value.add("project", old.get("project"));
         records.put(key, value.toString());
+        if (action.finished() && !FINISHED_PHASES.contains(old.get("phase").getAsString())) {
+            ActionFootprint.save(records, action);
+        }
         if (action.finished() && !action.skipped().isEmpty()) {
             saveExceptions(action.id(), "conflicts", action.skipped());
         }
@@ -784,6 +855,22 @@ public final class ProjectBook extends SavedData {
         return true;
     }
 
+    void checkRead(UUID id, SelectionAccess access) {
+        if (!access.hidden().isEmpty() && (!contains(id)
+                || !ActionFootprint.readable(records, id, read("receipt/" + id), access))) {
+            throw new IllegalArgumentException("Archived data unavailable");
+        }
+    }
+
+    JsonObject parameters(UUID id, SelectionAccess access) {
+        checkRead(id, access);
+        var result = parameters(id);
+        if (!access.hidden().isEmpty() && !HistoryAreas.readable(result, access::privateArea)) {
+            throw new IllegalArgumentException("Archived parameters unavailable");
+        }
+        return result;
+    }
+
     JsonObject parameters(UUID id) {
         if (!contains(id)) {
             throw new IllegalArgumentException("Unknown action");
@@ -814,6 +901,14 @@ public final class ProjectBook extends SavedData {
     // Separate pages keep large exclusion lists out of the receipt and below the NBT string limit.
     private void saveExceptions(UUID id, String field, Map<BlockPos, String> exceptions) {
         int first = 0;
+        if (exceptions instanceof HistoryExceptions packed && !packed.encodedPages().isEmpty()) {
+            for (var encoded : packed.encodedPages()) {
+                records.put(field + "Pages/" + id + "/" + first, encoded);
+                first += HistoryExceptions.PAGE;
+            }
+            return;
+        }
+
         var page = new JsonArray();
         for (var entry : exceptions.entrySet()) {
             var item = new JsonObject();
@@ -844,6 +939,12 @@ public final class ProjectBook extends SavedData {
             String prefix = field + "/" + id + "/";
             int page = offset / 128 * 128;
             var items = new JsonArray();
+            String compact = field + "Pages/" + id + "/";
+            int base = offset / HistoryExceptions.PAGE * HistoryExceptions.PAGE;
+            while (records.containsKey(compact + base) && items.size() < limit) {
+                HistoryExceptions.appendDetails(items, records.get(compact + base), Math.max(0, offset - base), limit);
+                base += HistoryExceptions.PAGE;
+            }
             while (records.containsKey(prefix + page) && items.size() < limit) {
                 var data = JsonParser.parseString(records.get(prefix + page)).getAsJsonArray();
                 for (int i = Math.max(0, offset - page); i < data.size() && items.size() < limit; i++) {
@@ -872,8 +973,8 @@ public final class ProjectBook extends SavedData {
         return archived(read("receipt/" + id));
     }
 
-    private static JsonObject archived(JsonObject receipt) {
-        receipt.addProperty("undoAvailable", false);
+    private JsonObject archived(JsonObject receipt) {
+        receipt.addProperty("undoAvailable", undo.available(Values.id(receipt, "action")));
         receipt.addProperty("archived", true);
         String phase = receipt.get("phase").getAsString();
         if (!FINISHED_PHASES.contains(phase)) {

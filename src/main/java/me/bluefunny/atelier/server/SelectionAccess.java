@@ -21,6 +21,7 @@ import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Session restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
 public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
@@ -30,7 +31,7 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     private static final Map<ServerLevel, SelectionAccess> COMBINED = new WeakHashMap<>();
 
     public static SelectionAccess current(ServerPlayer player) {
-        return current(player.serverLevel());
+        return current(WorkOrigin.level(player));
     }
 
     static SelectionAccess current(ServerLevel level) {
@@ -66,8 +67,8 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
                 owners.values().stream().flatMap(r -> r.readOnly.stream()).toList());
         var previous = COMBINED.put(level, merged);
         if (previous == null || !previous.hidden.equals(merged.hidden)) {
-            for (var viewer : level.players()) {
-                if (!viewer.hasDisconnected()) {
+            for (var viewer : level.getServer().getPlayerList().getPlayers()) {
+                if (!viewer.hasDisconnected() && WorkOrigin.level(viewer) == level) {
                     sendMasks(viewer);
                 }
             }
@@ -83,7 +84,7 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
 
         var event = new JsonObject();
         var masks = new JsonArray();
-        ACTIVE.getOrDefault(viewer.level(), Map.of()).forEach((owner, rules) -> {
+        ACTIVE.getOrDefault(WorkOrigin.level(viewer), Map.of()).forEach((owner, rules) -> {
             if (!owner.equals(viewer.getUUID())) {
                 for (var box : rules.hidden) {
                     masks.add(Values.box(box));
@@ -91,7 +92,7 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
             }
         });
 
-        event.addProperty("dimension", viewer.level().dimension().location().toString());
+        event.addProperty("dimension", WorkOrigin.level(viewer).dimension().location().toString());
         event.add("hidden", masks);
         if (event.toString().length() > 190000) {
             event.add("hidden", new JsonArray());
@@ -112,6 +113,11 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
 
     boolean privateAction(BuildAction action) {
         return !hidden.isEmpty() && action.references(hidden);
+    }
+
+    boolean readableNeighbor(ServerLevel level, BlockPos pos) {
+        // Above or below build height the resolver supplies air without touching a chunk.
+        return !hiddenCell(pos) && (level.isOutsideBuildHeight(pos) || WorldSurvey.inBounds(level, pos));
     }
 
     public boolean hiddenCell(BlockPos pos) {

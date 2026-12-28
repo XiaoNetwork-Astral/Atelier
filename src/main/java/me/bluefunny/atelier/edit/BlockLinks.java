@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.BedBlock;
@@ -31,15 +32,19 @@ public final class BlockLinks {
         return original == null ? next : original;
     }
 
-    public static void visit(Edit edit, Consumer<BlockPos> visit) {
+    public static void visit(Edit edit, Predicate<BlockPos> structural, Consumer<BlockPos> visit) {
         if (edit.changesBiome()) {
             visit.accept(BiomePatch.next(edit.pos()));
         }
+        var before = partner(edit.pos(), edit.before().image().state());
         if (edit.onlyBiome()) {
+            // An unchanged half can guard a partner's NBT update. Two independent biome
+            // repaints on an existing structure must not acquire a structural dependency.
+            if (before != null && structural.test(before)) {
+                visit.accept(before);
+            }
             return;
         }
-
-        var before = partner(edit.pos(), edit.before().image().state());
         var after = partner(edit.pos(), edit.target().state());
         if (before != null) {
             visit.accept(before);
@@ -88,11 +93,16 @@ public final class BlockLinks {
             if (other == null || !paired(edit.pos(), original, before, other.before().image().state())) {
                 return false;
             }
+            // A biome-only neighbor never reaches the block palette. Its existing half can
+            // accompany a data-only change, not a removal or replacement.
+            if (other.onlyBiome()) {
+                return original == next;
+            }
         }
 
         if (after != null) {
             var other = batch.get(after);
-            if (other == null || !paired(edit.pos(), next, after, other.target().state())) {
+            if (other == null || other.onlyBiome() || !paired(edit.pos(), next, after, other.target().state())) {
                 return false;
             }
         }

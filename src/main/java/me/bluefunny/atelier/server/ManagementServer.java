@@ -29,7 +29,13 @@ import me.bluefunny.atelier.protocol.Values;
 final class ManagementServer {
     private static final Set<String> OPERATIONS = Set.of("list", "inspect", "visit", "rename", "permission", "remove");
 
-    private record Pending(ServerPlayer actor, ServerLevel level, ServerPlayer owner, boolean listing,
+    private enum Slot {
+        LIST,
+        DETAIL,
+        COMMAND
+    }
+
+    private record Pending(ServerPlayer actor, ServerLevel level, ServerPlayer owner, Slot slot,
             JsonObject destination, long deadline,
             CompletableFuture<JsonObject> result) {
     }
@@ -124,7 +130,7 @@ final class ManagementServer {
 
             pending.remove(ticket);
             var data = args.get("data");
-            if (request.actor.hasDisconnected() || request.actor.serverLevel() != request.level
+            if (request.actor.hasDisconnected() || WorkOrigin.level(request.actor) != request.level
                     || !allowed(request.actor, "selection")
                     || data == null || !data.isJsonObject() || request.deadline <= server.getTickCount()) {
                 request.result.complete(Values.error("Management session expired"));
@@ -190,11 +196,21 @@ final class ManagementServer {
         if (owner == null || !ServerPlayNetworking.canSend(owner, AtelierPackets.DISPLAY_TYPE)) {
             throw new IllegalStateException("Owner unavailable");
         }
-        if (pending.values().stream().anyMatch(
-                request -> request.actor == actor && request.owner == owner
-                        && request.listing == (op.equals("list") || op.equals("inspect")))
-                || pending.values().stream().filter(request -> request.owner == owner).count() >= 8) {
-            throw new IllegalStateException("Management request in progress");
+        // After an edit, both the visible list and the details window refresh on the same tick.
+        var slot = switch (op) {
+            case "list" -> Slot.LIST;
+            case "inspect" -> Slot.DETAIL;
+            default -> Slot.COMMAND;
+        };
+        int outstanding = 0;
+        for (var request : pending.values()) {
+            if (request.owner != owner) {
+                continue;
+            }
+            outstanding++;
+            if (outstanding >= 8 || request.actor == actor && request.slot == slot) {
+                throw new IllegalStateException("Management request in progress");
+            }
         }
 
         var ticket = UUID.randomUUID();
@@ -210,8 +226,9 @@ final class ManagementServer {
             destination.addProperty("dimension", Values.required(expected, "dimension"));
         }
 
-        pending.put(ticket, new Pending(actor, actor.serverLevel(), owner, op.equals("list") || op.equals("inspect"),
-                destination, server.getTickCount() + 100, result));
+        pending.put(ticket,
+                new Pending(actor, WorkOrigin.level(actor), owner, slot,
+                        destination, server.getTickCount() + 100, result));
         ServerPlayNetworking.send(owner, new AtelierPackets.Display(packet.toString()));
         return result;
     }

@@ -100,7 +100,7 @@ public final class ScratchSpace {
 
     private boolean canReadContents(ServerPlayer player) {
         // Spectating the virtual copy is temporary. Recheck all live permission nodes even while visiting.
-        return (player.isCreative() || visits.creativeOrigin(player)) && Structures.hasContentsPermission(player);
+        return WorkOrigin.creative(player) && Structures.hasContentsPermission(player);
     }
 
     boolean canEditNbt(ServerPlayer player) {
@@ -152,9 +152,9 @@ public final class ScratchSpace {
         }
 
         capacity(player, export);
-        var source = player.level();
+        var source = WorkOrigin.level(player);
         var job = new NbtTrial(world(player), player, samples, ticks, diagnostic, () -> {
-            if (player.hasDisconnected() || player.level() != source || !canEditNbt(player)) {
+            if (player.hasDisconnected() || WorkOrigin.level(player) != source || !canEditNbt(player)) {
                 throw new IllegalStateException("NBT access changed");
             }
 
@@ -477,10 +477,6 @@ public final class ScratchSpace {
         return t != null && t.box.contains(p.subtract(t.base)) && t.queue.contains(p, type);
     }
 
-    boolean visiting(UUID player) {
-        return visits.active(player);
-    }
-
     void advance(ServerLevel world, long now) {
         failedOpen.clear();
         // Reconnecting must not reset the player's rolling window. Retire idle histories once a window.
@@ -513,6 +509,8 @@ public final class ScratchSpace {
             } else if (player == null) {
                 close(t);
                 candidates.add(owner);
+            } else if (!WorkOrigin.finishDeparture(player)) {
+                continue;
             } else if (!canUse(player) || !t.data.isEmpty() && !canEditNbt(player)) {
                 freezeForAccess(t);
             } else {
@@ -823,9 +821,8 @@ public final class ScratchSpace {
     }
 
     CompletableFuture<JsonObject> call(ServerPlayer player, Worksite site, JsonObject args) {
-        var level = player.level();
-        if (isScratch(level.dimension()) && (!visits.watching(player) || !local(args))
-                || !canUse(player)) {
+        var level = WorkOrigin.level(player);
+        if (isScratch(level.dimension()) || !canUse(player)) {
             throw new IllegalStateException("Scratch dimension or Axiom permissions unavailable");
         }
 
@@ -1080,10 +1077,10 @@ public final class ScratchSpace {
     }
 
     private Runnable checkCopy(ServerPlayer player, ScratchTrial t, BooleanSupplier cancelled, boolean contents) {
-        var origin = player.level();
+        var origin = WorkOrigin.level(player);
         return () -> {
             if (cancelled.getAsBoolean() || trials.get(t.id) != t || t.paused() || t.world.failed()
-                    || player.hasDisconnected() || origin != player.level() || !canUse(player)) {
+                    || player.hasDisconnected() || origin != WorkOrigin.level(player) || !canUse(player)) {
                 throw new IllegalStateException("Scratch lease, dimension or permissions changed");
             }
             if (contents) {
@@ -1096,7 +1093,7 @@ public final class ScratchSpace {
     private CompletableFuture<JsonObject> importArea(ServerPlayer player, Worksite site, ScratchTrial t,
             JsonObject args, BlockBox area, BlockPos target, BooleanSupplier cancelled) {
         boolean copyData = Values.flag(args, "contents", false);
-        var level = player.serverLevel();
+        var level = WorkOrigin.level(player);
         SelectionAccess.current(player).checkRead(area);
         var windows = new ScratchImport(area);
         var access = checkCopy(player, t, cancelled, copyData);
@@ -1164,7 +1161,7 @@ public final class ScratchSpace {
         boolean copyData = Values.flag(args, "contents", false);
         boolean air = Values.flag(args, "includeAir", false);
         var delta = target.subtract(area.min());
-        var dimension = player.level().dimension();
+        var dimension = WorkOrigin.level(player).dimension();
         var check = checkCopy(player, t, cancelled, copyData);
 
         return site.submit(player, args, () -> {

@@ -1,9 +1,10 @@
 package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonObject;
 
@@ -12,6 +13,7 @@ import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.geometry.NativeBrush;
 import me.bluefunny.atelier.geometry.ShapeMask;
+import me.bluefunny.atelier.geometry.ShapeSteps;
 import me.bluefunny.atelier.protocol.Values;
 
 /** A union of spatial selectors. Boxes stay analytical and native masks use their existing rasterizers. */
@@ -19,12 +21,12 @@ final class BuildSelection {
     private static final int MAX_RASTERS = 16;
 
     private final List<BlockBox> boxes = new ArrayList<>();
-    private final Set<BlockPos> cells = new HashSet<>();
+    private final ShapePages<Boolean> cells = new ShapePages<>();
     private BlockBox cellBounds;
     private int rasters;
     private int visits;
 
-    void add(JsonObject selector) {
+    void add(JsonObject selector, Consumer<Supplier<BooleanSupplier>> schedule) {
         if (selector.has("positions")) {
             var points = selector.get("positions");
             if (selector.has("from") || selector.has("to") || selector.has("shape")
@@ -32,9 +34,23 @@ final class BuildSelection {
                 throw new IllegalArgumentException("A positions selector needs a non-empty array of points");
             }
 
-            for (var point : points.getAsJsonArray()) {
-                add(Values.point(point, "positions"));
+            if (schedule == null) {
+                for (var point : points.getAsJsonArray()) {
+                    addImmediate(Values.point(point, "positions"));
+                }
+                return;
             }
+
+            schedule.accept(() -> {
+                var input = points.getAsJsonArray().iterator();
+                return () -> {
+                    if (!input.hasNext()) {
+                        return false;
+                    }
+                    add(Values.point(input.next(), "positions"));
+                    return true;
+                };
+            });
             return;
         }
 
@@ -46,22 +62,29 @@ final class BuildSelection {
         if (++rasters > MAX_RASTERS) {
             throw new IllegalArgumentException("Use at most " + MAX_RASTERS + " rasterized shapes in one selection");
         }
+        if (schedule != null && (shape.equals("brush") || shape.equals("native"))) {
+            if (shape.equals("native") && (!selector.has("mask") || !selector.get("mask").isJsonObject())) {
+                throw new IllegalArgumentException("A native selection requires a mask");
+            }
+            schedule.accept(() -> ShapeSteps.plan(selector, this::add, null));
+            return;
+        }
 
         switch (shape) {
-            case "brush" -> NativeBrush.emit(selector, this::add);
+            case "brush" -> NativeBrush.emit(selector, this::addImmediate);
             case "native" -> {
                 if (!selector.has("mask") || !selector.get("mask").isJsonObject()) {
                     throw new IllegalArgumentException("A native selection requires a mask");
                 }
 
-                ShapeMask.emit(selector.getAsJsonObject("mask"), this::add);
+                ShapeMask.emit(selector.getAsJsonObject("mask"), this::addImmediate);
             }
             default -> throw new IllegalArgumentException("Unknown selection shape: " + shape);
         }
     }
 
     boolean contains(BlockPos pos) {
-        if (cells.contains(pos)) {
+        if (cells.contains(pos, true)) {
             return true;
         }
         for (var box : boxes) {
@@ -85,7 +108,7 @@ final class BuildSelection {
         }
         var pos = new BlockPos.MutableBlockPos();
         for (long y = Math.max(minY, cellBounds.min().getY()); y <= Math.min(maxY, cellBounds.max().getY()); y++) {
-            if (cells.contains(pos.set(x, (int) y, z))) {
+            if (cells.contains(pos.set(x, (int) y, z), true)) {
                 return true;
             }
         }
@@ -98,12 +121,15 @@ final class BuildSelection {
                 && minY <= box.max().getY() && maxY >= box.min().getY();
     }
 
-    private void add(BlockPos pos) {
+    private void addImmediate(BlockPos pos) {
         if (++visits > BuildPlan.MAX_TARGETS) {
             throw new IllegalArgumentException("Selection exceeds " + BuildPlan.MAX_TARGETS + " rasterized positions");
         }
-        pos = pos.immutable();
-        cells.add(pos);
+        add(pos);
+    }
+
+    private void add(BlockPos pos) {
+        cells.add(true, pos);
         if (cellBounds == null || !cellBounds.contains(pos)) {
             cellBounds = cellBounds == null ? BlockBox.of(pos) : cellBounds.include(pos);
         }

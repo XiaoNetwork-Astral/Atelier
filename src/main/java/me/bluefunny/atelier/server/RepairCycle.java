@@ -87,10 +87,20 @@ final class RepairCycle {
         occupied.sections(targets::add);
         if (!revising.isEmpty()) {
             for (var action : actions) {
-                for (var pos : revising) {
-                    if (action.pages() != null ? action.pages().find(pos) != null : action.intersects(Set.of(pos))) {
-                        corrections.put(pos, action);
-                        accepted.remove(pos);
+                // Approval detaches linked edits from the pages into a dispatch tail.
+                var pages = action.pages();
+                if (pages != null) {
+                    for (var pos : revising) {
+                        if (pages.containsCell(pos)) {
+                            corrected(pos, action);
+                        }
+                    }
+                }
+                var edits = action.edits();
+                for (int i = pages == null ? 0 : pages.size(); i < edits.size(); i++) {
+                    var pos = edits.get(i).pos();
+                    if (revising.contains(pos)) {
+                        corrected(pos, action);
                     }
                 }
             }
@@ -112,6 +122,11 @@ final class RepairCycle {
         rounds++;
         expires = Long.MAX_VALUE;
         clear();
+    }
+
+    private void corrected(BlockPos pos, BuildAction action) {
+        corrections.put(pos, action);
+        accepted.remove(pos);
     }
 
     void clear() {
@@ -241,11 +256,12 @@ final class RepairCycle {
         }
 
         while (!queue.isEmpty()) {
-            BlockLinks.visit(linked.get(queue.remove()), pos -> {
-                if (linked.containsKey(pos) && positions.add(pos)) {
-                    queue.add(pos);
-                }
-            });
+            BlockLinks.visit(linked.get(queue.remove()), p -> linked.containsKey(p) && !linked.get(p).onlyBiome(),
+                    pos -> {
+                        if (linked.containsKey(pos) && positions.add(pos)) {
+                            queue.add(pos);
+                        }
+                    });
         }
     }
 

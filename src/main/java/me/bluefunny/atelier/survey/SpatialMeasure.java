@@ -1,10 +1,8 @@
 package me.bluefunny.atelier.survey;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -21,7 +19,6 @@ import me.bluefunny.atelier.protocol.Values;
 /** Exact block-cell measurements within the requested bounds. */
 final class SpatialMeasure {
     private static final int LIMIT = 32;
-    private static final int[][] NEIGHBORS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
     private SpatialMeasure() {
     }
@@ -39,186 +36,225 @@ final class SpatialMeasure {
 
     private static JsonObject columns(BlockBox box, Function<BlockPos, BlockState> read, JsonObject options,
             boolean detail, boolean terrain, Consumer<BlockPos> observed) {
-        var out = base(terrain ? "terrain" : "corridor");
-        var columns = new JsonArray();
-        int height = box.max().getY() - box.min().getY() + 1;
-        int required = Values.integer(options, "requiredHeight", height, 1, height);
-        boolean reference = options.has("referenceY");
-        int referenceY = reference ? Values.integer(options, "referenceY", 0, Integer.MIN_VALUE, Integer.MAX_VALUE) : 0;
-        int count = 0;
-        int unknown = 0;
-        int failed = 0;
-        int shown = 0;
-        long cut = 0;
-        long fill = 0;
-        var heights = new HashMap<Long, Integer>();
-
-        for (long z = box.min().getZ(); z <= box.max().getZ(); z++) {
-            for (long x = box.min().getX(); x <= box.max().getX(); x++) {
-                int xx = (int) x;
-                int zz = (int) z;
-                count++;
-                var col = new JsonObject();
-                col.addProperty("x", xx);
-                col.addProperty("z", zz);
-                boolean uncertain = false;
-                boolean issue;
-                if (!terrain) {
-                    int clear = 0;
-                    BlockState blocker = null;
-                    int blockerY = 0;
-
-                    for (long y = box.min().getY(); y <= box.max().getY(); y++) {
-                        var state = read.apply(new BlockPos(xx, (int) y, zz));
-                        if (state == null) {
-                            uncertain = true;
-                            break;
-                        }
-                        if (!state.isAir()) {
-                            blocker = state;
-                            blockerY = (int) y;
-                            break;
-                        }
-
-                        clear++;
-                    }
-                    col.addProperty("clearHeight", clear);
-                    col.addProperty("heightIsLowerBound", uncertain || blocker == null);
-                    if (blocker != null) {
-                        col.add("blocker", Values.point(new BlockPos(xx, blockerY, zz)));
-                        col.addProperty("state", BlockStateParser.serialize(blocker));
-                    }
-                    // Unknown above the required height cannot invalidate that requirement.
-                    String status = clear >= required ? "pass" : uncertain ? "unknown" : "fail";
-                    col.addProperty("status", status);
-                    issue = !status.equals("pass");
-                    if (status.equals("unknown")) {
-                        unknown++;
-                    }
-
-                    if (status.equals("fail")) {
-                        failed++;
-                    }
-                } else {
-                    var profile = new ColumnProfile();
-                    for (long y = box.max().getY(); y >= box.min().getY(); y--) {
-                        var pos = new BlockPos(xx, (int) y, zz);
-                        var state = read.apply(pos);
-                        if (state != null && observed != null && profile.visible()) {
-                            observed.accept(pos);
-                        }
-
-                        profile.visit((int) y, state);
-                    }
-                    Integer ground = profile.ground;
-                    addHeight(col, "topY", profile.top, profile.unknown(profile.top));
-                    addHeight(col, "canopyY", profile.canopy, profile.unknown(profile.canopy));
-                    addHeight(col, "waterY", profile.water, profile.unknown(profile.water));
-                    addHeight(col, "groundY", ground, profile.unknown(ground));
-                    uncertain = profile.unknown(ground) || profile.unknown(profile.water)
-                            || profile.unknown(profile.canopy);
-                    if (uncertain) {
-                        unknown++;
-                    }
-
-                    if (ground != null) {
-                        heights.put(key(xx, zz), ground);
-                        if (reference) {
-                            long delta = (long) ground - referenceY;
-                            if (delta > 0) {
-                                cut += delta;
-                            } else {
-                                fill -= delta;
-                            }
-                        }
-                    }
-
-                    issue = uncertain;
-                }
-                if (detail || issue) {
-                    if (shown < (detail ? 1024 : LIMIT)) {
-                        columns.add(col);
-                        shown++;
-                    }
-                }
-            }
-        }
-
-        out.addProperty("columnsMeasured", count);
-        out.addProperty("unknownColumns", unknown);
-        out.addProperty("detail", detail);
-        out.add("columns", columns);
-        if (!terrain) {
-            out.addProperty("requiredHeight", required);
-            out.addProperty("failedColumns", failed);
-            out.addProperty("allPass", failed == 0 && unknown == 0);
-            out.addProperty("columnsTruncated", detail ? count > shown : failed + unknown > shown);
-            out.addProperty("definition",
-                    "Air cells upward from min.y; non-air blocks obstruct. All coordinates are block cells.");
-        } else {
-            var slopes = new JsonArray();
-            int pairs = 0;
-            int maxDelta = 0;
-
-            for (long z = box.min().getZ(); z <= box.max().getZ(); z++) {
-                for (long x = box.min().getX(); x <= box.max().getX(); x++) {
-                    Integer a = heights.get(key((int) x, (int) z));
-                    if (a == null) {
-                        continue;
-                    }
-
-                    for (int[] d : new int[][]{{1, 0}, {0, 1}}) {
-                        long nx = x + d[0];
-                        long nz = z + d[1];
-                        if (nx > box.max().getX() || nz > box.max().getZ()) {
-                            continue;
-                        }
-
-                        Integer b = heights.get(key((int) nx, (int) nz));
-                        if (b == null) {
-                            continue;
-                        }
-                        int delta = b - a;
-                        pairs++;
-                        maxDelta = Math.max(maxDelta, Math.abs(delta));
-                        if (delta != 0 && slopes.size() < LIMIT) {
-                            var edge = new JsonObject();
-                            edge.add("from", Values.point(new BlockPos((int) x, a, (int) z)));
-                            edge.add("to", Values.point(new BlockPos((int) nx, b, (int) nz)));
-                            edge.addProperty("rise", delta);
-                            slopes.add(edge);
-                        }
-                    }
-                }
-            }
-
-            long possiblePairs = ((long) box.max().getX() - box.min().getX())
-                    * ((long) box.max().getZ() - box.min().getZ() + 1)
-                    + ((long) box.max().getZ() - box.min().getZ())
-                            * ((long) box.max().getX() - box.min().getX() + 1);
-            out.addProperty("groundColumnsMeasured", heights.size());
-            out.addProperty("groundColumnsUnmeasured", count - heights.size());
-            out.addProperty("measuredAdjacentPairs", pairs);
-            out.addProperty("unmeasuredAdjacentPairs", possiblePairs - pairs);
-            out.addProperty("maxAbsoluteRise", maxDelta);
-            out.add("slopeSamples", slopes);
-            if (reference) {
-                out.addProperty("referenceY", referenceY);
-                out.addProperty("cutCells", cut);
-                out.addProperty("fillCells", fill);
-            }
-
-            out.addProperty("columnsTruncated", detail ? count > shown : unknown > shown);
-            out.addProperty("definition",
-                    ColumnProfile.DEFINITION
-                            + " Cut and fill count vertical height differences, not material volumes.");
-        }
-
-        return out;
+        var scan = new Columns(box, options, detail, terrain);
+        scan.add(box, read, observed);
+        return scan.result();
     }
 
-    private static long key(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xffffffffL);
+    /** Stream complete columns in Z, X order. Only the preceding row is needed for cross-page slopes. */
+    static final class Columns {
+        private static final int MISSING = Integer.MIN_VALUE;
+        private final BlockBox box;
+        private final boolean detail;
+        private final boolean terrain;
+        private final int required;
+        private final boolean reference;
+        private final int referenceY;
+        private final JsonArray columns = new JsonArray();
+        private final HashMap<Integer, int[]> row = new HashMap<>();
+        private final TreeMap<Long, JsonObject> samples = new TreeMap<>();
+        private long count;
+        private long unknown;
+        private long failed;
+        private int shown;
+        private long cut;
+        private long fill;
+        private long groundCount;
+        private long pairs;
+        private int maxDelta;
+        private int west = MISSING;
+
+        Columns(BlockBox box, JsonObject options, boolean detail, boolean terrain) {
+            this.box = box;
+            this.detail = detail;
+            this.terrain = terrain;
+            required = Values.integer(options, "requiredHeight", box.sizeY(), 1, box.sizeY());
+            reference = options.has("referenceY");
+            referenceY = reference ? Values.integer(options, "referenceY", 0, Integer.MIN_VALUE, Integer.MAX_VALUE) : 0;
+        }
+
+        void add(BlockBox page, Function<BlockPos, BlockState> read, Consumer<BlockPos> observed) {
+            for (long z = page.min().getZ(); z <= page.max().getZ(); z++) {
+                for (long x = page.min().getX(); x <= page.max().getX(); x++) {
+                    column((int) x, (int) z, read, observed);
+                }
+            }
+        }
+
+        private void column(int xx, int zz, Function<BlockPos, BlockState> read, Consumer<BlockPos> observed) {
+            count++;
+            var col = new JsonObject();
+            col.addProperty("x", xx);
+            col.addProperty("z", zz);
+            boolean uncertain = false;
+            boolean issue;
+            if (!terrain) {
+                int clear = 0;
+                BlockState blocker = null;
+                int blockerY = 0;
+
+                for (long y = box.min().getY(); y <= box.max().getY(); y++) {
+                    var state = read.apply(new BlockPos(xx, (int) y, zz));
+                    if (state == null) {
+                        uncertain = true;
+                        break;
+                    }
+                    if (!state.isAir()) {
+                        blocker = state;
+                        blockerY = (int) y;
+                        break;
+                    }
+
+                    clear++;
+                }
+                col.addProperty("clearHeight", clear);
+                col.addProperty("heightIsLowerBound", uncertain || blocker == null);
+                if (blocker != null) {
+                    col.add("blocker", Values.point(new BlockPos(xx, blockerY, zz)));
+                    col.addProperty("state", BlockStateParser.serialize(blocker));
+                }
+                // Unknown above the required height cannot invalidate that requirement.
+                String status = clear >= required ? "pass" : uncertain ? "unknown" : "fail";
+                col.addProperty("status", status);
+                issue = !status.equals("pass");
+                if (status.equals("unknown")) {
+                    unknown++;
+                }
+
+                if (status.equals("fail")) {
+                    failed++;
+                }
+            } else {
+                var profile = new ColumnProfile();
+                for (long y = box.max().getY(); y >= box.min().getY(); y--) {
+                    var pos = new BlockPos(xx, (int) y, zz);
+                    var state = read.apply(pos);
+                    if (state != null && observed != null && profile.visible()) {
+                        observed.accept(pos);
+                    }
+
+                    profile.visit((int) y, state);
+                }
+                Integer ground = profile.ground;
+                addHeight(col, "topY", profile.top, profile.unknown(profile.top));
+                addHeight(col, "canopyY", profile.canopy, profile.unknown(profile.canopy));
+                addHeight(col, "waterY", profile.water, profile.unknown(profile.water));
+                addHeight(col, "groundY", ground, profile.unknown(ground));
+                uncertain = profile.unknown(ground) || profile.unknown(profile.water)
+                        || profile.unknown(profile.canopy);
+                if (uncertain) {
+                    unknown++;
+                }
+
+                slope(xx, zz, ground);
+                if (ground != null) {
+                    groundCount++;
+                    if (reference) {
+                        long delta = (long) ground - referenceY;
+                        if (delta > 0) {
+                            cut += delta;
+                        } else {
+                            fill -= delta;
+                        }
+                    }
+                }
+
+                issue = uncertain;
+            }
+            if (detail || issue) {
+                if (shown < (detail ? 1024 : LIMIT)) {
+                    columns.add(col);
+                    shown++;
+                }
+            }
+        }
+
+        private void slope(int x, int z, Integer ground) {
+            int value = ground == null ? MISSING : ground;
+            if (x == box.min().getX()) {
+                west = MISSING;
+            }
+            if (west != MISSING && value != MISSING) {
+                compare(x - 1, z, west, x, z, value);
+            }
+            west = value;
+            if (box.sizeZ() == 1) {
+                return;
+            }
+
+            int[] heights = row.computeIfAbsent(x >> 12, key -> {
+                var segment = new int[4096];
+                Arrays.fill(segment, MISSING);
+                return segment;
+            });
+            int north = heights[x & 4095];
+            if (north != MISSING && value != MISSING) {
+                compare(x, z - 1, north, x, z, value);
+            }
+            heights[x & 4095] = value;
+        }
+
+        private void compare(int x, int z, int a, int nx, int nz, int b) {
+            int delta = b - a;
+            pairs++;
+            maxDelta = Math.max(maxDelta, Math.abs(delta));
+            // The original traversal tested east before south at every starting column.
+            long order = (((long) z - box.min().getZ()) * box.sizeX() + x - box.min().getX()) * 2
+                    + (x == nx ? 1 : 0);
+            if (delta == 0 || samples.size() == LIMIT && samples.lastKey() < order) {
+                return;
+            }
+
+            var edge = new JsonObject();
+            edge.add("from", Values.point(new BlockPos(x, a, z)));
+            edge.add("to", Values.point(new BlockPos(nx, b, nz)));
+            edge.addProperty("rise", delta);
+            samples.put(order, edge);
+            if (samples.size() > LIMIT) {
+                samples.pollLastEntry();
+            }
+        }
+
+        JsonObject result() {
+            var out = base(terrain ? "terrain" : "corridor");
+            out.addProperty("columnsMeasured", count);
+            out.addProperty("unknownColumns", unknown);
+            out.addProperty("detail", detail);
+            out.add("columns", columns);
+            if (!terrain) {
+                out.addProperty("requiredHeight", required);
+                out.addProperty("failedColumns", failed);
+                out.addProperty("allPass", failed == 0 && unknown == 0);
+                out.addProperty("columnsTruncated", detail ? count > shown : failed + unknown > shown);
+                out.addProperty("definition",
+                        "Air cells upward from min.y; non-air blocks obstruct. All coordinates are block cells.");
+            } else {
+                var slopes = new JsonArray();
+                samples.values().forEach(slopes::add);
+                long possiblePairs = ((long) box.max().getX() - box.min().getX())
+                        * ((long) box.max().getZ() - box.min().getZ() + 1)
+                        + ((long) box.max().getZ() - box.min().getZ())
+                                * ((long) box.max().getX() - box.min().getX() + 1);
+                out.addProperty("groundColumnsMeasured", groundCount);
+                out.addProperty("groundColumnsUnmeasured", count - groundCount);
+                out.addProperty("measuredAdjacentPairs", pairs);
+                out.addProperty("unmeasuredAdjacentPairs", possiblePairs - pairs);
+                out.addProperty("maxAbsoluteRise", maxDelta);
+                out.add("slopeSamples", slopes);
+                if (reference) {
+                    out.addProperty("referenceY", referenceY);
+                    out.addProperty("cutCells", cut);
+                    out.addProperty("fillCells", fill);
+                }
+
+                out.addProperty("columnsTruncated", detail ? count > shown : unknown > shown);
+                out.addProperty("definition",
+                        ColumnProfile.DEFINITION
+                                + " Cut and fill count vertical height differences, not material volumes.");
+            }
+
+            return out;
+        }
     }
 
     private static void addHeight(JsonObject out, String name, Integer y, boolean unknown) {
@@ -233,190 +269,12 @@ final class SpatialMeasure {
 
     private static JsonObject components(BlockBox box, String mode, Function<BlockPos, BlockState> read,
             JsonObject options, boolean detail) {
-        int sx = box.max().getX() - box.min().getX() + 1;
-        int sy = box.max().getY() - box.min().getY() + 1;
-        int sz = box.max().getZ() - box.min().getZ() + 1;
-        int n = sx * sy * sz;
-        byte[] cells = new byte[n];
-        int unknown = 0;
-
-        for (int i = 0; i < n; i++) {
-            var state = read.apply(position(box, i, sx, sy));
-            cells[i] = state == null ? (byte) 0 : state.isAir() ? (byte) 1 : (byte) 2;
-            if (state == null) {
-                unknown++;
-            }
+        var scan = new AirSearch(box, mode, options, detail);
+        scan.add(box, read);
+        while (scan.advance()) {
+            // The immediate caller has already checked the direct read budget.
         }
-
-        var out = base(mode);
-        out.addProperty("unknownCells", unknown);
-        out.addProperty("definition",
-                "Six-neighbor air cells within bounds; outside is unmeasured. Non-air, including water, blocks" +
-                        " connectivity.");
-        if (mode.equals("connectivity")) {
-            BlockPos start = Values.point(options, "start");
-            BlockPos end = Values.point(options, "end");
-            if (!inside(box, start) || !inside(box, end)) {
-                throw new IllegalArgumentException("start and end must be inside bounds");
-            }
-
-            int a = index(box, start, sx, sy);
-            int b = index(box, end, sx, sy);
-            int[] path = search(cells, a, b, sx, sy, sz, false);
-            String status = path != null
-                    ? "connected"
-                    : search(cells, a, b, sx, sy, sz, true) != null ? "unknown" : "disconnected";
-            out.addProperty("status", status);
-            out.addProperty("pathLength", path == null ? -1 : path.length - 1);
-            if (path != null && detail) {
-                var points = new JsonArray();
-
-                for (int i = 0; i < Math.min(path.length, 1024); i++) {
-                    points.add(Values.point(position(box, path[i], sx, sy)));
-                }
-                out.add("path", points);
-                out.addProperty("pathTruncated", path.length > 1024);
-            }
-
-            return out;
-        }
-        boolean[] seen = new boolean[n];
-        var examples = new JsonArray();
-        int enclosed = 0;
-        int open = 0;
-        int uncertain = 0;
-        int total = 0;
-
-        for (int i = 0; i < n; i++) {
-            if (cells[i] != 1 || seen[i]) {
-                continue;
-            }
-            total++;
-            var queue = new ArrayDeque<Integer>();
-            queue.add(i);
-            seen[i] = true;
-            int count = 0;
-            boolean boundary = false;
-            boolean missing = false;
-
-            while (!queue.isEmpty()) {
-                int p = queue.remove();
-                count++;
-                int x = p % sx;
-                int y = (p / sx) % sy;
-                int z = p / (sx * sy);
-                if (x == 0 || y == 0 || z == 0 || x == sx - 1 || y == sy - 1 || z == sz - 1) {
-                    boundary = true;
-                }
-
-                for (int[] d : NEIGHBORS) {
-                    int nx = x + d[0];
-                    int ny = y + d[1];
-                    int nz = z + d[2];
-                    if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz) {
-                        continue;
-                    }
-
-                    int q = (nz * sy + ny) * sx + nx;
-                    if (cells[q] == 0) {
-                        missing = true;
-                    }
-                    if (cells[q] == 1 && !seen[q]) {
-                        seen[q] = true;
-                        queue.add(q);
-                    }
-                }
-            }
-
-            String status = boundary ? "touches_boundary" : missing ? "unknown" : "enclosed";
-            if (boundary) {
-                open++;
-            } else if (missing) {
-                uncertain++;
-            } else {
-                enclosed++;
-            }
-
-            if (examples.size() < (detail ? 1024 : LIMIT)) {
-                var c = new JsonObject();
-                c.add("sample", Values.point(position(box, i, sx, sy)));
-                c.addProperty("cells", count);
-                c.addProperty("status", status);
-                examples.add(c);
-            }
-        }
-
-        out.addProperty("components", total);
-        out.addProperty("enclosed", enclosed);
-        out.addProperty("touchingBoundary", open);
-        out.addProperty("unknownComponents", uncertain);
-        out.add("samples", examples);
-        out.addProperty("samplesTruncated", total > examples.size());
-        return out;
-    }
-
-    private static int[] search(byte[] cells, int start, int end, int sx, int sy, int sz, boolean allowUnknown) {
-        if (cells[start] == 2 || cells[end] == 2 || (!allowUnknown && (cells[start] == 0 || cells[end] == 0))) {
-            return null;
-        }
-        int[] parent = new int[cells.length];
-        Arrays.fill(parent, -1);
-        parent[start] = start;
-        var queue = new ArrayDeque<Integer>();
-        queue.add(start);
-
-        while (!queue.isEmpty() && parent[end] == -1) {
-            int p = queue.remove();
-            int x = p % sx;
-            int y = (p / sx) % sy;
-            int z = p / (sx * sy);
-            for (int[] d : NEIGHBORS) {
-                int nx = x + d[0];
-                int ny = y + d[1];
-                int nz = z + d[2];
-                if (nx < 0 || ny < 0 || nz < 0 || nx >= sx || ny >= sy || nz >= sz) {
-                    continue;
-                }
-
-                int q = (nz * sy + ny) * sx + nx;
-                if (parent[q] == -1 && cells[q] != 2 && (allowUnknown || cells[q] == 1)) {
-                    parent[q] = p;
-                    queue.add(q);
-                }
-            }
-        }
-
-        if (parent[end] == -1) {
-            return null;
-        }
-        List<Integer> reverse = new ArrayList<>();
-        for (int p = end;; p = parent[p]) {
-            reverse.add(p);
-            if (p == start) {
-                break;
-            }
-        }
-
-        int[] result = new int[reverse.size()];
-        for (int i = 0; i < result.length; i++) {
-            result[i] = reverse.get(result.length - 1 - i);
-        }
-        return result;
-    }
-
-    private static int index(BlockBox box, BlockPos p, int sx, int sy) {
-        return ((p.getZ() - box.min().getZ()) * sy + p.getY() - box.min().getY()) * sx + p.getX() - box.min().getX();
-    }
-
-    private static BlockPos position(BlockBox box, int i, int sx, int sy) {
-        return new BlockPos(box.min().getX() + i % sx, box.min().getY() + (i / sx) % sy,
-                box.min().getZ() + i / (sx * sy));
-    }
-
-    private static boolean inside(BlockBox box, BlockPos p) {
-        return p.getX() >= box.min().getX() && p.getX() <= box.max().getX()
-                && p.getY() >= box.min().getY() && p.getY() <= box.max().getY()
-                && p.getZ() >= box.min().getZ() && p.getZ() <= box.max().getZ();
+        return scan.result();
     }
 
     private static JsonObject base(String mode) {

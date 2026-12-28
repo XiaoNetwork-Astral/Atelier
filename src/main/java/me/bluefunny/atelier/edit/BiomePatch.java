@@ -25,6 +25,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Use the whole 4x4x4 footprint for authorization, exclusion, history and conflict checks. */
@@ -42,10 +43,19 @@ public final class BiomePatch extends BiomeBuffer {
         return new BlockPos(p.getX() & ~3, p.getY() & ~3, p.getZ() & ~3);
     }
 
-    // One cycle joins exactly 64 positions. Partial, filtered or stale patches cannot be applied.
+    // A cycle of exactly 64 positions, with the low six bits wrapping in either direction.
     static BlockPos next(BlockPos p) {
-        int index = 1 + (p.getX() & 3) + 4 * (p.getZ() & 3) + 16 * (p.getY() & 3);
-        return origin(p).offset(index & 3, (index >> 4) & 3, (index >> 2) & 3);
+        return neighbor(p, 1);
+    }
+
+    static BlockPos previous(BlockPos p) {
+        return neighbor(p, -1);
+    }
+
+    private static BlockPos neighbor(BlockPos p, int step) {
+        int index = step + (p.getX() & 3) + 4 * (p.getZ() & 3) + 16 * (p.getY() & 3);
+        return new BlockPos((p.getX() & ~3) + (index & 3), (p.getY() & ~3) + (index >> 4 & 3),
+                (p.getZ() & ~3) + (index >> 2 & 3));
     }
 
     public static String encode(Set<BlockPos> origins) {
@@ -114,7 +124,7 @@ public final class BiomePatch extends BiomeBuffer {
             return;
         }
 
-        AxiomServerboundSetBuffer.applyBiomeBufferServer(patch, player.serverLevel(), player);
+        AxiomServerboundSetBuffer.applyBiomeBufferServer(patch, WorkOrigin.level(player), player);
         if (!patch.applied) {
             throw new IllegalStateException("Axiom biome dispatch unavailable");
         }
@@ -125,7 +135,7 @@ public final class BiomePatch extends BiomeBuffer {
         long now = Util.getMillis();
         for (long id : ids) {
             var chunk = ready.get(id);
-            if (chunk == null || chunk.getLevel() != player.serverLevel()) {
+            if (chunk == null || chunk.getLevel() != WorkOrigin.level(player)) {
                 throw new IllegalStateException("Missing biome chunk");
             }
         }

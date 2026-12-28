@@ -152,7 +152,7 @@ final class EditScan {
 
     private CompletableFuture<Void> read(Range range, BooleanSupplier stale, Set<BlockPos> references, Visit visit,
             SiteMarks.Inspection inspection) {
-        var level = player.serverLevel();
+        var level = WorkOrigin.level(player);
         var points = new SectionCells();
         points.addAll(range.action().referencePositions());
         points.addAll(references);
@@ -174,7 +174,7 @@ final class EditScan {
                 if (shaped && Connections.shaped(edit)) {
                     for (var side : Direction.values()) {
                         var pos = edit.pos().relative(side);
-                        if (level.isInWorldBounds(pos) && !access.hiddenCell(pos)) {
+                        if (WorldSurvey.inBounds(level, pos) && !access.hiddenCell(pos)) {
                             points.add(pos);
                         }
                     }
@@ -213,7 +213,7 @@ final class EditScan {
                     var reshaped = shaped
                             ? Connections.changedIn(level, range.edits(),
                                     p -> targets == null || targets.contains(p) ? overlay.find(p) : null,
-                                    p -> !access.hiddenCell(p))
+                                    p -> access.readableNeighbor(level, p))
                             : Set.<BlockPos>of();
                     visit.accept(range.action(), range.edits(), view, reshaped);
                 });

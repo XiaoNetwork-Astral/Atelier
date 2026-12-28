@@ -218,7 +218,7 @@ final class ScratchTrial {
         }
 
         if (!issue.isEmpty()) {
-            result.addProperty("halted", issue);
+            result.addProperty(base == null ? "queueReason" : "halted", issue);
         }
         if (edits.isEmpty()) {
             report.updates(result, area, ScratchReport.offset(args, "updateOffset"));
