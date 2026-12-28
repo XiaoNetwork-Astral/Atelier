@@ -289,8 +289,11 @@ final class RemoteSurveyTest {
                 var action = new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "Remote reference", 1, 200,
                         edits, Map.of(REMOTE, ObservedBlock.read(remote, REMOTE)));
                 action.start(level.getGameTime());
+                // Vertical traversal reverses in alternating chunks. Capture the scheduled order before dispatch.
+                var order = action.edits();
+                var fixture = new RemoteBuild(action, order.getFirst().pos(), order.getLast().pos());
                 action.tick(level, player);
-                return new RemoteBuild(action, first);
+                return fixture;
             });
         });
         context.waitFor(client -> planned.isDone(), 600);
@@ -312,12 +315,15 @@ final class RemoteSurveyTest {
                 var level = game.overworld();
                 if (level.getChunkSource().getChunkNow(REMOTE.getX() >> 4, REMOTE.getZ() >> 4) != null
                         || action.phase() != BuildAction.Phase.STOPPED || action.unconfirmed() != 0
-                        || action.changes().size() != 1 || !level.getBlockState(fixture.first()).is(Blocks.STONE)
-                        || !level.getBlockState(fixture.first().above()).isAir()
+                        || action.changes().size() != 1 || !action.changes().getFirst().pos().equals(fixture.first())
+                        || !level.getBlockState(fixture.first()).is(Blocks.STONE)
+                        || !level.getBlockState(fixture.second()).isAir()
                         || !action.reason().contains(REMOTE.toShortString())
                         || !action.reason().contains("unknown because its chunk is unloaded")) {
                     throw new AssertionError("Remote reference did not stop the remaining batch after unloading: "
-                            + action.phase() + ", " + action.changes().size() + " writes, " + action.reason());
+                            + action.phase() + ", " + action.changes().size() + " writes, " + action.unconfirmed()
+                            + " pending, first=" + level.getBlockState(fixture.first()) + ", second="
+                            + level.getBlockState(fixture.second()) + ", " + action.reason());
                 }
             });
 
@@ -327,7 +333,7 @@ final class RemoteSurveyTest {
                 action.stop("Remote reference fixture finished");
                 var air = Blocks.AIR.defaultBlockState();
                 game.overworld().setBlock(fixture.first(), air, 2);
-                game.overworld().setBlock(fixture.first().above(), air, 2);
+                game.overworld().setBlock(fixture.second(), air, 2);
             });
         }
     }
@@ -339,7 +345,7 @@ final class RemoteSurveyTest {
         }
     }
 
-    private record RemoteBuild(BuildAction action, BlockPos first) {
+    private record RemoteBuild(BuildAction action, BlockPos first, BlockPos second) {
     }
 
     private record SampledBuild(BuildPlan plan, WorldSurvey view) {

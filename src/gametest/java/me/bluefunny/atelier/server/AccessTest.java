@@ -24,6 +24,7 @@ import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.HistoryStorageProbe;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
@@ -31,9 +32,14 @@ import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.WorldSurvey;
 
 public final class AccessTest {
     private AccessTest() {
+    }
+
+    public static void leaveBeforePoll(ServerPlayer player) {
+        require(WorkOrigin.finishDeparture(player), "The forced visit did not return synchronously");
     }
 
     public static void run(ServerPlayer player) {
@@ -170,8 +176,53 @@ public final class AccessTest {
         var extra = new BuildAction(UUID.randomUUID(), owner, "test", "extra", 1,
                 List.of(new NativeBatch.Edit(door, air, stone)), Map.of());
         denied("original targets", () -> cycle.checkAddition(extra, changed));
+        verifyReplannedDoor(player, cycle, goal, door);
         goal.stop("Test complete");
         require(goal.intersects(changed), "Archived door lost");
+    }
+
+    private static void verifyReplannedDoor(ServerPlayer player, RepairCycle cycle, BuildAction goal, BlockPos door) {
+        var top = door.above();
+        var both = Set.of(door, top);
+        var mask = new SelectionAccess(List.of(), List.of());
+        player.level().getChunkAt(door);
+        var view = WorldSurvey.read(player, BlockBox.of(door, top), false).join();
+        var halves = goal.edits().subList(goal.pages().size(), goal.edits().size());
+        cycle.inspect(goal, halves, view, mask, p -> false, both);
+        var decision = cycle.finish(player);
+        var positions = new JsonArray();
+        positions.add(Values.point(door));
+        positions.add(Values.point(top));
+        decision.add("positions", positions);
+        decision.addProperty("reason", "Replace both oak halves with spruce");
+        var version = UUID.randomUUID();
+        cycle.decide(player, decision, version);
+
+        var replacements = halves.stream().map(e -> new NativeBatch.Edit(e.pos(), e.before(),
+                BlockImage.of(Blocks.SPRUCE_DOOR.defaultBlockState().setValue(DoorBlock.HALF,
+                        e.target().state().getValue(DoorBlock.HALF)))))
+                .toList();
+        var correction = new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "spruce", 1,
+                EditPages.store(replacements), Map.of());
+        try {
+            correction.stage(version);
+            var occupied = correction.targetsFrom(0);
+            var references = BuildAction.approveDesign(List.of(correction), 0);
+            require(correction.pages() != null && correction.pages().isEmpty(), "Expected a detached pair");
+            cycle.start(List.of(correction), references, occupied);
+            cycle.inspect(goal, halves, view, mask, p -> false, both);
+            cycle.inspect(correction, correction.edits(), view, mask, p -> false, both);
+            var result = cycle.finish(player);
+            require(result.get("remaining").getAsInt() == 2 && result.get("blocked").getAsInt() == 2,
+                    result.toString());
+            for (var entry : result.getAsJsonArray("differences")) {
+                require(entry.getAsJsonObject().get("target").getAsString().contains("spruce_door"), result.toString());
+            }
+        } finally {
+            correction.stop("Test complete");
+            correction.releaseStorage();
+            cycle.clear();
+        }
     }
 
     private static void verifyPageProtections(ServerPlayer player) {
@@ -317,11 +368,21 @@ public final class AccessTest {
         site.selection(player, "selection_claim", args);
     }
 
-    private static void read(Worksite site, ServerPlayer player, UUID conversation, BlockPos pos) {
+    // These fixtures own a worksite in already loaded chunks. Joining on the server thread
+    // before advancing its queue would block the very slices the request is waiting for.
+    static JsonObject await(Worksite site, CompletableFuture<JsonObject> request) {
+        for (int i = 0; i < 100 && !request.isDone(); i++) {
+            site.tick();
+        }
+        require(request.isDone(), "Local worksite did not finish the request");
+        return request.join();
+    }
+
+    static void read(Worksite site, ServerPlayer player, UUID conversation, BlockPos pos) {
         var args = Values.box(BlockBox.of(pos));
         args.addProperty("conversation", conversation.toString());
         args.addProperty("mode", "section");
-        var result = site.measure(player, args).join();
+        var result = await(site, site.measure(player, args));
         require(!result.has("error"), result.toString());
     }
 
@@ -350,8 +411,8 @@ public final class AccessTest {
             args.addProperty("review", version.toString());
         }
 
-        return site.submit(player, args, () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)))
-                .join();
+        return await(site, site.submit(player, args,
+                () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args))));
     }
 
     private static void denied(String reason, Runnable request) {

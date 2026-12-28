@@ -151,7 +151,7 @@ final class ScratchTest {
             }
 
             var job = trial(context, "access", "{\"op\":\"run\",\"ticks\":80,\"lease\":\"" + lease + "\"}");
-            context.waitTicks(5);
+            awaitRunning(context, 1);
             require(!job.isDone(), "Trial did not start");
             server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
                     AxiomPermission.USE));
@@ -211,6 +211,8 @@ final class ScratchTest {
         var second = capacityCall(context, wide);
         require("ready".equals(Values.required(first, "state")), first);
         require("waiting_space".equals(Values.required(second, "state")), second);
+        require(second.get("queued").getAsBoolean() && !second.has("halted")
+                && !Values.required(second, "queueReason").isBlank(), second);
         admin(context, "destroy", Values.required(first, "lease"), null);
         String lease = Values.required(second, "lease");
         for (int poll = 0; poll < 20; poll++) {
@@ -219,6 +221,7 @@ final class ScratchTest {
             require(lease.equals(Values.required(current, "lease")), current);
             if (!current.get("queued").getAsBoolean()) {
                 require(poll > 0 && "ready".equals(Values.required(current, "state")), current);
+                require(!current.has("queueReason") && !current.has("halted"), current);
                 admin(context, "destroy", lease, null);
                 System.out.println("Atelier scratch: polling preserved idle disposal and promoted the same lease");
                 return;
@@ -228,12 +231,27 @@ final class ScratchTest {
         throw new AssertionError("Polling kept an exhausted dimension alive");
     }
 
+    private static void awaitRunning(ClientGameTestContext context, int expected) {
+        // Loading chunks also reports "running". Freeze only after each machine has actually ticked.
+        for (int i = 0; i < 24; i++) {
+            context.waitTicks(2);
+            var view = admin(context, "list", null, null);
+            long active = view.getAsJsonArray("entries").asList().stream().map(v -> v.getAsJsonObject())
+                    .filter(e -> "running".equals(e.get("state").getAsString()) && e.get("elapsed").getAsLong() > 0)
+                    .count();
+            if (active == expected) {
+                return;
+            }
+        }
+        throw new AssertionError("Expected " + expected + " running trials with elapsed ticks");
+    }
+
     private static void freezeRunning(ClientGameTestContext context) {
         var allocated = await(context, trial(context, "isolated", "{\"op\":\"allocate\",\"size\":[1,1,1]}"));
         var lease = allocated.get("lease").getAsString();
         require(await(context, trial(context, "other", waitRequest(lease))).has("error"), "Lease leaked across chats");
         var job = trial(context, "isolated", "{\"op\":\"run\",\"ticks\":50,\"lease\":\"" + lease + "\"}");
-        context.waitTicks(7);
+        awaitRunning(context, 1);
         admin(context, "freeze", lease, null);
         var stopped = await(context, job);
         require("frozen".equals(stopped.get("state").getAsString()), stopped);
@@ -372,10 +390,7 @@ final class ScratchTest {
                     "{\"op\":\"run\",\"ticks\":70,\"lease\":\"" + leases.get(i) + "\"" + presses + "}"));
         }
 
-        context.waitTicks(6);
-        var running = admin(context, "list", null, null);
-        require(running.getAsJsonArray("entries").asList().stream()
-                .filter(v -> "running".equals(v.getAsJsonObject().get("state").getAsString())).count() == 3, running);
+        awaitRunning(context, 3);
         admin(context, "freeze", leases.getFirst(), null);
         setting(context, "perPlayer", 0);
         var stopped = await(context, jobs.getFirst());
@@ -769,9 +784,23 @@ final class ScratchTest {
             require(mcp.call("scratch", token + "\"op\":\"read\"}").has("blocks"), "Visiting read failed");
             var progress = mcp.call("scratch", token + "\"op\":\"run\",\"ticks\":8}");
             require(progress.get("ticks").getAsInt() == 8, progress);
-            require(mcp.raw("scratch", token + "\"op\":\"import\",\"from\":[3,192,1],\"target\":[0,0,0]}")
-                    .has("isError"),
-                    "Imported from spectator world");
+            var live = mcp.call("survey", """
+                    {"from":[3,192,1],"to":[3,192,1],"mode":"match","block":"stone","options":{"source":"world"}}
+                    """);
+            require(live.get("matched").getAsInt() == 1, live);
+            var proposed = mcp.call("survey", """
+                    {"from":[3,192,1],"to":[3,192,1],"mode":"match","block":"glass"}
+                    """);
+            require(proposed.get("matched").getAsInt() == 1, proposed);
+            mcp.call("scratch", token + """
+                    "op":"import","source":"world","from":[3,192,1],"target":[0,0,0]}
+                    """);
+            var readBack = mcp.call("scratch", token + """
+                    "op":"read","source":"design","from":[0,0,0]}
+                    """);
+            require(readBack.getAsJsonArray("blocks").toString().contains("minecraft:stone"), readBack);
+            world.getServer().runOnServer(server -> require(server.overworld().getBlockState(pos).is(Blocks.STONE),
+                    "The projected design was written during the visit"));
             context.runOnClient(c -> {
                 var back = new JsonObject();
                 back.addProperty("op", "back");

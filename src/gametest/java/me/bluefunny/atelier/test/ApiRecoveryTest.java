@@ -5,6 +5,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.ssl.SSLHandshakeException;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -86,8 +88,13 @@ final class ApiRecoveryTest {
                 require(session.status().endsWith(I18n.get("atelier.api.elapsed", 38)), "API elapsed time missing");
                 return timestamp;
             });
-            context.waitFor(client -> model.accepted != null
-                    && client.level.getBlockState(start).is(Blocks.QUARTZ_BLOCK), 120);
+            var end = start.east(PLANNED - 1);
+            context.waitFor(
+                    client -> model.accepted != null && (client.level.getBlockState(start).is(Blocks.QUARTZ_BLOCK)
+                            || client.level.getBlockState(end).is(Blocks.QUARTZ_BLOCK)),
+                    120);
+            boolean forward = context
+                    .computeOnClient(client -> client.level.getBlockState(start).is(Blocks.QUARTZ_BLOCK));
             var running = query(context, "action", status);
             for (int attempt = 0; attempt < 8 && running.get("processed").getAsInt() == 0; attempt++) {
                 running = query(context, "action", status);
@@ -106,7 +113,7 @@ final class ApiRecoveryTest {
             });
 
             context.waitFor(client -> !session.busy() && session.link().idle()
-                    && session.status().contains(I18n.get("atelier.failed", "IOException")), 80);
+                    && session.status().contains(I18n.get("atelier.failed", "SSLHandshakeException")), 80);
             var stopped = query(context, "action", status);
             requireReceipt(stopped, id, "stopped");
             var recorded = query(context, "action", details);
@@ -137,7 +144,7 @@ final class ApiRecoveryTest {
             context.runOnClient(c -> require(!session.design().hasDraft(),
                     "A receipt replay opened an empty draft after the model finished"));
             context.waitFor(c -> !session.anchors().hasLocks(), 100);
-            verifyWorldAndClear(world, start, stopped, recorded);
+            verifyWorldAndClear(world, start, forward, stopped, recorded);
         } finally {
             context.runOnClient(client -> {
                 session.disconnect();
@@ -151,26 +158,27 @@ final class ApiRecoveryTest {
                 + " inference failure. The server world and exactly one action matched.", id, FIRST_BATCH, PLANNED);
     }
 
-    private static void verifyWorldAndClear(TestSingleplayerContext world, BlockPos start, JsonObject status,
-            JsonObject details) {
-        var last = Values.point(start.east(FIRST_BATCH - 1));
+    private static void verifyWorldAndClear(TestSingleplayerContext world, BlockPos start, boolean forward,
+            JsonObject status, JsonObject details) {
+        var first = forward ? start : start.east(PLANNED - 1);
+        var last = Values.point(first.east(forward ? FIRST_BATCH - 1 : 1 - FIRST_BATCH));
         var expected = JsonParser.parseString("""
                 [{"at":%s,"from":"minecraft:air","to":"minecraft:quartz_block"},
                  {"at":%s,"from":"minecraft:air","to":"minecraft:quartz_block"}]
-                """.formatted(Values.point(start), last));
+                """.formatted(Values.point(first), last));
         require(expected.equals(details.get("changes")) && !details.has("nextOffset")
                 && last.equals(status.get("lastChanged")), "Unexpected confirmed API changes: " + details);
         world.getServer().runOnServer(server -> {
             var level = server.overworld();
             for (int i = 0; i < PLANNED; i++) {
-                var pos = start.east(i);
+                var pos = first.east(forward ? i : -i);
                 var state = level.getBlockState(pos);
                 require(i < FIRST_BATCH ? state.is(Blocks.QUARTZ_BLOCK) : state.isAir(),
                         "API history does not match the world at " + pos + ": " + state);
             }
 
             for (int i = 0; i < FIRST_BATCH; i++) {
-                level.setBlock(start.east(i), Blocks.AIR.defaultBlockState(), 2);
+                level.setBlock(first.east(forward ? i : -i), Blocks.AIR.defaultBlockState(), 2);
             }
         });
     }
@@ -250,6 +258,12 @@ final class ApiRecoveryTest {
                 }
 
                 case 4 -> {
+                    // A dropped inference retries the same input. A TLS failure must stop it and the active build.
+                    require(history.contains(accepted) && result(last, "start").has("started"),
+                            "Inference retry lost the submitted action");
+                    yield CompletableFuture.failedFuture(new SSLHandshakeException("Fixture TLS failure"));
+                }
+                case 5 -> {
                     if (!"user".equals(last.get("role").getAsString())
                             || !RESUME.equals(content(last).get("text").getAsString())
                             || !history.contains(accepted)) {
@@ -258,16 +272,16 @@ final class ApiRecoveryTest {
 
                     yield tool("read", "atelier_action", actionArgs("details", id));
                 }
-                case 5 -> {
+                case 6 -> {
                     recovered = result(last, "read");
                     yield tool("reclaim", "atelier_action", "{\"op\":\"claim\",\"regions\":[" + area + "]}");
                 }
 
-                case 6 -> {
+                case 7 -> {
                     result(last, "reclaim");
                     yield tool("retry", "atelier_build", build);
                 }
-                case 7 -> {
+                case 8 -> {
                     retry = result(last, "retry");
                     yield reply("{\"role\":\"assistant\",\"content\":" + new JsonPrimitive(RECOVERED) + "}");
                 }

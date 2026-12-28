@@ -49,6 +49,16 @@ final class RegionTest {
                 "Expected " + expected + " but got " + response);
     }
 
+    private static boolean onePlacement(Level level, int y) {
+        int count = 0;
+        for (int x = 13; x <= 15; x++) {
+            if (level.getBlockState(new BlockPos(x, y, 7)).is(Blocks.STONE)) {
+                count++;
+            }
+        }
+        return count == 1;
+    }
+
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         var session = AtelierClient.session();
         var a = session.anchors();
@@ -333,7 +343,7 @@ final class RegionTest {
                     {"parts":[{"from":[13,90,7],"to":[15,90,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
             DesignTest.approve(context, mcp);
-            context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 90, 7)).is(Blocks.STONE), 60);
+            context.waitFor(c -> onePlacement(c.level, 90), 60);
             context.runOnClient(c -> c.setScreen(new AtelierScreen(session, a)));
             context.waitTicks(7);
             context.takeScreenshot("atelier-stop-button");
@@ -358,7 +368,7 @@ final class RegionTest {
                     {"parts":[{"from":[13,88,7],"to":[15,88,7],"block":"stone"}],"options":{"pace":1,"interval":120}}
                     """);
             DesignTest.approve(context, mcp);
-            context.waitFor(c -> c.level.getBlockState(new BlockPos(13, 88, 7)).is(Blocks.STONE), 60);
+            context.waitFor(c -> onePlacement(c.level, 88), 60);
             mcp.closeInputAndWait();
             context.waitFor(c -> a.activity(a.entries().getLast(), System.nanoTime()).equals("failed"), 80);
             context.runOnClient(c -> require(!session.results().problem(a.entries().getLast()).isBlank(),

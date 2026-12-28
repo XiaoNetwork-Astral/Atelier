@@ -35,6 +35,7 @@ import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.edit.PlacementRules;
+import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -69,8 +70,15 @@ final class DesignTest {
             require(edit.equals(pages.find(edit.pos())), "Lost position, material or revision");
         }
         var first = edits.getFirst().pos();
-        require(action.supersede(Set.of(first)) && !pages.onDisk() && action.pages().find(first) == null,
-                "Old scratch page survived revision");
+        var removed = new SectionCells();
+        removed.add(first);
+        try (var revision = action.new Revision(removed, null)) {
+            while (revision.advance()) {
+                require(action.pages() == pages && pages.onDisk(), "Revision replaced the live preview too soon");
+            }
+            require(revision.install() == action && pages.onDisk(), "Revision released the old pages before cleanup");
+        }
+        require(!pages.onDisk() && action.pages().find(first) == null, "Old scratch page survived revision");
         action.restoreDraft(snapshot);
         require(action.pages().find(first).equals(edits.getFirst()), "Packed draft lost an edited cell");
         var reopened = action.pages();
@@ -638,7 +646,22 @@ final class DesignTest {
             }
         });
 
-        mcp.call("action", "{\"op\":\"finish\"}");
+        var delivery = mcp.raw("action", "{\"op\":\"finish\"}");
+        require(!delivery.has("isError"), "Could not finish protected batch: " + delivery);
+        for (int i = 0; i < 32 && delivery.getAsJsonArray("content").size() == 1; i++) {
+            context.waitTicks(5);
+            delivery = mcp.raw("context", "{}");
+        }
+        require(delivery.getAsJsonArray("content").size() == 2, "Missing verification request " + delivery);
+        var messages = StdioClient.read(delivery, 1).getAsJsonArray("playerMessages");
+        String prompt = messages.get(0).getAsJsonObject().get("text").getAsString();
+        require(messages.size() == 1 && prompt.contains("自动验收"), "Unexpected verification delivery");
+        var report = JsonParser.parseString(prompt.substring(prompt.indexOf('{'))).getAsJsonObject();
+        require(report.get("remaining").getAsInt() == 49 && report.get("blocked").getAsInt() == 49,
+                "Protected changes were not reported: " + report);
+        mcp.call("action", """
+                {"op":"repair_end","ticket":"%s","reason":"49 处金块受保护，等待玩家确认"}
+                """.formatted(Values.required(report, "ticket")));
         context.waitFor(c -> !a.hasLocks(), 160);
         context.runOnClient(c -> {
             require(a.activity(damaged, 0).equals("conflict") && session.results().problem(damaged).contains("49"),

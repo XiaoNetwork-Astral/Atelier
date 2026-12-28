@@ -468,8 +468,8 @@ public final class ConversationTest {
 
         context.waitTicks(6);
         context.runOnClient(
-                c -> require(root.workspace().notices().bounds(c.screen.width).height() == 3 * 36,
-                        "Queued toast did not replace dismissed one"));
+                c -> require(root.workspace().notices().bounds(c.screen.width).height() == 2 * 36,
+                        "An evicted toast returned after dismissal"));
         context.waitFor(c -> root.workspace().notices().bounds(c.screen.width) == null, 280);
         context.runOnClient(c -> {
             var notices = root.workspace().notices();
@@ -1183,13 +1183,17 @@ public final class ConversationTest {
         var book = root.conversations();
         var other = context.computeOnClient(c -> book.all().getLast());
         var notices = root.workspace().notices();
+        int scale = context.computeOnClient(c -> c.options.guiScale().get());
         context.runOnClient(c -> {
+            // Leave room for both cards beside the interactive decision history.
+            c.options.guiScale().set(1);
+            c.resizeDisplay();
             c.setScreen(new AtelierScreen(root, root.anchors()));
             notices.remove(root, false);
             notices.remove(other, false);
-            notices.add(other, "complete", Component.literal("桥面施工完成"), 81);
             notices.add(root, "complete", Component.literal("旧阶段施工完成"), 82);
             root.results().notify("complete", "桥墩施工完成");
+            notices.add(other, "complete", Component.literal("桥面施工完成"), 81);
             notices.clearCompletion(82);
         });
 
@@ -1226,6 +1230,8 @@ public final class ConversationTest {
                     && book.active() == other && notices.bounds(width) == null, "Dismiss changed the chat");
             c.setScreen(null);
             book.select(root);
+            c.options.guiScale().set(scale);
+            c.resizeDisplay();
         });
     }
 
@@ -1340,8 +1346,39 @@ public final class ConversationTest {
             ConnectionScreenTest.press(c, "atelier.question.skip");
             require(question.join().get("skipped").getAsBoolean() && !question.join().has("allowed"),
                     "Skip conferred a permission");
-            team.call(null, data("{'op':'ask','question':'桥面材质？','choices':['木材','石砖']}"));
-            team.question().answer(1);
+        });
+        var fourth = context.computeOnClient(c -> team.call(null,
+                data("{'op':'ask','question':'桥面材质？','choices':['木材','安山岩','圆石','石砖']}")));
+        snap(context, "four-choices");
+        context.runOnClient(c -> {
+            ConnectionScreenTest.press(c, "石砖");
+            require(fourth.isDone() && fourth.join().get("answer").getAsString().equals("石砖"),
+                    "The last choice was not reachable");
+        });
+        var free = context.computeOnClient(c -> {
+            String detail = "桥面目前连接旧城门与河岸两侧的小路，保留两旁的栏杆、桥下的航道和靠近村庄的入口。"
+                    + "原来的石砖台阶与桥墩已经完工，左侧需要避开树冠，右侧还要给路灯留出位置。请问新桥应当采用哪一种照明方式？";
+            return team.call(null, data("{'op':'ask','question':'" + detail + "','choices':['灯笼','火把','海晶灯','不照明']}"));
+        });
+        snap(context, "long-question");
+        context.runOnClient(c -> {
+            c.screen.resize(c, 320, 180);
+            var page = c.screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                    .map(b -> b.getMessage().getString()).filter(s -> s.matches("1/[0-9]+ >")).findFirst()
+                    .orElseThrow();
+            int pages = Integer.parseInt(page.substring(2, page.length() - 2));
+            require(pages > 1, "Long question was not paginated");
+            for (int i = 1; i < pages; i++) {
+                ConnectionScreenTest.press(c, i + "/" + pages + " >");
+            }
+            require(button(c, pages + "/" + pages + " >") != null, "Last question page was lost");
+            var field = c.screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast)
+                    .findFirst().orElseThrow();
+            field.setValue("桥面两侧放置末地烛");
+            ConnectionScreenTest.press(c, "atelier.team.reply");
+            require(free.isDone() && free.join().get("answer").getAsString().equals("桥面两侧放置末地烛")
+                    && !free.join().has("allowed") && root.draft().equals("继续修桥"), "Free reply affected the draft");
+            c.screen.resize(c, c.getWindow().getGuiScaledWidth(), c.getWindow().getGuiScaledHeight());
             var permissions = team.codexPrompt(new CodexRequests.Prompt("command",
                     "sensitive-sample-command", List.of(), false), null);
             team.question().skip();
@@ -1485,10 +1522,21 @@ public final class ConversationTest {
             require(other.ready() && other.title().equals("另一个会话") && other.lines().isEmpty()
                     && other.draft().equals("未发送"), "Second chat mixed with primary");
             book.select(root);
-            require(root.send("下一条") && local.history.toString().contains("第三条")
-                    && local.history.toString().contains("桥面材质") && !local.history.toString().contains("未发送")
-                    && !local.history.toString().contains("sensitive-sample-command")
-                    && !local.history.toString().contains("在本机执行命令"), "Wrong provider context");
+            require(root.send("下一条") && local.history != null, "Restored conversation did not reach the provider");
+            String history = local.history.toString();
+            require(history.contains("第三条") && history.contains("桥面材质") && history.contains("桥面两侧放置末地烛")
+                    && !history.contains("未发送") && !history.contains("sensitive-sample-command")
+                    && history.contains("not authorization"), "Wrong provider context");
+            String title = Component.translatable("atelier.prompt.command").getString();
+            var mentions = local.history.asList().stream().map(v -> v.getAsJsonObject())
+                    .filter(m -> m.get("content").getAsString().contains(title)).toList();
+            require(mentions.size() == 1 && mentions.getFirst().get("role").getAsString().equals("assistant"),
+                    "A native decision was lost or replayed as a request");
+            var decision = JsonParser.parseString(mentions.getFirst().get("content").getAsString()).getAsJsonObject();
+            require(decision.size() == 2 && decision.get("historical_decision").getAsString().equals(title)
+                    && decision.get("result").getAsString()
+                            .equals(Component.translatable("atelier.prompt.deny").getString()),
+                    "Expected only the historical decision and its refusal");
             local.turn.complete(data("{'role':'assistant','content':'继续'}"));
         });
 

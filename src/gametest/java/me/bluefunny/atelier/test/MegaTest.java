@@ -75,13 +75,22 @@ final class MegaTest {
                     c.options.renderDistance().set(32);
                     c.options.broadcastOptions();
                 });
+                ctx.waitTicks(2);
                 ctx.waitFor(c -> probe.resident() > 0 && probe.resident() + probe.overview() == 1157163, 320);
                 ctx.runOnClient(c -> {
+                    int chunks = c.options.renderDistance().get();
+                    if (chunks != 32) {
+                        throw new AssertionError("Requested 32 chunks, got " + chunks + "; check the client heap");
+                    }
                     var edge = new BlockPos(106, 106, 133);
-                    if (probe.resident() > 32768 || probe.loaded(edge) || Double.isNaN(probe.overviewCeiling(edge))) {
+                    int resident = probe.resident();
+                    if (resident > 32768 || probe.loaded(edge) || Double.isNaN(probe.overviewCeiling(edge))) {
                         throw new AssertionError("Incomplete 32-chunk overview or exceeded model budget");
                     }
+                    LoggerFactory.getLogger("MegaTest").info("Million preview: {} chunks, {} resident, {} overview",
+                            chunks, resident, probe.overview());
                 });
+                ctx.takeScreenshot("atelier-million-overview");
             } finally {
                 ctx.runOnClient(c -> {
                     c.options.renderDistance().set(distance);

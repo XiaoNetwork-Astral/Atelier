@@ -9,6 +9,7 @@ import com.google.gson.JsonParser;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 
 public final class HistoryProbe {
+    public static final String VISIT_LABEL = "Return with pending receipt";
     private final JsonObject point = new JsonObject();
     private final ClientGameTestContext ctx;
     private final AtelierSession session = AtelierClient.session();

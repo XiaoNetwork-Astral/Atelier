@@ -111,7 +111,7 @@ public final class EditorWriteTest {
                 "{'from':[-5,117,-5],'to':[5,124,5],'source':'world'}");
         require(!read.has("isError"), read);
         var marker = new HistoryProbe(ctx);
-        var scene = ctx.computeOnClient(c -> session.link().call("axiom_scene", args.deepCopy()));
+        var scene = ctx.computeOnClient(c -> session.link().call("scene", args.deepCopy()));
         ctx.waitFor(c -> scene.isDone(), 160);
         require(!scene.join().has("error"), scene.join());
         var expected = ctx.computeOnClient(c -> EditorChecks.expected(scene.join(), tool, args.deepCopy()));

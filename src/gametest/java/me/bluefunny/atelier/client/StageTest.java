@@ -191,6 +191,10 @@ public final class StageTest {
     }
 
     private String repairTicket(int count) {
+        return repairReport(count).get("ticket").getAsString();
+    }
+
+    private JsonObject repairReport(int count) {
         ctx.waitFor(c -> session.busy() && model.response != null && !model.response.isDone(), 160);
         return ctx.computeOnClient(c -> {
             var entry = model.turns.getLast().asList().getLast().getAsJsonObject();
@@ -200,8 +204,20 @@ public final class StageTest {
             var report = JsonParser.parseString(prompt.substring(prompt.indexOf('{')))
                     .getAsJsonObject();
             require(report.get("remaining").getAsInt() == count, "Wrong defect count: " + report);
-            return report.get("ticket").getAsString();
+            return report;
         });
+    }
+
+    private void requestRenewal() {
+        var report = repairReport(1);
+        require(report.get("rounds").getAsInt() == 3 && report.get("roundsLeft").getAsInt() == 0,
+                "Unexpected round limit " + report);
+        var result = ok("action", "{'op':'repair','ticket':'" + report.get("ticket").getAsString() + "'}");
+        require(result.toString().contains("waitingForPlayer"), "Fourth repair did not ask for permission " + result);
+        complete();
+        ctx.waitFor(c -> session.team().question() != null && !session.busy(), 120);
+        ctx.runOnClient(c -> require(session.runState() == AtelierSession.RunState.APPROVAL && anchors.hasLocks()
+                && !design.hasDraft(), "Renewal released the job or staged an unapproved repair"));
     }
 
     private void repairs() {
@@ -252,11 +268,8 @@ public final class StageTest {
             }
 
             if (round == 2) {
-                ctx.waitFor(c -> session.team().question() != null, 120);
+                requestRenewal();
                 ctx.runOnClient(c -> {
-                    require(session.runState() == AtelierSession.RunState.APPROVAL && !session.busy()
-                            && anchors.hasLocks(),
-                            "Review limits did not pause before renewal");
                     design.automatic(false);
                     session.team().question().answer(0);
                 });
@@ -289,6 +302,13 @@ public final class StageTest {
                         Blocks.GOLD_BLOCK.defaultBlockState(), 2));
             }
 
+            var blocked = repairReport(323);
+            require(blocked.get("blocked").getAsInt() == 323, "Unguarded repair targets " + blocked);
+            var ticket = blocked.get("ticket").getAsString();
+            var refused = tool("action", "{'op':'repair','ticket':'" + ticket + "'}");
+            require(refused.has("isError"), "Bypassed repair protection " + refused);
+            ok("action", "{'op':'repair_end','ticket':'" + ticket + "','reason':'保护条件或依赖已变化，需重新核对'}");
+            complete();
             ctx.waitFor(c -> !anchors.hasLocks(), 160);
             int residuals = 323 * (i + 1);
             ctx.runOnClient(c -> require(
@@ -309,7 +329,7 @@ public final class StageTest {
         var min = new BlockPos(0, 174, 0);
         damage(min, min.east(), Blocks.AIR);
         var first = repairTicket(1);
-        ok("action", "{'op':'repair_end','ticket':'" + first + "'}");
+        ok("action", "{'op':'repair_end','ticket':'" + first + "','reason':'保留第一处差异待复核'}");
         complete();
         var second = repairTicket(1);
         require(!first.equals(second), "Two verifications fused");
@@ -402,7 +422,7 @@ public final class StageTest {
         }
 
         damage(min, min, Blocks.AIR);
-        ctx.waitFor(c -> session.team().question() != null, 160);
+        requestRenewal();
         ctx.runOnClient(c -> session.team().question().answer(1));
         ctx.waitFor(c -> !anchors.hasLocks() && !session.busy(), 120);
         ctx.runOnClient(c -> require(c.level.isEmptyBlock(min) && session.results().residuals().contains(min)

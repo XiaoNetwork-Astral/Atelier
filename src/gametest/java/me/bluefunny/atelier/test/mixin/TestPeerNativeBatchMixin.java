@@ -1,7 +1,6 @@
 package me.bluefunny.atelier.test.mixin;
 
 import java.util.List;
-import java.util.UUID;
 
 import com.moulberry.axiom.collections.PositionSet;
 
@@ -12,6 +11,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import net.minecraft.server.level.ServerPlayer;
+
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.test.PeerTest;
 
@@ -19,7 +20,7 @@ import me.bluefunny.atelier.test.PeerTest;
 abstract class TestPeerNativeBatchMixin {
     @Shadow
     @Final
-    private UUID owner;
+    private ServerPlayer owner;
     @Shadow
     @Final
     private List<NativeBatch.Change> changes;
@@ -28,7 +29,7 @@ abstract class TestPeerNativeBatchMixin {
     private void atelier$holdTailConfirmation(PositionSet candidates, CallbackInfo callback) {
         // Axiom has already applied the buffer. Keep the actual callback and its readback until the test releases it.
         var batch = (NativeBatch) (Object) this;
-        if (PeerTest.holdNativeTail(owner, changes, () -> batch.accept(candidates))) {
+        if (PeerTest.holdNativeTail(owner.getUUID(), changes, () -> batch.accept(candidates))) {
             callback.cancel();
         }
     }

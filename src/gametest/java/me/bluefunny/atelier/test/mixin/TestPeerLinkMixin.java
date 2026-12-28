@@ -2,6 +2,7 @@ package me.bluefunny.atelier.test.mixin;
 
 import java.util.Map;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import org.spongepowered.asm.mixin.Final;
@@ -14,6 +15,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import net.minecraft.client.multiplayer.ClientLevel;
+
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.ServerLink;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.test.PeerTest;
@@ -33,11 +38,16 @@ abstract class TestPeerLinkMixin {
     private boolean atelier$dropTailDraft = true;
     @Unique
     private boolean atelier$expireDropped;
+    @Unique
+    private int atelier$visitReplies;
+    @Unique
+    private AtelierPackets.Reply atelier$heldLookup;
 
     @Inject(method = "receive", at = @At("HEAD"), cancellable = true)
     private void atelier$dropPeerReply(AtelierPackets.Reply packet, CallbackInfo callback) {
         String label = System.getProperty("atelier.test.peerLostLabel");
-        if (label == null || !pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json())) {
+        if (!pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json())
+                || label == null && !packet.json().contains(HistoryProbe.VISIT_LABEL)) {
             return;
         }
 
@@ -47,7 +57,21 @@ abstract class TestPeerLinkMixin {
         }
         String phase = receipt.get("phase").getAsString();
         String name = receipt.get("label").getAsString();
-        if (atelier$draftDrops > 0 && "preview".equals(phase) && label.equals(name)) {
+        if (HistoryProbe.VISIT_LABEL.equals(name) && "preview".equals(phase)) {
+            if (++atelier$visitReplies == 2) {
+                atelier$heldLookup = packet;
+                callback.cancel();
+                var back = new JsonObject();
+                back.addProperty("op", "back");
+                AtelierClient.scratch(back);
+                return;
+            }
+            if (atelier$visitReplies != 1) {
+                return;
+            }
+        } else if (label == null) {
+            return;
+        } else if (atelier$draftDrops > 0 && "preview".equals(phase) && label.equals(name)) {
             atelier$draftDrops--;
         } else if (atelier$dropTailDraft && "preview".equals(phase) && PeerTest.TAIL_LABEL.equals(name)) {
             // A single lost reply should be recovered transparently by receipt_lookup.
@@ -61,6 +85,15 @@ abstract class TestPeerLinkMixin {
 
         atelier$expireDropped = true;
         callback.cancel();
+    }
+
+    @Inject(method = "returned", at = @At("RETURN"))
+    private void atelier$deliverLookup(ClientLevel level, CallbackInfo callback) {
+        if (atelier$heldLookup != null) {
+            var packet = atelier$heldLookup;
+            atelier$heldLookup = null;
+            ((ServerLink) (Object) this).receive(packet);
+        }
     }
 
     @ModifyConstant(method = "tick", constant = @Constant(longValue = 60_000_000_000L))

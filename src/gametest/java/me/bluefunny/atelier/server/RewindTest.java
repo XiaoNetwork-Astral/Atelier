@@ -43,9 +43,9 @@ public final class RewindTest {
 
             var impostor = point.deepCopy();
             impostor.addProperty("conversation", second.toString());
-            require(!site.checkRewindPoint(player, impostor).get("available").getAsBoolean(), "Foreign marker");
+            require(!site.rewind(player, impostor, false).join().get("available").getAsBoolean(), "Foreign marker");
             try {
-                site.prepareRewind(player, impostor);
+                site.rewind(player, impostor, true);
                 throw new AssertionError("Another session can use the marker");
             } catch (IllegalStateException expected) {
                 require(expected.getMessage().contains("conversation"), "Unexpected error " + expected);
@@ -59,9 +59,9 @@ public final class RewindTest {
             var level = player.level();
             require(level.getBlockState(a).is(Blocks.STONE) && level.getBlockState(b).is(Blocks.STONE)
                     && level.getBlockState(c).is(Blocks.STONE), "Missing test edits");
-            var applied = site.prepareRewind(player, point).join();
+            var applied = AccessTest.await(site, site.rewind(player, point, true));
             require(applied.get("planned").getAsInt() == 2, "Expected both lead and worker edits");
-            require(site.prepareRewind(player, point).join().get("action").equals(applied.get("action")),
+            require(site.rewind(player, point, true).join().get("action").equals(applied.get("action")),
                     "Rewind retry duplicated");
         });
 
@@ -79,7 +79,7 @@ public final class RewindTest {
         finish(context, world, site);
         server.runOnServer(s -> {
             var player = s.getPlayerList().getPlayers().getFirst();
-            var applied = site.prepareRewind(player, late).join();
+            var applied = AccessTest.await(site, site.rewind(player, late, true));
             require(applied.has("action"), "No pending rewind");
             player.level().setBlock(b, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
         });
@@ -90,13 +90,15 @@ public final class RewindTest {
                     && player.level().getBlockState(b).is(Blocks.GOLD_BLOCK),
                     "A late conflict changed part of the group");
             late.addProperty("request", UUID.randomUUID().toString());
-            require(site.prepareRewind(player, late).join().has("conflict"), "Missing preflight conflict");
+            require(AccessTest.await(site, site.rewind(player, late, true)).has("conflict"),
+                    "Missing preflight conflict");
 
             for (int i = 0; i < 4095; i++) {
                 site.markRewind(player, mark(second));
             }
-            require(!site.checkRewindPoint(player, point).get("available").getAsBoolean()
-                    && site.checkRewindPoint(player, late).get("available").getAsBoolean(), "Old marker not retired");
+            require(!site.rewind(player, point, false).join().get("available").getAsBoolean()
+                    && site.rewind(player, late, false).join().get("available").getAsBoolean(),
+                    "Old marker not retired");
             site.stop("End rewind test");
         });
         LoggerFactory.getLogger("RewindTest").info("Atelier prompt rewind checks passed");
@@ -114,7 +116,7 @@ public final class RewindTest {
         var args = Values.box(BlockBox.of(pos));
         args.addProperty("conversation", conversation.toString());
         args.addProperty("mode", "section");
-        site.measure(player, args).join();
+        AccessTest.await(site, site.measure(player, args));
         args.remove("mode");
         var parts = new JsonArray();
         var part = Values.box(BlockBox.of(pos));
@@ -125,9 +127,8 @@ public final class RewindTest {
         args.add("parts", parts);
         args.addProperty("agent", agent + "@" + conversation);
         args.addProperty("request", UUID.randomUUID().toString());
-        var result = site
-                .submit(player, args, () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)))
-                .join();
+        var result = AccessTest.await(site, site.submit(player, args,
+                () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args))));
         require("queued".equals(Values.text(result, "phase", "")), result.toString());
     }
 

@@ -101,6 +101,7 @@ final class DimensionHandoffTest {
                 verifyStopped(resumed, id, beforeSwitch);
                 server.runOnServer(game -> require(written(game.overworld()).equals(beforeSwitch),
                         "Returning to the Overworld resumed the old action"));
+                VisitPermissionTest.run(context, server, resumed);
             }
 
             LOGGER.info("Dedicated dimension handoff kept {} of {} cells and wrote none in the Nether (action {})",

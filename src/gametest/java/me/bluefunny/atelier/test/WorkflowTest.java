@@ -446,7 +446,8 @@ final class WorkflowTest {
 
         String regions = context.computeOnClient(c -> {
             var anchors = AtelierClient.session().anchors();
-            anchors.add(new BlockPos(0, 286, 0));
+            // The sampler keeps both endpoints. Put the two torches in sections flanking the carpet.
+            anchors.add(new BlockPos(-1, 286, 0));
             anchors.extend(new BlockPos(15, 289, 31));
             int near = anchors.lastId();
             anchors.add(new BlockPos(1039, 284, 1024));
@@ -458,7 +459,7 @@ final class WorkflowTest {
                   {"block":"wall_torch[facing=west]","from":[1039,284,1024]},
                   {"block":"stone","from":[0,286,0],"to":[15,286,31]},
                   {"block":"green_carpet","from":[0,287,0],"to":[15,287,31]},
-                  {"block":"torch","from":[2,289,4]}]}
+                  {"block":"torch","from":[-1,289,4]}]}
                 """);
         String id = build.get("action").getAsString();
         DesignTest.approve(context, mcp);
@@ -492,8 +493,8 @@ final class WorkflowTest {
                     && check.has("samples") && check.getAsJsonArray("samples").size() == 1,
                     "Incomplete support coverage was misreported: " + status);
             var sample = check.getAsJsonArray("samples").get(0).getAsJsonObject();
-            require(sample.has("at") && sample.get("at").toString().equals("[2,289,4]"),
-                    "Sampling missed the final torch: " + status);
+            require(sample.has("at") && sample.get("at").toString().equals("[-1,289,4]"),
+                    "Sampling missed the local torch: " + status);
         } finally {
             server.runOnServer(game -> game.overworld().getChunkSource().removeTicketWithRadius(ticket, remote, 0));
         }

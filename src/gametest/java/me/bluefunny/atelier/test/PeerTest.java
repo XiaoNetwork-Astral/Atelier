@@ -718,7 +718,21 @@ public final class PeerTest {
             awaitProgress(context, peer, id, 5);
             context.waitTicks(3);
             require(!DISPLAY_EVENTS.containsKey(id) && observedRow().isEmpty(), "Distant player saw a private phase");
-            moveObserver(server, 15.5);
+            // The snake order changes with section parity. Capture the actual boundary on the
+            // server thread, not a presumed start or end coordinate.
+            var expected = server.computeOnServer(game -> {
+                var remaining = new HashSet<Integer>();
+                for (int z = 20; z <= 24; z++) {
+                    if (game.overworld().getBlockState(new BlockPos(18, 108, z)).isAir()) {
+                        remaining.add(z);
+                    }
+                }
+                require(!remaining.isEmpty() && remaining.size() < 5, "Expected a partially completed row");
+                game.getPlayerList().getPlayers().stream()
+                        .filter(p -> !p.getScoreboardName().equals("AtelierPeer")).findFirst().orElseThrow()
+                        .teleportTo(15.5, 80, -1.5);
+                return remaining;
+            });
             context.waitFor(client -> client.player.getX() < 20 && !observedRow().isEmpty(), 160);
             var first = observedRow();
             server.runOnServer(game -> {
@@ -731,7 +745,7 @@ public final class PeerTest {
             await(context, peer, id, 5, 0);
             context.waitTicks(3);
             var shown = observedRow();
-            require(!shown.contains(20) && shown.contains(24) && !DISPLAY_EVENTS.containsKey(id),
+            require(shown.equals(expected) && !DISPLAY_EVENTS.containsKey(id),
                     "Late observer saw old geometry or missed a nearby placement: " + shown);
         } finally {
             moveObserver(server, 15.5);
@@ -797,6 +811,21 @@ public final class PeerTest {
                 .teleportTo(x, 80, -1.5));
     }
 
+    private static Set<Integer> confirmedRow(TestDedicatedServerContext server) {
+        return server.computeOnServer(game -> {
+            var confirmed = new HashSet<Integer>();
+            for (int z = 24; z <= 29; z++) {
+                var state = game.overworld().getBlockState(new BlockPos(11, 108, z));
+                if (z < 29 && state.is(Blocks.REDSTONE_BLOCK)) {
+                    confirmed.add(z);
+                } else {
+                    require(state.isAir(), "Unexpected permission fixture state at " + z + ": " + state);
+                }
+            }
+            return confirmed;
+        });
+    }
+
     private static void permissionRevoked(ClientGameTestContext context, TestDedicatedServerContext server,
             StdioClient owner) {
         String name = context.computeOnClient(client -> client.player.getScoreboardName());
@@ -810,6 +839,9 @@ public final class PeerTest {
         DesignTest.approve(context, owner);
         require(awaitProgress(context, owner, id, 5).get("changed").getAsInt() == 1,
                 "Permission scenario should reach its first batch before revocation");
+        var first = confirmedRow(server);
+        require(first.size() == 1, "First confirmed batch was not written: " + first);
+        Set<Integer> placed;
         server.runCommand("gamemode spectator " + name);
 
         try {
@@ -818,8 +850,8 @@ public final class PeerTest {
                     "Spectating with Axiom privileges should not prevent building");
             require(awaitProgress(context, owner, id, 5, 2).get("changed").getAsInt() == 2,
                     "Switching to spectator interrupted the build");
-            require(server.computeOnServer(game -> game.overworld().getBlockState(new BlockPos(11, 108, 25))
-                    .is(Blocks.REDSTONE_BLOCK)), "Spectator batch was not written to the world");
+            placed = confirmedRow(server);
+            require(placed.size() == 2 && placed.containsAll(first), "Wrong spectator batch: " + placed);
             server.runCommand("deop " + name);
             context.waitTicks(4);
             require(server.computeOnServer(game -> !NativeBatch.canBuild(game.getPlayerList().getPlayerByName(name))),
@@ -851,14 +883,7 @@ public final class PeerTest {
         }
 
         context.waitTicks(105);
-        server.runOnServer(game -> {
-            var level = game.overworld();
-            require(level.getBlockState(new BlockPos(11, 108, 24)).is(Blocks.REDSTONE_BLOCK),
-                    "Permission revocation rolled back the confirmed write");
-            for (var position : BlockBox.of(new BlockPos(11, 108, 26), new BlockPos(11, 108, 29))) {
-                require(level.getBlockState(position).isAir(), "Write appeared after revocation at " + position);
-            }
-        });
+        require(confirmedRow(server).equals(placed), "Revocation changed the two confirmed cells: " + placed);
     }
 
     private static JsonObject toolError(JsonObject raw) {

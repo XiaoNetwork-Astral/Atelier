@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -21,6 +22,9 @@ import net.minecraft.world.level.block.SnowLayerBlock;
 
 import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.client.axiom.EditorChecks;
+import me.bluefunny.atelier.edit.BlockRevisions;
+import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.test.TestAccess;
 
 public final class NativeToolTest {
@@ -120,9 +124,21 @@ public final class NativeToolTest {
         var marker = new HistoryProbe(ctx);
         var initialBiome = server
                 .computeOnServer(game -> game.overworld().getNoiseBiome(1, 31, 1).unwrapKey().orElseThrow());
+        var cell = new BlockPos(7, 127, 7);
+        var outside = cell.east();
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            level.setBlock(cell, Blocks.STONE.defaultBlockState(), 18);
+            level.setBlock(outside, Blocks.OAK_FENCE.defaultBlockState(), 18);
+            check(level.getBlockState(outside) == Blocks.OAK_FENCE.defaultBlockState(),
+                    "Expected a disconnected fence");
+        });
+        long beforeBiome = server.computeOnServer(game -> BlockRevisions.at(game.overworld().getChunkAt(cell), cell));
+        long adjacent = server
+                .computeOnServer(game -> BlockRevisions.at(game.overworld().getChunkAt(outside), outside));
         var biome = initialBiome == Biomes.DESERT ? "forest" : "desert";
         String bounds = "'from':[-10,112,-10],'to':[11,133,11]";
-        var scene = ctx.computeOnClient(game -> session.link().call("axiom_scene",
+        var scene = ctx.computeOnClient(game -> session.link().call("scene",
                 JsonParser.parseString("{'op':'analyze'," + bounds + "}").getAsJsonObject()));
         ctx.waitFor(game -> scene.isDone(), 120);
         check(!scene.join().has("error"), scene.join());
@@ -210,9 +226,44 @@ public final class NativeToolTest {
 
             check(game.overworld().getBlockState(new BlockPos(4, 124, 4)).isAir(), "Biome touched blocks");
         });
+        long applied = server.computeOnServer(game -> BlockRevisions.at(game.overworld().getChunkAt(cell), cell));
+        check(applied != beforeBiome, "Axiom biome write missed the far corner of its cell");
+        server.runOnServer(
+                game -> check(game.overworld().getBlockState(outside) == Blocks.OAK_FENCE.defaultBlockState(),
+                        "Changing only a biome connected a neighboring fence"));
+        // The two cases retain the writable origin but omit an area suffix or one protected interior block.
+        for (int size : new int[]{2, 63}) {
+            var rejected = server.computeOnServer(game -> {
+                var player = game.getPlayerList().getPlayers().getFirst();
+                var chunk = game.overworld().getChunkAt(cell);
+                var edits = new ArrayList<NativeBatch.Edit>();
+                var first = cell.offset(-3, -3, -3);
+                for (var at : BlockPos.betweenClosed(first, cell)) {
+                    if (size == 2 && !at.equals(first) && !at.equals(first.east())
+                            || size == 63 && at.equals(first.offset(1, 1, 1))) {
+                        continue;
+                    }
+                    var before = ObservedBlock.read(chunk, at);
+                    edits.add(new NativeBatch.Edit(at, before, before.image().withBiome(initialBiome)));
+                }
+                return NativeBatch.submit(player, edits, () -> true);
+            });
+            ctx.waitFor(game -> rejected.isDone(), 120);
+            var report = rejected.join();
+            check(report.changes().isEmpty() && report.skipped().size() == size, report);
+            server.runOnServer(game -> check(BlockRevisions.at(game.overworld().getChunkAt(cell), cell) == applied,
+                    "Rejected partial rewind changed the biome"));
+        }
         marker.rewind(129);
-        server.runOnServer(game -> check(game.overworld().getNoiseBiome(1, 31, 1).is(initialBiome) &&
-                game.overworld().getBlockState(origin).is(Blocks.STONE), "Incomplete rollback"));
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            check(level.getNoiseBiome(1, 31, 1).is(initialBiome) && level.getBlockState(origin).is(Blocks.STONE),
+                    "Incomplete rollback");
+            long restored = BlockRevisions.at(level.getChunkAt(cell), cell);
+            check(restored != beforeBiome && restored != applied, "Biome rollback reused an old revision");
+            check(BlockRevisions.at(level.getChunkAt(outside), outside) == adjacent,
+                    "Biome write invalidated the next cell");
+        });
         System.out.println("Axiom registry, isolated operations and approval passed");
     }
 }

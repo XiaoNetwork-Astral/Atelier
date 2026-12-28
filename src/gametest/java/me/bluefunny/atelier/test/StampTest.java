@@ -194,7 +194,7 @@ public final class StampTest {
             outside.add("inside", Values.box(BlockBox.of(new BlockPos(10, 122, 6))));
             rejects(() -> completed(Stamp.plan(player, outside)));
             JsonObject limit = args.deepCopy();
-            limit.getAsJsonObject("source").add("to", Values.point(first.offset(32768, 0, 0)));
+            limit.getAsJsonObject("source").add("to", Values.point(first.offset(60_000_000, 0, 0)));
             rejects(() -> completed(Stamp.plan(player, limit)));
             excludedPathTargets(player, second);
             level.setBlock(first, Blocks.CHEST.defaultBlockState(), 2);
@@ -279,10 +279,33 @@ public final class StampTest {
             level.setBlock(source, Blocks.STONE.defaultBlockState(), 2);
             requireOnlyA(prepare(player, Stamp.plan(player, args).join()), target, Map.of());
             args.remove("tile");
-            rejects(() -> completed(Stamp.plan(player, args)));
+            var repeated = Stamp.plan(player, args).join();
+            require(repeated.paged(), "All forty copies must share a paged plan");
+            int count = 0;
+            while (repeated.nextPage()) {
+                require(repeated.targets().size() <= 4096, "Expanded more than one section");
+                count += repeated.targets().size();
+            }
+            require(count == 40 * 8 * 16 * 8, "Lost stamp destinations across pages");
+
             args.add("tile", Values.box(BlockBox.of(target)));
-            args.add("source", Values.box(BlockBox.of(source, source.offset(15, 31, 15))));
-            rejects(() -> completed(Stamp.plan(player, args)));
+            args.add("source", Values.box(BlockBox.of(source, source.offset(15, 128, 15))));
+            var cropped = Stamp.plan(player, args).join();
+            requireOnlyA(prepare(player, cropped), target, Map.of());
+
+            args.remove("tile");
+            args.remove("count");
+            args.remove("step");
+            var large = Stamp.plan(player, args).join();
+            require(large.paged(), "Source larger than a read window should be paged");
+            var unique = new java.util.HashSet<BlockPos>();
+            while (large.nextPage()) {
+                for (var point : large.targets()) {
+                    require(unique.add(point), "Repeated stamp position " + point);
+                }
+            }
+            require(unique.size() == 16 * 129 * 16 && unique.contains(target.offset(15, 128, 15)),
+                    "Missing distant corner of a paged stamp");
         } finally {
             level.setBlock(source, oldSource, 2);
         }
@@ -357,7 +380,10 @@ public final class StampTest {
     }
 
     static void paced(ClientGameTestContext context, TestSingleplayerContext world) {
-        record Drift(BlockPos anchor, boolean firstPlacementComplete, Set<BlockPos> skipped) {
+        enum Drift {
+            COMPLETED,
+            PARTIAL,
+            UNTOUCHED
         }
 
         var source = new BlockPos(10, 151, 2);
@@ -385,11 +411,9 @@ public final class StampTest {
         args.add("ground", ground);
 
         try {
-            var drifts = List.of(new Drift(anchorA, true, Set.of()), new Drift(anchorA, false, Set.of(a.east())),
-                    new Drift(anchorB, false, Set.of(b, b.east())));
-            for (var drift : drifts) {
+            for (var drift : Drift.values()) {
                 var request = args.deepCopy();
-                if (drift.firstPlacementComplete()) {
+                if (drift == Drift.COMPLETED) {
                     request.add("select", positions(a.east(), b.east()));
                 }
 
@@ -408,22 +432,34 @@ public final class StampTest {
                     return build;
                 });
                 tickStamp(context, world, action, 1);
-                server.runOnServer(game -> {
-                    require(action.processed() == 1 && action.changes().size() == 1
-                            && action.changes().getFirst().pos().equals(drift.firstPlacementComplete() ? a.east() : a),
-                            "Paced stamp must confirm its first A cell before changing a support");
-                    game.overworld().setBlock(drift.anchor(), Blocks.DIRT.defaultBlockState(), 2);
+                var selected = drift == Drift.COMPLETED ? List.of(a.east(), b.east()) : targets;
+                var skipped = server.computeOnServer(game -> {
+                    require(action.processed() == 1 && action.changes().size() == 1,
+                            "Paced stamp must confirm exactly one cell before a support changes");
+                    // The section walk can reverse the order of the two copies after selection.
+                    var first = action.changes().getFirst().pos();
+                    require(selected.contains(first), "Paced stamp wrote outside the selection");
+                    var active = first.equals(a) || first.equals(a.east()) ? a : b;
+                    var other = active.equals(a) ? b : a;
+                    var affected = drift == Drift.UNTOUCHED ? other : active;
+                    game.overworld().setBlock(affected.below(), Blocks.DIRT.defaultBlockState(), 2);
+                    return switch (drift) {
+                        case COMPLETED -> Set.<BlockPos>of();
+                        case PARTIAL -> Set.of(first.equals(active) ? active.east() : active);
+                        case UNTOUCHED -> Set.of(other, other.east());
+                    };
                 });
 
-                tickStamp(context, world, action, action.edits().size());
+                tickStamp(context, world, action, selected.size());
                 server.runOnServer(game -> {
-                    require(action.finished() && action.skipped().keySet().equals(drift.skipped())
-                            && action.changes().size() == action.edits().size() - drift.skipped().size(),
+                    require(action.finished() && action.skipped().keySet().equals(skipped)
+                            && action.changes().size() == selected.size() - skipped.size(),
                             "A changed anchor must affect only its remaining dependent cells");
-                    for (var edit : action.edits()) {
-                        var state = game.overworld().getBlockState(edit.pos());
-                        require(drift.skipped().contains(edit.pos()) ? state.isAir() : state.is(Blocks.STONE),
-                                "Wrong paced stamp result at " + edit.pos().toShortString());
+                    for (var pos : targets) {
+                        var state = game.overworld().getBlockState(pos);
+                        boolean placed = selected.contains(pos) && !skipped.contains(pos);
+                        require(placed ? state.is(Blocks.STONE) : state.isAir(),
+                                "Wrong paced stamp result at " + pos.toShortString());
                     }
                 });
             }
