@@ -1,14 +1,18 @@
 package me.bluefunny.atelier.server;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import com.mojang.serialization.Codec;
@@ -27,6 +31,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
 
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.Short2LongOpenHashMap;
@@ -168,7 +174,10 @@ final class SiteMarks extends SavedData {
             OwnershipArea.CODEC.listOf().optionalFieldOf("tasks", List.of())
                     .forGetter(marks -> List.copyOf(marks.ownershipAreas.values())),
             ReviewWatch.CODEC.listOf().optionalFieldOf("reviews", List.of())
-                    .forGetter(marks -> List.copyOf(marks.reviews.values())))
+                    .forGetter(marks -> List.copyOf(marks.reviews.values())),
+            UndoRevisions.CODEC.optionalFieldOf("undo").forGetter(marks -> marks.undo.through() == 0
+                    ? java.util.Optional.empty()
+                    : java.util.Optional.of(marks.undo)))
             .apply(instance, SiteMarks::new));
     private static final WorldData<SiteMarks> DATA = new WorldData<>(new SavedDataType<>(
             Identifier.withDefaultNamespace("atelier_sites"),
@@ -181,7 +190,15 @@ final class SiteMarks extends SavedData {
     // Live history can outlast a chunk instance. Keep only its allocated revisions until reload.
     private final Long2ObjectOpenHashMap<UnloadedSection> unloadedRevisions = new Long2ObjectOpenHashMap<>();
 
+    private final UndoRevisions undo;
+
     private SiteMarks(List<Layer> saved, List<OwnershipArea> savedAreas, List<ReviewWatch> savedReviews) {
+        this(saved, savedAreas, savedReviews, java.util.Optional.empty());
+    }
+
+    private SiteMarks(List<Layer> saved, List<OwnershipArea> savedAreas, List<ReviewWatch> savedReviews,
+            java.util.Optional<UndoRevisions> revisions) {
+        undo = revisions.orElseGet(UndoRevisions::new);
         for (var layer : saved) {
             sections.computeIfAbsent(layer.section(), key -> new HashMap<>())
                     .merge(layer.player(), layer, Layer::merge);
@@ -196,10 +213,21 @@ final class SiteMarks extends SavedData {
     }
 
     private List<Layer> savedLayers() {
-        return sections.values().stream().flatMap(owners -> owners.values().stream())
-                .filter(layer -> !layer.watched().isEmpty() || !layer.surveyed().isEmpty()
-                        || !layer.changed().isEmpty())
-                .toList();
+        var saved = new ArrayList<Layer>();
+        for (var owners : sections.values()) {
+            for (var layer : owners.values()) {
+                if (!layer.watched().isEmpty() || !layer.surveyed().isEmpty() || !layer.changed().isEmpty()) {
+                    saved.add(layer);
+                }
+            }
+        }
+
+        // A save can precede the next cleanup tick. These layers are already encoded in the same
+        // form as the ledger. The loader unions overlapping rows without persisting reader grants.
+        for (var receipt : receipts) {
+            saved.addAll(receipt.layers().values());
+        }
+        return saved;
     }
 
     static SiteMarks get(ServerLevel level) {
@@ -218,7 +246,14 @@ final class SiteMarks extends SavedData {
             var section = (BlockRevisions) chunk.getSection(saved.index());
             section.atelier$restoreRevisions(saved.revisions());
         }
-        if (!marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()) {
+        if (marks.undo.through() != 0) {
+            for (int index = 0; index < chunk.getSectionsCount(); index++) {
+                var section = SectionPos.of(chunk.getPos(), chunk.getSectionYFromSectionIndex(index));
+                marks.undo.restore(section.asLong(), (BlockRevisions) chunk.getSection(index));
+            }
+        }
+        if (!marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()
+                || !marks.inspections.isEmpty() || !marks.receipts.isEmpty()) {
             marks.listen(chunk);
         }
     }
@@ -369,12 +404,19 @@ final class SiteMarks extends SavedData {
                 ? List.<ReviewWatch>of()
                 : nearbyReviews.stream().filter(watch -> inSection(watch.area.bounds(), y)).toList();
         long key = sectionPos.asLong();
-        if (areasByOwner.isEmpty() && sectionReviews.isEmpty() && !sections.containsKey(key)) {
+        if (areasByOwner.isEmpty() && sectionReviews.isEmpty() && !sections.containsKey(key)
+                && inspections.stream().noneMatch(inspection -> inspection.sources.containsKey(key))
+                && receipts.stream().noneMatch(receipt -> receipt.layers().containsKey(key))) {
             section.atelier$observe(null);
             return;
         }
 
         section.atelier$observe((cell, stateChanged) -> {
+            publish(key);
+            // Invalidate even if the same state or container contents are put back later.
+            if (undo.invalidate(key, cell)) {
+                setDirty();
+            }
             var at = sectionPos.relativeToBlockPos((short) cell);
             if (!inspections.isEmpty()) {
                 for (var observation : inspections) {
@@ -416,23 +458,122 @@ final class SiteMarks extends SavedData {
     }
 
     private final List<Inspection> inspections = new ArrayList<>();
+    private final ArrayDeque<Iterator<Long2LongMap.Entry>> releases = new ArrayDeque<>();
+    private final List<Receipt> receipts = new ArrayList<>();
+
+    private record Receipt(String reader, Long2ObjectOpenHashMap<Layer> layers) {
+    }
+
+    // A complete measurement becomes visible at once. Only the touched section needs to be
+    // merged before a mutation or a stale check. A new section can adopt its prepared layer.
+    private void publish(long key) {
+        if (receipts.isEmpty()) {
+            return;
+        }
+
+        receipts.removeIf(receipt -> {
+            var added = receipt.layers().remove(key);
+            if (added != null) {
+                var owners = sections.computeIfAbsent(key, ignored -> new HashMap<>());
+                var previous = owners.putIfAbsent(added.player(), added);
+                if (previous != null) {
+                    previous.watched().or(added.watched());
+                    if (!added.surveyed().isEmpty()) {
+                        observe(previous, receipt.reader(), added.surveyed());
+                    }
+                }
+            }
+            return receipt.layers().isEmpty();
+        });
+    }
+
+    private void releaseSection() {
+        var cursor = releases.getFirst();
+        var entry = cursor.next();
+        long key = entry.getLongKey();
+        publish(key);
+        var chunk = loadedChunks.get(entry.getLongValue());
+        if (chunk != null && !sections.containsKey(key)) {
+            var column = chunk.getPos();
+            int index = chunk.getSectionIndex(SectionPos.of(key).minBlockY());
+            listen(chunk, index, ownershipAreasIn(column), reviewsIn(column));
+        }
+        if (!cursor.hasNext()) {
+            releases.removeFirst();
+        }
+    }
+
+    void maintain() {
+        long end = System.nanoTime() + 500_000L;
+        while (!releases.isEmpty()) {
+            releaseSection();
+            if (System.nanoTime() >= end) {
+                break;
+            }
+        }
+    }
 
     /** Changes made between two pages invalidate the earlier observation, including ABA changes. */
     final class Inspection implements AutoCloseable {
         final SectionCells read = new SectionCells();
         final SectionCells changed = new SectionCells();
 
+        private final Long2LongOpenHashMap sources = new Long2LongOpenHashMap();
+        private boolean closed;
+
         Inspection() {
             inspections.add(this);
         }
 
+        // Source pages need change detection without granting a read receipt or permanent ownership.
+        void source(LevelChunk chunk, BlockPos pos) {
+            if (closed) {
+                throw new IllegalStateException("The source inspection was cancelled");
+            }
+            if (!read.add(pos)) {
+                return;
+            }
+
+            track(chunk, SectionPos.asLong(pos), pos.getY());
+        }
+
+        private void track(LevelChunk chunk, long section, int y) {
+            if (closed) {
+                throw new IllegalStateException("The source inspection was cancelled");
+            }
+            if (sources.containsKey(section)) {
+                return;
+            }
+            if (sources.size() >= 65_536) {
+                throw new IllegalArgumentException("Too many source sections to monitor together. "
+                        + "Dropping earlier pages would allow a mixed snapshot after a block change.");
+            }
+
+            // Charge cleanup to admission as well as idle ticks. Each new source pays for one
+            // retired section, so a stream of short surveys cannot accumulate an unbounded queue.
+            if (!releases.isEmpty()) {
+                releaseSection();
+            }
+            var column = chunk.getPos();
+            sources.put(section, column.pack());
+            if (!sections.containsKey(section)) {
+                listen(chunk, chunk.getSectionIndex(y), ownershipAreasIn(column), reviewsIn(column));
+            }
+        }
+
         @Override
         public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
             inspections.remove(this);
+            if (!sources.isEmpty()) {
+                releases.addLast(sources.long2LongEntrySet().iterator());
+            }
         }
     }
 
-    // A real read acknowledges only the observing conversation, until the next change.
     private final Map<Layer, Map<String, BitSet>> readers = new IdentityHashMap<>();
 
     private void recordChange(Layer layer, int cell, UUID author, boolean inOwnershipArea) {
@@ -455,6 +596,7 @@ final class SiteMarks extends SavedData {
 
     private Layer layer(Scope owner, LevelChunk chunk, BlockPos pos) {
         long key = SectionPos.asLong(pos);
+        publish(key);
         boolean listen = !sections.containsKey(key);
         var layer = layer(owner.player(), key);
         if (listen) {
@@ -490,10 +632,64 @@ final class SiteMarks extends SavedData {
         }
     }
 
+    // Preparing a plan can span several ticks. Its temporary listener detects changes immediately,
+    // but only the accepted action may establish a baseline for future manual edits.
+    final class Proposal implements AutoCloseable {
+        private final Inspection inspection = new Inspection();
+        private final Receipt staged = new Receipt("", new Long2ObjectOpenHashMap<>());
+        private final Scope owner;
+        final SectionCells observed = inspection.read;
+
+        Proposal(Scope owner) {
+            this.owner = owner;
+        }
+
+        void watch(LevelChunk chunk, long section, BitSet cells) {
+            inspection.track(chunk, section, SectionPos.of(section).minBlockY());
+            observed.add(section, cells);
+            stage(section, cells);
+        }
+
+        void watch(LevelChunk chunk, BlockPos pos) {
+            inspection.source(chunk, pos);
+            staged(SectionPos.asLong(pos)).watched().set(SectionPos.sectionRelativePos(pos));
+        }
+
+        private Layer staged(long section) {
+            return staged.layers().computeIfAbsent(section, key -> new Layer(key, owner.player(),
+                    new BitSet(), new BitSet(), Map.of(), new BitSet(), new BitSet()));
+        }
+
+        void stage(long section, BitSet cells) {
+            staged(section).watched().or(cells);
+        }
+
+        boolean changed() {
+            return !inspection.changed.isEmpty();
+        }
+
+        void accept() {
+            if (inspection.closed || changed()) {
+                throw new IllegalStateException("Plan observations are no longer current");
+            }
+            if (!staged.layers().isEmpty()) {
+                receipts.add(staged);
+                setDirty();
+            }
+            close();
+        }
+
+        @Override
+        public void close() {
+            inspection.close();
+        }
+    }
+
     SectionCells stale(Scope owner, String reader,
             SectionCells cells) {
         var changed = new SectionCells();
         cells.sections((id, mask) -> {
+            publish(id);
             var owners = sections.get(id.longValue());
             var layer = owners == null ? null : owners.get(owner.player());
             if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask)) {
@@ -521,19 +717,63 @@ final class SiteMarks extends SavedData {
             var known = entry.getValue();
             var section = SectionPos.of(entry.getLongKey());
             var pos = section.relativeToBlockPos((short) known.nextSetBit(0));
-            var layer = layer(owner, view.chunk(pos), pos);
-            int prior = layer.surveyed().cardinality();
-            layer.surveyed().or(known);
-            if (layer.surveyed().cardinality() != prior) {
-                setDirty();
+            observe(layer(owner, view.chunk(pos), pos), reader, known);
+        }
+    }
+
+    CompletableFuture<Void> observe(Scope owner, String reader, Inspection inspection,
+            List<SectionCells> measured, WorkSlices slices, BooleanSupplier cancelled) {
+        var pending = new Receipt(reader, new Long2ObjectOpenHashMap<>());
+        var pages = new ArrayDeque<>(measured);
+        return slices.run(() -> {
+            if (inspection.closed || !inspection.changed.isEmpty() || cancelled.getAsBoolean()) {
+                throw new IllegalStateException("Survey changed before its read receipt was complete");
             }
 
-            var dirty = (BitSet) layer.unread().clone();
-            dirty.or(layer.changed());
-            dirty.and(known);
-            if (!dirty.isEmpty()) {
-                acknowledged(layer, reader).or(dirty);
+            long end = System.nanoTime() + 500_000L;
+            while (!pages.isEmpty()) {
+                var cells = pages.getFirst();
+                if (cells.isEmpty()) {
+                    pages.removeFirst();
+                    continue;
+                }
+
+                cells.drainSection((key, bits) -> {
+                    var layer = pending.layers().get(key.longValue());
+                    if (layer == null) {
+                        layer = new Layer(key, owner.player(), new BitSet(), new BitSet(), Map.of(), bits,
+                                new BitSet());
+                        pending.layers().put(key.longValue(), layer);
+                    } else {
+                        layer.surveyed().or(bits);
+                    }
+                });
+                if (System.nanoTime() >= end) {
+                    break;
+                }
             }
+            return CompletableFuture.completedFuture(!pages.isEmpty());
+        }, () -> {
+            if (!pending.layers().isEmpty()) {
+                receipts.add(pending);
+                setDirty();
+            }
+            return null;
+        });
+    }
+
+    private void observe(Layer layer, String reader, BitSet known) {
+        int prior = layer.surveyed().cardinality();
+        layer.surveyed().or(known);
+        if (layer.surveyed().cardinality() != prior) {
+            setDirty();
+        }
+
+        var dirty = (BitSet) layer.unread().clone();
+        dirty.or(layer.changed());
+        dirty.and(known);
+        if (!dirty.isEmpty()) {
+            acknowledged(layer, reader).or(dirty);
         }
     }
 
@@ -562,6 +802,7 @@ final class SiteMarks extends SavedData {
     }
 
     boolean stale(Scope owner, String reader, BlockPos pos) {
+        publish(SectionPos.asLong(pos));
         var owners = sections.get(SectionPos.asLong(pos));
         var layer = owners == null ? null : owners.get(owner.player());
         if (layer == null) {
@@ -585,11 +826,24 @@ final class SiteMarks extends SavedData {
         return byReader.computeIfAbsent(reader, k -> new BitSet());
     }
 
+    UndoRevisions undo() {
+        return undo;
+    }
+
     void confirm(Scope owner, String writer, ServerLevel level, NativeBatch.Change change) {
+        confirm(owner, writer, level, change, false);
+    }
+
+    void confirm(Scope owner, String writer, ServerLevel level, NativeBatch.Change change, boolean persistent) {
         var pos = change.pos();
         var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
         // A later edit can land between native completion and collection of the receipt.
-        if (chunk != null && BlockRevisions.at(chunk, pos) == change.after().revision()) {
+        boolean current = chunk != null && BlockRevisions.at(chunk, pos) == change.after().revision();
+        if (persistent) {
+            undo.remember(pos, change.after().revision(), current);
+            setDirty();
+        }
+        if (current) {
             watch(owner, chunk, pos);
             var layer = sections.get(SectionPos.asLong(pos)).get(owner.player());
             int index = SectionPos.sectionRelativePos(pos);
