@@ -230,6 +230,7 @@ final class SimulationProbe {
             manage("visit", this::ok);
         });
         waitFor("visitor display", () -> visiting(Blocks.GOLD_BLOCK));
+        visitWork();
         expect("{'op':'write','parts':[{'from':[1,1,1],'block':'diamond_block'}]}", this::ok);
         waitFor("live visitor change", () -> visiting(Blocks.DIAMOND_BLOCK));
         expect("{'op':'write','parts':[{'from':[1,1,1],'block':'air'}]}", this::ok);
@@ -244,6 +245,50 @@ final class SimulationProbe {
             ok(r);
             LOGGER.info("Spectator visit, virtual states, live update, removal and exact return passed");
         });
+    }
+
+    private void visitWork() {
+        // The earlier approved export filled only the two lowest layers with stone.
+        control("atelier_survey", "{'mode':'match','block':'stone','from':[0,160,0],'to':[63,168,63]}",
+                r -> require(r.has("matched") && r.get("matched").getAsInt() == 8192, r));
+        steps.add(() -> {
+            var other = parse("{'mode':'section','from':[0,160,0],'to':[63,161,63]}");
+            other.addProperty("conversation", UUID.randomUUID().toString());
+            response = AtelierClient.session().link().call("atelier_survey", other);
+            verify = r -> {
+                contains(r, "runs", "minecraft:stone");
+                require(!r.has("nextOffset") && r.getAsJsonArray("runs").size() == 1, r);
+            };
+        });
+        expect("{'op':'import','source':'world','from':[0,160,0],'target':[0,0,0]}", this::ok);
+        expect("{'op':'read','source':'design','from':[0,0,0]}", r -> contains(r, "blocks", "minecraft:stone"));
+        control("selection_claim", "{'task':'" + claim + "','regions':[{'id':1,'from':[7,163,7],"
+                + "'to':[7,163,7]}]}", this::ok);
+        expect("{'op':'export','from':[1,1,1],'target':[7,163,7]}", r -> contains(r, "phase", "preview"));
+        review("design_present", r -> contains(r, "presented", "true"));
+        review("design_approve", r -> contains(r, "started", "true"));
+        steps.add(this::verifyVisitWork);
+        control("selection_claim", "{'task':'" + claim + "','regions':[]}", this::ok);
+    }
+
+    private void verifyVisitWork() {
+        var server = Minecraft.getInstance().getSingleplayerServer();
+        response = server.submit(() -> {
+            var report = new JsonObject();
+            var level = server.overworld();
+            report.addProperty("placed", level.getBlockState(new BlockPos(7, 163, 7)).is(Blocks.GOLD_BLOCK));
+            return report;
+        });
+        verify = r -> {
+            require(Minecraft.getInstance().player.isSpectator(), r);
+            if (r.get("placed").getAsBoolean()) {
+                LOGGER.info("Original world reads, import, preview, approval and construction during visit passed");
+                attempts = 0;
+            } else {
+                require(++attempts < 150, r);
+                steps.addFirst(this::verifyVisitWork);
+            }
+        };
     }
 
     private boolean visiting(Block block) {
