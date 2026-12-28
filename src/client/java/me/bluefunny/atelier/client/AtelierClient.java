@@ -1,9 +1,14 @@
 package me.bluefunny.atelier.client;
 
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.moulberry.axiom.utils.Authorization;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,6 +20,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
 import me.bluefunny.atelier.client.ui.AtelierControls;
@@ -26,6 +33,26 @@ public final class AtelierClient implements ClientModInitializer {
     private static final AtelierSession SESSION = new AtelierSession();
 
     private static final ServerLink ADMIN = new ServerLink();
+    private static boolean persistentUndo;
+
+    static boolean persistentUndo() {
+        return persistentUndo && Authorization.hasCommercialLicense();
+    }
+
+    static void syncUndoPreference() {
+        var client = Minecraft.getInstance();
+        if (client.getConnection() == null || client.level == null
+                || !ClientPlayNetworking.canSend(AtelierPackets.HISTORY_TYPE)) {
+            return;
+        }
+
+        // Axiom may learn about a commercial server license after the player has joined.
+        boolean current = Authorization.hasCommercialLicense();
+        if (persistentUndo != current) {
+            ClientPlayNetworking.send(new AtelierPackets.HistoryPreference(current));
+            persistentUndo = current;
+        }
+    }
 
     public static CompletableFuture<JsonObject> management(
             JsonObject args) {
@@ -79,6 +106,27 @@ public final class AtelierClient implements ClientModInitializer {
         });
     }
 
+    private static final Set<ClientLevel> returnedLevels = Collections.newSetFromMap(new WeakHashMap<>());
+    private static JsonObject visitOrigin;
+
+    /** Use only for work metadata and request identity. Original-world block reads still go through the server. */
+    public static ClientLevel workLevel() {
+        return SESSION.workLevel(Minecraft.getInstance().level);
+    }
+
+    public static boolean inWorkLevel(ClientLevel expected) {
+        var current = workLevel();
+        return current != null && (current == expected || returnedLevels.contains(expected));
+    }
+
+    static void returned(ClientLevel previous) {
+        returnedLevels.add(previous);
+    }
+
+    static JsonObject visitOrigin() {
+        return visitOrigin;
+    }
+
     public static AtelierSession session() {
         return SESSION;
     }
@@ -96,6 +144,12 @@ public final class AtelierClient implements ClientModInitializer {
                     SESSION.conversations().clients().forEach(s -> s.link().receive(reply));
                 });
 
+        Consumer<ClientLevel> joinWorld = world -> {
+            returnedLevels.clear();
+            SESSION.workspace().notices().progress().clear();
+            previews.clear();
+            SESSION.join(world);
+        };
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
             var change = JsonParser.parseString(event.json()).getAsJsonObject();
             if (change.has("selectionRequest")) {
@@ -119,15 +173,31 @@ public final class AtelierClient implements ClientModInitializer {
 
                 return;
             }
-            if (change.has("scratchReset")) {
+            if (change.has("scratchReset") || change.has("scratchUnavailable")) {
                 var session = SESSION.conversations().recipient(change);
                 if (session != null) {
-                    session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
+                    if (change.has("scratchUnavailable")) {
+                        session.scratchUnavailable();
+                    } else {
+                        session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
+                    }
                 }
 
                 return;
             }
+            if (change.has("scratchReturn")) {
+                var world = Minecraft.getInstance().level;
+                if (change.get("scratchReturn").getAsBoolean() && SESSION.returnFromVisit(world)) {
+                    ADMIN.returned(world);
+                    TRIALS.returned(world);
+                } else {
+                    // A replacement world cannot inherit the original session or its pending replies.
+                    joinWorld.accept(world);
+                }
+                return;
+            }
             if (change.has("scratchPlot")) {
+                visitOrigin = change.getAsJsonObject("visitOrigin");
                 previews.scratch(change);
                 return;
             }
@@ -158,34 +228,33 @@ public final class AtelierClient implements ClientModInitializer {
             }
         });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, world) -> {
-            SESSION.workspace().notices().progress().clear();
             previews.scratch(null);
-            TRIALS.followVisit(world);
+            visitOrigin = null;
             if (ScratchSpace.isScratch(world.dimension())) {
                 SESSION.visiting();
                 return;
             }
-            if (SESSION.returnFromVisit(world)) {
-                return;
+            // Only the server can distinguish a completed visit from an intermediate teleport.
+            if (SESSION.workLevel(world) == world) {
+                joinWorld.accept(world);
             }
-
-            previews.clear();
-            SESSION.join(world);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             previews.scratch(null);
             previews.clear();
+            returnedLevels.clear();
+            visitOrigin = null;
             ADMIN.disconnect();
             TRIALS.disconnect();
             SESSION.leave();
+            persistentUndo = false;
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            syncUndoPreference();
             ADMIN.tick();
             TRIALS.tick();
-            if (client.level == null || !ScratchSpace.isScratch(client.level.dimension())) {
-                SESSION.conversations().tick();
-            }
+            SESSION.conversations().tick();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());
         LOGGER.info("Atelier client initialized");

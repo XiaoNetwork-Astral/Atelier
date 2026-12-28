@@ -1,7 +1,6 @@
 package me.bluefunny.atelier.client.axiom;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,7 +14,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -25,7 +23,9 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 
-import me.bluefunny.atelier.geometry.NativeBrush;
+import me.bluefunny.atelier.axiom.CanvasPages;
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.geometry.CanvasStroke;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
 
@@ -33,43 +33,110 @@ import me.bluefunny.atelier.survey.SceneData;
 final class Canvas implements BlockGetter {
     static final BlockState AIR = Blocks.AIR.defaultBlockState();
     final BlockBox area;
-    private final JsonArray biomes;
-    private final JsonObject biomeNames;
-
-    String biome(BlockPos p) {
-        if (biomes == null || biomeNames == null) {
-            return null;
-        }
-        // BlockPos.betweenClosed iterates x first, then y, then z. Each quart appears once.
-        var min = area.min();
-        int width = (area.max().getX() >> 2) - (min.getX() >> 2) + 1;
-        int height = (area.max().getY() >> 2) - (min.getY() >> 2) + 1;
-        int x = (p.getX() >> 2) - (min.getX() >> 2);
-        int y = (p.getY() >> 2) - (min.getY() >> 2);
-        int z = (p.getZ() >> 2) - (min.getZ() >> 2);
-        var id = biomes.get(x + width * (y + height * z));
-        var key = biomeNames.get(id.getAsString());
-        return key == null ? null : key.getAsString();
-    }
-
-    final Map<BlockPos, BlockState> source;
-    final Map<BlockPos, BlockState> changes = new LinkedHashMap<>();
+    private final BlockState[] source;
+    private final BlockState[] changes;
+    private final int width;
+    private final int depth;
+    private final int quartWidth;
+    private final int quartHeight;
+    private String[] biomes;
     private Predicate<BlockPos> filter = p -> true;
-    private int remaining = 3_000_000;
+    private int remaining = CanvasPages.OPERATIONS;
 
     Canvas(JsonObject scene) {
-        if (Values.integer(scene, "unknown", 0, 0, Integer.MAX_VALUE) != 0) {
-            throw new IllegalStateException("The Axiom workspace needs fully loaded chunks");
+        this(Values.box(scene));
+        append(area, scene);
+    }
+
+    Canvas(BlockBox area) {
+        this.area = area;
+        width = area.max().getX() - area.min().getX() + 1;
+        depth = area.max().getZ() - area.min().getZ() + 1;
+        quartWidth = (area.max().getX() >> 2) - (area.min().getX() >> 2) + 1;
+        quartHeight = (area.max().getY() >> 2) - (area.min().getY() >> 2) + 1;
+        int size = Math.multiplyExact(Math.multiplyExact(width, depth), getHeight());
+        if (size > remaining) {
+            throw new IllegalArgumentException("Axiom workspace exceeds the single-operation processing budget");
         }
-        area = Values.box(scene);
-        biomes = scene.getAsJsonArray("biomes");
-        biomeNames = scene.getAsJsonObject("biomeNames");
-        source = SceneData.decode(scene);
+        source = new BlockState[size];
+        changes = new BlockState[size];
+    }
+
+    private int index(BlockPos p) {
+        var min = area.min();
+        return p.getX() - min.getX() + width * (p.getZ() - min.getZ() + depth * (p.getY() - min.getY()));
+    }
+
+    private int quart(int x, int y, int z) {
+        var min = area.min();
+        return x - (min.getX() >> 2)
+                + quartWidth * (y - (min.getY() >> 2) + quartHeight * (z - (min.getZ() >> 2)));
+    }
+
+    String biome(BlockPos p) {
+        if (biomes == null || !area.contains(p)) {
+            return null;
+        }
+        return biomes[quart(p.getX() >> 2, p.getY() >> 2, p.getZ() >> 2)];
+    }
+
+    void append(BlockBox page, JsonObject scene) {
+        inside(page);
+        if (!Values.box(scene).equals(page) || Values.integer(scene, "unknown", 0, 0, Integer.MAX_VALUE) != 0) {
+            throw new IllegalStateException("The Axiom workspace needs complete, ordered scene pages");
+        }
+        SceneData.decode(scene).forEach((pos, state) -> source[index(pos)] = state);
+        if (scene.has("biomes")) {
+            if (biomes == null) {
+                int quartDepth = (area.max().getZ() >> 2) - (area.min().getZ() >> 2) + 1;
+                biomes = new String[quartWidth * quartHeight * quartDepth];
+            }
+
+            var data = scene.getAsJsonArray("biomes");
+            var names = scene.getAsJsonObject("biomeNames");
+            int offset = 0;
+            for (int z = page.min().getZ() >> 2; z <= page.max().getZ() >> 2; z++) {
+                for (int y = page.min().getY() >> 2; y <= page.max().getY() >> 2; y++) {
+                    for (int x = page.min().getX() >> 2; x <= page.max().getX() >> 2; x++) {
+                        var key = names.get(data.get(offset++).getAsString());
+                        biomes[quart(x, y, z)] = key == null ? null : key.getAsString();
+                    }
+                }
+            }
+            if (offset != data.size()) {
+                throw new IllegalStateException("Unexpected biome data in the Axiom scene");
+            }
+        }
+    }
+
+    BlockPos firstSelectedBlock() {
+        BlockPos first = null;
+        for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
+            if (source[index(pos)] != null && selected(pos) && (first == null || first.compareTo(pos) > 0)) {
+                first = pos.immutable();
+            }
+        }
+        if (first == null) {
+            throw new IllegalArgumentException("Empty playback");
+        }
+        return first;
+    }
+
+    Map<BlockPos, BlockState> changed(BlockBox page) {
+        var result = new LinkedHashMap<BlockPos, BlockState>();
+        for (var pos : BlockPos.betweenClosed(page.min(), page.max())) {
+            var change = changes[index(pos)];
+            if (change != null) {
+                result.put(pos.immutable(), change);
+            }
+        }
+        return result;
     }
 
     void cost(int operations) {
         if (operations < 0 || operations > remaining) {
-            throw new IllegalArgumentException("Reduce the Axiom stroke length, size or iterations.");
+            throw new IllegalArgumentException("The Axiom operation exceeds 3000000 steps. Splitting it would "
+                    + "reset the stroke, selector or iteration state. Reduce the stroke size or iterations.");
         }
         remaining -= operations;
     }
@@ -108,11 +175,13 @@ final class Canvas implements BlockGetter {
     }
 
     BlockState at(BlockPos pos) {
-        return source.getOrDefault(pos, AIR);
+        var state = area.contains(pos) ? source[index(pos)] : null;
+        return state == null ? AIR : state;
     }
 
     BlockState result(BlockPos pos) {
-        return changes.getOrDefault(pos, at(pos));
+        var state = area.contains(pos) ? changes[index(pos)] : null;
+        return state == null ? at(pos) : state;
     }
 
     void put(BlockPos pos, BlockState state) {
@@ -123,11 +192,7 @@ final class Canvas implements BlockGetter {
         if (!filter.test(pos)) {
             return;
         }
-        if (state == at(pos)) {
-            changes.remove(pos);
-        } else {
-            changes.put(pos.immutable(), Objects.requireNonNull(state));
-        }
+        changes[index(pos)] = state == at(pos) ? null : Objects.requireNonNull(state);
     }
 
     boolean surface(BlockPos pos) {
@@ -184,7 +249,7 @@ final class Canvas implements BlockGetter {
     }
 
     static BlockState state(String text) {
-        return Values.state(Minecraft.getInstance().level, text);
+        return Values.state(AtelierClient.workLevel(), text);
     }
 
     static BlockState block(JsonObject cfg) {
@@ -208,25 +273,10 @@ final class Canvas implements BlockGetter {
     }
 
     Set<BlockPos> stroke(JsonObject cfg) {
-        path(cfg);
-        var part = new JsonObject();
-        part.addProperty("brush", Values.text(cfg, "brush", "sphere"));
-        part.addProperty("radius", radius(cfg));
-        part.addProperty("height", Values.integer(cfg, "brushHeight", radius(cfg), 0, 32));
-        var path = cfg.getAsJsonArray("points");
-        if (path.size() == 1) {
-            part.add("center", path.get(0));
-        } else {
-            part.add("points", path);
-        }
-
-        var targets = new LinkedHashSet<BlockPos>();
-        NativeBrush.emit(part, p -> {
-            if (area.contains(p)) {
-                targets.add(p);
-            }
-        });
-        return targets;
+        int size = radius(cfg);
+        int height = Values.integer(cfg, "brushHeight", size, 0, 32);
+        return new CanvasStroke(area, path(cfg), Values.text(cfg, "brush", "sphere"), size, height,
+                CanvasPages.OPERATIONS);
     }
 
     static String choice(JsonObject cfg, String key, String fallback, String... others) {

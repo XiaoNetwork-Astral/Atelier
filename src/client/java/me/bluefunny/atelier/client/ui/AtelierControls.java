@@ -78,7 +78,7 @@ public final class AtelierControls {
                     var client = Minecraft.getInstance();
                     if (client.gui.screen() == null && client.level != null
                             && ScratchSpace.isScratch(client.level.dimension())) {
-                        SelectionTool.scratchHints(graphics, manager, open);
+                        SelectionTool.scratchHints(graphics, manager, open, focus);
                     }
                 });
 
@@ -148,17 +148,17 @@ public final class AtelierControls {
                     }
                 }
 
-                while (cards.consumeClick()) {
+                while (focus.consumeClick()) {
                     if (client.gui.screen() == null) {
-                        session.workspace().set("hideCards", session.workspace().showCards());
+                        session.workspace().openChat(session, false);
                     }
                 }
-
-                for (var binding : List.of(focus, details, regions, show, up, down, all)) {
-                    while (binding.consumeClick()) {
+                while (details.consumeClick()) {
+                    if (client.gui.screen() == null) {
+                        // A spectator ray points at the display copy, not at an original-world selection.
+                        manage(client, anchors);
                     }
                 }
-                return;
             }
 
             while (manager.consumeClick()) {

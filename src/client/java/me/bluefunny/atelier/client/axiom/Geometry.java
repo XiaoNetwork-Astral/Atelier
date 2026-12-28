@@ -17,11 +17,11 @@ import com.moulberry.axiom.tools.text.TextDrawing;
 
 import org.joml.Vector3d;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.axiom.AxiomTool;
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.NativeShape;
 import me.bluefunny.atelier.client.mixin.ModelSurfaceInvoker;
 import me.bluefunny.atelier.protocol.Values;
@@ -130,7 +130,7 @@ final class Geometry {
         };
 
         EditorInput.run(canvas, block, filter, () -> {
-            var ctx = new MaskContext(Minecraft.getInstance().level);
+            var ctx = new MaskContext(AtelierClient.workLevel());
             Map<Integer, PathRasterizer> brushes = new HashMap<>();
             for (int i = 1; i < samples.size(); i++) {
                 var a = samples.get(i - 1);
