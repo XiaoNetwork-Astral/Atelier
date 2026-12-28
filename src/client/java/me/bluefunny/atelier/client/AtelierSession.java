@@ -172,9 +172,22 @@ public final class AtelierSession {
         return new Message(line.author(), line.text(), line.player(), line.event() ? line.status() : "", line.turn());
     }
 
-    private static Line restoredLine(Message message) {
-        return new Line(message.author(), message.text(), message.card(), message.player(), 0, 0,
+    private Message snapshotMessage(Line line) {
+        var point = points.get(line);
+        if (point == null || !line.player() || !point.saved().getNow(false)) {
+            return archived(line);
+        }
+        // The opaque marker grants no access. Only the server can resolve it in the original project.
+        return new Message(line.author(), line.text(), true, "", "", point.marker());
+    }
+
+    private Line restoredLine(Message message) {
+        var line = new Line(message.author(), message.text(), message.card(), message.player(), 0, 0,
                 !message.card().isEmpty()).completed(message.turn());
+        if (message.workPoint() != null) {
+            points.put(line, Point.archived(message.workPoint()));
+        }
+        return line;
     }
 
     private void answered(String turn) {
@@ -255,7 +268,7 @@ public final class AtelierSession {
         }
 
         var messages = lines.stream().filter(AtelierSession::archivable)
-                .map(AtelierSession::archived).toList();
+                .map(this::snapshotMessage).toList();
         return new Chat(number, title, draft, selection.model(), selection.effort(), lastThread, bridgeId,
                 codex != null ? codex.throughTurn() : throughTurn, messages, UUID.fromString(scope),
                 constructionPaused, models == null ? savedTier : models.tier(), tasks.steps(), hadClaims);
@@ -295,6 +308,7 @@ public final class AtelierSession {
             codex.models().prefer(chat.model(), chat.effort(), chat.tier());
             return;
         }
+        points.clear();
         lines.clear();
         for (var message : chat.messages()) {
             lines.add(restoredLine(message));
@@ -302,7 +316,7 @@ public final class AtelierSession {
 
         visible = null;
         if (online && loop != null && !conversations.changingEndpoint(this)) {
-            loop.restore(chat.messages());
+            loop.restore(chat.messages(), chat.steps());
         }
     }
 
@@ -793,7 +807,7 @@ public final class AtelierSession {
     }
 
     public void applyApi(ApiProfile profile) {
-        if (this != root || !usageAllowed || world == null || world != Minecraft.getInstance().level) {
+        if (this != root || !usageAllowed || world == null || world != AtelierClient.workLevel()) {
             throw new IllegalStateException("No world");
         }
         if (chatApi() == null) {
@@ -859,6 +873,11 @@ public final class AtelierSession {
 
     public void planModels(List<ModelChoice> models) {
         root.planModels = List.copyOf(models);
+        for (var client : root.conversations.clients()) {
+            if (client.planProvider() != null) {
+                client.planProvider().catalog(root.planModels);
+            }
+        }
     }
 
     private CompletableFuture<Boolean> pendingSignOut;
@@ -1048,6 +1067,7 @@ public final class AtelierSession {
             return false;
         }
         visiting = false;
+        AtelierClient.returned(world);
         for (var session : conversations.clients()) {
             if (session.world != null && session.world.dimension() == level.dimension()) {
                 session.world = level;
@@ -1098,7 +1118,13 @@ public final class AtelierSession {
     private boolean visiting;
 
     void visiting() {
-        visiting = true;
+        visiting = world != null;
+        anchors.cancelDrag();
+    }
+
+    ClientLevel workLevel(ClientLevel current) {
+        // A forced departure can cross another dimension before the server restores the visitor.
+        return visiting && current != null ? world : current;
     }
 
     public void join(ClientLevel level) {
@@ -1204,6 +1230,7 @@ public final class AtelierSession {
     }
 
     public void leave() {
+        visiting = false;
         usageAllowed = false;
         accessGeneration = 0;
         waitingToAttach = false;
@@ -1308,7 +1335,7 @@ public final class AtelierSession {
         if (!root.usageAllowed) {
             throw new IOException("Atelier access required");
         }
-        if (world == null || world != Minecraft.getInstance().level) {
+        if (world == null || world != AtelierClient.workLevel()) {
             throw new IOException("No world");
         }
 
@@ -1376,7 +1403,7 @@ public final class AtelierSession {
         http = new HttpMcp(settings, peer -> new McpServer(() -> bridgeTools(false),
                 (tool, args, caller) -> CompletableFuture.completedFuture(peer).thenComposeAsync(current -> {
                     if (!peer.isOpen() || session != generation || !usageAllowed || http == null
-                            || world != client.level) {
+                            || world != AtelierClient.workLevel()) {
                         return CompletableFuture.completedFuture(error("Connection closed."));
                     }
 
@@ -1712,7 +1739,7 @@ public final class AtelierSession {
     }
 
     public void connectApi(ModelConnection provider) {
-        if (!root.usageAllowed || world == null || world != Minecraft.getInstance().level) {
+        if (!root.usageAllowed || world == null || world != AtelierClient.workLevel()) {
             provider.close();
             throw new IllegalStateException("No world");
         }
@@ -1743,7 +1770,7 @@ public final class AtelierSession {
                 (name, args) -> call(session, null, name, args),
                 body -> append(new Line(speaker(), body, "")),
                 reason -> modelFailed(session, reason), messages -> {
-                    if (generation == session && world != null && world == Minecraft.getInstance().level) {
+                    if (generation == session && world != null && world == AtelierClient.workLevel()) {
                         acknowledgeInstructions(messages);
                         messages.forEach(message -> mark(message.id(), ""));
                         outcome = RunState.WORKING;
@@ -1753,11 +1780,12 @@ public final class AtelierSession {
                     }
                 });
 
+        loop.context(() -> api, () -> event(I18n.get("atelier.compacted"), 0, 0, "compacted"));
         loop.answered(() -> answered("local"));
     }
 
     private void modelFailed(long session, String reason) {
-        if (generation != session || world == null || world != Minecraft.getInstance().level) {
+        if (generation != session || world == null || world != AtelierClient.workLevel()) {
             return;
         }
         finishRun(false);
@@ -1836,6 +1864,7 @@ public final class AtelierSession {
         }
 
         var provider = new PlanInference(tokens, model, vision, effort);
+        provider.catalog(planModels());
         // connectApi disconnects the previous model. Keep this login for the new model.
         var previous = subscription;
         subscription = null;
@@ -1878,7 +1907,7 @@ public final class AtelierSession {
         var request = new JsonObject();
         request.addProperty("restore", visitedDimensions.add(level.dimension().identifier().toString()));
         return link.call("selection_masks", request).thenCompose(answer -> {
-            if (answer.has("error") || level != world) {
+            if (answer.has("error") || !AtelierClient.inWorkLevel(level)) {
                 throw new IllegalStateException("Could not synchronize region permissions");
             }
             if (!answer.has("entries")) {
@@ -1930,7 +1959,8 @@ public final class AtelierSession {
         }
 
         var mc = Minecraft.getInstance();
-        if (masksPending && world != null && world == mc.level && mc.getConnection() != null && mc.player != null) {
+        if (masksPending && world != null && world == AtelierClient.workLevel() && mc.getConnection() != null
+                && mc.player != null) {
             masksPending = false;
             if (dimensionChange) {
                 conversations.restoreDimension();
@@ -2274,6 +2304,12 @@ public final class AtelierSession {
         var previous = codexViews.get(displayDestination);
         if (previous != null) {
             previous.lines = List.copyOf(lines);
+            previous.workPoints.clear();
+            points.forEach((line, point) -> {
+                if (point.saved().getNow(false)) {
+                    previous.workPoints.put(line, point.marker());
+                }
+            });
             previous.receipts = Map.copyOf(pendingLines);
         }
         // Changing the root conversation must preserve other threads' transcripts and delivery receipts.
@@ -2290,6 +2326,7 @@ public final class AtelierSession {
         var next = codexViews.get(target);
         if (next != null) {
             lines.addAll(next.lines);
+            next.workPoints.forEach((line, marker) -> points.put(line, Point.archived(marker)));
             pendingLines.putAll(next.receipts);
         }
 
@@ -2324,18 +2361,30 @@ public final class AtelierSession {
     }
 
     private record Point(long id, UUID marker, List<TaskPlan.Step> steps,
-            CompletableFuture<Boolean> marked) {
+            CompletableFuture<Boolean> marked, CompletableFuture<Boolean> saved) {
+        static Point archived(UUID marker) {
+            // Mailbox identifiers are positive and local to a live provider session.
+            return new Point(0, marker, List.of(), CompletableFuture.completedFuture(true),
+                    CompletableFuture.completedFuture(true));
+        }
     }
 
     private final Map<Line, Point> points = new IdentityHashMap<>();
     private boolean restoring;
+
+    public boolean workOnly(Line line) {
+        var p = points.get(line);
+        return p != null && p.id() == 0;
+    }
 
     public boolean canRewind(Line line) {
         var p = points.get(line);
         return p != null && !restoring && !busy() && !design.locked() && !results.building() && !results.verifying()
                 && !team.working()
                 && outbox.isEmpty() && !mailbox.executing()
-                && (codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
+                && (workOnly(line)
+                        ? AtelierClient.persistentUndo()
+                        : codex != null ? codex.canRewind(p.id()) : loop == null || loop.canRewind(p.id()));
     }
 
     public CompletableFuture<Boolean> checkWorkRewind(Line line) {
@@ -2451,7 +2500,7 @@ public final class AtelierSession {
     }
 
     public CompletableFuture<Integer> rewind(Line line, boolean conversation, boolean work) {
-        if (!canRewind(line) || !conversation && !work) {
+        if (!canRewind(line) || !conversation && !work || conversation && workOnly(line)) {
             return CompletableFuture.failedFuture(new IllegalStateException("Wait until idle"));
         }
         var p = points.get(line);
@@ -2618,10 +2667,14 @@ public final class AtelierSession {
         var playerLine = new Line(I18n.get("atelier.you"), text, "", true);
         outcome = RunState.WORKING;
         outbox.put(message.id(), playerLine);
-        var marker = new Point(message.id(), UUID.randomUUID(), tasks.steps(), new CompletableFuture<>());
+        var marker = new Point(message.id(), UUID.randomUUID(), tasks.steps(), new CompletableFuture<>(),
+                new CompletableFuture<>());
         points.put(playerLine, marker);
-        link.call("rewind_mark", rewindArgs(marker)).whenComplete((answer, failure) -> marker.marked()
-                .complete(failure == null && Values.flag(answer, "available", false)));
+        link.call("rewind_mark", rewindArgs(marker)).whenComplete((answer, failure) -> {
+            boolean valid = failure == null && Values.flag(answer, "available", false);
+            marker.saved().complete(valid && Values.flag(answer, "persistent", false));
+            marker.marked().complete(valid);
+        });
         link.wake();
         deliver();
         return true;
@@ -2725,7 +2778,7 @@ public final class AtelierSession {
         }
 
         var currentWorld = world;
-        if (currentWorld == null || currentWorld != Minecraft.getInstance().level) {
+        if (currentWorld == null || currentWorld != AtelierClient.workLevel()) {
             return;
         }
         var args = new JsonObject();
@@ -2749,7 +2802,7 @@ public final class AtelierSession {
         }
 
         link.call("atelier_action", args).whenComplete((reply, failure) -> {
-            if (world != currentWorld || stopSequence != sequence) {
+            if (!AtelierClient.inWorkLevel(currentWorld) || stopSequence != sequence) {
                 return;
             }
             if (failure != null || !reply.has("actions")) {
@@ -2767,7 +2820,7 @@ public final class AtelierSession {
             int cancelledPlans = reply.has("cancelledPlans") ? reply.get("cancelledPlans").getAsInt() : 0;
             var actions = reply.getAsJsonArray("actions");
             link.observeStop(actions, reports -> {
-                if (world == currentWorld && stopSequence == sequence
+                if (AtelierClient.inWorkLevel(currentWorld) && stopSequence == sequence
                         && (showInChat || !reports.isEmpty() || cancelledPlans > 0 || !lastStop.has("actions"))) {
                     showStop(reports, cancelledPlans);
                 }
@@ -2787,7 +2840,7 @@ public final class AtelierSession {
             settling |= "stopping".equals(Values.text(action, "phase", ""));
             var receipt = new JsonObject();
 
-            for (String field : List.of("action", "phase", "changed", "unconfirmed", "lastChanged")) {
+            for (String field : List.of("action", "phase", "changed", "unconfirmed", "lastChanged", "bounds")) {
                 if (action.has(field)) {
                     receipt.add(field, action.get(field).deepCopy());
                 }
@@ -2827,7 +2880,7 @@ public final class AtelierSession {
 
     public void history(boolean redo) {
         var currentWorld = world;
-        if (currentWorld == null || currentWorld != Minecraft.getInstance().level) {
+        if (currentWorld == null || currentWorld != AtelierClient.workLevel()) {
             return;
         }
 
@@ -2841,7 +2894,7 @@ public final class AtelierSession {
         setNotice(I18n.get("atelier.history_pending"));
         historyAction = action;
         link.call("atelier_action", args).whenComplete((reply, failure) -> {
-            if (world != currentWorld || !action.equals(historyAction)) {
+            if (!AtelierClient.inWorkLevel(currentWorld) || !action.equals(historyAction)) {
                 return;
             }
             if (failure != null || !reply.has("action")) {
@@ -2855,7 +2908,7 @@ public final class AtelierSession {
     }
 
     void historyProgress(JsonObject report) {
-        if (historyAction == null || world != Minecraft.getInstance().level
+        if (historyAction == null || world != AtelierClient.workLevel()
                 || !historyAction.equals(Values.text(report, "action", ""))) {
             return;
         }
@@ -2882,32 +2935,34 @@ public final class AtelierSession {
         }
     }
 
-    private CompletableFuture<Boolean> verifyNative(McpServer.Peer peer, String thread) {
+    private CompletableFuture<List<String>> verifyNative(McpServer.Peer peer, String thread) {
         var main = Minecraft.getInstance();
         var connection = socket;
         var lead = codex.thread();
         String expected = nativeAgents.challenge(peer, thread);
-        var params = new JsonObject();
-        params.addProperty("threadId", thread);
-        params.addProperty("includeTurns", false);
-        return connection.request("thread/read", params).thenComposeAsync(answer -> {
-            var child = answer.getAsJsonObject("thread");
-            if (connection != socket || !NativeAgents.directChild(child, thread, lead)
+        return NativeAgents.parents(thread, lead, workspace().limit(true), id -> {
+            var params = new JsonObject();
+            params.addProperty("threadId", id);
+            params.addProperty("includeTurns", false);
+            return connection.request("thread/read", params).thenApply(answer -> answer.getAsJsonObject("thread"));
+        }).thenComposeAsync(parents -> {
+            if (connection != socket || codex == null || !lead.equals(codex.thread())
                     || !expected.equals(nativeAgents.challenge(peer, thread))) {
-                return CompletableFuture.completedFuture(false);
+                throw new IllegalStateException("Native agent connection changed");
             }
 
-            return CodexThreads.verify(connection, child, expected).thenApply(verified -> true);
-        }, main).handleAsync((ok, error) -> error == null && Boolean.TRUE.equals(ok) && socket == connection, main);
+            var caller = new JsonObject();
+            caller.addProperty("id", thread);
+            return CodexThreads.verify(connection, caller, expected).thenApply(verified -> parents);
+        }, main).handleAsync((parents, error) -> error == null && socket == connection && codex != null
+                && lead.equals(codex.thread()) && expected.equals(nativeAgents.challenge(peer, thread))
+                        ? parents
+                        : null,
+                main);
     }
 
-    private boolean inToolWorld(Minecraft client, String tool, JsonObject args) {
-        if (world == client.level) {
-            return true;
-        }
-        return root.visiting && client.level != null
-                && ScratchSpace.isScratch(client.level.dimension())
-                && tool.equals("atelier_scratch") && ScratchSpace.local(args);
+    private boolean inToolWorld() {
+        return world != null && world == AtelierClient.workLevel();
     }
 
     private CompletableFuture<JsonObject> call(long session, McpServer.Peer peer, String tool, JsonObject args) {
@@ -2920,7 +2975,7 @@ public final class AtelierSession {
         var result = new CompletableFuture<JsonObject>();
         client.execute(() -> {
             if (!root.usageAllowed || conversations.removed(this) || generation != session || world == null
-                    || !inToolWorld(client, tool, args)) {
+                    || !inToolWorld()) {
                 result.complete(error("This connection is no longer authorized for the current world"));
                 return;
             }
@@ -2967,14 +3022,20 @@ public final class AtelierSession {
 
                 long lease = authorization;
                 int privacy = root.privacyVersion;
-                nativeAgents.request(peer, thread, () -> verifyNative(peer, thread),
-                        request -> continueQuestion("[Atelier] 原生子代理 " + thread + " 申请调用 " + tool +
-                                "。由你决定，不要问玩家。30 秒内用 atelier_agent_reply 传 request=" + request +
-                                "，拒绝用 op=deny，允许用 op=allow 并附 delegate 的 name、task、region、可选 area、readOnly。只授权你明确委派的工作。若主任务已释放目标，允许前先重新 claim。",
+                nativeAgents.request(peer, thread, team.availableWorkers(), workspace().limit(true),
+                        () -> verifyNative(peer, thread),
+                        (request, scope) -> continueQuestion("[Atelier] 原生子代理 " + thread
+                                + "（第 " + scope.depth() + " 层）申请调用 " + tool
+                                + "。由你决定，不要问玩家。30 秒内用 atelier_agent_reply 传 request=" + request
+                                + "，拒绝用 op=deny，允许用 op=allow 并附 delegate 的 name、task、region、可选 area、readOnly。"
+                                + "只授权你明确委派的工作。"
+                                + (scope.parent() == null
+                                        ? "若主任务已释放目标，允许前先重新 claim。"
+                                        : "仅能委派上级已接管的 region=" + scope.parent().region() + " 内的工作。"),
                                 true),
                         System.nanoTime()).whenCompleteAsync((child, failure) -> {
                             if (failure != null || generation != session || lease != authorization
-                                    || !inToolWorld(client, tool, args)
+                                    || !inToolWorld()
                                     || privacy != root.privacyVersion || !root.usageAllowed || !peer.isOpen()
                                     || !child.active() || !ready() || constructionPaused) {
                                 result.complete(
@@ -3034,7 +3095,7 @@ public final class AtelierSession {
                 work = invokeCaller(tool, args, child);
             } else {
                 work = root.access.thenCompose(ignored -> {
-                    if (session != generation || !inToolWorld(client, tool, args)
+                    if (session != generation || !inToolWorld()
                             || originalPrivacy != root.privacyVersion
                             || lease != authorization) {
                         throw new IllegalStateException("Selection access changed. Retry.");
@@ -3050,7 +3111,7 @@ public final class AtelierSession {
         work.whenCompleteAsync((output, failure) -> {
             mailbox.finishTool(id);
             var cause = failure == null ? null : unwrap(failure);
-            if (generation != session || authorization != lease || !inToolWorld(client, tool, args)
+            if (generation != session || authorization != lease || !inToolWorld()
                     || (peer != null && !peer.isOpen())) {
                 result.complete(cause instanceof ServerLink.UnconfirmedReply unknown
                         ? content(unknown.result())
@@ -3279,11 +3340,6 @@ public final class AtelierSession {
         }
 
         if (args.has("message_id")) {
-            if (anchors.hasHidden()) {
-                throw new IllegalStateException(
-                        "Saved selections are unavailable while private regions are active");
-            }
-
             if (codex == null) {
                 String context = claudeChannel
                         ? "Use selection from the player channel event."
@@ -3294,7 +3350,7 @@ public final class AtelierSession {
             }
 
             var selection = new JsonObject();
-            codex.addSelection(selection, Values.required(args, "message_id"));
+            codex.addSelection(selection, Values.required(args, "message_id"), anchors::readableSnapshot);
             return CompletableFuture.completedFuture(selection.has("submitted")
                     ? content(selection)
                     : error("No saved selection for that message. Check selection in the original input or "
@@ -3305,7 +3361,70 @@ public final class AtelierSession {
         if (worker != null) {
             worker.describe(snapshot);
         }
-        return CompletableFuture.completedFuture(snapshot);
+        return includeReceipts(snapshot);
+    }
+
+    private CompletableFuture<JsonObject> includeReceipts(JsonObject snapshot) {
+        var stopped = lastStop == null ? null : lastStop.deepCopy();
+        var unknown = link.unconfirmedActions();
+        if (!anchors.hasHidden()) {
+            if (stopped != null) {
+                snapshot.add("lastStop", stopped);
+            }
+            if (!unknown.isEmpty()) {
+                snapshot.add("unconfirmedActions", unknown);
+            }
+            return CompletableFuture.completedFuture(snapshot);
+        }
+
+        // Cached bounds omit source areas, skipped cells and dependencies. Recheck the original receipts.
+        var ids = new HashSet<String>();
+        if (stopped != null && stopped.has("actions")) {
+            stopped.getAsJsonArray("actions")
+                    .forEach(item -> ids.add(Values.required(item.getAsJsonObject(), "action")));
+        }
+        unknown.forEach(item -> ids.add(Values.required(item.getAsJsonObject(), "action")));
+        var visible = new HashSet<String>();
+        int version = root.privacyVersion;
+        String conversation = scope;
+        var checked = root.access;
+        var ordered = new ArrayList<>(ids);
+        for (int start = 0; start < ordered.size(); start += 128) {
+            var page = new JsonArray();
+            ordered.subList(start, Math.min(start + 128, ordered.size())).forEach(page::add);
+            var query = new JsonObject();
+            query.addProperty("op", "readable");
+            query.add("actions", page);
+            checked = checked.thenCompose(ignored -> link.call("atelier_action", query).thenAccept(
+                    result -> result.getAsJsonArray("actions").forEach(id -> visible.add(id.getAsString()))));
+        }
+
+        return checked.handle((ignored, failure) -> {
+            if (failure == null && version == root.privacyVersion && conversation.equals(scope)) {
+                addReadableReceipts(snapshot, stopped, unknown, visible);
+            }
+            return snapshot;
+        });
+    }
+
+    static void addReadableReceipts(JsonObject snapshot, JsonObject stopped, JsonArray unknown, Set<String> visible) {
+        if (stopped != null && stopped.has("actions")) {
+            var actions = stopped.getAsJsonArray("actions");
+            actions.asList().removeIf(item -> !visible.contains(Values.required(item.getAsJsonObject(), "action")));
+            if (!actions.isEmpty()) {
+                boolean pending = actions.asList().stream().map(item -> item.getAsJsonObject())
+                        .anyMatch(item -> "stopping".equals(Values.text(item, "phase", ""))
+                                || item.get("unconfirmed").getAsInt() > 0);
+                stopped.addProperty("state", pending ? "unconfirmed" : "confirmed");
+                stopped.remove("cancelledPlans");
+                snapshot.add("lastStop", stopped);
+            }
+        }
+
+        unknown.asList().removeIf(item -> !visible.contains(Values.required(item.getAsJsonObject(), "action")));
+        if (!unknown.isEmpty()) {
+            snapshot.add("unconfirmedActions", unknown);
+        }
     }
 
     private CompletableFuture<JsonObject> markSelection(JsonObject args, Team.Agent worker) {
@@ -3442,9 +3561,9 @@ public final class AtelierSession {
 
         // File dialogs can outlive both the current grant and the world that opened them.
         long fileLease = authorization;
-        var fileWorld = Minecraft.getInstance().level;
+        var fileWorld = AtelierClient.workLevel();
         BooleanSupplier liveFile = () -> fileLease == authorization
-                && Minecraft.getInstance().level == fileWorld && ready() && (worker == null || worker.active());
+                && AtelierClient.inWorkLevel(fileWorld) && ready() && (worker == null || worker.active());
         if (!tool.equals("atelier_action") && changesWorld(tool, args)) {
             String operation = tool;
             return design.submit(args, () -> exchangeEdit(operation, args, liveFile))
@@ -3544,16 +3663,8 @@ public final class AtelierSession {
         snapshot.addProperty("delivery", claudeChannel
                 ? "channel or next tool result"
                 : api == null && codex == null ? "next tool result" : "direct");
-        if (lastStop != null && !anchors.hasHidden()) {
-            snapshot.add("lastStop", lastStop.deepCopy());
-        }
-
-        var unconfirmed = link.unconfirmedActions();
-        if (!unconfirmed.isEmpty()) {
-            snapshot.add("unconfirmedActions", unconfirmed);
-        }
-        if (codex != null && !anchors.hasHidden()) {
-            codex.addSelection(snapshot);
+        if (codex != null) {
+            codex.addSelection(snapshot, null, anchors::readableSnapshot);
         }
 
         return snapshot;
@@ -3720,6 +3831,7 @@ public final class AtelierSession {
         private UUID bridgeId;
         private List<Line> lines = List.of();
         private Map<Long, Integer> receipts = Map.of();
+        private final Map<Line, UUID> workPoints = new IdentityHashMap<>();
     }
 
     private record Subscription(SignIn signIn, String label) {

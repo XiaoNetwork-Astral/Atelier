@@ -27,6 +27,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.protocol.HistoryAreas;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -314,6 +315,7 @@ public final class Anchors {
             int number = Values.integer(saved, "number", 0, 0, 1_000_000);
             boolean box = Values.flag(saved, "box", false);
             if (!level.isInWorldBounds(from) || !level.isInWorldBounds(to) || !box && !from.equals(to)
+                    || hidden(BlockBox.of(from, to))
                     || (!name.isEmpty()
                             && (!validName(name, null) || !names.add(name)))) {
                 throw new IllegalArgumentException("Invalid or duplicate saved selection");
@@ -363,6 +365,10 @@ public final class Anchors {
 
     public boolean hasHidden() {
         return !external.isEmpty() || !permissions.isEmpty() && anchors.stream().anyMatch(a -> here(a) && blocked(a));
+    }
+
+    boolean readableSnapshot(JsonObject snapshot) {
+        return !hasHidden() || HistoryAreas.snapshot(snapshot, dimension, this::hidden);
     }
 
     void redact(JsonObject snapshot) {
@@ -607,7 +613,7 @@ public final class Anchors {
     }
 
     private boolean fitsEdit(Anchor current, BlockBox box) {
-        var world = Minecraft.getInstance().level;
+        var world = AtelierClient.workLevel();
         if (world == null || !editable(current)) {
             return false;
         }
@@ -656,7 +662,7 @@ public final class Anchors {
     }
 
     public static boolean selectable(BlockPos point) {
-        var world = Minecraft.getInstance().level;
+        var world = AtelierClient.workLevel();
         return point != null && world != null && world.isInWorldBounds(point)
                 && world.getWorldBorder().isWithinBounds(point);
     }
@@ -898,7 +904,8 @@ public final class Anchors {
         }
 
         for (var point : List.of(box.min(), box.max())) {
-            if (!client.level.isInWorldBounds(point) || !client.level.getWorldBorder().isWithinBounds(point)) {
+            if (!AtelierClient.workLevel().isInWorldBounds(point)
+                    || !AtelierClient.workLevel().getWorldBorder().isWithinBounds(point)) {
                 throw new IllegalArgumentException("Selection outside the world");
             }
         }
@@ -932,7 +939,7 @@ public final class Anchors {
             return false;
         }
 
-        var level = Minecraft.getInstance().level;
+        var level = AtelierClient.workLevel();
         if (level == null) {
             return false;
         }
@@ -1075,13 +1082,22 @@ public final class Anchors {
 
         JsonObject snapshot = new JsonObject();
         snapshot.addProperty("ok", true);
-        snapshot.addProperty("dimension", client.level.dimension().identifier().toString());
-        if (!hidden(BlockBox.of(client.player.blockPosition()))) {
-            snapshot.add("position", positionJson(client.player.blockPosition()));
+        snapshot.addProperty("dimension", AtelierClient.workLevel().dimension().identifier().toString());
+        var origin = AtelierClient.visitOrigin();
+        if (AtelierClient.workLevel() == client.level) {
+            if (!hidden(BlockBox.of(client.player.blockPosition()))) {
+                snapshot.add("position", positionJson(client.player.blockPosition()));
+            }
+            snapshot.addProperty("yaw", client.player.getYRot());
+            snapshot.addProperty("pitch", client.player.getXRot());
+        } else if (origin != null) {
+            var position = Values.point(origin, "position");
+            if (!hidden(BlockBox.of(position))) {
+                snapshot.add("position", positionJson(position));
+            }
+            snapshot.add("yaw", origin.get("yaw"));
+            snapshot.add("pitch", origin.get("pitch"));
         }
-
-        snapshot.addProperty("yaw", client.player.getYRot());
-        snapshot.addProperty("pitch", client.player.getXRot());
         JsonArray points = new JsonArray();
         var visible = entries().stream().filter(a -> !hidden(a.bounds())).toList();
         var leaders = new HashMap<Integer, Integer>();
@@ -1108,11 +1124,17 @@ public final class Anchors {
         snapshot.addProperty("aiParentLimit", selectionLimit);
         snapshot.add("points", points);
         var playerAnchors = visible.stream().filter(a -> !a.ai()).toList();
-        if (!hasHidden() && playerAnchors.size() == 2 && playerAnchors.getFirst().isPoint()
+        if (playerAnchors.size() == 2 && playerAnchors.getFirst().isPoint()
                 && playerAnchors.getLast().isPoint()) {
-            var level = client.level;
-            snapshot.add("pointSpan", pointSpan(playerAnchors.getFirst().from(), playerAnchors.getLast().from(),
-                    pos -> level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos)));
+            var level = AtelierClient.workLevel();
+            var span = pointSpan(playerAnchors.getFirst().from(), playerAnchors.getLast().from(),
+                    pos -> level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos));
+            if (!hidden(Values.box(span))) {
+                if (span.has("survey") && hidden(Values.box(span.getAsJsonObject("survey")))) {
+                    span.remove("survey");
+                }
+                snapshot.add("pointSpan", span);
+            }
         }
 
         return snapshot;

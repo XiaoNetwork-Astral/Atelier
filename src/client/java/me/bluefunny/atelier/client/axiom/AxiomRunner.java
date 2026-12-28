@@ -1,15 +1,21 @@
 package me.bluefunny.atelier.client.axiom;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
 import com.google.gson.JsonObject;
 
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.axiom.AxiomTool;
+import me.bluefunny.atelier.axiom.CanvasPages;
 import me.bluefunny.atelier.client.ServerLink;
 import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.protocol.Values;
@@ -32,41 +38,132 @@ public final class AxiomRunner {
     private static CompletableFuture<JsonObject> exchange(ServerLink link, JsonObject args, boolean edit,
             EditorOverlays overlays, BooleanSupplier live) {
         var tool = AxiomTool.check(args, edit);
-        return link.call("axiom_scene", args).thenCompose(scene -> {
-            if (scene.has("error")) {
-                return CompletableFuture.completedFuture(scene);
+        var exchange = new Exchange(link, args, tool, overlays, live);
+        return exchange.read().whenComplete((value, failure) -> {
+            if (failure != null || value.has("error")) {
+                exchange.cancel();
             }
-
-            if (!live.getAsBoolean()) {
-                throw new IllegalStateException("Session or assignment changed");
-            }
-            JsonObject calculated;
-            try {
-                calculated = calculate(scene, tool, args, overlays);
-            } catch (IllegalArgumentException | IllegalStateException failure) {
-                return CompletableFuture.completedFuture(Values.error(failure.getMessage()));
-            }
-
-            if (!edit) {
-                return CompletableFuture.completedFuture(calculated);
-            }
-            if (!live.getAsBoolean()) {
-                throw new IllegalStateException("Session or assignment changed");
-            }
-
-            var request = args.deepCopy();
-            request.add("data", calculated.get("data"));
-            request.add("revision", scene.get("revision"));
-            return link.call("axiom_apply", request);
         });
     }
 
-    static JsonObject calculate(JsonObject scene, AxiomTool tool, JsonObject args) {
-        return calculate(scene, tool, args, null);
+    private record Output(int window, String data) {
     }
 
-    private static JsonObject calculate(JsonObject scene, AxiomTool tool, JsonObject args, EditorOverlays overlays) {
+    private static final class Exchange {
+        final ServerLink link;
+        final JsonObject args;
+        final AxiomTool tool;
+        final EditorOverlays overlays;
+        final BooleanSupplier live;
+        final List<BlockBox> windows;
+        final Canvas canvas;
+        final List<Output> outputs = new ArrayList<>();
+        private UUID id;
+        private int next;
+        private int sent;
+
+        Exchange(ServerLink link, JsonObject args, AxiomTool tool, EditorOverlays overlays, BooleanSupplier live) {
+            this.link = link;
+            this.args = args.deepCopy();
+            this.tool = tool;
+            this.overlays = overlays;
+            this.live = live;
+            var area = Values.box(args);
+            windows = CanvasPages.split(area);
+            canvas = new Canvas(area);
+        }
+
+        private JsonObject packet() {
+            var packet = new JsonObject();
+            packet.addProperty("canvas", id.toString());
+            packet.add("conversation", args.get("conversation"));
+            if (tool.edit()) {
+                packet.add("request", args.get("request"));
+            }
+            return packet;
+        }
+
+        private void check() {
+            if (!live.getAsBoolean()) {
+                throw new IllegalStateException("Session or assignment changed");
+            }
+        }
+
+        void cancel() {
+            if (id != null && (tool.edit() || next < windows.size())) {
+                var abandon = packet();
+                abandon.addProperty("abandon", true);
+                link.call("axiom_scene", abandon);
+            }
+        }
+
+        CompletableFuture<JsonObject> read() {
+            check();
+            var request = next == 0 ? args : packet();
+            if (next > 0) {
+                request.addProperty("partIndex", next);
+            }
+            return link.call("axiom_scene", request).thenCompose(scene -> {
+                if (scene.has("error")) {
+                    return CompletableFuture.completedFuture(scene);
+                }
+                if (id == null) {
+                    id = Values.id(scene, "canvas");
+                }
+                check();
+                if (!id.equals(Values.id(scene, "canvas"))
+                        || next != Values.integer(scene, "partIndex", -1, 0, windows.size() - 1)
+                        || (next + 1 == windows.size()) != Values.flag(scene, "lastPart", false)) {
+                    throw new IllegalStateException("Unexpected Axiom scene page");
+                }
+
+                canvas.append(windows.get(next++), scene);
+                if (next < windows.size()) {
+                    return read();
+                }
+                try {
+                    var result = calculate(canvas, tool, args, overlays, windows, outputs);
+                    return tool.edit() ? send() : CompletableFuture.completedFuture(result);
+                } catch (IllegalArgumentException | IllegalStateException failure) {
+                    return CompletableFuture.completedFuture(Values.error(failure.getMessage()));
+                }
+            });
+        }
+
+        private CompletableFuture<JsonObject> send() {
+            check();
+            var packet = packet();
+            var output = outputs.get(sent);
+            packet.addProperty("partIndex", sent++);
+            packet.addProperty("window", output.window());
+            packet.addProperty("data", output.data());
+            if (sent == outputs.size()) {
+                return link.call("axiom_apply", packet);
+            }
+            return link.call("axiom_buffer", packet).thenCompose(reply -> {
+                if (reply.has("error")) {
+                    return CompletableFuture.completedFuture(reply);
+                }
+                if (!Values.flag(reply, "received", false)) {
+                    throw new IllegalStateException("Axiom page was not accepted");
+                }
+                return send();
+            });
+        }
+    }
+
+    static JsonObject calculate(JsonObject scene, AxiomTool tool, JsonObject args) {
         var canvas = new Canvas(scene);
+        var outputs = new ArrayList<Output>();
+        var result = calculate(canvas, tool, args, null, List.of(canvas.area), outputs);
+        if (tool.edit()) {
+            result.addProperty("data", outputs.getFirst().data());
+        }
+        return result;
+    }
+
+    private static JsonObject calculate(Canvas canvas, AxiomTool tool, JsonObject args, EditorOverlays overlays,
+            List<BlockBox> windows, List<Output> outputs) {
         JsonObject config = args.has("config") ? args.getAsJsonObject("config") : new JsonObject();
         if (args.has("selector")) {
             var selector = args.getAsJsonObject("selector");
@@ -81,10 +178,9 @@ public final class AxiomRunner {
             return ToolSelection.query(canvas, tool, config);
         }
 
-        if (tool == AxiomTool.BIOME_PAINTER || tool == AxiomTool.SET_BIOME) {
-            return biomes(canvas, tool, config);
-        }
+        Set<BlockPos> origins = null;
         switch (tool) {
+            case BIOME_PAINTER, SET_BIOME -> origins = biomes(canvas, tool, config);
             case SHAPE, TEXT, MODELLING, PATH -> Geometry.apply(canvas, tool, config);
             case MODIFY, BUILDER_MOVE, BUILDER_CLONE, BUILDER_STACK, BUILDER_SMEAR, BUILDER_EXTRUDE, BUILDER_ERASE,
                     BUILDER_MIRROR, STAMP ->
@@ -96,15 +192,33 @@ public final class AxiomRunner {
             default -> RegionOperation.apply(canvas, tool, config);
         }
 
-        if (canvas.changes.isEmpty()) {
+        for (int i = 0; i < windows.size(); i++) {
+            var page = windows.get(i);
+            if (origins != null) {
+                var selected = new LinkedHashSet<BlockPos>();
+                for (var pos : BlockPos.betweenClosed(page.min(), page.max())) {
+                    if (origins.contains(pos)) {
+                        selected.add(pos.immutable());
+                    }
+                }
+                if (!selected.isEmpty()) {
+                    outputs.add(new Output(i, BiomePatch.encode(selected)));
+                }
+            } else {
+                var changed = canvas.changed(page);
+                if (!changed.isEmpty()) {
+                    outputs.add(new Output(i, AxiomCanvas.encode(page, changed)));
+                }
+            }
+        }
+        if (outputs.isEmpty()) {
             throw new IllegalArgumentException("Already matches or no selected cells. Nothing submitted.");
         }
-        var result = new JsonObject();
-        result.addProperty("data", AxiomCanvas.encode(canvas.area, canvas.changes));
-        return result;
+
+        return new JsonObject();
     }
 
-    private static JsonObject biomes(Canvas c, AxiomTool tool, JsonObject cfg) {
+    private static Set<BlockPos> biomes(Canvas c, AxiomTool tool, JsonObject cfg) {
         Values.required(cfg, "biome");
         var origins = new LinkedHashSet<BlockPos>();
         boolean vertical = Values.flag(cfg, "fillVertically", false);
@@ -142,8 +256,6 @@ public final class AxiomRunner {
             }
         }
 
-        var result = new JsonObject();
-        result.addProperty("data", BiomePatch.encode(origins));
-        return result;
+        return origins;
     }
 }

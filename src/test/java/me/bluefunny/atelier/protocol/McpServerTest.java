@@ -311,7 +311,7 @@ final class McpServerTest {
     }
 
     @Test
-    void surveyDiscoveryShowsLimitsBeforeTheFirstCall() {
+    void surveyDiscoveryExplainsAutomaticBatchingBeforeTheFirstCall() {
         JsonObject survey = null;
         for (var item : ToolCatalog.tools()) {
             JsonObject tool = item.getAsJsonObject();
@@ -322,10 +322,14 @@ final class McpServerTest {
 
         assertTrue(survey != null);
         String description = survey.get("description").getAsString();
-        for (String detail : List.of("summary", "walk", "脚下地面整块", "含两端", "32768", "64 区块", "section", "512",
-                "heightmap", "自动采样")) {
+        for (String detail : List.of("summary", "walk", "脚下地面整块", "含两端", "32768", "64 区块", "section",
+                "自动分批", "完整范围", "heightmap", "自动采样")) {
             assertTrue(description.contains(detail), detail);
         }
+
+        String section = ToolCatalog.help("section").get("usage").getAsString();
+        assertTrue(section.contains("nextOffset"));
+        assertFalse(section.contains("512"));
 
         String help = ToolCatalog.help("survey").get("usage").getAsString();
         for (String detail : List.of("加 1", "1024", "自动增大步距", "unsampledColumns", "volume.unsampled",

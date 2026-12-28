@@ -67,6 +67,7 @@
   "atelier.scratch.viewing": "参观中",
   "atelier.scratch.return_hint": "[%s] 返回原位置",
   "atelier.scratch.manage_hint": "[%s] 打开管理页面",
+  "atelier.scratch.chat_hint": "[%s] 打开对话",
   "atelier.scratch.failed": "操作失败，请重新打开",
   "atelier.scratch.back": "返回原位置",
   "atelier.scratch.visit": "传送查看",
