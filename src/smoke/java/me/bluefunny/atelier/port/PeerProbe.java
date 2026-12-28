@@ -57,17 +57,22 @@ final class PeerProbe {
                 PortSmoke.checkCamera(client, client.player.blockPosition());
                 signal("ready");
             }
-            case 2 -> {
+            case 2, 4 -> {
                 if (world.getBlockState(WEST).is(Blocks.GOLD_BLOCK)
                         && world.getBlockState(WEST.east()).is(Blocks.GOLD_BLOCK)) {
-                    signal("placed");
+                    signal(stage == 2 ? "placed" : "redone");
                 }
             }
-
             case 3 -> {
                 if (world.isEmptyBlock(WEST) && world.isEmptyBlock(WEST.east())) {
+                    signal("reverted");
+                }
+            }
+            case 5 -> {
+                if (world.isEmptyBlock(WEST) && world.isEmptyBlock(WEST.east())
+                        && Files.isRegularFile(Path.of("verified"))) {
                     signal("undone");
-                    LoggerFactory.getLogger("AtelierPeer").info("{} observed placement and undo", role);
+                    LoggerFactory.getLogger("AtelierPeer").info("{} observed placement and undo, redo, cleanup", role);
                     client.stop();
                 }
             }
