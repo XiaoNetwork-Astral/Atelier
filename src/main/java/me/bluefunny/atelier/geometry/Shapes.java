@@ -536,7 +536,7 @@ public final class Shapes {
             throw new IllegalArgumentException("Profile exceeds the geometry work limit");
         }
         if (!immediate && (minY < bounds.min().getY() || maxY > bounds.max().getY())) {
-            throw new IllegalArgumentException("Shape crosses scratch boundary");
+            throw new IllegalArgumentException("Profile exceeds the available vertical range");
         }
 
         long radiusMargin = (long) Math.ceil(maxRadius);

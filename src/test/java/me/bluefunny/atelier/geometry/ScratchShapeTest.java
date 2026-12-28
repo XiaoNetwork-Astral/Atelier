@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.function.Consumer;
@@ -55,6 +56,70 @@ final class ScratchShapeTest {
                 sink -> Shapes.bezier(points, 5, 3, sink));
         compare("{'shape':'sweep','points':[[55,10,8],[41,5,23],[8,39,30]],'section':[[0,1,0],[0,0,1]]}",
                 sink -> Shapes.sweep(points, List.of(new BlockPos(0, 1, 0), new BlockPos(0, 0, 1)), false, sink));
+    }
+
+    @Test
+    void successiveSolidAndHollowProfilesReportOnlyTheirOwnFaces() {
+        var axis = new BlockPos(0, 1, 0);
+        var profile = List.of(new BlockPos(4, -5, 0), new BlockPos(4, 0, 0), new BlockPos(4, 5, 0));
+        for (int shell : List.of(0, 1, 4, 25, 1, 0)) {
+            var blocks = new HashSet<BlockPos>();
+            var report = Shapes.revolve(BlockPos.ZERO, axis, profile, shell, 1, blocks::add);
+            assertEquals(blocks.size(), report.blocks());
+            assertTrue(blocks.contains(report.outerAt()));
+            assertEquals(shell == 1, report.maxInnerDeviation() != null);
+            assertEquals(shell == 1, report.innerAt() != null);
+            if (report.innerAt() != null) {
+                assertTrue(blocks.contains(report.innerAt()));
+            }
+        }
+    }
+
+    @Test
+    void stagedProfileMeasuresBothSurfacesInTheOriginalOrder() {
+        var axis = new BlockPos(1, 2, 0);
+        var points = List.of(new BlockPos(1, -5, 3), new BlockPos(5, 0, 3), new BlockPos(4, 6, 2));
+        for (int shell : List.of(0, 1, 2)) {
+            var expected = new ArrayList<BlockPos>();
+            var report = Shapes.revolve(BlockPos.ZERO, axis, points, shell, 1, expected::add);
+            var actual = new ArrayList<BlockPos>();
+            var reports = new ArrayList<Shapes.RevolutionReport>();
+            var work = RevolvedProfile.incremental(BlockPos.ZERO, axis, points, shell, 1, actual::add, reports::add);
+            while (work.getAsBoolean()) {
+                assertTrue(reports.isEmpty());
+            }
+            assertEquals(expected, actual);
+            assertEquals(List.of(report), reports);
+        }
+    }
+
+    @Test
+    void largeFormalEllipsoidAndSweepKeepTheirFullCoordinates() {
+        var part = JsonParser.parseString("""
+                {"shape":"ellipsoid","center":[1,1,1],"radii":[200,1,0]}
+                """).getAsJsonObject();
+        var points = new HashSet<BlockPos>();
+        var work = ShapeSteps.plan(part, points::add, null);
+        while (work.getAsBoolean()) {
+            // Count distinct cells only after every slice.
+        }
+        assertEquals(403, points.size());
+        assertTrue(points.contains(new BlockPos(-199, 1, 1)));
+        assertTrue(points.contains(new BlockPos(201, 1, 1)));
+
+        var path = JsonParser.parseString("""
+                {"shape":"sweep","points":[],"section":[[1,1,1]]}
+                """).getAsJsonObject();
+        for (int i = 0; i <= 96; i++) {
+            path.getAsJsonArray("points").add(JsonParser.parseString("[" + i + ",0,0]"));
+        }
+        points.clear();
+        work = ShapeSteps.plan(path, points::add, null);
+        while (work.getAsBoolean()) {
+            // Repeated endpoints coalesce in the section index.
+        }
+        assertEquals(97, points.size());
+        assertTrue(points.contains(new BlockPos(97, 1, 1)));
     }
 
     @Test
