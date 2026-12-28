@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.util.Base64;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -57,6 +58,13 @@ public final class ShapeMask {
     }
 
     public static void emit(JsonObject mask, Consumer<BlockPos> sink) {
+        var step = steps(mask, sink);
+        while (step.getAsBoolean()) {
+            // Immediate callers already have a bounded mask.
+        }
+    }
+
+    static BooleanSupplier steps(JsonObject mask, Consumer<BlockPos> sink) {
         var bounds = Values.box(mask);
         WorldSurvey.validateVolume(bounds, MAX_VOLUME);
         var min = bounds.min();
@@ -70,10 +78,16 @@ public final class ShapeMask {
                 throw new IllegalArgumentException("Shape exceeds its bounds");
             }
 
-            for (int bit = bits.nextSetBit(0); bit >= 0; bit = bits.nextSetBit(bit + 1)) {
+            var indices = bits.stream().iterator();
+            return () -> {
+                if (!indices.hasNext()) {
+                    return false;
+                }
+                int bit = indices.nextInt();
                 int row = bit / width;
                 sink.accept(min.offset(bit % width, row / depth, row % depth));
-            }
+                return true;
+            };
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid compressed shape");
         }
