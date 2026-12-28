@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -97,6 +98,10 @@ public final class CodexTranscript {
     }
 
     void addSelections(JsonObject context, String messageId) {
+        addSelections(context, messageId, selection -> true);
+    }
+
+    void addSelections(JsonObject context, String messageId, Predicate<JsonObject> visible) {
         if (messageId != null) {
             var exact = selections.get(messageId);
             if (exact == null) {
@@ -104,19 +109,19 @@ public final class CodexTranscript {
                         .filter(entry -> messageId.equals(string(entry.selection, "itemId"))).findFirst().orElse(null);
             }
 
-            if (exact != null && exact.accepted && !exact.uncertain) {
+            if (exact != null && exact.accepted && !exact.uncertain && visible.test(exact.selection)) {
                 context.add("submitted", exact.selection.deepCopy());
             }
             return;
         }
 
         var current = selections.get(currentSelection);
-        if (current != null) {
+        if (current != null && visible.test(current.selection)) {
             context.add("submitted", current.selection.deepCopy());
         }
         var previous = new JsonArray();
         for (var submission : selections.values()) {
-            if (submission.accepted && !submission.uncertain) {
+            if (submission.accepted && !submission.uncertain && visible.test(submission.selection)) {
                 var reference = new JsonObject();
                 reference.addProperty("message", submission.excerpt);
                 reference.add("clientUserMessageId", submission.selection.get("clientUserMessageId"));
