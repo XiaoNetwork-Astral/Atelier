@@ -10,6 +10,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -176,6 +177,10 @@ public final class CodexChat {
 
     public void addSelection(JsonObject context, String messageId) {
         transcript.addSelections(context, messageId);
+    }
+
+    public void addSelection(JsonObject context, String messageId, Predicate<JsonObject> visible) {
+        transcript.addSelections(context, messageId, visible);
     }
 
     private Consumer<String> answered = ignored -> {
