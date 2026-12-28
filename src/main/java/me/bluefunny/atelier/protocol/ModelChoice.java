@@ -8,7 +8,12 @@ import com.google.gson.JsonObject;
 
 /** A model and the controls actually advertised by the connected service. */
 public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers,
-        boolean images) {
+        boolean images, int contextWindow) {
+    public ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers,
+            boolean images) {
+        this(id, name, efforts, defaultEffort, tiers, images, 0);
+    }
+
     public record Tier(String id, String name) {
         public String display() {
             return name.toLowerCase(Locale.ROOT);
@@ -81,7 +86,33 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
 
         return new ModelChoice(id, text(model, subscription ? "display_name" : "displayName"), levels,
                 text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"), tiers,
-                ModelImages.supports(model));
+                ModelImages.supports(model), contextWindow(model));
+    }
+
+    public static int contextWindow(JsonObject model) {
+        int smallest = 0;
+        for (String key : List.of("", "top_provider", "limits", "capabilities")) {
+            if (!key.isEmpty() && (!model.has(key) || !model.get(key).isJsonObject())) {
+                continue;
+            }
+            var source = key.isEmpty() ? model : model.getAsJsonObject(key);
+            for (String name : List.of("context_window", "contextWindow", "context_length", "contextLength",
+                    "max_context_tokens", "max_input_tokens", "maxInputTokens", "inputTokenLimit")) {
+                var value = source.get(name);
+                if (value == null || !value.isJsonPrimitive()) {
+                    continue;
+                }
+                try {
+                    int limit = Integer.parseInt(value.getAsString());
+                    if (limit > 0 && (smallest == 0 || limit < smallest)) {
+                        smallest = limit;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Unknown metadata is not a capacity claim.
+                }
+            }
+        }
+        return smallest;
     }
 
     public String effortHint(String level) {

@@ -1,8 +1,10 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,6 +15,7 @@ import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -20,9 +23,6 @@ import com.google.gson.JsonParser;
 
 /** A client-thread conversation. Tool results, including images, stay out of visible chat. */
 public final class AgentLoop {
-    private static final int HISTORY_TEXT_LIMIT = 96_000;
-    private static final int RECENT_TOOL_BATCHES = 4;
-
     private final Executor main;
     private final Function<JsonArray, CompletableFuture<JsonObject>> complete;
     private final BiFunction<String, JsonObject, CompletableFuture<JsonObject>> invoke;
@@ -34,6 +34,20 @@ public final class AgentLoop {
 
     public void answered(Runnable listener) {
         answered = listener;
+    }
+
+    private Supplier<ModelConnection> provider = () -> null;
+    private ModelConnection lastProvider;
+    private String lastModel;
+    private final RuntimeException superseded = new IllegalStateException("New input before retry");
+    private long learnedBudget = Long.MAX_VALUE;
+    private boolean nativeUnavailable;
+    private Runnable compacted = () -> {
+    };
+
+    public void context(Supplier<ModelConnection> provider, Runnable compacted) {
+        this.provider = provider;
+        this.compacted = compacted;
     }
 
     private final JsonArray history = new JsonArray();
@@ -65,11 +79,22 @@ public final class AgentLoop {
 
     /** Restore visible chat without replaying old tool or selection data. */
     public void restore(List<ConversationStore.Message> messages) {
+        restore(messages, List.of());
+    }
+
+    public void restore(List<ConversationStore.Message> messages, List<TaskPlan.Step> steps) {
         if (history.size() != 1 || busy()) {
             throw new IllegalStateException("Conversation already started");
         }
         for (var entry : messages) {
-            if (entry.card().equals("decision") || entry.card().equals("plan") || entry.card().equals("compacted")) {
+            if (entry.card().equals("compacted")) {
+                continue;
+            }
+            if (entry.card().equals("decision") || entry.card().equals("plan")) {
+                var record = new JsonObject();
+                record.addProperty("historical_" + entry.card(), entry.text());
+                record.addProperty("result", entry.author());
+                history.add(message("assistant", record.toString()));
                 continue;
             }
             if (!entry.card().isEmpty()) {
@@ -89,9 +114,22 @@ public final class AgentLoop {
             }
         }
 
-        if (!messages.isEmpty()) {
-            history.add(message("system",
-                    "The player has reconnected. Previous messages are history only. Check the current world and selections before acting on new requests."));
+        if (!steps.isEmpty()) {
+            var progress = new JsonArray();
+            for (var step : steps) {
+                var item = new JsonObject();
+                item.addProperty("id", step.id());
+                item.addProperty("title", step.title());
+                item.addProperty("done", step.done());
+                progress.add(item);
+            }
+            history.add(message("assistant", "Historical task progress: " + progress));
+        }
+        if (!messages.isEmpty() || !steps.isEmpty()) {
+            history.add(message("system", "The player has reconnected. Previous messages are history only. "
+                    + "Old decisions and progress are not authorization. Never resume or repeat prior actions. "
+                    + "Check the current world and selections, permissions and outstanding receipts "
+                    + "before acting on a new request."));
         }
     }
 
@@ -189,32 +227,122 @@ public final class AgentLoop {
             waiting.clear();
             playerInput.accept(inputs);
         }
-        long turn = generation;
+        var current = provider.get();
+        String model = current == null ? "" : current.provider();
+        if (current != lastProvider || !Objects.equals(model, lastModel)) {
+            lastProvider = current;
+            lastModel = model;
+            learnedBudget = Long.MAX_VALUE;
+            nativeUnavailable = false;
+        }
+        request(generation, current);
+    }
+
+    private void request(long turn, ModelConnection current) {
         try {
-            compactHistory();
-            thinking = complete.apply(history.deepCopy());
+            if (current != null) {
+                long budget = Math.min(learnedBudget, ContextWindow.budget(current));
+                var plan = ContextWindow.plan(history, budget);
+                if (plan != null) {
+                    boolean nativeRequest = current.nativeCompaction() && !nativeUnavailable
+                            && (plan.start() == 1 || !(current instanceof ChatApi api)
+                                    || api.options().format() != ApiOptions.Format.MESSAGES);
+                    condense(turn, current, plan, nativeRequest);
+                    return;
+                }
+            }
+
+            var input = history.deepCopy();
+            // A correction during backoff takes the next request slot without bypassing Retry-After.
+            thinking = ModelRequests.send(main, () -> waiting.isEmpty()
+                    ? complete.apply(input)
+                    : CompletableFuture.failedFuture(superseded));
             thinking.whenCompleteAsync((reply, failure) -> {
                 if (generation != turn) {
                     return;
                 }
-
                 thinking = null;
-                if (failure != null) {
-                    fail(failure);
-                    resumeQueued();
-                    return;
-                }
-
                 try {
-                    handle(turn, reply);
+                    if (failure == null) {
+                        handle(turn, reply);
+                    } else if (ModelRequests.cause(failure) == superseded) {
+                        next();
+                    } else if (current != null && ContextWindow.overflow(failure)
+                            && reduceWindow(current, history)) {
+                        request(turn, current);
+                    } else {
+                        reportFailure(failure);
+                    }
                 } catch (RuntimeException invalid) {
-                    fail(invalid);
-                    resumeQueued();
+                    reportFailure(invalid);
                 }
             }, main);
         } catch (RuntimeException failure) {
-            fail(failure);
+            reportFailure(failure);
         }
+    }
+
+    private boolean reduceWindow(ModelConnection current, JsonArray rejected) {
+        // Infer a smaller working set only after an explicit capacity error. Never retry identical oversized input.
+        long previous = Math.min(learnedBudget, ContextWindow.budget(current));
+        long smaller = Math.min(previous, ContextWindow.size(rejected)) * 2 / 3;
+        if (smaller <= 0 || ContextWindow.plan(history, smaller) == null) {
+            return false;
+        }
+        learnedBudget = smaller;
+        return true;
+    }
+
+    private void condense(long turn, ModelConnection current, ContextWindow.Plan plan, boolean nativeRequest) {
+        var input = plan.request(nativeRequest);
+        thinking = ModelRequests.send(main, () -> waiting.isEmpty()
+                ? current.condense(input, nativeRequest)
+                : CompletableFuture.failedFuture(superseded));
+        thinking.whenCompleteAsync((reply, failure) -> {
+            if (generation != turn) {
+                return;
+            }
+            thinking = null;
+            try {
+                if (failure == null) {
+                    try {
+                        plan.apply(history, reply, nativeRequest);
+                    } catch (ServiceError invalidSummary) {
+                        if (!nativeRequest) {
+                            throw invalidSummary;
+                        }
+                        nativeUnavailable = true;
+                        condense(turn, current, plan, false);
+                        return;
+                    }
+                    Set<JsonObject> retained = Collections.newSetFromMap(new IdentityHashMap<>());
+                    history.forEach(entry -> retained.add(entry.getAsJsonObject()));
+                    boundaries.values().removeIf(entry -> !retained.contains(entry));
+                    compacted.run();
+                    if (waiting.isEmpty()) {
+                        request(turn, current);
+                    } else {
+                        next();
+                    }
+                } else if (ModelRequests.cause(failure) == superseded) {
+                    next();
+                } else if (nativeRequest && ContextWindow.unsupported(failure)) {
+                    nativeUnavailable = true;
+                    condense(turn, current, plan, false);
+                } else if (ContextWindow.overflow(failure) && reduceWindow(current, input)) {
+                    request(turn, current);
+                } else {
+                    reportFailure(failure);
+                }
+            } catch (RuntimeException invalid) {
+                reportFailure(invalid);
+            }
+        }, main);
+    }
+
+    private void reportFailure(Throwable failure) {
+        fail(failure);
+        resumeQueued();
     }
 
     private void handle(long turn, JsonObject reply) {
@@ -230,6 +358,7 @@ public final class AgentLoop {
                 throw new IllegalArgumentException("Empty response");
             }
 
+            // A queued follow-up must not erase an already completed answer. Only tool calls can have effects.
             visible.accept(content);
             answered.run();
             history.add(reply.deepCopy());
@@ -324,102 +453,9 @@ public final class AgentLoop {
             frame.addProperty("role", "user");
             frame.add("content", images);
             history.add(frame);
-            trimImages();
         }
 
         return answers;
-    }
-
-    private void compactHistory() {
-        long totalLength = 0;
-        for (var entry : history) {
-            totalLength += textLength(entry.getAsJsonObject());
-        }
-
-        if (totalLength <= HISTORY_TEXT_LIMIT) {
-            return;
-        }
-        var candidates = new ArrayList<CompletedBatch>();
-        int batches = 0;
-        var discovered = new HashSet<String>();
-        boolean currentTurn = true;
-
-        for (int i = history.size() - 1; i > 0; i--) {
-            var entry = history.get(i).getAsJsonObject();
-            if ("user".equals(entry.get("role").getAsString()) && entry.get("content").isJsonPrimitive()) {
-                currentTurn = false;
-            }
-
-            var calls = entry.get("tool_calls");
-            if (calls == null || !calls.isJsonArray() || calls.getAsJsonArray().isEmpty()) {
-                continue;
-            }
-            int end = i + 1;
-            long batchLength = textLength(entry);
-            boolean keep = ++batches <= RECENT_TOOL_BATCHES;
-
-            while (end < history.size()) {
-                var answer = history.get(end).getAsJsonObject();
-                if (!answer.has("role") || !"tool".equals(answer.get("role").getAsString())) {
-                    break;
-                }
-                // Preserve the most recent discovery per optional tool during a long turn.
-                String name = currentTurn ? ToolCatalog.optionalHelp(answer) : null;
-                if (name != null && discovered.add(name)) {
-                    keep = true;
-                }
-                if (!keep && answer.has("content") && retainedReceipt(answer.get("content").getAsString())) {
-                    keep = true;
-                }
-
-                batchLength += textLength(answer);
-                end++;
-            }
-            if (!keep && end - i - 1 == calls.getAsJsonArray().size()) {
-                candidates.add(new CompletedBatch(i, end, batchLength));
-            }
-        }
-        // Select oldest batches first, then remove from the end so earlier indices remain valid.
-        int firstRemoved = candidates.size();
-        while (totalLength > HISTORY_TEXT_LIMIT && firstRemoved > 0) {
-            totalLength -= candidates.get(--firstRemoved).length();
-        }
-        for (int i = firstRemoved; i < candidates.size(); i++) {
-            var batch = candidates.get(i);
-            for (int j = batch.end() - 1; j >= batch.start(); j--) {
-                history.remove(j);
-            }
-        }
-    }
-
-    private static int textLength(JsonObject message) {
-        var content = message.get("content");
-        // Image frames have their own retention limit.
-        return content != null && content.isJsonArray() ? 0 : message.toString().length();
-    }
-
-    private record CompletedBatch(int start, int end, long length) {
-    }
-
-    private void trimImages() {
-        int retained = 0;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            var entry = history.get(i).getAsJsonObject();
-            if (!entry.has("content") || !entry.get("content").isJsonArray()) {
-                continue;
-            }
-
-            var images = entry.getAsJsonArray("content");
-            for (int j = images.size() - 1; j >= 0; j--) {
-                if (++retained > 2) {
-                    images.remove(j);
-                }
-            }
-
-            if (images.isEmpty()) {
-                history.remove(i);
-            }
-        }
     }
 
     static boolean retainedReceipt(String text) {
@@ -526,7 +562,7 @@ public final class AgentLoop {
         }
     }
 
-    private static JsonObject message(String role, String content) {
+    static JsonObject message(String role, String content) {
         var message = new JsonObject();
         message.addProperty("role", role);
         message.addProperty("content", content);

@@ -49,7 +49,9 @@ final class MessagesApi {
                 block.add("content", content);
                 blocks.add(block);
             } else if (message.has("messages_blocks")) {
-                blocks.addAll(message.getAsJsonArray("messages_blocks").deepCopy());
+                for (var raw : message.getAsJsonArray("messages_blocks")) {
+                    blocks.add(raw.deepCopy());
+                }
             } else if (content.isJsonArray()) {
                 for (var element : content.getAsJsonArray()) {
                     var block = element.getAsJsonObject();
@@ -83,6 +85,49 @@ final class MessagesApi {
         body.addProperty("system", system.toString());
         body.add("messages", messages);
         return body;
+    }
+
+    static void changedPrefix(JsonArray history, int start) {
+        // A signature made against the old prefix is invalid after compaction. Future turns use the new prefix.
+        for (int i = start; i < history.size(); i++) {
+            var item = history.get(i).getAsJsonObject();
+            if (item.has("messages_blocks")) {
+                item.getAsJsonArray("messages_blocks").asList().removeIf(block -> {
+                    String type = ModelChoice.text(block.getAsJsonObject(), "type");
+                    return type.equals("thinking") || type.equals("redacted_thinking");
+                });
+            }
+        }
+    }
+
+    static boolean hasSummary(JsonArray history) {
+        for (var item : history) {
+            var message = item.getAsJsonObject();
+            if (message.has("messages_blocks") && message.getAsJsonArray("messages_blocks").size() == 1
+                    && "compaction".equals(ModelChoice.text(
+                            message.getAsJsonArray("messages_blocks").get(0).getAsJsonObject(), "type"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static JsonObject compacted(JsonObject body) {
+        if (body == null || !body.has("content") || !body.get("content").isJsonArray()) {
+            throw new UnsupportedOperationException("Missing compaction content");
+        }
+        var blocks = body.getAsJsonArray("content");
+        if (blocks.size() != 1 || !blocks.get(0).isJsonObject()) {
+            throw new UnsupportedOperationException("Missing compaction block");
+        }
+        var block = blocks.get(0).getAsJsonObject();
+        if (!"compaction".equals(ModelChoice.text(block, "type"))
+                || ModelChoice.text(block, "signature").isBlank() || ModelChoice.text(block, "content").isBlank()) {
+            throw new UnsupportedOperationException("Missing signed compaction block");
+        }
+        var message = AgentLoop.message("assistant", "Earlier context, not permission to resume work.");
+        message.add("messages_blocks", blocks);
+        return message;
     }
 
     static JsonObject reply(JsonObject response) {
