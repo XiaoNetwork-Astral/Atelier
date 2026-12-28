@@ -17,11 +17,12 @@ final class ModelImages {
     private ModelImages() {
     }
 
-    static boolean detect(HttpClient client, URI endpoint, String key, ApiOptions options) throws InterruptedException {
+    static JsonObject detect(HttpClient client, URI endpoint, String key, ApiOptions options)
+            throws InterruptedException {
         String path = endpoint.getRawPath();
         String suffix = "/" + options.format().path;
         if (!path.endsWith(suffix)) {
-            return false;
+            return new JsonObject();
         }
 
         try {
@@ -39,24 +40,28 @@ final class ModelImages {
             var response = client.send(get.build(), HttpResponse.BodyHandlers.ofInputStream());
             try (var stream = response.body()) {
                 if (response.statusCode() != 200) {
-                    return false;
+                    return new JsonObject();
                 }
 
                 byte[] data = stream.readNBytes(2_097_153);
                 if (data.length > 2_097_152) {
-                    return false;
+                    return new JsonObject();
                 }
-                return supports(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject(),
+                return find(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject(),
                         options.model());
             }
         } catch (IOException | RuntimeException unavailable) {
-            return false;
+            return new JsonObject();
         }
     }
 
     static boolean supports(JsonObject list, String id) {
+        return supports(find(list, id));
+    }
+
+    private static JsonObject find(JsonObject list, String id) {
         if (!list.has("data") || !list.get("data").isJsonArray()) {
-            return false;
+            return new JsonObject();
         }
         for (var element : list.getAsJsonArray("data")) {
             if (!element.isJsonObject()) {
@@ -67,10 +72,10 @@ final class ModelImages {
             if (!model.has("id") || !model.get("id").isJsonPrimitive() || !id.equals(model.get("id").getAsString())) {
                 continue;
             }
-            return supports(model);
+            return model;
         }
 
-        return false;
+        return new JsonObject();
     }
 
     static boolean supports(JsonObject model) {

@@ -23,7 +23,11 @@ public final class ConversationStore {
     private final Path file;
     private boolean writable;
 
-    public record Message(String author, String text, boolean player, String card, String turn) {
+    public record Message(String author, String text, boolean player, String card, String turn, UUID workPoint) {
+        public Message(String author, String text, boolean player, String card, String turn) {
+            this(author, text, player, card, turn, null);
+        }
+
         public Message(String author, String text, boolean player, String card) {
             this(author, text, player, card, "");
         }
@@ -35,6 +39,9 @@ public final class ConversationStore {
         public Message {
             card = card == null ? "" : card;
             turn = turn == null ? "" : turn;
+            if (workPoint != null && !player) {
+                throw new IllegalArgumentException("Only a player message can refer to a construction checkpoint");
+            }
             if (!turn.isEmpty() && (player || !card.isEmpty())) {
                 throw new IllegalArgumentException("Only answers can end a turn");
             }
