@@ -10,6 +10,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.WorkOrigin;
 
 /** Uploads belong to one player and dimension. Nothing is staged before the final packet. */
 public final class StructureUploads {
@@ -62,7 +63,7 @@ public final class StructureUploads {
             return pending.draft.finish(parameters);
         }
 
-        pending.expires = player.level().getGameTime() + 1200;
+        pending.expires = WorkOrigin.level(player).getGameTime() + 1200;
         pending.next++;
         incoming.put(request, pending);
         return null;

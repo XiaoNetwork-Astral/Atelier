@@ -269,13 +269,8 @@ public final class ActionReport {
         event.add("first", Values.point(edits.getFirst().pos()));
         event.add("last", Values.point(edits.getLast().pos()));
         var retained = new JsonArray();
-        for (var entry : action.excluded().entrySet()) {
-            if (!entry.getValue().equals("filtered by only")) {
-                retained.add(Values.point(entry.getKey()));
-                if (retained.size() >= 128) {
-                    break;
-                }
-            }
+        for (var point : HistoryExceptions.retained(action.excluded())) {
+            retained.add(Values.point(point));
         }
 
         event.add("retained", retained);

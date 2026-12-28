@@ -32,6 +32,7 @@ import it.unimi.dsi.fastutil.ints.IntArrayList;
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.SelectionAccess;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Index only decorations whose vanilla survival check reads a single, known neighbor. */
@@ -84,7 +85,7 @@ final class SupportCheck {
         if (samples.isEmpty() || !WorldSurvey.canRead(player)) {
             return;
         }
-        var level = player.level();
+        var level = WorkOrigin.level(player);
         var access = SelectionAccess.current(player);
         int count = samples.size();
         int unknown = 0;

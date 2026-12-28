@@ -21,6 +21,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type;
 import net.minecraft.resources.Identifier;
 
 public final class AtelierPackets {
+    public static final long REPLY_TIMEOUT_NANOS = 60_000_000_000L;
     private static final int MAX_TOOL_LENGTH = 64;
     public static final int MAX_ARGUMENTS_LENGTH = 10_000;
     public static final int MAX_PLACEMENT_RULES_LENGTH = 65_536;
@@ -28,9 +29,22 @@ public final class AtelierPackets {
     private static final int MAX_REPLY_LENGTH = 200_000;
     private static final int MAX_DISPLAY_LENGTH = 200_000;
 
+    public static final Type<HistoryPreference> HISTORY_TYPE = new Type<>(id("history_preference"));
     public static final Type<Request> REQUEST_TYPE = new Type<>(id("request"));
     public static final Type<Reply> REPLY_TYPE = new Type<>(id("reply"));
     public static final Type<Display> DISPLAY_TYPE = new Type<>(id("display"));
+
+    // The client can request retention of its own server receipts, never supply edits or permissions.
+    public record HistoryPreference(boolean persistent) implements CustomPacketPayload {
+        @Override
+        public Type<HistoryPreference> type() {
+            return HISTORY_TYPE;
+        }
+    }
+
+    public static final StreamCodec<RegistryFriendlyByteBuf, HistoryPreference> HISTORY_CODEC = StreamCodec.of(
+            (buffer, packet) -> buffer.writeBoolean(packet.persistent()),
+            buffer -> new HistoryPreference(buffer.readBoolean()));
 
     public static final StreamCodec<RegistryFriendlyByteBuf, Request> REQUEST_CODEC = StreamCodec.of(
             (buffer, packet) -> {
@@ -101,12 +115,14 @@ public final class AtelierPackets {
     public static boolean readOnly(String tool, JsonObject args) {
         String op = args.has("op") && args.get("op").isJsonPrimitive() ? args.get("op").getAsString() : "";
         return switch (tool) {
-            case "atelier_axiom", "axiom_scene", "repair_page", "receipt_lookup", "selection_masks", "scene",
+            case "atelier_axiom", "axiom_scene", "axiom_buffer", "repair_page", "receipt_lookup", "selection_masks",
+                    "scene",
                     "atelier_survey", "structure_export" ->
                 true;
             case "atelier_scratch" -> Set.of("read", "limits").contains(op);
             case "atelier_nbt" -> Set.of("read", "diff", "inspect", "simulate").contains(op);
-            case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait").contains(op);
+            case "atelier_action" -> Set.of("", "list", "status", "details", "parameters", "wait", "readable")
+                    .contains(op);
             case "atelier_project" -> Set.of("", "resume", "list", "history", "projects", "get").contains(op);
             default -> false;
         };
@@ -123,13 +139,14 @@ public final class AtelierPackets {
         if ("atelier_build".equals(tool)) {
             return MAX_ARGUMENTS_LENGTH + MAX_PLACEMENT_RULES_LENGTH;
         }
-        return "structure_import".equals(tool) || "axiom_apply".equals(tool)
+        return "structure_import".equals(tool) || "axiom_apply".equals(tool) || "axiom_buffer".equals(tool)
                 ? MAX_ARGUMENTS_LENGTH + MAX_STRUCTURE_BYTES / 3 * 4 + 10
                 : MAX_ARGUMENTS_LENGTH;
     }
 
     public static void register() {
         PayloadTypeRegistry.serverboundPlay().register(REQUEST_TYPE, REQUEST_CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(HISTORY_TYPE, HISTORY_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(REPLY_TYPE, REPLY_CODEC);
         PayloadTypeRegistry.clientboundPlay().register(DISPLAY_TYPE, DISPLAY_CODEC);
     }

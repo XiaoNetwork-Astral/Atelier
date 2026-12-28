@@ -44,11 +44,15 @@ import me.bluefunny.atelier.edit.HistoryStorage;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.edit.SectionCells;
+import me.bluefunny.atelier.edit.Stamp;
 import me.bluefunny.atelier.edit.StructureUploads;
+import me.bluefunny.atelier.edit.Terrain;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.network.ProjectionRange;
+import me.bluefunny.atelier.protocol.HistoryAreas;
 import me.bluefunny.atelier.protocol.ProjectRegions;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.ExactSurvey;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** All callbacks run on the owning server's thread. Reconnecting does not grant a new action id. */
@@ -71,7 +75,63 @@ final class Worksite {
     private final Map<String, BuildHistory> projects = new HashMap<>();
 
     private record Boundary(String conversation, BuildHistory project, int size, Map<UUID, Integer> offsets,
-            Map<UUID, List<NativeBatch.Edit>> drafts) {
+            Map<UUID, List<NativeBatch.Edit>> drafts, List<BuildAction> archived) {
+    }
+
+    void retainHistory(boolean enabled) {
+        book.undo().retain(enabled ? marks.undo() : null);
+    }
+
+    private final Map<Object, String> readingHistory = new HashMap<>();
+
+    private CompletableFuture<ProjectUndo.Point> loadHistory(ServerPlayer player, ProjectUndo.Query query) {
+        requireBuild(player);
+        var project = history;
+        var mask = access();
+        var token = new Object();
+        String conversation = query.conversation();
+        boolean latest = query.target() == null;
+        int size = liveCount(project, conversation);
+        var pending = latest
+                ? project.pending().stream()
+                        .filter(action -> !action.finished() && (conversation.isEmpty()
+                                || action.conversation().equals(conversation)))
+                        .toList()
+                : List.<BuildAction>of();
+        readingHistory.put(token, conversation);
+        return book.undo().load(level, owner, project, book.actionOrder(), query, slices,
+                visitor -> scratch != null && scratch.canEditNbt(visitor),
+                () -> !readingHistory.containsKey(token) || project != history || !mask.equals(access())
+                        || player.isRemoved() || WorkOrigin.level(player) != level || !NativeBatch.canBuild(player)
+                        || latest && (size != liveCount(project, conversation)
+                                || pending.stream().anyMatch(BuildAction::finished)))
+                .whenComplete((point, error) -> readingHistory.remove(token));
+    }
+
+    private static int liveCount(BuildHistory project, String conversation) {
+        return conversation.isEmpty() ? project.actions().size() : project.conversation(conversation).size();
+    }
+
+    CompletableFuture<JsonObject> rewind(ServerPlayer player, JsonObject args, boolean apply) {
+        requireBuild(player);
+        var marker = Values.id(args, "marker");
+        var conversation = Values.id(args, "conversation").toString();
+        var current = boundaries.get(marker);
+        var query = current == null ? book.undo().rewind(marker, conversation, book.selected()) : null;
+        if (query == null) {
+            return apply
+                    ? prepareRewind(player, args, current)
+                    : CompletableFuture.completedFuture(checkRewindPoint(player, args, current));
+        }
+
+        return loadHistory(player, query).thenCompose(point -> {
+            var boundary = point == null
+                    ? null
+                    : new Boundary(conversation, history, 0, point.offsets(), Map.of(), point.actions());
+            return apply
+                    ? prepareRewind(player, args, boundary)
+                    : CompletableFuture.completedFuture(checkRewindPoint(player, args, boundary));
+        });
     }
 
     private final Map<UUID, Boundary> boundaries = new LinkedHashMap<>();
@@ -95,27 +155,32 @@ final class Worksite {
             }
         }
 
-        if (boundaries.size() >= 4096 && !boundaries.containsKey(marker)) {
+        if (boundaries.size() >= ProjectUndo.POINTS && !boundaries.containsKey(marker)) {
             boundaries.remove(boundaries.keySet().iterator().next());
         }
-        boundaries.putIfAbsent(marker,
-                new Boundary(conversation, history, history.conversation(conversation).size(), offsets, drafts));
-        return checkRewindPoint(player, args);
+        var previous = boundaries.putIfAbsent(marker,
+                new Boundary(conversation, history, history.conversation(conversation).size(), offsets, drafts, null));
+        // A staged design needs its original in-memory snapshot and review. Never resurrect it from a chat.
+        if (previous == null && drafts.isEmpty() && book.undo().enabled()) {
+            book.undo().mark(marker, conversation, book.selected(), offsets);
+            book.setDirty();
+        }
+        var reply = checkRewindPoint(player, args, boundaries.get(marker));
+        reply.addProperty("persistent", previous == null && drafts.isEmpty() && book.undo().enabled());
+        return reply;
     }
 
-    JsonObject checkRewindPoint(ServerPlayer player, JsonObject args) {
+    private JsonObject checkRewindPoint(ServerPlayer player, JsonObject args, Boundary boundary) {
         requireBuild(player);
-        var boundary = boundaries.get(Values.id(args, "marker"));
         var result = new JsonObject();
         result.addProperty("available", boundary != null && boundary.project() == history
                 && boundary.conversation().equals(Values.id(args, "conversation").toString()));
         return result;
     }
 
-    CompletableFuture<JsonObject> prepareRewind(ServerPlayer player, JsonObject args) {
+    private CompletableFuture<JsonObject> prepareRewind(ServerPlayer player, JsonObject args, Boundary boundary) {
         requireBuild(player);
         var conversation = Values.id(args, "conversation").toString();
-        var boundary = boundaries.get(Values.id(args, "marker"));
         if (boundary == null || !conversation.equals(boundary.conversation()) || boundary.project() != history) {
             throw new IllegalStateException("Unknown rewind point in this conversation");
         }
@@ -138,7 +203,9 @@ final class Worksite {
             throw new IllegalStateException("Rewind id already used");
         }
 
-        var entries = history.conversation(conversation);
+        var live = history.conversation(conversation);
+        int liveCount = live.size();
+        var entries = boundary.archived() == null ? live : boundary.archived();
         if (args.has("compensate")) {
             var original = history.get(Values.id(args, "compensate"));
             if (entries.isEmpty() || entries.getLast() != original || !original.agent().equals("Player@" + conversation)
@@ -148,7 +215,9 @@ final class Worksite {
             }
         }
 
+        var sourceAccess = access();
         var plan = new RewindPlan();
+        var reversing = new ArrayList<BuildAction>();
         int count = entries.size();
         for (int i = 0; i < count; i++) {
             var action = entries.get(i);
@@ -162,7 +231,16 @@ final class Worksite {
                 throw new IllegalStateException("Wait for construction to finish");
             }
 
-            plan.add(action.changes(), boundary.offsets().getOrDefault(action.id(), 0));
+            int start = boundary.offsets().getOrDefault(action.id(), 0);
+            if (start < action.changes().size()) {
+                if (history.contains(action.id())) {
+                    access().checkRead(action);
+                } else {
+                    previous(args, action.id());
+                }
+                reversing.add(action);
+                plan.add(action.changes(), start);
+            }
         }
         var token = new Object();
         if (loadingRewinds.putIfAbsent(conversation, token) != null) {
@@ -170,8 +248,10 @@ final class Worksite {
         }
 
         BooleanSupplier cancelled = () -> loadingRewinds.get(conversation) != token
-                || player.level() != level || player.isRemoved() || history != boundary.project()
-                || !NativeBatch.canBuild(player) || entries.size() != count
+                || !sourceAccess.equals(access())
+                || WorkOrigin.level(player) != level || player.isRemoved() || history != boundary.project()
+                || !NativeBatch.canBuild(player) || history.conversation(conversation).size() != liveCount
+                || boundary.archived() != null && !book.undo().enabled()
                 || planning.values().stream().anyMatch(a -> a.agent().endsWith("@" + conversation));
         try {
             return plan.prepare(slices, cancelled).thenCompose(edits -> {
@@ -188,6 +268,8 @@ final class Worksite {
                     }
                     var action = BuildAction.restoration(request, owner, "Player@" + conversation,
                             args.has("compensate") ? "Rewind recovery" : "Rewind", 4096, edits);
+                    reversing.forEach(action::reverseOf);
+                    action.checkInstruments(player);
                     return checkRewind(player, action, args, cancelled)
                             .whenComplete((v, error) -> {
                                 if (!history.contains(request)) {
@@ -251,6 +333,7 @@ final class Worksite {
             if (history.contains(action.id()) || book.contains(action.id()) || planning.containsKey(action.id())) {
                 throw new IllegalStateException("Rewind id already used");
             }
+            action.checkInstruments(player);
             checkAssignment(args, edits);
             if (!protections.equals(book.protections())) {
                 return conflicted(1);
@@ -445,7 +528,7 @@ final class Worksite {
 
         BooleanSupplier stale = () -> token.cancelled || preparing.get(id) != token
                 || history != project
-                || player.level() != level || player.isRemoved();
+                || WorkOrigin.level(player) != level || player.isRemoved();
         try {
             var validation = new EditScan(actions, player, marks, scope);
             return validation.run(slices, () -> stale.getAsBoolean() || revisions.get(id) != revision, Set.of(),
@@ -617,7 +700,7 @@ final class Worksite {
 
         if (checked == null) {
             var selections = access();
-            dependencies.addAll(Connections.changed(level, actions, pos -> !selections.hiddenCell(pos)));
+            dependencies.addAll(Connections.changed(level, actions, pos -> selections.readableNeighbor(level, pos)));
         }
         if (!dependencies.isEmpty()) {
             dependencies.addAll(changes.keySet());
@@ -628,9 +711,7 @@ final class Worksite {
         var supplied = Values.text(args, "confirm", "");
         if (!changes.isEmpty()) {
             if (!presenting && prior != null && prior.token().equals(supplied) && changes.equals(prior.changes())) {
-                for (var a : actions) {
-                    a.rebase(changes);
-                }
+                BuildAction.rebase(actions, changes);
             } else {
                 var conflict = reread(changes.keySet());
                 if (!presenting) {
@@ -735,7 +816,7 @@ final class Worksite {
     }
 
     private record PendingPlan(UUID request, JsonObject arguments, String agent, String label, int pace, int interval,
-            UUID design, boolean preview, CompletableFuture<JsonObject> receipt) {
+            UUID design, boolean preview, CompletableFuture<JsonObject> receipt, SiteMarks.Inspection inspection) {
     }
 
     private final HistoryStorage storage;
@@ -760,7 +841,7 @@ final class Worksite {
         this.scratch = scratch;
         this.storage = storage;
         this.peers = peers;
-        level = player.level();
+        level = WorkOrigin.level(player);
         owner = player.getUUID();
         book = ProjectBook.get(level, owner);
         select();
@@ -861,7 +942,7 @@ final class Worksite {
 
             for (var action : site.history.pending()) {
                 if (!action.finished() && (site != this || !action.agent().endsWith("@" + conversation))
-                        && action.edits().stream().anyMatch(e -> area.contains(e.pos()))) {
+                        && action.reserves(area)) {
                     throw new IllegalStateException("Another conversation is editing this area");
                 }
             }
@@ -1014,11 +1095,44 @@ final class Worksite {
         return states;
     }
 
+    private final Map<Object, String> surveys = new HashMap<>();
+
     CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args) {
         var target = scope;
-        return WorldSurvey.measure(player, args,
-                (view, cells) -> marks.observe(target, Values.text(args, "conversation", ""), view, cells),
-                projection(args));
+        var overlay = projection(args);
+        String reader = Values.text(args, "conversation", "");
+        var scan = ExactSurvey.begin(player, args, overlay);
+        if (scan == null) {
+            return WorldSurvey.measure(player, args, (view, cells) -> marks.observe(target, reader, view, cells),
+                    overlay);
+        }
+
+        var rules = access();
+        UUID design = args.has("review") ? Values.id(args, "review") : null;
+        var revision = design == null ? null : revisions.get(design);
+        var inspection = marks.new Inspection();
+        var token = new Object();
+        surveys.put(token, reader);
+        BooleanSupplier cancelled = () -> !surveys.containsKey(token) || !target.equals(scope)
+                || player.isRemoved() || WorkOrigin.level(player) != level || !WorldSurvey.canRead(player)
+                || !rules.equals(access()) || !inspection.changed.isEmpty()
+                || design != null && revision != revisions.get(design);
+        return slices.run(() -> scan.advance(player, cancelled, inspection::source), () -> {
+            if (cancelled.getAsBoolean()) {
+                throw new IllegalStateException("Survey, source or permissions changed during measurement");
+            }
+
+            return scan.finish();
+        }).thenCompose(result -> {
+            if (result.has("error")) {
+                return CompletableFuture.completedFuture(result);
+            }
+            return marks.observe(target, reader, inspection, scan.observed(), slices, cancelled)
+                    .thenApply(ignored -> result);
+        }).whenComplete((value, failure) -> {
+            surveys.remove(token);
+            inspection.close();
+        });
     }
 
     // Retry only verified differences. Extra supports pass through ordinary draft
@@ -1055,7 +1169,7 @@ final class Worksite {
             int count = r.targets.size();
             var scan = new EditScan(r.goals, player, marks, scope).bySection(r.targets);
             var protections = book.protections();
-            BooleanSupplier stale = () -> player.level() != level || player.isRemoved()
+            BooleanSupplier stale = () -> WorkOrigin.level(player) != level || player.isRemoved()
                     || repairs.get(id) != r || r.project != history || r.targets.size() != count;
             return scan.run(
                     slices, stale, r.references.keySet(), (goal, range, view, reshaped) -> r.inspect(goal, range, view,
@@ -1191,8 +1305,37 @@ final class Worksite {
         }, finish);
     }
 
+    CompletableFuture<JsonObject> stamp(ServerPlayer player, JsonObject args) {
+        return submit(player, args, (cancelled, inspection) -> {
+            var stamp = Stamp.begin(player, args, projection(args), inspection::source);
+            return slices.run(() -> stamp.advance(cancelled), stamp::finish);
+        });
+    }
+
+    CompletableFuture<JsonObject> terrain(ServerPlayer player, JsonObject args) {
+        return submit(player, args,
+                (cancelled, inspection) -> Terrain.plan(player, args, projection(args), inspection::source));
+    }
+
+    CompletableFuture<JsonObject> build(ServerPlayer player, JsonObject args) {
+        return submit(player, args, (cancelled, inspection) -> {
+            var shapes = BuildPlan.rasterize(level, args);
+            return slices.run(() -> {
+                if (cancelled.getAsBoolean()) {
+                    throw new IllegalStateException("Cancelled while preparing geometry");
+                }
+                return CompletableFuture.completedFuture(shapes.advance());
+            }, shapes::finish);
+        });
+    }
+
     CompletableFuture<JsonObject> submit(ServerPlayer player, JsonObject args,
             Supplier<CompletableFuture<BuildPlan>> make) {
+        return submit(player, args, (cancelled, inspection) -> make.get());
+    }
+
+    private CompletableFuture<JsonObject> submit(ServerPlayer player, JsonObject args,
+            BiFunction<BooleanSupplier, SiteMarks.Inspection, CompletableFuture<BuildPlan>> make) {
         UUID request = requestId(args);
         if (history.contains(request)) {
             checkOwner(args, history.get(request));
@@ -1201,9 +1344,6 @@ final class Worksite {
         }
 
         if (book.contains(request)) {
-            if (!access().hidden().isEmpty()) {
-                throw new IllegalArgumentException("Archived data unavailable");
-            }
             return CompletableFuture.completedFuture(previous(args, request));
         }
 
@@ -1239,10 +1379,26 @@ final class Worksite {
         int interval = Values.integer(args, "interval", 0, 0, 200);
 
         var receipt = new CompletableFuture<JsonObject>();
-        var pending = new PendingPlan(request, args, agent, label, pace, interval, design, preview, receipt);
+        var inspection = marks.new Inspection();
+        var pending = new PendingPlan(request, args, agent, label, pace, interval, design, preview, receipt,
+                inspection);
+        receipt.whenComplete((ignored, failure) -> inspection.close());
         planning.put(request, pending);
         try {
-            make.get().thenCompose(plan -> preparePlan(player, pending, plan))
+            var rules = access();
+            var version = design == null ? null : revisions.get(design);
+            BooleanSupplier cancelled = () -> receipt.isDone() || player.isRemoved()
+                    || WorkOrigin.level(player) != level
+                    || !rules.equals(access()) || !NativeBatch.canBuild(player) || !inspection.changed.isEmpty()
+                    || design != null && version != revisions.get(design);
+            make.apply(cancelled, inspection)
+                    .thenCompose(plan -> {
+                        if (cancelled.getAsBoolean()) {
+                            throw new IllegalStateException(
+                                    "Source, projection or permissions changed during planning");
+                        }
+                        return preparePlan(player, pending, plan);
+                    })
                     .whenComplete((result, failure) -> completePlan(pending, result, failure));
         } catch (RuntimeException failure) {
             completePlan(pending, null, failure);
@@ -1282,17 +1438,34 @@ final class Worksite {
         var overlay = projection(args);
         var protections = book.protections();
         var rules = access();
-        var links = args.has("parts") || args.has("instrument") || plan.fromScratch()
-                ? new Connections.Plan(level, pos -> !rules.hiddenCell(pos), overlay::find,
-                        neighbors(player, args, plan))
-                : null;
-        var assembled = new DraftAssembly(plan.paged(), links);
         var reader = Values.text(args, "conversation", "");
+        boolean connect = args.has("parts") || plan.fromScratch()
+                || args.has("instrument") && !plan.feedback().has("biome");
+        var regions = controlled(reader);
+        var links = connect
+                ? new Connections.Plan(level, pos -> rules.readableNeighbor(level, pos), overlay::find,
+                        neighbors(player, args, plan, regions), pending.inspection()::source)
+                : null;
+        var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
+        var reserved = args.has("reserved")
+                ? args.getAsJsonArray("reserved").asList().stream().map(e -> Values.box(e.getAsJsonObject())).toList()
+                : List.<BlockBox>of();
+        Predicate<BlockPos> mayReplace;
+        if (!reserved.isEmpty()) {
+            mayReplace = pos -> (allowed == null || allowed.contains(pos)) && !covers(reserved, pos);
+        } else {
+            mayReplace = allowed == null ? null : allowed::contains;
+        }
+        var assembled = new DraftAssembly(plan.paged(), links, marks.new Proposal(scope), regions);
 
         // Permissions, protections and the reviewed version can change between survey pages.
         Runnable guard = () -> {
             requireBuild(player);
             plan.checkScratchAccess();
+            if (plan.workspace()) {
+                WorldSurvey.checkRegion(player, Values.box(args));
+                AxiomCanvas.tools(args).forEach(tool -> tool.require(player));
+            }
             plan.importAccess().require(player);
             if (plan.requiresNbt()) {
                 if (!preview || scratch == null) {
@@ -1300,6 +1473,9 @@ final class Worksite {
                 }
 
                 scratch.requireNbt(player);
+            }
+            if (!pending.inspection().changed.isEmpty() || assembled.proposal.changed()) {
+                throw new IllegalStateException("The source or target changed between pages. Read it again.");
             }
             if (receipt.isDone() || design != null && revision != revisions.get(design)
                     || !rules.equals(access()) || !protections.equals(book.protections())) {
@@ -1311,11 +1487,14 @@ final class Worksite {
         Supplier<CompletableFuture<Boolean>> step = () -> {
             guard.run();
             if (plan.paged()) {
+                if (plan.scanningGround()) {
+                    return plan.scanGround(player, overlay, receipt::isDone, guard);
+                }
                 if (!plan.nextPage()) {
                     return CompletableFuture.completedFuture(false);
                 }
 
-                if (plan.targets().isEmpty()) {
+                if (!plan.hasPage()) {
                     return CompletableFuture.completedFuture(true);
                 }
             }
@@ -1323,21 +1502,21 @@ final class Worksite {
                 guard.run();
                 var positions = new SectionCells();
                 positions.addAll(plan.observedReferences());
-                positions.addAll(plan.targets());
+                positions.addAll(plan.observedTargets());
                 positions.sections((id, cells) -> {
-                    assembled.observed.add(id, cells);
-                    if (plan.paged()) {
-                        var pos = SectionPos.of(id)
-                                .relativeToBlockPos((short) cells.nextSetBit(0));
-                        marks.watch(scope, view.chunk(pos), id, cells);
+                    var pos = SectionPos.of(id).relativeToBlockPos((short) cells.nextSetBit(0));
+                    var chunk = view.chunk(pos);
+                    if (chunk == null) {
+                        throw new IllegalStateException("No current data at " + pos.toShortString());
                     }
+                    assembled.proposal.watch(chunk, id, cells);
                 });
 
                 if (!marks.stale(scope, reader, positions).isEmpty()) {
                     return false;
                 }
                 var part = plan.prepare(player, view.withProjection(overlay), protections);
-                assembled.append(plan, part);
+                assembled.append(plan, part, mayReplace);
                 return plan.paged();
             });
         };
@@ -1354,52 +1533,94 @@ final class Worksite {
 
     private CompletableFuture<JsonObject> finishPlan(ServerPlayer player, PendingPlan pending, BuildPlan plan,
             DraftAssembly assembled, String reader, Runnable guard) {
-        var args = pending.arguments();
         guard.run();
         var changes = marks.stale(scope, reader, assembled.observed);
         if (!changes.isEmpty()) {
             return CompletableFuture.completedFuture(reread(changes));
         }
-
-        var draft = assembled.finish(plan);
-        var neighbors = assembled.updates();
-        var replaced = assembled.replaced;
-        changes = marks.stale(scope, reader, assembled.observed);
-        if (!changes.isEmpty()) {
-            return CompletableFuture.completedFuture(reread(changes));
+        if (assembled.needsConnections()) {
+            return slices.run(() -> assembled.connect(player, pending.receipt()::isDone, guard),
+                    () -> finishPlan(player, pending, plan, assembled, reader, guard)).thenCompose(future -> future);
         }
 
-        checkAssignment(args, draft.edits());
-        if (!pending.preview() || plan.requiresNbt()) {
+        var args = pending.arguments();
+        var draft = assembled.finish(plan);
+        var targets = assigned(args, draft.edits());
+        boolean construction = !pending.preview() || plan.requiresNbt();
+        if (construction) {
             checkConstruction(reader, draft.edits());
         }
+        checkPlan(targets, construction, assembled, reader);
+        Supplier<CompletableFuture<JsonObject>> prepare = () -> {
+            guard.run();
+            var design = pending.design();
+            if (design != null) {
+                for (var old : history.pending()) {
+                    if (design.equals(old.design()) && old.staged() && !old.finished()) {
+                        access().checkRead(old);
+                        assembled.revise(old);
+                    }
+                }
+            }
+
+            if (!assembled.preparing()) {
+                return CompletableFuture.completedFuture(accept(player, pending, plan, draft, assembled));
+            }
+
+            return slices.run(() -> {
+                guard.run();
+                return CompletableFuture.completedFuture(assembled.advance(draft.edits()));
+            }, () -> {
+                guard.run();
+                var stale = marks.stale(scope, reader, assembled.observed);
+                if (!stale.isEmpty()) {
+                    return reread(stale);
+                }
+                checkPlan(targets, construction, assembled, reader);
+                return accept(player, pending, plan, draft, assembled);
+            });
+        };
 
         if (plan.nbt() != null && !draft.edits().isEmpty()) {
             var samples = plan.nbt().samples(draft.edits());
             if (!samples.isEmpty()) {
                 return scratch.validate(player, samples, NbtTrial.MIN_TICKS, false, guard,
                         plan.fromScratch() ? Values.id(args, "lease") : null)
-                        .thenApply(report -> {
+                        .thenCompose(report -> {
                             guard.run();
-
-                            // The NBT trial advances the server clock. Check the observations again before accepting.
                             var stale = marks.stale(scope, reader, assembled.observed);
                             if (!stale.isEmpty()) {
-                                return reread(stale);
+                                return CompletableFuture.completedFuture(reread(stale));
                             }
-                            checkConstruction(reader, draft.edits());
+
+                            checkPlan(targets, construction, assembled, reader);
                             plan.feedback().add("nbtTrial", report);
-                            return accept(player, pending, plan, draft, neighbors, replaced, assembled);
+                            return prepare.get();
                         });
             }
         }
 
-        return CompletableFuture.completedFuture(
-                accept(player, pending, plan, draft, neighbors, replaced, assembled));
+        return prepare.get();
+    }
+
+    private void checkPlan(SectionCells targets, boolean construction, DraftAssembly assembled, String reader) {
+        // The request bounds are immutable and the guard pins masks and protections. Only the
+        // live claims and pending actions can change while validating NBT or copying old pages.
+        if (construction || !assembled.indirect.isEmpty()) {
+            var current = controlled(reader);
+            if (!assembled.regions.equals(current)
+                    && (construction && !targets.coveredBy(current) || !assembled.indirect.coveredBy(current))) {
+                throw new IllegalStateException("Writable selections changed during preparation. Retry.");
+            }
+        }
+        checkConflicts(reader, targets);
+        if (!assembled.indirect.isEmpty()) {
+            checkConflicts(reader, assembled.indirect);
+        }
     }
 
     private JsonObject accept(ServerPlayer player, PendingPlan pending, BuildPlan plan, BuildPlan.Draft draft,
-            Map<BlockPos, NativeBatch.Edit> neighbors, SectionCells replaced, DraftAssembly assembled) {
+            DraftAssembly assembled) {
         var args = pending.arguments();
         var design = pending.design();
         var action = new BuildAction(pending.request(), owner, pending.agent(), pending.label(), pending.pace(),
@@ -1419,31 +1640,22 @@ final class Worksite {
         if (args.has("instrument")) {
             action.instruments(AxiomCanvas.tools(args));
         }
-        action.checkInstruments(player);
         action.recordPlan(draft, plan.feedback());
+        assembled.inherit(action, plan.inheritedTargets());
+        action.checkInstruments(player);
+        if (plan.workspace()) {
+            // The editor can sample every input cell, including pages where it submitted no changes.
+            action.sourceArea(Values.box(args));
+        } else if (args.has("source") && args.get("source").isJsonObject()
+                && args.getAsJsonObject("source").has("from")) {
+            action.sourceArea(Values.box(args.getAsJsonObject("source")));
+        }
+        // Terrain and connection reads can extend beyond the nominal canvas or source box.
+        action.observedInputs(pending.inspection().read);
         access().checkRead(action);
         if (design != null) {
             if (reviews.containsKey(design) && !confirmations.containsKey(design)) {
                 throw new IllegalStateException("Design already under review");
-            }
-            // A target matching the world still withdraws this design's previous edit.
-            // Never withdraw a delegated or reserved position outside the caller's authority.
-            if (args.has("assignment") || args.has("reserved")) {
-                var allowed = args.has("assignment")
-                        ? Values.box(args.getAsJsonObject("assignment"))
-                        : null;
-                var excluded = args.has("reserved")
-                        ? args.getAsJsonArray("reserved").asList().stream()
-                                .map(e -> Values.box(e.getAsJsonObject())).toList()
-                        : List.<BlockBox>of();
-                replaced.removeIf(pos -> allowed != null && !allowed.contains(pos)
-                        || excluded.stream().anyMatch(box -> box.contains(pos)));
-            }
-
-            var previous = history.pending().stream()
-                    .filter(old -> design.equals(old.design()) && old.staged() && !old.finished()).toList();
-            for (var old : previous) {
-                access().checkRead(old);
             }
 
             for (var entry : repairs.entrySet()) {
@@ -1455,40 +1667,28 @@ final class Worksite {
                     throw new IllegalStateException("Repair belongs to another conversation");
                 }
 
-                cycle.checkAddition(action, replaced);
+                cycle.checkAddition(action, assembled.replaced);
                 if (cycle.replanning()) {
                     action.stageRepair(design, entry.getKey());
                 }
             }
 
-            if (confirmations.remove(design) != null) {
-                reviews.remove(design);
-            }
-            for (var old : previous) {
-                boolean revised = old.supersede(replaced);
-                if (old.reconnect(neighbors) || revised) {
-                    project(player, old);
-                }
-            }
         }
 
-        history.add(action);
-        assembled.accepted();
-        draft.dependencies().keySet().forEach(this::watch);
-        if (!plan.paged()) {
-            for (var edit : action.edits()) {
-                watch(edit.pos());
-                if (edit.support() != null) {
-                    watch(edit.support().pos());
-                }
-            }
+        var changed = assembled.install(history, action);
+        if (design != null && confirmations.remove(design) != null) {
+            reviews.remove(design);
         }
 
         if (!pending.preview()) {
             action.start(level.getGameTime() + 1);
         }
         book.accept(action, args);
+        assembled.proposal.accept();
         if (design != null) {
+            for (var old : changed) {
+                project(player, old);
+            }
             project(player, action);
         }
 
@@ -1498,48 +1698,68 @@ final class Worksite {
 
     // Validate the actual edits, including expanded shapes, stamps and structure imports.
     private void checkAssignment(JsonObject args, List<NativeBatch.Edit> edits) {
+        checkConflicts(Values.text(args, "conversation", ""), assigned(args, edits));
+    }
+
+    private static SectionCells assigned(JsonObject args, List<NativeBatch.Edit> edits) {
         var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
-        var excluded = args.has("reserved")
-                ? args.getAsJsonArray("reserved").asList().stream()
-                        .map(e -> Values.box(e.getAsJsonObject())).toList()
-                : List.<BlockBox>of();
         var positions = new SectionCells();
+        boolean outside = false;
         if (edits instanceof EditPages pages) {
+            // A single assignment is a box. Its two corners suffice even for sparse, thin pages.
+            var bounds = pages.bounds();
+            outside = allowed != null && bounds != null
+                    && (!allowed.contains(bounds.min()) || !allowed.contains(bounds.max()));
             for (var page : pages.pages()) {
                 positions.add(page.section(), page.cells());
             }
         } else {
             for (var edit : edits) {
+                if (allowed != null && !allowed.contains(edit.pos())) {
+                    outside = true;
+                    break;
+                }
                 positions.add(edit.pos());
             }
         }
-
-        if (allowed != null && positions.stream().anyMatch(p -> !allowed.contains(p))
-                || excluded.stream().anyMatch(positions::overlaps)) {
+        var excluded = args.has("reserved")
+                ? args.getAsJsonArray("reserved").asList().stream()
+                        .map(e -> Values.box(e.getAsJsonObject())).toList()
+                : List.<BlockBox>of();
+        if (outside || excluded.stream().anyMatch(positions::overlaps)) {
             throw new IllegalStateException("Edit outside the assigned area or reserved by another agent");
         }
-        String scope = Values.text(args, "conversation", "");
+        return positions;
+    }
+
+    private void checkConflicts(String scope, SectionCells positions) {
         checkClaims(scope, positions);
         if (!scope.isEmpty()) {
             for (var action : history.pending()) {
                 if (!action.finished() && !action.agent().endsWith("@" + scope)
-                        && action.intersects(positions)) {
+                        && action.reserves(positions)) {
                     throw new IllegalStateException("Another conversation is editing this block");
                 }
             }
         }
     }
 
-    private static JsonObject receipt(BuildAction action) {
+    private void addFeedback(JsonObject result, BuildAction action) {
+        var mask = access();
+        if (!action.feedback().isEmpty()
+                && (mask.hidden().isEmpty() || HistoryAreas.readable(action.feedback(), mask::privateArea))) {
+            result.add("feedback", action.feedback());
+        }
+    }
+
+    private JsonObject receipt(BuildAction action) {
         var result = ActionReport.summary(action);
         if (action.staged()) {
             result.addProperty("design", action.design().toString());
         }
 
         ActionReport.addExceptions(result, action.excluded(), "excluded");
-        if (!action.feedback().isEmpty()) {
-            result.add("feedback", action.feedback());
-        }
+        addFeedback(result, action);
         return result;
     }
 
@@ -1717,6 +1937,57 @@ final class Worksite {
         return chunk == null ? "unknown" : BlockStateParser.serialize(chunk.getBlockState(pos));
     }
 
+    CompletableFuture<JsonObject> actionRequest(ServerPlayer player, JsonObject args) {
+        String operation = Values.text(args, "op", "");
+        if (!book.undo().enabled() || !operation.equals("undo") && !operation.equals("redo")) {
+            return CompletableFuture.completedFuture(action(player, args));
+        }
+
+        requireBuild(player);
+        if (args.has("request") && book.contains(Values.id(args, "request"))) {
+            return CompletableFuture.completedFuture(action(player, args));
+        }
+        if (args.has("action")) {
+            var id = Values.id(args, "action");
+            if (!history.contains(id)) {
+                previous(args, id);
+            }
+        }
+        return loadHistory(player, book.undo().inverse(args)).thenApply(ignored -> action(player, args));
+    }
+
+    private JsonObject readableActions(JsonObject args) {
+        var requested = args.getAsJsonArray("actions");
+        if (requested == null || requested.size() > 128) {
+            throw new IllegalArgumentException("Expected one page of action ids");
+        }
+
+        var readable = new JsonArray();
+        for (var item : requested) {
+            var id = UUID.fromString(item.getAsString());
+            try {
+                if (history.contains(id)) {
+                    var action = history.get(id);
+                    checkOwner(args, action);
+                    access().checkRead(action);
+                } else {
+                    if (!book.contains(id)) {
+                        continue;
+                    }
+                    previous(args, id);
+                }
+
+                readable.add(id.toString());
+            } catch (IllegalArgumentException | IllegalStateException ignored) {
+                // Do not distinguish absent, hidden and out-of-scope receipts.
+            }
+        }
+
+        var result = new JsonObject();
+        result.add("actions", readable);
+        return result;
+    }
+
     JsonObject action(ServerPlayer player, JsonObject args) {
         String operation = Values.text(args, "op", args.has("action") ? "status" : "list");
         if (operation.equals("stop") && !args.has("action")) {
@@ -1731,6 +2002,9 @@ final class Worksite {
 
         if (!operation.equals("stop") && !WorldSurvey.canRead(player)) {
             throw new IllegalStateException("World read access revoked");
+        }
+        if (operation.equals("readable")) {
+            return readableActions(args);
         }
         if (operation.equals("list")) {
             var result = new JsonObject();
@@ -1754,21 +2028,15 @@ final class Worksite {
         UUID id = Values.id(args, "action");
         int offset = Values.integer(args, "offset", 0, 0, Integer.MAX_VALUE);
         int limit = Values.integer(args, "limit", 32, 1, 128);
-        if (!access().hidden().isEmpty()) {
-            if (!history.contains(id) || operation.equals("parameters")) {
-                throw new IllegalArgumentException("Archived data is unavailable while private selections are active");
-            }
-
-            access().checkRead(history.get(id));
-        }
         if (history.contains(id)) {
             checkOwner(args, history.get(id));
+            access().checkRead(history.get(id));
         } else if (book.contains(id)) {
             previous(args, id);
         }
 
         if (operation.equals("parameters")) {
-            return book.parameters(id);
+            return book.parameters(id, access());
         }
         if (!history.contains(id) && book.contains(id)) {
             if (operation.equals("status")) {
@@ -1792,9 +2060,7 @@ final class Worksite {
             case "details" -> {
                 var details = ActionReport.details(action, offset, limit);
                 action.checkSupport(player, details);
-                if (!action.feedback().isEmpty()) {
-                    details.add("feedback", action.feedback());
-                }
+                addFeedback(details, action);
 
                 return details;
             }
@@ -1857,9 +2123,6 @@ final class Worksite {
         }
 
         if (book.contains(request)) {
-            if (!access().hidden().isEmpty()) {
-                throw new IllegalArgumentException("Archived data unavailable");
-            }
             return previous(args, request);
         }
 
@@ -1867,24 +2130,30 @@ final class Worksite {
             throw new IllegalStateException("This request is already preparing a build");
         }
         var area = args.has("area") ? Values.box(args.getAsJsonObject("area")) : null;
+        requireBuild(player);
         var protections = List.copyOf(book.protections().values());
         String group = Values.text(args, "conversation", "");
         var original = args.has("action")
                 ? Values.id(args, "action")
                 : history.latest(redo, area, protections, a -> group.isEmpty() || a.agent().endsWith("@" + group));
         if (!history.contains(original) && book.contains(original)) {
-            throw new IllegalStateException("Only the saved receipt remains. Survey the site before continuing.");
+            previous(args, original);
+            if (!history.recoverable(original)) {
+                throw new IllegalStateException("Only the saved receipt remains. Survey the site before continuing.");
+            }
         }
-        if (history.contains(original)) {
-            var target = history.get(original);
+        if (history.recoverable(original)) {
+            var target = history.original(original);
             checkOwner(args, target);
+            access().checkRead(target);
             if (redo) {
                 target.checkInstruments(player);
+            } else {
+                target.checkReverse(player);
             }
 
             checkAssignment(args, target.edits().stream().filter(e -> area == null || area.contains(e.pos())).toList());
         }
-        requireBuild(player);
         var action = history.inverse(request, original, redo, area, Values.text(args, "agent", "MCP"), protections,
                 access()::checkWrite);
         var parameters = args.deepCopy();
@@ -1900,12 +2169,94 @@ final class Worksite {
     }
 
     private void requireBuild(ServerPlayer player) {
-        if (player.level() != level || !owner.equals(player.getUUID()) || !NativeBatch.canBuild(player)) {
+        if (WorkOrigin.level(player) != level || !owner.equals(player.getUUID()) || !NativeBatch.canBuild(player)) {
             throw new IllegalStateException("Axiom building permission is required");
         }
     }
 
-    private final WorkSlices slices = new WorkSlices();
+    private final Map<UUID, CanvasTransfer> canvases = new HashMap<>();
+
+    private void removeCanvases(Predicate<CanvasTransfer> remove) {
+        canvases.values().removeIf(transfer -> {
+            if (remove.test(transfer)) {
+                transfer.close();
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void drop(CanvasTransfer transfer) {
+        canvases.remove(transfer.id, transfer);
+        transfer.close();
+    }
+
+    private CanvasTransfer canvas(JsonObject packet) {
+        var transfer = canvases.get(Values.id(packet, "canvas"));
+        if (transfer == null || !transfer.conversation.equals(Values.required(packet, "conversation"))) {
+            throw new IllegalStateException("The Axiom transfer expired or its input changed. Read it again.");
+        }
+        return transfer;
+    }
+
+    CompletableFuture<JsonObject> readCanvas(ServerPlayer player, JsonObject packet) {
+        CanvasTransfer transfer;
+        if (packet.has("canvas")) {
+            transfer = canvas(packet);
+            if (Values.flag(packet, "abandon", false)) {
+                drop(transfer);
+                return CompletableFuture.completedFuture(new JsonObject());
+            }
+        } else {
+            if (canvases.size() >= BuildHistory.MAX_CONCURRENT) {
+                throw new IllegalStateException("Finish or stop the other Axiom operations first");
+            }
+
+            var target = scope;
+            var rules = access();
+            UUID design = packet.has("review") ? Values.id(packet, "review") : null;
+            var revision = design == null ? null : revisions.get(design);
+            transfer = new CanvasTransfer(player, packet, projection(packet), marks,
+                    () -> target != scope || player.isRemoved() || WorkOrigin.level(player) != level
+                            || !WorldSurvey.canRead(player) || !rules.equals(access())
+                            || design != null && revision != revisions.get(design));
+            canvases.put(transfer.id, transfer);
+        }
+
+        try {
+            return transfer.read(player, packet).whenComplete((reply, failure) -> {
+                if (failure != null || transfer.queryComplete()) {
+                    drop(transfer);
+                }
+            });
+        } catch (RuntimeException failure) {
+            drop(transfer);
+            throw failure;
+        }
+    }
+
+    CompletableFuture<JsonObject> receiveCanvas(ServerPlayer player, JsonObject packet, boolean last) {
+        requireBuild(player);
+        var transfer = canvas(packet);
+        try {
+            transfer.receive(player, packet);
+            if (!last) {
+                var reply = new JsonObject();
+                reply.addProperty("received", true);
+                return CompletableFuture.completedFuture(reply);
+            }
+
+            // The pending plan owns the revalidation and all its watches from here on.
+            drop(transfer);
+            return submit(player, transfer.parameters,
+                    (cancelled, inspection) -> transfer.verify(player, slices, cancelled, inspection));
+        } catch (RuntimeException failure) {
+            drop(transfer);
+            throw failure;
+        }
+    }
+
+    final WorkSlices slices = new WorkSlices();
     private final StructureUploads uploads = new StructureUploads();
 
     CompletableFuture<JsonObject> importStructure(ServerPlayer player, JsonObject args) {
@@ -1931,8 +2282,13 @@ final class Worksite {
     }
 
     void tick(int allowance, long nanos) {
+        var player = level.getServer().getPlayerList().getPlayer(owner);
+        if (player != null && !WorkOrigin.finishDeparture(player)) {
+            return;
+        }
         long end = System.nanoTime() + nanos;
         uploads.expire(level.getGameTime());
+        removeCanvases(transfer -> transfer.expired(level.getGameTime()));
         slices.tick(end);
         long now = level.getGameTime();
         removeRepairs(r -> {
@@ -1945,22 +2301,22 @@ final class Worksite {
             }
             return r.project != history || r.expires < now;
         });
-        var player = level.getServer().getPlayerList().getPlayer(owner);
-        if (!claims.isEmpty() && (player == null || player.level() != level || !WorldSurvey.canRead(player))) {
+        if (!claims.isEmpty()
+                && (player == null || WorkOrigin.level(player) != level || !WorldSurvey.canRead(player))) {
             clearClaims();
         }
 
         if (history.pending().isEmpty() && planning.isEmpty()) {
             return;
         }
-        if (player == null || player.level() != level || !NativeBatch.canBuild(player)) {
+        if (player == null || WorkOrigin.level(player) != level || !NativeBatch.canBuild(player)) {
             stop("Owner left the world or lost permission");
         }
 
         if (history.pending().isEmpty()) {
             return;
         }
-        if (player != null && player.level() == level && NativeBatch.canBuild(player)) {
+        if (player != null && WorkOrigin.level(player) == level && NativeBatch.canBuild(player)) {
             window.tick(player, access());
         }
 
@@ -2002,6 +2358,7 @@ final class Worksite {
                 }
             }
 
+            retainHistory(false);
             boundaries.clear();
         }
     }
@@ -2015,6 +2372,7 @@ final class Worksite {
     }
 
     private JsonObject previous(JsonObject args, UUID id) {
+        book.checkRead(id, access());
         var receipt = book.previous(id);
         checkOwner(args, Values.text(receipt, "agent", ""));
         return receipt;
@@ -2029,6 +2387,9 @@ final class Worksite {
 
     private JsonObject stop(String reason, String group, String keepDesign) {
         uploads.stop(group);
+        removeCanvases(transfer -> group.isEmpty() || group.equals(transfer.conversation));
+        readingHistory.values().removeIf(name -> group.isEmpty() || name.equals(group));
+        surveys.values().removeIf(name -> group.isEmpty() || name.equals(group));
         var result = new JsonObject();
         var affected = new JsonArray();
         Predicate<String> matches = agent -> group.isEmpty() || agent.endsWith("@" + group);
@@ -2123,8 +2484,7 @@ final class Worksite {
     private final Map<BlockPos, NativeBatch.Change> joined = new HashMap<>();
 
     private BiFunction<BlockPos, BlockState, NativeBatch.Edit> neighbors(
-            ServerPlayer player, JsonObject args, BuildPlan plan) {
-        var regions = controlled(Values.text(args, "conversation", ""));
+            ServerPlayer player, JsonObject args, BuildPlan plan, List<BlockBox> regions) {
         var masks = access();
         var protectedAreas = book.protections().values();
         var allowed = args.has("assignment") ? Values.box(args.getAsJsonObject("assignment")) : null;
@@ -2146,6 +2506,10 @@ final class Worksite {
                 return null;
             }
             var observed = ObservedBlock.read(chunk, pos);
+            // Only the visible state participates in `only`. Material protections cover both layers.
+            if (state != observed.image().state() && plan.protectsMaterial(level, observed.image().state())) {
+                return null;
+            }
             var old = joined.get(pos);
             // Preserve explicit properties only while this is still the same placed block.
             var pins = old != null && old.after().equals(observed) ? old.pinned() : Set.<String>of();
@@ -2165,8 +2529,9 @@ final class Worksite {
                 joined.remove(change.pos());
             }
 
-            marks.confirm(scope, writer, level, change);
+            marks.confirm(scope, writer, level, change, book.undo().tracking(action.id()));
         }
+        book.undo().progress(history, action);
         book.progress(level, action);
     }
 
@@ -2186,7 +2551,7 @@ final class Worksite {
         var event = ActionReport.display(action, displayName, false);
         var samples = ActionReport.samples(action, changes);
         var player = level.getServer().getPlayerList().getPlayer(owner);
-        if (player != null && player.level() == level
+        if (player != null && WorkOrigin.level(player) == level
                 && ServerPlayNetworking.canSend(player, AtelierPackets.DISPLAY_TYPE)) {
             for (var pair : repairs.entrySet()) {
                 if (pair.getValue().last.contains(action)) {

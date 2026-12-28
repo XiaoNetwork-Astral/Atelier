@@ -260,7 +260,7 @@ final class ProjectionStream {
         if (sources.isEmpty()) {
             return;
         }
-        var eye = player.getEyePosition();
+        var eye = WorkOrigin.eye(player);
         if (center == null || center.distanceToSqr(eye) >= 4
                 || radius != ProjectionRange.blocks(player.requestedViewDistance())) {
             refresh(player, eye);
