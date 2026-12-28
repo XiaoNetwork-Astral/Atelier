@@ -10,9 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
-import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
 
 import org.junit.jupiter.api.Test;
 
@@ -23,48 +24,135 @@ class NativeAgentsTest {
     private final List<String> released = new ArrayList<>();
     private final NativeAgents<String> gate = new NativeAgents<>((agent, ok) -> released.add(agent + ok));
 
+    private static JsonObject link(String id, String parent, int depth) {
+        var spawn = new JsonObject();
+        spawn.addProperty("depth", depth);
+        spawn.addProperty("parent_thread_id", parent);
+        var agent = new JsonObject();
+        agent.add("thread_spawn", spawn);
+        var source = new JsonObject();
+        source.add("subAgent", agent);
+        var thread = new JsonObject();
+        thread.addProperty("id", id);
+        thread.add("source", source);
+        thread.addProperty("parentThreadId", parent);
+        return thread;
+    }
+
+    private static CompletableFuture<List<String>> verify(Map<String, JsonObject> threads, int limit) {
+        return NativeAgents.parents("child", "lead", limit, id -> CompletableFuture.completedFuture(threads.get(id)));
+    }
+
     @Test
-    void requiresVerifiedParentAndNativeSpawn() {
-        var thread = JsonParser
-                .parseString(
-                        """
-                                {"id":"child","source":{"subAgent":{"thread_spawn":{"depth":1,"parent_thread_id":"lead"}}},"parentThreadId":"lead"}
-                                """)
-                .getAsJsonObject();
-        assertTrue(NativeAgents.directChild(thread, "child", "lead"));
-        assertFalse(NativeAgents.directChild(thread, "child", "different"));
-        assertFalse(NativeAgents.directChild(thread, "imposter", "lead"));
-        thread.addProperty("parentThreadId", "wrong");
-        assertFalse(NativeAgents.directChild(thread, "child", "lead"));
-        thread.addProperty("source", "cli");
-        thread.addProperty("parentThreadId", "lead");
-        assertFalse(NativeAgents.directChild(thread, "child", "lead"));
+    void requiresEveryLinkToMatchIdsAndAbsoluteDepth() {
+        var parent = link("parent", "lead", 1);
+        var child = link("child", "parent", 2);
+        var pair = Map.of("child", child, "parent", parent);
+        assertEquals(List.of("parent"), verify(pair, 2).join());
+        assertTrue(verify(pair, 1).isCompletedExceptionally());
+        assertTrue(verify(Map.of("child", child), 2).isCompletedExceptionally());
+        assertTrue(verify(Map.of("child", link("child", "lead", 2)), 2).isCompletedExceptionally());
+        assertTrue(verify(Map.of("child", link("other", "lead", 1)), 1).isCompletedExceptionally());
+        assertTrue(verify(Map.of("child", child, "parent", link("parent", "child", 1)), 2)
+                .isCompletedExceptionally());
+        parent.addProperty("parentThreadId", "wrong");
+        assertTrue(verify(pair, 2).isCompletedExceptionally());
+        parent.addProperty("parentThreadId", "lead");
+        parent.addProperty("source", "cli");
+        assertTrue(verify(pair, 2).isCompletedExceptionally());
+    }
+
+    private boolean ask(String request, NativeAgents.Assignment<String> scope) {
+        return asks.add(request);
+    }
+
+    @Test
+    void usesConfiguredCapacityAndRevokesNestedGrantsWithTheirParent() {
+        var yes = CompletableFuture.completedFuture(List.<String>of());
+        assertTrue(gate.request(host, "off", 0, 2, () -> yes, this::ask, 0).isCompletedExceptionally());
+        for (int i = 0; i < 5; i++) {
+            assertFalse(gate.request(host, "agent" + i, 5, 2, () -> yes, this::ask, 0).isDone());
+        }
+        assertTrue(gate.request(host, "full", 5, 2, () -> yes, this::ask, 0).isCompletedExceptionally());
+        gate.decide(asks.getFirst(), scope -> "parent", 1);
+        var child = gate.request(other, "child", 5, 2, () -> CompletableFuture.completedFuture(List.of("agent0")),
+                this::ask, 2);
+        gate.decide(asks.getLast(), scope -> {
+            assertEquals(2, scope.depth());
+            assertEquals("parent", scope.parent());
+            return "worker";
+        }, 3);
+        assertEquals("worker", child.join());
+        gate.end("agent0", true);
+        assertEquals(List.of("workerfalse", "parenttrue"), released);
+    }
+
+    @Test
+    void aLateGrandchildCannotSkipItsRetiredParent() {
+        var parent = CompletableFuture.completedFuture(List.of("parent"));
+        var direct = CompletableFuture.completedFuture(List.<String>of());
+        gate.request(host, "parent", 3, 2, () -> direct, this::ask, 0);
+        gate.decide(asks.getFirst(), scope -> "read-only", 1);
+        gate.end("parent", true);
+        assertTrue(gate.request(other, "late", 3, 2, () -> parent, this::ask, 2).isCompletedExceptionally());
+        assertEquals(1, asks.size());
+
+        gate.request(host, "parent", 3, 2, () -> direct, this::ask, 3);
+        gate.decide(asks.getLast(), scope -> "new grant", 4);
+        var retry = gate.request(other, "late", 3, 2, () -> parent, this::ask, 5);
+        gate.decide(asks.getLast(), scope -> scope.parent(), 6);
+        assertEquals("new grant", retry.join());
+    }
+
+    @Test
+    void crossingParentLifetimesCannotBroadenTheDelegation() {
+        var proof = new CompletableFuture<List<String>>();
+        var abandoned = gate.request(host, "child", 4, 2, () -> proof, this::ask, 0);
+        gate.end("parent", false);
+        proof.complete(List.of("parent"));
+        assertTrue(abandoned.isCompletedExceptionally());
+        assertTrue(asks.isEmpty());
+
+        var parents = CompletableFuture.completedFuture(List.of("parent"));
+        var first = gate.request(host, "child", 4, 2, () -> parents, this::ask, 1);
+        gate.decide(asks.getLast(), scope -> "old", 2);
+        assertEquals("old", first.join());
+        gate.request(other, "parent", 4, 2, () -> CompletableFuture.completedFuture(List.of()), this::ask, 3);
+        assertEquals(List.of("oldfalse"), released);
+        gate.decide(asks.getLast(), scope -> "narrow", 4);
+        var second = gate.request(host, "child", 4, 2, () -> parents, this::ask, 5);
+        assertFalse(second.isDone());
+        gate.decide(asks.getLast(), scope -> {
+            assertEquals("narrow", scope.parent());
+            return "new";
+        }, 6);
+        assertEquals("new", second.join());
     }
 
     @Test
     void independentAndSharedPeersMustWaitForLead() {
-        var proof = new CompletableFuture<Boolean>();
-        var call = gate.request(host, "child", () -> proof, asks::add, 0);
+        var proof = new CompletableFuture<List<String>>();
+        var call = gate.request(host, "child", 4, 2, () -> proof, this::ask, 0);
         assertFalse(call.isDone());
         assertTrue(gate.busy());
         assertTrue(gate.pending());
         assertTrue(asks.isEmpty());
         assertNotNull(gate.challenge(host, "child"));
         assertNull(gate.challenge(other, "child"));
-        proof.complete(true);
+        proof.complete(List.of());
         assertFalse(call.isDone());
-        assertSame(call, gate.request(host, "child", () -> proof, asks::add, 0));
-        assertTrue(gate.request(other, "child", () -> proof, asks::add, 0).isCompletedExceptionally());
+        assertSame(call, gate.request(host, "child", 4, 2, () -> proof, this::ask, 0));
+        assertTrue(gate.request(other, "child", 4, 2, () -> proof, this::ask, 0).isCompletedExceptionally());
 
-        var next = gate.request(other, "second", () -> proof, asks::add, 0);
+        var next = gate.request(other, "second", 4, 2, () -> proof, this::ask, 0);
         assertEquals(2, asks.size());
         gate.decide(asks.get(1), null, 2);
         assertTrue(next.isCompletedExceptionally());
-        gate.decide(asks.getFirst(), () -> "worker", 2);
+        gate.decide(asks.getFirst(), scope -> "worker", 2);
         assertEquals("worker", call.join());
         assertTrue(gate.busy());
         assertFalse(gate.pending());
-        assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), () -> "another", 3));
+        assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), scope -> "another", 3));
         gate.end("child", true);
         assertFalse(gate.busy());
         assertEquals(List.of("workertrue"), released);
@@ -72,20 +160,21 @@ class NativeAgentsTest {
 
     @Test
     void timeoutsAndDisconnectCannotBeApprovedAfterwards() {
-        var yes = CompletableFuture.completedFuture(true);
-        assertTrue(gate.request(host, "fake", () -> CompletableFuture.completedFuture(false), asks::add, 0)
+        var yes = CompletableFuture.completedFuture(List.<String>of());
+        assertTrue(gate.request(host, "fake", 4, 2, () -> CompletableFuture.failedFuture(
+                new IllegalStateException()), this::ask, 0)
                 .isCompletedExceptionally());
-        var timed = gate.request(host, "child", () -> yes, asks::add, 0);
+        var timed = gate.request(host, "child", 4, 2, () -> yes, this::ask, 0);
         assertEquals(1, asks.size());
         gate.tick(NativeAgents.TIMEOUT_NANOS, a -> true);
         assertTrue(timed.isCompletedExceptionally());
         assertFalse(gate.busy());
-        assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), () -> "mistake", 1));
+        assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), scope -> "mistake", 1));
 
-        var proof = new CompletableFuture<Boolean>();
-        var call = gate.request(host, "child", () -> proof, asks::add, 0);
+        var proof = new CompletableFuture<List<String>>();
+        var call = gate.request(host, "child", 4, 2, () -> proof, this::ask, 0);
         gate.reset();
-        proof.complete(true);
+        proof.complete(List.of());
         assertTrue(call.isCompletedExceptionally());
         assertEquals(1, asks.size());
     }

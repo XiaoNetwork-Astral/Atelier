@@ -27,7 +27,6 @@ import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class ServerLink {
-    private static final long TIMEOUT_NANOS = 60_000_000_000L;
     private static final long STOP_CHECK_NANOS = 1_000_000_000L;
     private static final long STOP_OBSERVATION_NANOS = 20_000_000_000L;
     private static final int MAX_UNCONFIRMED_ACTIONS = 16;
@@ -55,11 +54,11 @@ public final class ServerLink {
     public CompletableFuture<JsonObject> call(String tool, JsonObject arguments) {
         Minecraft minecraft = Minecraft.getInstance();
         ClientPacketListener currentSession = minecraft.getConnection();
-        if (minecraft.level == null || currentSession == null) {
+        if (AtelierClient.workLevel() == null || currentSession == null) {
             return failed("Connect to a world before calling a tool");
         }
 
-        ClientLevel currentWorld = minecraft.level;
+        ClientLevel currentWorld = AtelierClient.workLevel();
         ResourceLocation currentDimension = currentWorld.dimension().location();
         if (session != currentSession || world != currentWorld || !currentDimension.equals(dimension)) {
             disconnect();
@@ -116,6 +115,7 @@ public final class ServerLink {
         var request = new Pending(id, future, System.nanoTime(), currentSession, currentWorld, currentDimension, check);
         pending.put(id, request);
         try {
+            AtelierClient.syncUndoPreference();
             ClientPlayNetworking.send(new AtelierPackets.Request(id, currentDimension, tool, argumentsJson));
         } catch (RuntimeException failure) {
             pending.remove(id);
@@ -133,8 +133,8 @@ public final class ServerLink {
 
         Minecraft minecraft = Minecraft.getInstance();
         if (request.session() != minecraft.getConnection()
-                || minecraft.level != request.world()
-                || !request.dimension().equals(minecraft.level.dimension().location())) {
+                || AtelierClient.workLevel() != request.world()
+                || !request.dimension().equals(AtelierClient.workLevel().dimension().location())) {
             request.unconfirmed();
             return;
         }
@@ -166,7 +166,7 @@ public final class ServerLink {
     public JsonArray unconfirmedActions() {
         var actions = new JsonArray();
         var minecraft = Minecraft.getInstance();
-        if (minecraft.level == world && minecraft.getConnection() == session) {
+        if (AtelierClient.workLevel() == world && minecraft.getConnection() == session) {
             for (var check : unconfirmed.values()) {
                 if (conversation == null || conversation.get().equals(check.scope())) {
                     actions.add(check.result());
@@ -180,7 +180,7 @@ public final class ServerLink {
     private void rememberUnconfirmed(Pending request) {
         var minecraft = Minecraft.getInstance();
         var check = request.check();
-        if (check.action() != null && request.world() == minecraft.level
+        if (check.action() != null && AtelierClient.inWorkLevel(request.world())
                 && request.session() == minecraft.getConnection()) {
             unconfirmed.put(check.action(), check);
             if (unconfirmed.size() > MAX_UNCONFIRMED_ACTIONS) {
@@ -224,7 +224,7 @@ public final class ServerLink {
         }
 
         var minecraft = Minecraft.getInstance();
-        if (minecraft.level != world || minecraft.getConnection() != session) {
+        if (AtelierClient.workLevel() != world || minecraft.getConnection() != session) {
             stopObservation = null;
             return;
         }
@@ -303,17 +303,6 @@ public final class ServerLink {
         waits.clear();
     }
 
-    // This link carries only isolated trial operations. A visit can span its request and reply.
-    void followVisit(ClientLevel current) {
-        if (session != Minecraft.getInstance().getConnection()) {
-            return;
-        }
-        dimension = current.dimension().location();
-        world = current;
-        pending.replaceAll((id, request) -> new Pending(id, request.future, request.startedAtNanos,
-                request.session, current, dimension, request.check));
-    }
-
     void returned(ClientLevel current) {
         if (session == Minecraft.getInstance().getConnection() && current.dimension().location().equals(dimension)) {
             world = current;
@@ -341,8 +330,8 @@ public final class ServerLink {
         while (iterator.hasNext()) {
             Pending request = iterator.next().getValue();
             Minecraft minecraft = Minecraft.getInstance();
-            if (request.session() != minecraft.getConnection() || minecraft.level != request.world()
-                    || now - request.startedAtNanos() >= TIMEOUT_NANOS) {
+            if (request.session() != minecraft.getConnection() || AtelierClient.workLevel() != request.world()
+                    || now - request.startedAtNanos() >= AtelierPackets.REPLY_TIMEOUT_NANOS) {
                 expired.add(request);
                 iterator.remove();
             }
@@ -351,7 +340,7 @@ public final class ServerLink {
         for (var request : expired) {
             var game = Minecraft.getInstance();
             if (request.check().readOnly() || request.session() != game.getConnection()
-                    || request.world() != game.level) {
+                    || request.world() != AtelierClient.workLevel()) {
                 rememberUnconfirmed(request);
                 continue;
             }
@@ -360,7 +349,7 @@ public final class ServerLink {
             lookup.addProperty("sequence", request.id());
             call("receipt_lookup", lookup).whenComplete((value, error) -> {
                 if (error == null && !value.has("receiptUnavailable") && !value.has("error")
-                        && request.session() == game.getConnection() && request.world() == game.level) {
+                        && request.session() == game.getConnection() && AtelierClient.inWorkLevel(request.world())) {
                     request.future().complete(value);
                 } else {
                     rememberUnconfirmed(request);

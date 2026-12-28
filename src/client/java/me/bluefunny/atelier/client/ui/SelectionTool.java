@@ -155,10 +155,11 @@ public final class SelectionTool implements BuilderTool {
     }
 
     static void scratchHints(GuiGraphics g, KeyMapping back,
-            KeyMapping manage) {
+            KeyMapping manage, KeyMapping focus) {
         drawHints(g, g.guiWidth(), g.guiHeight(), 0, List.of(
                 Hint.text(I18n.get("atelier.scratch.return_hint", back.getTranslatedKeyMessage().getString())),
-                Hint.text(I18n.get("atelier.scratch.manage_hint", manage.getTranslatedKeyMessage().getString()))));
+                Hint.text(I18n.get("atelier.scratch.manage_hint", manage.getTranslatedKeyMessage().getString())),
+                Hint.text(I18n.get("atelier.scratch.chat_hint", focus.getTranslatedKeyMessage().getString()))));
     }
 
     public static ScreenRectangle hintBounds() {

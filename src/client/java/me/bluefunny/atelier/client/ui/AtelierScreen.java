@@ -102,9 +102,9 @@ public final class AtelierScreen extends Window {
 
     private void rewindPrompt(int x, int bottom, int w) {
         boolean conflict = conflicts != 0;
-        var options = conflict
-                ? List.of("cancel", "chat_only")
-                : List.of("chat", "work", "both", "cancel");
+        var options = session.workOnly(rewindLine)
+                ? (conflict ? List.of("cancel") : List.of("work", "cancel"))
+                : conflict ? List.of("cancel", "chat_only") : List.of("chat", "work", "both", "cancel");
         int row = Panel.STEP;
         footer = (options.size() + 1) * row + 9;
         int y = bottom - footer + Panel.GAP;
@@ -714,7 +714,7 @@ public final class AtelierScreen extends Window {
         int titleHeight = Math.clamp(11 * lines + 7, control, Math.max(control, panelHeight - HISTORY - rest));
         footer = rest + titleHeight;
         int y = bottom - footer + gap;
-        if (q != null && q.nativeRequest() && lines * 11 + 1 > titleHeight) {
+        if (q != null && (q.nativeRequest() || q.skippable()) && lines * 11 + 1 > titleHeight) {
             var wrapped = font.split(label, w - 46 - gap - 30);
             int pageSize = Math.max(1, (titleHeight - 1) / 11);
             int pages = Math.ceilDiv(wrapped.size(), pageSize);

@@ -41,9 +41,7 @@ final class RebuildPlayback {
         area = canvas.area;
         var seed = cfg.has("at")
                 ? canvas.point(cfg, "at")
-                : canvas.source.keySet().stream()
-                        .filter(canvas::selected).min(BlockPos::compareTo)
-                        .orElseThrow(() -> new IllegalArgumentException("Empty playback"));
+                : canvas.firstSelectedBlock();
         var queue = new PriorityQueue<>(Comparator.comparingDouble(Arrival::seconds).thenComparing(Arrival::pos));
         var times = new HashMap<BlockPos, Double>();
         var random = Canvas.random(cfg);
