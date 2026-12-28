@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Set;
 
 import com.google.gson.JsonObject;
-import com.moulberry.axiom.AxiomServer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.core.BlockPos;
@@ -26,7 +25,7 @@ final class SelectionVisit {
 
     static JsonObject teleport(ServerPlayer player, JsonObject args) {
         if (!AtelierPermission.SELECTION_TELEPORT.allowed(player)
-                || !AxiomServer.canUseAxiom(player, AxiomPermission.PLAYER_TELEPORT) || !player.isAlive()
+                || !WorkOrigin.canUseAxiom(player, AxiomPermission.PLAYER_TELEPORT) || !player.isAlive()
                 || player.isPassenger() || player.isSleeping()) {
             throw new IllegalStateException("permission");
         }
@@ -41,6 +40,7 @@ final class SelectionVisit {
         if (!level.isInWorldBounds(box.min()) || !level.isInWorldBounds(box.max())) {
             throw new IllegalStateException("bounds");
         }
+        WorkOrigin.beforeTeleport(player);
         var center = box.aabb().getCenter();
         int x = (int) Math.floor(center.x);
         int z = (int) Math.floor(center.z);

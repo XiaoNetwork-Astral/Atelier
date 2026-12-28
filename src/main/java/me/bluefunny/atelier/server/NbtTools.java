@@ -3,7 +3,6 @@ package me.bluefunny.atelier.server;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
@@ -42,7 +41,8 @@ final class NbtTools {
             throw new IllegalStateException("Read permission denied");
         }
         if (op.equals("inspect")) {
-            var result = NbtCodec.inspect(player, Values.state(player.level(), Values.required(args, "block")));
+            var result = NbtCodec.inspect(player,
+                    Values.state(WorkOrigin.level(player), Values.required(args, "block")));
             result.addProperty("canEdit", scratch.canEditNbt(player));
             result.addProperty("canReadContents", Structures.canReadContents(player));
             return CompletableFuture.completedFuture(result);
@@ -58,7 +58,7 @@ final class NbtTools {
                 throw new IllegalArgumentException("Choose one block or position");
             }
             if (args.has("block")) {
-                var state = Values.state(player.level(), Values.required(args, "block"));
+                var state = Values.state(WorkOrigin.level(player), Values.required(args, "block"));
                 return simulate(player, scratch, args,
                         new Image(BlockPos.ZERO, state, scratch.defaults(player, state), null));
             }
@@ -67,13 +67,13 @@ final class NbtTools {
         }
 
         requireRead(player);
-        var level = player.level();
+        var level = WorkOrigin.level(player);
         var pos = Values.point(args, "at");
         var other = op.equals("diff") ? Values.point(args, "other") : pos;
         return WorldSurvey.readForBuild(player, BlockBox.of(pos, other),
-                () -> player.hasDisconnected() || player.level() != level,
+                () -> player.hasDisconnected() || WorkOrigin.level(player) != level,
                 List.of(pos, other)).thenCompose(view -> {
-                    if (player.level() != level) {
+                    if (WorkOrigin.level(player) != level) {
                         throw new IllegalStateException("Player changed dimension");
                     }
 
@@ -91,11 +91,8 @@ final class NbtTools {
                     var result = new JsonObject();
                     result.add("at", first.description);
                     result.add("other", second.description);
-                    var paths = new JsonArray();
-                    boolean complete = NbtDifferences.paths(first.data, second.data, paths);
-                    result.add("changedPaths", paths);
+                    NbtDifferences.paths(first.data, second.data, result);
                     result.addProperty("same", first.state == second.state && first.data.equals(second.data));
-                    result.addProperty("pathLimitReached", !complete);
                     if (result.toString().length() > 180000) {
                         throw new IllegalArgumentException("Large NBT comparison, read each block separately");
                     }
@@ -107,7 +104,8 @@ final class NbtTools {
     private static Image read(ServerPlayer player, WorldSurvey view, BlockPos pos) {
         SelectionAccess.current(player).checkRead(pos);
         var chunk = view.chunk(pos);
-        if (chunk == null || player.level().getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != chunk) {
+        if (chunk == null
+                || WorkOrigin.level(player).getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != chunk) {
             throw new IllegalStateException("Chunk unavailable, survey again");
         }
 

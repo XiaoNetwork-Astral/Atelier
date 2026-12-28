@@ -6,14 +6,18 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedMap;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 
+import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.edit.NativeBatch.Result;
 
@@ -22,17 +26,23 @@ import me.bluefunny.atelier.edit.NativeBatch.Result;
  * wait on a later group in a cycle. Only the native write is shared. Receipts, attribution and undo stay separate.
  */
 final class LinkedBatch {
-    private record Member(BuildAction action, Edit edit) {
+    private record Member(BuildAction action, Edit edit, int order) {
     }
 
-    private final Map<BuildAction, List<Edit>> parts = new LinkedHashMap<>();
+    private record Part(int order, List<Edit> edits) {
+    }
+
+    private final Map<BuildAction, Part> parts = new LinkedHashMap<>();
 
     static void prepare(List<BuildAction> actions) {
-        var linked = new TreeMap<BlockPos, Member>(BuildOrder.POSITIONS);
-        for (var action : actions) {
+        SequencedMap<BlockPos, Member> linked = actions.stream().anyMatch(BuildAction::recordedOrder)
+                ? new LinkedHashMap<>()
+                : new TreeMap<>(BuildOrder.POSITIONS);
+        for (int order = 0; order < actions.size(); order++) {
+            var action = actions.get(order);
             for (var edit : action.linkedEdits()) {
                 if (BlockLinks.partner(edit) != null) {
-                    linked.put(edit.pos(), new Member(action, edit));
+                    linked.put(edit.pos(), new Member(action, edit, order));
                 }
             }
 
@@ -40,6 +50,10 @@ final class LinkedBatch {
         }
         var batches = new LinkedHashMap<Long, List<LinkedBatch>>();
         var queue = new ArrayDeque<BlockPos>();
+        Predicate<BlockPos> structural = pos -> {
+            var member = linked.get(pos);
+            return member != null && !member.edit().onlyBiome();
+        };
         while (!linked.isEmpty()) {
             var first = linked.firstEntry().getKey();
             queue.add(first);
@@ -49,7 +63,7 @@ final class LinkedBatch {
                 var member = linked.remove(queue.remove());
                 if (member != null) {
                     group.add(member);
-                    BlockLinks.visit(member.edit(), queue::add);
+                    BlockLinks.visit(member.edit(), structural, queue::add);
                 }
             }
 
@@ -61,16 +75,61 @@ final class LinkedBatch {
 
             var batch = list.getLast();
             for (var m : group) {
-                batch.parts.computeIfAbsent(m.action(), ignored -> new ArrayList<>()).add(m.edit());
+                batch.parts.computeIfAbsent(m.action(), ignored -> new Part(m.order(), new ArrayList<>()))
+                        .edits().add(m.edit());
                 batch.size++;
             }
         }
 
         for (var list : batches.values()) {
             for (var batch : list) {
-                batch.parts.forEach((action, edits) -> action.appendLinked(batch, edits));
+                batch.parts.forEach((action, part) -> action.appendLinked(batch, part.edits()));
             }
         }
+    }
+
+    // One physical dispatch can update the two halves in different actions. In history order
+    // the first action sees its partner before the second write, the second sees the first
+    // write confirmed. Neither action owns a second write or may undo it on the other's behalf.
+    static Result withCompanions(Result report, ToIntFunction<BlockPos> order) {
+        var changes = report.changes();
+        Map<BlockPos, Integer> waiting = null;
+        List<Change> paired = null;
+        for (int i = 0; i < changes.size(); i++) {
+            var change = changes.get(i);
+            var state = change.before().image().state();
+            if (change.companion() != null || state != change.after().image().state() || !state.hasBlockEntity()) {
+                continue;
+            }
+            var partner = change.companionPos();
+            if (partner == null) {
+                continue;
+            }
+            if (waiting == null) {
+                waiting = new HashMap<>();
+            }
+            var j = waiting.remove(partner);
+            if (j == null) {
+                waiting.put(change.pos(), i);
+                continue;
+            }
+            var other = changes.get(j);
+            int own = order.applyAsInt(change.pos());
+            int peer = order.applyAsInt(partner);
+            if (own == peer || !BlockLinks.paired(change.pos(), state, partner, other.before().image().state())
+                    || change.before().image().sameBlock(change.after().image())
+                            && other.before().image().sameBlock(other.after().image())) {
+                continue;
+            }
+            if (paired == null) {
+                paired = new ArrayList<>(changes);
+            }
+            paired.set(i, new Change(change.pos(), change.before(), change.after(), change.pinned(),
+                    own < peer ? other.before() : other.after()));
+            paired.set(j, new Change(partner, other.before(), other.after(), other.pinned(),
+                    own < peer ? change.after() : change.before()));
+        }
+        return paired == null ? report : new Result(paired, report.skipped());
     }
 
     private int size;
@@ -80,10 +139,10 @@ final class LinkedBatch {
             if (action.finished() || action.phase() == BuildAction.Phase.STOPPING) {
                 // A participant stopped. Never place a surviving half.
                 var skipped = new HashMap<BlockPos, String>();
-                for (var edit : parts.get(caller)) {
+                for (var edit : parts.get(caller).edits()) {
                     skipped.put(edit.pos(), NativeBatch.LINKED_BLOCK_CHANGED);
                 }
-                caller.receiveLinked(parts.get(caller),
+                caller.receiveLinked(parts.get(caller).edits(),
                         CompletableFuture.completedFuture(new Result(List.of(), skipped)));
                 return;
             }
@@ -98,20 +157,23 @@ final class LinkedBatch {
         var edits = new ArrayList<Edit>(size);
         var owners = new HashMap<BlockPos, BuildAction>();
         parts.forEach((action, part) -> {
-            edits.addAll(part);
-            part.forEach(e -> owners.put(e.pos(), action));
+            edits.addAll(part.edits());
+            part.edits().forEach(e -> owners.put(e.pos(), action));
         });
         var result = NativeBatch.submit(player, edits,
                 () -> parts.keySet().stream().allMatch(a -> a.canWriteBatch(level)),
                 change -> owners.get(change.pos()).verified(change),
                 parts.keySet().stream().anyMatch(BuildAction::restoring));
-        parts.forEach((action, part) -> action.receiveLinked(part, result.thenApply(report -> {
+        var receipts = parts.size() == 1
+                ? result
+                : result.thenApply(report -> withCompanions(report, pos -> parts.get(owners.get(pos)).order()));
+        parts.forEach((action, part) -> action.receiveLinked(part.edits(), receipts.thenApply(report -> {
             if (parts.size() == 1) {
                 return report;
             }
 
             var skipped = new LinkedHashMap<BlockPos, String>();
-            for (var edit : part) {
+            for (var edit : part.edits()) {
                 var reason = report.skipped().get(edit.pos());
                 if (reason != null) {
                     skipped.put(edit.pos(), reason);

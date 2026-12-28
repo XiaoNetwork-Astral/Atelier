@@ -18,6 +18,20 @@ import net.minecraft.nbt.CompoundTag;
 
 final class NbtDifferencesTest {
     @Test
+    void aDiffReportsTheLimitEvenIfTheLastFieldExactlyFillsThePage() {
+        var expected = new CompoundTag();
+        for (int count = 1; count <= 129; count++) {
+            expected.putInt("key" + count, count);
+            if (count >= 127) {
+                var result = new JsonObject();
+                NbtDifferences.paths(expected, new CompoundTag(), result);
+                assertEquals(count >= 128, result.get("pathLimitReached").getAsBoolean());
+                assertEquals(Math.min(count, 128), result.getAsJsonArray("changedPaths").size());
+            }
+        }
+    }
+
+    @Test
     void anExactPageHasNoPhantomContinuation() {
         var expected = new CompoundTag();
         for (int i = 0; i < 128; i++) {
@@ -29,10 +43,8 @@ final class NbtDifferencesTest {
         assertNull(NbtDifferences.page(expected, actual, item, NbtDifferences.Cursor.START));
         assertEquals(128, item.getAsJsonArray("nbtChanges").size());
         assertFalse(item.has("nbtIncomplete"));
-        assertTrue(NbtDifferences.paths(expected, actual, new JsonArray()));
 
         expected.putInt("last", 128);
-        assertFalse(NbtDifferences.paths(expected, actual, new JsonArray()));
         var cursor = NbtDifferences.page(expected, actual, item, NbtDifferences.Cursor.START);
         assertNotNull(cursor);
         assertEquals(128, cursor.field());

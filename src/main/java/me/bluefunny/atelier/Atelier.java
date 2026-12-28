@@ -1,6 +1,5 @@
 package me.bluefunny.atelier;
 
-import com.moulberry.axiom.AxiomServer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import org.slf4j.Logger;
@@ -12,12 +11,13 @@ import net.minecraft.server.level.ServerPlayer;
 
 import me.bluefunny.atelier.server.AtelierPermission;
 import me.bluefunny.atelier.server.AtelierServer;
+import me.bluefunny.atelier.server.WorkOrigin;
 
 public final class Atelier implements ModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Atelier");
 
     public static boolean canUse(ServerPlayer player) {
-        return AtelierPermission.USE.allowed(player) && AxiomServer.canUseAxiom(player, AxiomPermission.USE);
+        return AtelierPermission.USE.allowed(player) && WorkOrigin.canUseAxiom(player, AxiomPermission.USE);
     }
 
     @Override

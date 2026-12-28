@@ -28,12 +28,12 @@ public final class Survey {
     static final int MAX_STEP = 256;
     private static final int MAX_HEIGHTMAP_COLUMNS = 1_024;
     private static final int MAX_OVERVIEW_COLUMNS = 256;
-    private static final int MAX_SECTION_RUNS = 512;
+    static final int MAX_SECTION_RUNS = 512;
     private static final int MAX_EXAMPLES = 32;
     private static final int RARE_MATERIAL_MAX_COUNT = 4;
     private static final int MAX_RARE_MATERIALS = 8;
     private static final int MAX_RARE_POSITIONS = 2;
-    private static final int MAX_RESPONSE_CHARS = 48_000;
+    static final int MAX_RESPONSE_CHARS = 48_000;
 
     record Sampling(int step, List<Integer> xs, List<Integer> zs, List<Integer> chunkXs, List<Integer> chunkZs) {
         long columns() {
@@ -97,6 +97,11 @@ public final class Survey {
                             " or walk.");
         };
 
+        return finish(result, bounds, size, sampling, volume);
+    }
+
+    static JsonObject finish(JsonObject result, BlockBox bounds, WorldSurvey.Dimensions size, Sampling sampling,
+            long volume) {
         result.add("bounds", boundsJson(bounds.min(), bounds.max()));
         if (sampling != null) {
             addCoverage(result, size, sampling);
@@ -106,7 +111,8 @@ public final class Survey {
                 return result;
             }
 
-            JsonObject tooLarge = error("response_limit", "Result exceeds the response limit; split the bounds.");
+            JsonObject tooLarge = error("response_limit", "The combined result exceeds " + MAX_RESPONSE_CHARS
+                    + " characters. Omitting columns or samples would change the requested detail.");
             tooLarge.addProperty("requestedVolume", volume);
             tooLarge.addProperty("maximumResponseCharacters", MAX_RESPONSE_CHARS);
             tooLarge.add("bounds", boundsJson(bounds.min(), bounds.max()));
@@ -560,7 +566,7 @@ public final class Survey {
         return bounds.min().offset(i % width, i / width / depth, i / width % depth);
     }
 
-    private static JsonObject clearance(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
+    static JsonObject clearance(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
         JsonArray blockerSamples = new JsonArray();
         long known = 0;
         long unknown = 0;
@@ -603,7 +609,7 @@ public final class Survey {
         return result;
     }
 
-    private static JsonArray sectionRun(int x, int y, int z, long length, BlockState state) {
+    static JsonArray sectionRun(int x, int y, int z, long length, BlockState state) {
         JsonArray run = new JsonArray();
         run.add(x);
         run.add(y);
@@ -613,7 +619,7 @@ public final class Survey {
         return run;
     }
 
-    private static void addVolume(JsonObject object, long requested, long known, long unknown) {
+    static void addVolume(JsonObject object, long requested, long known, long unknown) {
         JsonObject volume = new JsonObject();
         volume.addProperty("requested", requested);
         volume.addProperty("known", known);

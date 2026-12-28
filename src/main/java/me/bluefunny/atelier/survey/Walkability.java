@@ -4,7 +4,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.function.Function;
 
@@ -23,6 +22,8 @@ import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.StairsShape;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import me.bluefunny.atelier.protocol.Values;
 
@@ -51,17 +52,90 @@ final class Walkability {
         }
     }
 
-    private record Step(BlockPos floor, int distance) {
-    }
-
     private final BlockBox bounds;
     private final Function<BlockPos, BlockState> read;
-    private final HashMap<BlockPos, Cell> cells = new HashMap<>();
+    private final Long2ObjectOpenHashMap<Page> pages = new Long2ObjectOpenHashMap<>();
+    private int bytes;
+    private int reached;
     private int unknownCells;
 
     private Walkability(BlockBox bounds, Function<BlockPos, BlockState> read) {
         this.bounds = bounds;
         this.read = read;
+    }
+
+    // One 32x32 horizontal layer per page. The low 12 bits index its palette. The high four
+    // encode the incoming horizontal direction and rise, or a unique marker for the start.
+    private static final class Page {
+        final short[] cells = new short[1024];
+        final ArrayList<Cell> palette = new ArrayList<>();
+        final HashMap<Cell, Integer> codes = new HashMap<>();
+    }
+
+    private static int index(BlockPos at) {
+        return (at.getZ() & 31) * 32 + (at.getX() & 31);
+    }
+
+    private void reserve(int amount) {
+        if (amount > ExactSurvey.SNAPSHOT_BYTES - bytes) {
+            throw new IllegalArgumentException("The walk needs more than 32 MiB of live search state. "
+                    + "Discarding earlier cells or predecessors could change the shortest path.");
+        }
+        bytes += amount;
+    }
+
+    private Page page(BlockPos at) {
+        long key = new BlockPos(at.getX() >> 5, at.getY(), at.getZ() >> 5).asLong();
+        var page = pages.get(key);
+        if (page == null) {
+            reserve(1024 * Short.BYTES + 320);
+            page = new Page();
+            pages.put(key, page);
+        }
+        return page;
+    }
+
+    private Cell cell(BlockPos at) {
+        var page = page(at);
+        int index = index(at);
+        int code = page.cells[index] & 0xfff;
+        if (code == 0) {
+            var cell = readCell(at);
+            code = page.codes.computeIfAbsent(cell, value -> {
+                reserve(128);
+                page.palette.add(value);
+                return page.palette.size();
+            });
+            page.cells[index] |= (short) code;
+        }
+        return page.palette.get(code - 1);
+    }
+
+    private int direction(BlockPos at) {
+        return (page(at).cells[index(at)] & 0xffff) >>> 12;
+    }
+
+    private void visit(BlockPos at, BlockPos prior) {
+        int code = 1;
+        if (!at.equals(prior)) {
+            int dx = prior.getX() - at.getX();
+            int dz = prior.getZ() - at.getZ();
+            int side = dx == 1 ? 0 : dx == -1 ? 1 : dz == 1 ? 2 : 3;
+            code = 3 + side * 3 + prior.getY() - at.getY();
+        }
+        page(at).cells[index(at)] |= (short) (code << 12);
+        reached++;
+    }
+
+    private BlockPos previous(BlockPos at) {
+        int code = direction(at) - 2;
+        int rise = code % 3 - 1;
+        return switch (code / 3) {
+            case 0 -> at.offset(1, rise, 0);
+            case 1 -> at.offset(-1, rise, 0);
+            case 2 -> at.offset(0, rise, 1);
+            default -> at.offset(0, rise, -1);
+        };
     }
 
     static BlockBox bounds(ServerLevel level, JsonObject options) {
@@ -93,10 +167,18 @@ final class Walkability {
     }
 
     static JsonObject measure(BlockBox bounds, Function<BlockPos, BlockState> read, JsonObject options) {
+        var search = begin(bounds, read, options);
+        while (search.advance()) {
+            // Direct measurements have already passed the single-window size check.
+        }
+        return search.result();
+    }
+
+    static Search begin(BlockBox bounds, Function<BlockPos, BlockState> read, JsonObject options) {
         var from = Values.point(options, "from");
         var to = Values.point(options, "to");
         validateEndpoints(bounds, from, to);
-        return new Walkability(bounds, read).walk(from, to, Values.flag(options, "detail", false));
+        return new Walkability(bounds, read).new Search(from, to, Values.flag(options, "detail", false));
     }
 
     private static void validateEndpoints(BlockBox area, BlockPos from, BlockPos to) {
@@ -110,66 +192,101 @@ final class Walkability {
         return area.contains(floor) && (long) floor.getY() + HEADROOM <= area.max().getY();
     }
 
-    private JsonObject walk(BlockPos from, BlockPos to, boolean detail) {
-        var open = new ArrayDeque<Step>();
-        var reached = new HashSet<BlockPos>();
-        var previous = new HashMap<BlockPos, BlockPos>();
-        var originIssue = standingIssue(from);
-        var targetIssue = standingIssue(to);
-        boolean unknownFrontier = false;
-        if (originIssue == null) {
-            reached.add(from);
-            open.add(new Step(from, 0));
+    /** A missing read may suspend a step. Its queue entry remains at the head until every neighbor is checked. */
+    final class Search {
+        private final BlockPos from;
+        private final BlockPos to;
+        private final boolean detail;
+        private static final int QUEUE_PAGE = 4096;
+        private final ArrayDeque<long[]> open = new ArrayDeque<>();
+        private int head;
+        private int tail;
+        private int edge;
+        private int depth;
+        private final JsonArray narrow = new JsonArray();
+        private Issue originIssue;
+        private Issue targetIssue;
+        private boolean started;
+        private boolean unknownFrontier;
+        private BlockPos nearest;
+        private BlockPos trace;
+        private int distance;
+        private int pinches;
+        private JsonObject result;
+
+        private Search(BlockPos from, BlockPos to, boolean detail) {
+            this.from = from;
+            this.to = to;
+            this.detail = detail;
         }
 
-        BlockPos nearest = null;
-        while (!open.isEmpty()) {
-            var step = open.removeFirst();
-            var floor = step.floor();
-            if (floor.equals(to)) {
-                var result = report(from, to, "connected");
-                result.addProperty("steps", step.distance());
-                int direct = Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
-                result.addProperty("directXZ", direct);
-                result.addProperty("extraSteps", step.distance() - direct);
-                var narrow = new JsonArray();
-                int count = 0;
+        private void enqueue(BlockPos at) {
+            if (tail % QUEUE_PAGE == 0) {
+                reserve(QUEUE_PAGE * Long.BYTES);
+                open.addLast(new long[QUEUE_PAGE]);
+            }
+            open.getLast()[tail++ % QUEUE_PAGE] = at.asLong();
+        }
 
-                for (var p = to; previous.containsKey(p); p = previous.get(p)) {
-                    var last = previous.get(p);
-                    var side = p.getX() == last.getX() ? Direction.EAST : Direction.SOUTH;
-                    if (blockedSide(p.relative(side)) && blockedSide(p.relative(side.getOpposite()))) {
-                        count++;
-                        if (narrow.size() < 6) {
-                            narrow.add(Values.point(p));
-                        }
+        boolean advance() {
+            if (!started) {
+                originIssue = standingIssue(from);
+                targetIssue = standingIssue(to);
+                if (originIssue == null) {
+                    visit(from, from);
+                    enqueue(from);
+                    edge = tail;
+                }
+                started = true;
+            }
+
+            long deadline = System.nanoTime() + 500_000L;
+            for (int i = 0; i < 512 && result == null; i++) {
+                if (trace != null) {
+                    trace();
+                } else if (head == tail) {
+                    unreachable();
+                } else {
+                    step(BlockPos.of(open.getFirst()[head % QUEUE_PAGE]));
+                    if (++head % QUEUE_PAGE == 0) {
+                        open.removeFirst();
+                        bytes -= QUEUE_PAGE * Long.BYTES;
+                    }
+                    if (head == edge) {
+                        edge = tail;
+                        depth++;
                     }
                 }
 
-                result.addProperty("pinchedSteps", count);
-                if (count > 0) {
-                    result.add("pinchSamples", narrow);
+                if (System.nanoTime() >= deadline) {
+                    break;
                 }
-                addDetail(result, detail, reached.size());
-                return result;
             }
+            return result == null;
+        }
 
+        private void step(BlockPos floor) {
+            if (floor.equals(to)) {
+                trace = to;
+                distance = depth;
+                return;
+            }
             if (nearest == null || distance(floor, to) < distance(nearest, to)) {
                 nearest = floor;
             }
+
             for (var direction : Direction.Plane.HORIZONTAL) {
                 var adjacent = floor.relative(direction);
                 for (int height : HEIGHT_CHANGES) {
                     var next = adjacent.above(height);
-                    if (!canStandInside(bounds, next) || reached.contains(next)) {
+                    if (!canStandInside(bounds, next) || direction(next) != 0) {
                         continue;
                     }
 
                     var issue = movementIssue(floor, next);
                     if (issue == null) {
-                        reached.add(next);
-                        previous.put(next, floor);
-                        open.addLast(new Step(next, step.distance() + 1));
+                        visit(next, floor);
+                        enqueue(next);
                     } else if (issue.unread()) {
                         unknownFrontier = true;
                     }
@@ -177,16 +294,50 @@ final class Walkability {
             }
         }
 
-        boolean knownEndpointBlocked = blocked(originIssue) || blocked(targetIssue);
-        boolean unknown = !knownEndpointBlocked && (unknownFrontier || originIssue != null);
-        var result = report(from, to, unknown ? "unknown" : "disconnected");
-        if (nearest != null) {
-            result.add("nearest", Values.point(nearest));
+        private void trace() {
+            if (!trace.equals(from)) {
+                var last = previous(trace);
+                var side = trace.getX() == last.getX() ? Direction.EAST : Direction.SOUTH;
+                if (blockedSide(trace.relative(side)) && blockedSide(trace.relative(side.getOpposite()))) {
+                    pinches++;
+                    if (narrow.size() < 6) {
+                        narrow.add(Values.point(trace));
+                    }
+                }
+                trace = last;
+                return;
+            }
+
+            result = report(from, to, "connected");
+            result.addProperty("steps", distance);
+            int direct = Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
+            result.addProperty("directXZ", direct);
+            result.addProperty("extraSteps", distance - direct);
+            result.addProperty("pinchedSteps", pinches);
+            if (pinches > 0) {
+                result.add("pinchSamples", narrow);
+            }
+            addDetail(result, detail, reached);
         }
 
-        addObstacles(result, nearest, to, originIssue, targetIssue, detail ? 12 : 4);
-        addDetail(result, detail, reached.size());
-        return result;
+        private void unreachable() {
+            boolean knownEndpointBlocked = blocked(originIssue) || blocked(targetIssue);
+            boolean unknown = !knownEndpointBlocked && (unknownFrontier || originIssue != null);
+            var report = report(from, to, unknown ? "unknown" : "disconnected");
+            if (nearest != null) {
+                report.add("nearest", Values.point(nearest));
+            }
+            addObstacles(report, nearest, to, originIssue, targetIssue, detail ? 12 : 4);
+            addDetail(report, detail, reached);
+            result = report;
+        }
+
+        JsonObject result() {
+            if (result == null) {
+                throw new IllegalStateException("Incomplete walk");
+            }
+            return result;
+        }
     }
 
     private void addObstacles(JsonObject result, BlockPos nearest, BlockPos to, Issue origin, Issue target, int limit) {
@@ -271,7 +422,7 @@ final class Walkability {
 
         var lower = from.getY() < to.getY() ? from : to;
         var higher = lower == from ? to : from;
-        var stair = cells.computeIfAbsent(higher, this::readCell);
+        var stair = cell(higher);
         if (stair.kind() == Kind.STAIR) {
             // A correctly oriented stair rises in half steps and requires no jump.
             var facing = stair.state().getValue(StairBlock.FACING);
@@ -318,7 +469,7 @@ final class Walkability {
         if (!bounds.contains(pos)) {
             return new Issue(pos, "outside_bounds", null);
         }
-        var cell = cells.computeIfAbsent(pos, this::readCell);
+        var cell = cell(pos);
         if (cell.kind() == required || required == Kind.FULL && cell.kind() == Kind.STAIR) {
             return null;
         }

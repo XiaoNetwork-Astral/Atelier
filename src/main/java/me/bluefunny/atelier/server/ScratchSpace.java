@@ -8,7 +8,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -59,17 +58,17 @@ public final class ScratchSpace {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
 
     private final Map<UUID, ScratchLevel> dimensions = new HashMap<>();
+    private final Map<UUID, ScratchLevel.Unavailable> failedOpen = new HashMap<>();
     private final Map<UUID, NbtTrial> validations = new LinkedHashMap<>();
     // Validation of an export runs while that active draft is locked and cannot simulate.
     private final Map<UUID, ScratchTrial> validatingExports = new HashMap<>();
 
     private final Map<UUID, ScratchTrial> trials = new LinkedHashMap<>();
-    private final Set<ScratchTrial> active = new LinkedHashSet<>();
-    private final Map<Owner, Set<ScratchTrial>> groups = new HashMap<>();
     private final Map<UUID, NavigableMap<Integer, ScratchTrial>> byPlayer = new HashMap<>();
 
     private final Set<UUID> online = new HashSet<>();
     private final Set<UUID> waitingForAccess = new HashSet<>();
+    private final Map<UUID, ArrayDeque<Long>> requests = new HashMap<>();
     private final ScratchVisits visits = new ScratchVisits();
     private final WorkSlices writes = new WorkSlices();
     private ScratchLimits limits;
@@ -102,7 +101,7 @@ public final class ScratchSpace {
 
     private boolean canReadContents(ServerPlayer player) {
         // Spectating the virtual copy is temporary. Recheck all live permission nodes even while visiting.
-        return (player.isCreative() || visits.creativeOrigin(player)) && Structures.hasContentsPermission(player);
+        return WorkOrigin.creative(player) && Structures.hasContentsPermission(player);
     }
 
     boolean canEditNbt(ServerPlayer player) {
@@ -125,7 +124,7 @@ public final class ScratchSpace {
     CompoundTag defaults(ServerPlayer player, BlockState state) {
         requireNbt(player);
         NbtCodec.check(player, state);
-        if (limits.maxAreas() == 0) {
+        if (limits.perPlayer() == 0) {
             throw new IllegalStateException("Scratch disabled by server");
         }
 
@@ -148,15 +147,15 @@ public final class ScratchSpace {
         requireNbt(player);
         var owner = player.getUUID();
         var export = exportId == null ? null : trials.get(exportId);
-        if (exportId != null && (export == null || !export.owner.player().equals(owner) || !active.contains(export)
+        if (exportId != null && (export == null || !export.owner.player().equals(owner) || export.base == null
                 || !export.transferring())) {
             throw new IllegalStateException("Scratch export no longer active");
         }
 
         capacity(player, export);
-        var source = player.level();
+        var source = WorkOrigin.level(player);
         var job = new NbtTrial(world(player), player, samples, ticks, diagnostic, () -> {
-            if (player.hasDisconnected() || player.level() != source || !canEditNbt(player)) {
+            if (player.hasDisconnected() || WorkOrigin.level(player) != source || !canEditNbt(player)) {
                 throw new IllegalStateException("NBT access changed");
             }
 
@@ -170,12 +169,22 @@ public final class ScratchSpace {
         return job.receipt.whenComplete((result, error) -> {
             validations.remove(owner, job);
             validatingExports.remove(owner);
-            assign();
+            assign(owner, source.getServer().overworld().getGameTime());
         });
     }
 
-    private int occupiedSlots() {
-        return active.size() + validations.size() - validatingExports.size();
+    private NavigableMap<Integer, ScratchTrial> draftsOf(UUID owner) {
+        return byPlayer.getOrDefault(owner, Collections.emptyNavigableMap());
+    }
+
+    private int occupiedSlots(UUID owner) {
+        int used = validations.containsKey(owner) && !validatingExports.containsKey(owner) ? 1 : 0;
+        for (var trial : draftsOf(owner).values()) {
+            if (trial.base != null) {
+                used++;
+            }
+        }
+        return used;
     }
 
     private void capacity(ServerPlayer player, ScratchTrial export) {
@@ -190,9 +199,7 @@ public final class ScratchSpace {
         if (export != null) {
             return;
         }
-        if (occupiedSlots() >= limits.capacity(online.size()) ||
-                active.stream().filter(t -> t.owner.player().equals(owner)).count() >= limits
-                        .perPlayer()) {
+        if (occupiedSlots(owner) >= limits.perPlayer()) {
             throw new IllegalStateException("NBT validation needs a free scratch slot");
         }
     }
@@ -202,12 +209,23 @@ public final class ScratchSpace {
     }
 
     ScratchLevel world(MinecraftServer server, UUID player) {
-        var world = dimensions.computeIfAbsent(player, owner -> ScratchLevel.create(server, owner));
+        var failure = failedOpen.get(player);
+        if (failure != null) {
+            throw failure;
+        }
+
+        ScratchLevel world;
+        try {
+            world = dimensions.computeIfAbsent(player, owner -> ScratchLevel.create(server, owner));
+        } catch (ScratchLevel.Unavailable unavailable) {
+            // Several requests can arrive in the same tick. Open at most one directory per failed owner.
+            failedOpen.put(player, unavailable);
+            throw unavailable;
+        }
         if (world.failed()) {
             throw new ScratchLevel.Reset(world);
         }
 
-        world.idleSince = -1;
         return world;
     }
 
@@ -218,16 +236,17 @@ public final class ScratchSpace {
             level.register();
         }
 
-        advance(server.overworld());
+        advance(server.overworld(), server.overworld().getGameTime());
         for (var job : List.copyOf(validations.values())) {
             job.advance();
         }
         for (var level : List.copyOf(dimensions.values())) {
             var owner = level.owner;
+            var drafts = draftsOf(owner).values();
             if (level.failed()) {
                 level.warnOwner();
 
-                for (var trial : List.copyOf(active)) {
+                for (var trial : List.copyOf(drafts)) {
                     if (trial.world == level) {
                         abort(trial);
                     }
@@ -235,13 +254,12 @@ public final class ScratchSpace {
             }
 
             boolean occupied = validations.containsKey(owner)
-                    || active.stream().anyMatch(t -> t.world == level);
-            if (!occupied && level.idleSince < 0) {
-                level.idleSince = server.getTickCount();
-            }
-
+                    || drafts.stream().anyMatch(t -> t.world == level);
+            // Failed placement attempts during polling must not keep an exhausted dimension alive.
             if (occupied) {
                 level.idleSince = -1;
+            } else if (level.idleSince < 0) {
+                level.idleSince = server.getTickCount();
             }
             if (level.failed() || !online.contains(owner)
                     || !occupied && server.getTickCount() - level.idleSince >= 200) {
@@ -249,7 +267,7 @@ public final class ScratchSpace {
                 if (level.players().isEmpty()) {
                     dimensions.remove(owner, level);
                     level.dispose();
-                    assign();
+                    assign(owner, server.overworld().getGameTime());
                 }
             }
         }
@@ -264,19 +282,11 @@ public final class ScratchSpace {
         if (!trials.remove(trial.id, trial)) {
             return;
         }
-        active.remove(trial);
         validatingExports.remove(trial.owner.player(), trial);
-        var group = groups.get(trial.owner);
-        group.remove(trial);
-        if (group.isEmpty()) {
-            groups.remove(trial.owner);
-        }
-
         var index = byPlayer.get(trial.owner.player());
         index.remove(trial.number);
         if (index.isEmpty()) {
             byPlayer.remove(trial.owner.player());
-            waitingForAccess.remove(trial.owner.player());
         }
     }
 
@@ -291,67 +301,75 @@ public final class ScratchSpace {
     }
 
     void join(ServerPlayer player) {
-        boolean joined = online.add(player.getUUID());
+        online.add(player.getUUID());
         visits.recover(player);
-        if (joined) {
-            assign();
-        }
     }
 
-    private void assign() {
-        if (limits != null) {
-            assign(trials.values());
-        }
+    private void assign(UUID owner, long now) {
+        assign(owner, now, null);
     }
 
-    private boolean accessRestored(ServerPlayer applicant) {
-        if (waitingForAccess.isEmpty() || occupiedSlots() >= limits.capacity(online.size())) {
-            return false;
-        }
-
-        // Recheck at most one permission per deferred owner, regardless of their number of queued leases.
-        var players = applicant.level().getServer().getPlayerList();
-        return waitingForAccess.removeIf(id -> {
-            var owner = players.getPlayer(id);
-            return owner != null && canUse(owner);
-        });
-    }
-
-    private void assign(Iterable<ScratchTrial> candidates) {
-        int free = limits.capacity(online.size()) - occupiedSlots();
-        if (free <= 0) {
+    private void assign(UUID owner, long now, ScratchTrial request) {
+        var entries = draftsOf(owner).values();
+        if (entries.isEmpty()) {
             return;
         }
 
-        var used = new HashMap<UUID, Integer>();
-        for (var id : validations.keySet()) {
-            if (!validatingExports.containsKey(id)) {
-                used.put(id, 1);
+        int free = limits.perPlayer() - occupiedSlots(owner);
+        if (free > 0) {
+            // A full queue can still accept a new lease if a plot becomes available in this pass.
+            var waiting = entries.stream().filter(t -> t.base == null && !t.paused() && t.expiresAt > now).toList();
+            if (!waiting.isEmpty()) {
+                assignPlots(waiting, free, now, request);
             }
         }
 
-        active.forEach(trial -> used.merge(trial.owner.player(), 1, Integer::sum));
-        for (var t : candidates) {
-            if (t.base != null || t.paused() || used.getOrDefault(t.owner.player(), 0) >= limits.perPlayer()) {
-                continue;
-            }
+        if (request != null && request.base == null && queueExceeded(owner)) {
+            forget(request);
+            throw new IllegalStateException("Scratch queue full. Release unused leases or poll read.");
+        }
+    }
 
-            var player = t.server.getPlayerList().getPlayer(t.owner.player());
-            if (player == null || !canUse(player)) {
-                // Avoid redoing permission lookups for every waiting lease belonging to the same owner.
-                waitingForAccess.add(t.owner.player());
-                used.put(t.owner.player(), limits.perPlayer());
-                continue;
-            }
-            waitingForAccess.remove(t.owner.player());
-            if (!t.allocate(() -> world(player))) {
-                continue;
-            }
+    private boolean queueExceeded(UUID owner) {
+        return draftsOf(owner).values().stream().filter(t -> t.base == null).count() > limits.perPlayer();
+    }
 
-            active.add(t);
-            used.merge(t.owner.player(), 1, Integer::sum);
-            if (--free <= 0) {
-                break;
+    private void assignPlots(List<ScratchTrial> waiting, int free, long now, ScratchTrial request) {
+        var first = waiting.getFirst();
+        var owner = first.owner.player();
+        var player = first.server.getPlayerList().getPlayer(owner);
+        if (player == null || !canUse(player)) {
+            waitingForAccess.add(owner);
+            return;
+        }
+
+        ScratchLevel level;
+        try {
+            level = world(player);
+        } catch (ScratchLevel.Reset resetting) {
+            // Disposal retries waiting leases once all visitors have returned home.
+            return;
+        } catch (ScratchLevel.Unavailable failure) {
+            // A rejected application has no lease. Never tell that session to poll for one.
+            var rejected = request != null && queueExceeded(owner) ? request : null;
+            var notify = new HashSet<String>();
+            for (var trial : waiting) {
+                if (trial != rejected && trial.unavailable(failure)) {
+                    notify.add(trial.owner.session());
+                }
+            }
+            notify.forEach(session -> ScratchLevel.sendFailure(player, session, "scratchUnavailable", 0));
+            return;
+        }
+
+        // Keep the oldest eligible request first, skipping plots that no longer fit in this dimension.
+        for (var trial : waiting) {
+            if (trial.allocate(level)) {
+                // A wait never consumes the time available to work on the assigned plot.
+                trial.expiresAt = limits.deadline(now);
+                if (--free == 0) {
+                    return;
+                }
             }
         }
     }
@@ -460,23 +478,40 @@ public final class ScratchSpace {
         return t != null && t.box.contains(p.subtract(t.base)) && t.queue.contains(p, type);
     }
 
-    boolean visiting(UUID player) {
-        return visits.active(player);
-    }
+    void advance(ServerLevel world, long now) {
+        failedOpen.clear();
+        // Reconnecting must not reset the player's rolling window. Retire idle histories once a window.
+        if (now % 100 == 0) {
+            requests.values().removeIf(recent -> recent.isEmpty() || recent.getLast() <= now - 100);
+        }
 
-    private void advance(ServerLevel world) {
-        boolean freed = false;
-        for (var t : List.copyOf(active)) {
-            var player = world.getServer().getPlayerList().getPlayer(t.owner.player());
+        // Permission plugins may restore access without a packet from the owner.
+        var candidates = new HashSet<>(waitingForAccess);
+        waitingForAccess.clear();
+        // Waiting, frozen and in-flight leases must expire even when no simulation is ticking.
+        for (var t : List.copyOf(trials.values())) {
             if (!trials.containsKey(t.id)) {
                 continue;
             }
-            if (t.world != null && t.world.failed()) {
+            var owner = t.owner.player();
+            if (now >= t.expiresAt) {
+                close(t);
+                candidates.add(owner);
+                continue;
+            }
+            if (t.base == null) {
+                continue;
+            }
+
+            var player = world.getServer().getPlayerList().getPlayer(owner);
+            if (t.world.failed()) {
                 abort(t);
-                freed = true;
+                candidates.add(owner);
             } else if (player == null) {
                 close(t);
-                freed = true;
+                candidates.add(owner);
+            } else if (!WorkOrigin.finishDeparture(player)) {
+                continue;
             } else if (!canUse(player) || !t.data.isEmpty() && !canEditNbt(player)) {
                 freezeForAccess(t);
             } else {
@@ -484,9 +519,7 @@ public final class ScratchSpace {
             }
         }
 
-        if (freed) {
-            assign();
-        }
+        candidates.forEach(owner -> assign(owner, now));
         writes.tick(System.nanoTime() + 2_000_000L);
         visits.tick(world, this::scene);
     }
@@ -518,7 +551,7 @@ public final class ScratchSpace {
         boolean assigned = t.base != null;
         close(t);
         if (assigned) {
-            assign();
+            assign(t.owner.player(), t.server.overworld().getGameTime());
         }
     }
 
@@ -527,7 +560,7 @@ public final class ScratchSpace {
         entry.addProperty("number", t.number);
         entry.addProperty("title", t.title);
         entry.addProperty("agent", t.agent);
-        entry.addProperty("worker", t.owner.worker());
+        entry.addProperty("worker", t.worker);
         entry.addProperty("group", t.group);
         t.describeState(entry);
         entry.addProperty("size", t.box.sizeX() + " × " + t.box.sizeY() + " × " + t.box.sizeZ());
@@ -549,8 +582,8 @@ public final class ScratchSpace {
         var children = new JsonArray();
         var bounds = at(target.box, target.offset);
 
-        for (var t : active) {
-            if (!t.owner.player().equals(target.owner.player())) {
+        for (var t : draftsOf(target.owner.player()).values()) {
+            if (t.base == null) {
                 continue;
             }
             var child = describe(t);
@@ -583,10 +616,9 @@ public final class ScratchSpace {
             }
         }
 
-        for (var t : List.copyOf(trials.values())) {
-            if (owner == null || owner.equals(t.owner.player())) {
-                close(t);
-            }
+        var departing = owner == null ? trials.values() : draftsOf(owner).values();
+        for (var t : List.copyOf(departing)) {
+            close(t);
         }
 
         if (owner == null) {
@@ -596,8 +628,10 @@ public final class ScratchSpace {
             }
 
             dimensions.clear();
+            failedOpen.clear();
             online.clear();
             waitingForAccess.clear();
+            requests.clear();
             saves.clear();
             visits.clear();
             limits = null;
@@ -606,9 +640,6 @@ public final class ScratchSpace {
             visits.disconnect(owner);
             online.remove(owner);
             waitingForAccess.remove(owner);
-            if (!trials.isEmpty()) {
-                assign();
-            }
         }
     }
 
@@ -623,8 +654,8 @@ public final class ScratchSpace {
         if (op.equals("label")) {
             String session = Values.required(args, "conversation");
             String next = conversationTitle(args);
-            for (var t : trials.values()) {
-                if (t.owner.player().equals(player.getUUID()) && t.owner.session().equals(session)) {
+            for (var t : draftsOf(player.getUUID()).values()) {
+                if (t.owner.session().equals(session)) {
                     t.title = next;
                 }
             }
@@ -672,7 +703,8 @@ public final class ScratchSpace {
 
             saves.addLast(now);
             revision++;
-            assign();
+            long gameTime = server.overworld().getGameTime();
+            byPlayer.keySet().forEach(owner -> assign(owner, gameTime));
         } else if (!op.equals("get") && !op.equals("list")) {
             var t = trials.get(Values.id(args, "lease"));
             if (t == null || !t.owner.player().equals(target)) {
@@ -697,7 +729,7 @@ public final class ScratchSpace {
                         throw new IllegalStateException("Scratch owner lacks access");
                     }
                     t.resume();
-                    assign();
+                    assign(target, server.overworld().getGameTime());
                 }
 
                 default -> throw new IllegalArgumentException("Unknown management action");
@@ -714,11 +746,12 @@ public final class ScratchSpace {
         if (op.equals("get") || op.equals("save")) {
             return reply;
         }
+        reply.addProperty("mayVisit", mayVisit(player, target));
         var entries = new JsonArray();
         var owner = server.getPlayerList().getPlayer(target);
         int after = Values.integer(args, "after", 0, 0, Integer.MAX_VALUE);
         int until = Values.integer(args, "until", serial, 0, Integer.MAX_VALUE);
-        var ordered = byPlayer.getOrDefault(target, Collections.emptyNavigableMap());
+        var ordered = draftsOf(target);
         int last = after;
 
         for (var t : ordered.tailMap(after, false).values()) {
@@ -736,6 +769,7 @@ public final class ScratchSpace {
             entry.addProperty("player", owner == null ? "?" : owner.getGameProfile().name());
             entry.addProperty("lease", t.id.toString());
             entry.addProperty("elapsed", t.elapsed());
+            entry.addProperty("remaining", Math.max(0, (t.expiresAt - server.overworld().getGameTime() + 19) / 20));
             entry.addProperty("allocated", t.base != null);
             entries.add(entry);
             last = t.number;
@@ -788,21 +822,17 @@ public final class ScratchSpace {
     }
 
     CompletableFuture<JsonObject> call(ServerPlayer player, Worksite site, JsonObject args) {
-        var level = player.level();
-        if (isScratch(level.dimension()) && (!visits.watching(player) || !local(args))
-                || !canUse(player)) {
+        var level = WorkOrigin.level(player);
+        if (isScratch(level.dimension()) || !canUse(player)) {
             throw new IllegalStateException("Scratch dimension or Axiom permissions unavailable");
         }
 
-        var owner = new Owner(player.getUUID(), Values.required(args, "conversation"),
-                Values.integer(args, "operator", 0, 0, Integer.MAX_VALUE));
+        var owner = new Owner(player.getUUID(), Values.required(args, "conversation"));
         String op = Values.required(args, "op");
         load();
 
         if (op.equals("limits")) {
             var options = limits.options(level.getServer().overworld().getHeight() - 2);
-            options.addProperty("perPlayer", limits.perPlayer());
-            options.addProperty("maxAreas", limits.maxAreas());
             options.addProperty("canEditNbt", canEditNbt(player));
             options.addProperty("canReadContents", canReadContents(player));
             return CompletableFuture.completedFuture(options);
@@ -811,42 +841,41 @@ public final class ScratchSpace {
         if (!online.contains(owner.player())) {
             join(player);
         }
-        if (waitingForAccess.remove(owner.player())) {
-            assign();
-        }
-
         if (op.equals("allocate")) {
             var size = limits.size(args, level.getServer().overworld().getHeight() - 2);
             ScratchPlots.check(size);
-            if (limits.maxAreas() == 0) {
+            if (limits.perPlayer() == 0) {
                 throw new IllegalStateException("Scratch disabled by server");
             }
 
-            var t = new ScratchTrial(owner, player.level().getServer(), size);
-            t.number = ++serial;
+            var server = level.getServer();
+            long now = server.overworld().getGameTime();
+            limits.request(requests.computeIfAbsent(owner.player(), key -> new ArrayDeque<>()), now);
+            var t = new ScratchTrial(owner, server, size, limits.deadline(now));
             t.title = conversationTitle(args);
-            if (owner.worker() != 0) {
+            // The worker identifies a label, not an access boundary within the same conversation.
+            t.worker = Values.integer(args, "operator", 0, 0, Integer.MAX_VALUE);
+            if (t.worker != 0) {
                 t.agent = label(args, "operatorName");
             }
 
-            var group = groups.computeIfAbsent(owner, key -> new LinkedHashSet<>());
-            t.group = group.isEmpty() ? t.number : group.iterator().next().group;
-            group.add(t);
+            var entries = byPlayer.computeIfAbsent(owner.player(), key -> new TreeMap<>());
+            t.number = ++serial;
+            t.group = entries.values().stream()
+                    .filter(row -> row.owner.equals(owner) && row.worker == t.worker)
+                    .mapToInt(row -> row.group).findFirst().orElse(t.number);
             trials.put(t.id, t);
-            byPlayer.computeIfAbsent(owner.player(), key -> new TreeMap<>()).put(t.number, t);
-            // A permission provider can restore a different player's access before their next poll.
-            if (accessRestored(player)) {
-                assign();
-            } else {
-                assign(List.of(t));
-            }
-
+            entries.put(t.number, t);
+            assign(owner.player(), now, t);
             return CompletableFuture.completedFuture(t.info());
         }
 
         var t = trials.get(Values.id(args, "lease"));
-        if (t == null || !owner.player().equals(t.owner.player()) || !owner.session().equals(t.owner.session())) {
+        if (t == null || !owner.equals(t.owner)) {
             throw new IllegalArgumentException("Invalid lease");
+        }
+        if (t.base == null && op.equals("read")) {
+            assign(owner.player(), level.getServer().overworld().getGameTime());
         }
         var world = t.world;
         if (world != null && world.failed()) {
@@ -1049,10 +1078,10 @@ public final class ScratchSpace {
     }
 
     private Runnable checkCopy(ServerPlayer player, ScratchTrial t, BooleanSupplier cancelled, boolean contents) {
-        var origin = player.level();
+        var origin = WorkOrigin.level(player);
         return () -> {
             if (cancelled.getAsBoolean() || trials.get(t.id) != t || t.paused() || t.world.failed()
-                    || player.hasDisconnected() || origin != player.level() || !canUse(player)) {
+                    || player.hasDisconnected() || origin != WorkOrigin.level(player) || !canUse(player)) {
                 throw new IllegalStateException("Scratch lease, dimension or permissions changed");
             }
             if (contents) {
@@ -1065,7 +1094,7 @@ public final class ScratchSpace {
     private CompletableFuture<JsonObject> importArea(ServerPlayer player, Worksite site, ScratchTrial t,
             JsonObject args, BlockBox area, BlockPos target, BooleanSupplier cancelled) {
         boolean copyData = Values.flag(args, "contents", false);
-        var level = player.level();
+        var level = WorkOrigin.level(player);
         SelectionAccess.current(player).checkRead(area);
         var windows = new ScratchImport(area);
         var access = checkCopy(player, t, cancelled, copyData);
@@ -1133,7 +1162,7 @@ public final class ScratchSpace {
         boolean copyData = Values.flag(args, "contents", false);
         boolean air = Values.flag(args, "includeAir", false);
         var delta = target.subtract(area.min());
-        var dimension = player.level().dimension();
+        var dimension = WorkOrigin.level(player).dimension();
         var check = checkCopy(player, t, cancelled, copyData);
 
         return site.submit(player, args, () -> {

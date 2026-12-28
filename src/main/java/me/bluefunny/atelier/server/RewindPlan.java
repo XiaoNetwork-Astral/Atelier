@@ -9,6 +9,7 @@ import java.util.function.BooleanSupplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
@@ -25,6 +26,8 @@ final class RewindPlan {
 
     private final List<Source> sources = new ArrayList<>();
     private final Long2ObjectLinkedOpenHashMap<LongArrayList> sections = new Long2ObjectLinkedOpenHashMap<>();
+    // Only a partner in a different section can be absent from the current fold.
+    private final Long2LongOpenHashMap crossing = new Long2LongOpenHashMap();
     final SectionCells conflicts = new SectionCells();
     private long remaining;
     private int source;
@@ -47,7 +50,7 @@ final class RewindPlan {
 
             return CompletableFuture.completedFuture(all);
         }
-        var writer = new EditPages.Writer();
+        var writer = EditPages.Writer.forHistory();
         return slices.<List<Edit>>run(() -> {
             if (cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Rewind cancelled");
@@ -69,7 +72,15 @@ final class RewindPlan {
             while (index < part.log.size() && budget > 0) {
                 var change = part.log.get(index);
                 var id = SectionPos.asLong(change.pos());
-                sections.computeIfAbsent(id, k -> new LongArrayList()).add(((long) source << 32) | index);
+                long ref = ((long) source << 32) | index;
+                sections.computeIfAbsent(id, k -> new LongArrayList()).add(ref);
+                trackPartner(change, id, ref);
+                if (change.companion() != null) {
+                    // A complemented index refers to the unchanged half of this receipt. Fold
+                    // it at the same point in time as any earlier or later writes to that half.
+                    long other = SectionPos.asLong(change.companionPos());
+                    sections.computeIfAbsent(other, k -> new LongArrayList()).add(~ref);
+                }
                 index++;
                 remaining--;
                 budget--;
@@ -82,11 +93,39 @@ final class RewindPlan {
         }
     }
 
+    private Change change(long ref) {
+        if (ref < 0) {
+            var owner = change(~ref);
+            return new Change(owner.companionPos(), owner.companion(), owner.companion(), null);
+        }
+        return sources.get((int) (ref >>> 32)).log.get((int) ref);
+    }
+
+    private void trackPartner(Change change, long section, long ref) {
+        var before = change.before().image();
+        var after = change.after().image();
+        if (before.sameBlock(after)) {
+            return;
+        }
+        var pos = change.pos();
+        long key = pos.asLong();
+        long first = crossing.getOrDefault(key, -1L);
+        if (first >= 0) {
+            if (change(first).before().image().sameBlock(after)) {
+                crossing.remove(key);
+            }
+        } else {
+            var partner = BlockLinks.partner(pos, before.state());
+            if (partner != null && SectionPos.asLong(partner) != section) {
+                crossing.put(key, ref);
+            }
+        }
+    }
+
     private List<Edit> fold(LongArrayList refs) {
         var edits = new LinkedHashMap<BlockPos, Edit>();
         for (int i = 0; i < refs.size(); i++) {
-            long ref = refs.getLong(i);
-            var change = sources.get((int) (ref >>> 32)).log.get((int) ref);
+            var change = change(refs.getLong(i));
             var pos = change.pos();
             var earlier = edits.get(pos);
             if (earlier != null && !earlier.before().equals(change.before())) {
@@ -95,8 +134,20 @@ final class RewindPlan {
 
             edits.put(pos, new Edit(pos, change.after(), earlier == null ? change.before().image() : earlier.target()));
         }
-        edits.values().removeIf(e -> e.before().image().equals(e.target())
-                && BlockLinks.partner(e.pos(), e.target().state()) == null);
+        // A net-zero half is needed only when its partner still has a real block or NBT change.
+        edits.values().removeIf(edit -> {
+            if (!edit.before().image().equals(edit.target())) {
+                return false;
+            }
+            var partner = BlockLinks.partner(edit.pos(), edit.target().state());
+            if (partner == null) {
+                return true;
+            }
+            var other = edits.get(partner);
+            return other == null
+                    ? !crossing.containsKey(partner.asLong())
+                    : other.before().image().sameBlock(other.target());
+        });
         return new ArrayList<>(edits.values());
     }
 }

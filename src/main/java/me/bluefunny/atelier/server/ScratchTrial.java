@@ -4,13 +4,14 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.ChatFormatting;
@@ -40,7 +41,7 @@ final class ScratchTrial {
     private static final ThreadLocal<ScratchTrial> ACTIVE = new ThreadLocal<>();
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
 
-    record Owner(UUID player, String session, int worker) {
+    record Owner(UUID player, String session) {
     }
 
     // One translation and palette entry can describe an entire solid section, including imported air.
@@ -63,8 +64,10 @@ final class ScratchTrial {
     final BlockBox box;
     BlockPos base;
     BlockPos offset;
+    long expiresAt;
     int number;
     int group;
+    int worker;
     String title;
     String agent = "";
     private boolean adminFrozen;
@@ -107,7 +110,8 @@ final class ScratchTrial {
     private CompletableFuture<JsonObject> run;
     private ScratchCells<BlockState> snapshot;
 
-    ScratchTrial(Owner owner, MinecraftServer server, BlockPos size) {
+    ScratchTrial(Owner owner, MinecraftServer server, BlockPos size, long expiresAt) {
+        this.expiresAt = expiresAt;
         this.owner = owner;
         this.server = server;
         box = BlockBox.of(BlockPos.ZERO, size.offset(-1, -1, -1));
@@ -118,9 +122,14 @@ final class ScratchTrial {
         sources = new ScratchCells<>(box);
     }
 
-    boolean allocate(Supplier<ScratchLevel> openLevel) {
+    boolean unavailable(ScratchLevel.Unavailable failure) {
+        boolean first = issue.isEmpty();
+        issue = failure.getMessage();
+        return first;
+    }
+
+    boolean allocate(ScratchLevel level) {
         try {
-            var level = openLevel.get();
             base = level.allocate(box);
             world = level;
             offset = ScratchPlots.display(base, box);
@@ -194,6 +203,13 @@ final class ScratchTrial {
 
         result.addProperty("elapsed", elapsed);
         result.addProperty("state", state());
+        result.addProperty("queued", base == null);
+        result.addProperty("leaseTicks", Math.max(0, expiresAt - server.overworld().getGameTime()));
+        if (base == null) {
+            result.addProperty("next", paused()
+                    ? "Queue paused. Wait for the player to resume, or release this lease."
+                    : "Queued. Use read to check for a plot, or release this lease.");
+        }
         result.addProperty("overloads", overloads);
         if (inspect || correction) {
             result.addProperty("next", inspect
@@ -202,7 +218,7 @@ final class ScratchTrial {
         }
 
         if (!issue.isEmpty()) {
-            result.addProperty("halted", issue);
+            result.addProperty(base == null ? "queueReason" : "halted", issue);
         }
         if (edits.isEmpty()) {
             report.updates(result, area, ScratchReport.offset(args, "updateOffset"));
@@ -219,6 +235,8 @@ final class ScratchTrial {
                 world.fault("trial report", failure);
                 throw new ScratchLevel.Reset(world);
             }
+        } else {
+            result.add("updates", new JsonArray());
         }
 
         return result;
@@ -273,7 +291,7 @@ final class ScratchTrial {
     }
 
     void checkOperation(String op) {
-        if (inspect && !op.equals("read")) {
+        if (inspect && !op.equals("read") && !op.equals("release")) {
             throw new IllegalStateException("Repeated overload. Wait for the player to inspect this trial.");
         }
         if (correction && !Set.of("read", "write", "import", "release").contains(op)) {
@@ -323,6 +341,7 @@ final class ScratchTrial {
     /** Stage on private pages, then publish the full edit together or leave the lease unchanged. */
     final class Edit {
         private ScratchCells<Source> nextSources;
+        private long revisedCells;
         private final ScratchCells<BlockState> nextPlan = new ScratchCells<>(plan);
         private final ScratchCells<CompoundTag> nextData = new ScratchCells<>(data);
         private final ScratchCells<BlockState> nextSnapshot = snapshot == null || correction
@@ -350,6 +369,16 @@ final class ScratchTrial {
         }
 
         void put(BlockPos pos, BlockState state, CompoundTag tag) {
+            if (correction) {
+                // Count net changes while staging. A second stroke can revert the first in the same request.
+                var original = plan.getOrDefault(pos, AIR);
+                var originalTag = data.get(pos);
+                boolean before = stateAt(pos) != original || !Objects.equals(dataAt(pos), originalTag);
+                boolean after = (state.isAir() ? AIR : state) != original || !Objects.equals(tag, originalTag);
+                if (before != after) {
+                    revisedCells += after ? 1 : -1;
+                }
+            }
             store(nextPlan, pos, state);
             nextData.put(pos, tag);
             if (nextSnapshot != null) {
@@ -362,7 +391,7 @@ final class ScratchTrial {
         }
 
         JsonObject commit() {
-            if (correction) {
+            if (correction && revisedCells > 0) {
                 reset();
             }
             if (nextSnapshot != null) {
