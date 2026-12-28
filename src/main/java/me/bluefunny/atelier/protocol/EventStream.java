@@ -67,7 +67,7 @@ final class EventStream {
             }
         }
 
-        throw invalid();
+        throw new ServiceError("Stream interrupted", "The stream ended before completion");
     }
 
     private void chat(JsonObject event) {
