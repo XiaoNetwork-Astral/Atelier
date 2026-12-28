@@ -4,6 +4,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -16,10 +17,11 @@ import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.protocol.BuildProgress;
 
-/** One queue per workspace. Time is charged only to cards that were painted. */
+/** The newest notice owns the first slot. A departing notice can finish sliding out but cannot receive input. */
 public final class WorkNotices {
     private static final long LIFETIME = 5_000_000_000L;
     private final ArrayDeque<Toast> queue = new ArrayDeque<>();
+    private final ArrayDeque<Toast> departing = new ArrayDeque<>();
     private final Workspace workspace;
     private final BuildProgress progress = new BuildProgress();
     private long lastFrame;
@@ -33,6 +35,21 @@ public final class WorkNotices {
         long shown;
         ScreenRectangle hit;
         boolean visible;
+        int target = -1;
+        int previous;
+        int painted = -1;
+        long moved;
+        long dismissed;
+
+        int slide(int top, long now) {
+            if (top != target) {
+                previous = painted < 0 ? top : painted;
+                target = top;
+                moved = now;
+            }
+            float t = Motion.fade(Motion.progress(now - moved, Motion.CHANGE));
+            return previous + Math.round((target - previous) * t);
+        }
 
         Toast(AtelierSession source, String state, Component message, int completedRegion) {
             this.source = source;
@@ -60,7 +77,8 @@ public final class WorkNotices {
             return preview;
         }
 
-        void draw(GuiGraphicsExtractor g, int top, int width, List<FormattedCharSequence> rows, int mx, int my) {
+        void draw(GuiGraphicsExtractor g, int top, int width, List<FormattedCharSequence> rows,
+                int mx, int my, long now) {
             var font = Minecraft.getInstance().font;
             int color = Anchors.tint(state, false);
             String title = switch (state) {
@@ -72,16 +90,21 @@ public final class WorkNotices {
             float enter = Motion.progress(shown, Motion.OPEN);
             float leave = 1 - Motion.progress(LIFETIME - shown, Motion.CLOSE);
             float alpha = Motion.fade(enter * 2) * (1 - Motion.fade(leave));
-            int x = width - w - 6;
-            visible = true;
+            visible = dismissed == 0;
+            float exit = visible ? 0 : Motion.fade(Motion.progress(now - dismissed, Motion.CLOSE));
+            int x = width - w - 6 + Math.round((w + 6) * exit);
+            alpha *= 1 - exit;
             if (alpha < .02f) {
                 return;
             }
 
-            int offsetY = Math.round(Panel.GAP * (1 - Motion.spring(enter) + leave * leave));
-            top += Math.clamp(offsetY, 0, Panel.GAP);
-            hit = new ScreenRectangle(x, top, w, height);
-            boolean over = mx >= x && mx < x + w && my >= top && my < top + height;
+            if (visible) {
+                int offsetY = Math.round(Panel.GAP * (1 - Motion.spring(enter) + leave * leave));
+                top = slide(top, now) + Math.clamp(offsetY, 0, Panel.GAP);
+                painted = top;
+                hit = new ScreenRectangle(x, top, w, height);
+            }
+            boolean over = visible && mx >= x && mx < x + w && my >= top && my < top + height;
             boolean dismiss = over && mx >= x + w - 20;
             color = Panel.alpha(color, alpha);
             Panel.Shape.PANE.fill(g, x, top + 2, w, height, Panel.alpha(0x66050c12, alpha));
@@ -117,27 +140,41 @@ public final class WorkNotices {
     void clear() {
         progress.clear();
         queue.clear();
+        departing.clear();
         lastFrame = 0;
         drawnIn.clear();
     }
 
     public void add(AtelierSession source, String state, Component message, int completedRegion) {
-        // Pending requests live in the conversation even if the HUD queue fills.
-        if (queue.size() >= 128) {
-            queue.removeFirst();
+        queue.addFirst(new Toast(source, state, message, completedRegion));
+        trim(workspace.toastLimit(), System.nanoTime());
+    }
+
+    private void trim(int slots, long now) {
+        // A burst between frames may contain notices that never occupied a screen slot.
+        while (queue.size() > slots) {
+            var oldest = queue.removeLast();
+            if (oldest.painted >= 0) {
+                oldest.hit = null;
+                oldest.dismissed = now;
+                departing.addLast(oldest);
+            }
         }
-        queue.addLast(new Toast(source, state, message, completedRegion));
+    }
+
+    private void removeIf(Predicate<Toast> predicate) {
+        queue.removeIf(predicate);
+        departing.removeIf(predicate);
     }
 
     public void clearCompletion(int region) {
         if (region > 0) {
-            queue.removeIf(t -> t.completedRegion == region);
+            removeIf(t -> t.completedRegion == region);
         }
     }
 
     public void remove(AtelierSession source, boolean reviewsOnly) {
-        queue.removeIf(
-                t -> t.source == source && (!reviewsOnly || t.state.equals("planning") || t.state.equals("blocked")));
+        removeIf(t -> t.source == source && (!reviewsOnly || t.state.equals("planning") || t.state.equals("blocked")));
     }
 
     public ScreenRectangle bounds(int width) {
@@ -162,12 +199,18 @@ public final class WorkNotices {
 
         var window = mc.gui.screen() instanceof Window current ? current : workspace.hudWindows(mc);
         int first = construction(graphics, width, window);
-        if (queue.isEmpty()) {
+        if (queue.isEmpty() && departing.isEmpty()) {
             return null;
         }
 
+        long now = System.nanoTime();
         if (graphics != null) {
-            long now = System.nanoTime();
+            departing.removeIf(t -> now - t.dismissed >= Motion.CLOSE);
+            trim(workspace.toastLimit(), now);
+            for (var toast : departing) {
+                toast.draw(graphics, toast.painted, width, toast.lines(width), -1, -1, now);
+            }
+
             long elapsed = Math.clamp(now - lastFrame, 0L, 100_000_000L);
             lastFrame = now;
             queue.removeIf(t -> {
@@ -189,7 +232,7 @@ public final class WorkNotices {
         int widest = 0;
         int total = 0;
         int start = 7;
-        // Only reserve the prefix that can fit without covering controls. Keep the rest uncharged.
+        // An obstructed HUD keeps the newest notices until at least one slot fits.
         for (var toast : queue) {
             var rows = toast.lines(width);
             int span = Math.max(widest, toast.width(width));
@@ -212,11 +255,12 @@ public final class WorkNotices {
             return null;
         }
         if (graphics != null) {
+            trim(visible.size(), now);
             int top = start;
             int index = 0;
             for (var toast : queue) {
                 var rows = visible.get(index++);
-                toast.draw(graphics, top, width, rows, mx, my);
+                toast.draw(graphics, top, width, rows, mx, my, now);
                 top += 25 + 11 * rows.size();
                 if (index == visible.size()) {
                     break;
