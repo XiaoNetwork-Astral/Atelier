@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +37,7 @@ import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.ScratchSpace;
+import me.bluefunny.atelier.server.WorkOrigin;
 
 /** A single user's intent, independent of how many native dispatches it needs. Server thread only. */
 public final class BuildAction {
@@ -136,6 +138,8 @@ public final class BuildAction {
     private final SupportCheck support = new SupportCheck();
     private Map<BlockPos, String> skipped = new LinkedHashMap<>();
     private Map<BlockPos, ObservedBlock> dependencies;
+    private SectionCells archivedDependencies;
+    private BlockBox sourceArea;
     private Map<BlockPos, ObservedBlock> approvedReferences;
     private Map<BlockPos, String> excluded = Map.of();
     private JsonObject feedback = new JsonObject();
@@ -184,53 +188,154 @@ public final class BuildAction {
         replace(previous.size() > EditPages.THRESHOLD ? EditPages.store(previous) : new ArrayList<>(previous));
     }
 
-    public boolean reconnect(Map<BlockPos, Edit> updates) {
-        if (updates.isEmpty() || !staged() || phase != Phase.PREVIEW) {
-            return false;
+    /** Prepare replacement and connection patches without altering the player's current preview. */
+    public final class Revision implements AutoCloseable {
+        private final UUID version = design;
+        private final List<Edit> source = edits;
+        private final SectionCells removed;
+        private final Connections.Updates updates;
+        private int pageIndex;
+        private EditPages.Writer writer;
+        private List<Edit> prepared;
+        private boolean ready;
+        private boolean storageOnly;
+        private boolean installed;
+
+        public Revision(SectionCells removed, Connections.Updates updates) {
+            this.removed = removed;
+            this.updates = updates;
         }
-        if (edits instanceof EditPages pages) {
-            if (updates.keySet().stream().noneMatch(pos -> pages.find(pos) != null)) {
+
+        private void checkCurrent() {
+            if (edits != source || !staged() || phase != Phase.PREVIEW || !version.equals(design)) {
+                throw new IllegalStateException("The previous preview changed during preparation");
+            }
+        }
+
+        private List<Edit> revise(int start, int count) {
+            var part = new ArrayList<Edit>(count);
+            for (int i = start; i < start + count; i++) {
+                var edit = source.get(i);
+                if (!removed.contains(edit.pos())) {
+                    var next = updates == null ? null : updates.find(edit.pos());
+                    part.add(next == null ? edit : next);
+                }
+            }
+            return part;
+        }
+
+        private boolean unchanged(EditPages.Page page) {
+            return !removed.intersects(page) && (updates == null || !updates.positions().intersects(page));
+        }
+
+        /** At most one section of an on-disk action is decoded per server slice. */
+        public boolean advance() {
+            checkCurrent();
+            if (ready) {
                 return false;
             }
-
-            replace(pages.rewrite(e -> updates.getOrDefault(e.pos(), e), updates.keySet(), false));
-            return true;
-        }
-        boolean changed = false;
-        for (int i = 0; i < edits.size(); i++) {
-            var next = updates.get(edits.get(i).pos());
-            if (next != null) {
-                edits.set(i, next);
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            snapshot = null;
-        }
-        return changed;
-    }
-
-    public boolean supersede(Set<BlockPos> positions) {
-        if (!staged() || phase != Phase.PREVIEW || positions.isEmpty()) {
-            return false;
-        }
-        if (edits instanceof EditPages pages) {
-            if (positions instanceof SectionCells bits
-                    ? !bits.intersects(pages)
-                    : positions.stream().noneMatch(pages::containsCell)) {
+            if (pageIndex == 0 && !intersects(removed) && (updates == null || !intersects(updates.positions()))) {
+                ready = true;
                 return false;
             }
-
-            replace(pages.rewrite(e -> positions.contains(e.pos()) ? null : e, positions, true));
-            return true;
-        }
-        if (!edits.removeIf(e -> positions.contains(e.pos()))) {
+            if (source instanceof EditPages pages) {
+                var page = pages.pages().get(pageIndex++);
+                if (!removed.covers(page)) {
+                    if (writer == null) {
+                        writer = new EditPages.Writer(pages, this::unchanged);
+                    }
+                    if (!unchanged(page) || !writer.copy(page)) {
+                        writer.append(revise(page.start(), page.count()));
+                    }
+                }
+                if (pageIndex < pages.pages().size()) {
+                    return true;
+                }
+                prepared = writer == null ? new ArrayList<>() : writer.finish();
+            } else {
+                prepared = revise(0, source.size());
+            }
+            ready = true;
             return false;
         }
 
-        refreshBounds();
-        return true;
+        public int size() {
+            return prepared == null ? source.size() : prepared.size();
+        }
+
+        public boolean streamsReplacement() {
+            return prepared instanceof EditPages && !prepared.isEmpty();
+        }
+
+        // A design can outgrow the client window even when each individual action is small.
+        // Hold this copy privately until all other actions have also reserved their storage.
+        public void preparePages() {
+            checkReady();
+            var next = prepared == null ? source : prepared;
+            if (!next.isEmpty() && !(next instanceof EditPages)) {
+                storageOnly = prepared == null;
+                prepared = EditPages.store(next, recordedOrder);
+            }
+        }
+
+        // Carry only the original placement's cells, not its entire preview or open page files.
+        public void carryTo(BuildAction addition, SectionCells inherited) {
+            if (prepared == null || storageOnly) {
+                return;
+            }
+            var kept = new SectionCells();
+            if (source instanceof EditPages pages) {
+                for (var page : pages.pages()) {
+                    inherited.copyIntersection(page, kept);
+                }
+            } else {
+                for (var edit : source) {
+                    if (inherited.contains(edit.pos())) {
+                        kept.add(edit.pos());
+                    }
+                }
+            }
+            if (!kept.isEmpty()) {
+                addition.requireSource(BuildAction.this);
+                var own = addition.protectedTarget;
+                var prior = protectedTarget;
+                addition.protectedTarget = (pos, state) -> own.test(pos, state)
+                        || kept.contains(pos) && prior.test(pos, state);
+            }
+        }
+
+        public void checkReady() {
+            checkCurrent();
+            if (!ready || installed) {
+                throw new IllegalStateException("Preview revision is incomplete or already applied");
+            }
+        }
+
+        // All actions are checked together before the first swap. Defer closing the old files
+        // until after the swaps, so this step performs no disk operations.
+        public BuildAction install() {
+            checkReady();
+            installed = true;
+            if (prepared == null) {
+                return null;
+            }
+            edits = prepared;
+            if (storageOnly) {
+                return null;
+            }
+            refreshBounds();
+            return BuildAction.this;
+        }
+
+        @Override
+        public void close() {
+            if (writer != null) {
+                writer.close();
+            }
+            if (prepared != null && (installed ? source : prepared) instanceof EditPages pages) {
+                pages.close();
+            }
+        }
     }
 
     private void refreshBounds() {
@@ -285,19 +390,21 @@ public final class BuildAction {
         return protectedTarget.test(pos, state);
     }
 
-    public void applyProtections(List<BuildAction> original) {
-        for (var source : original) {
-            instruments.addAll(source.instruments);
-            scratchAccess |= source.scratchAccess;
-            if (source.nbtAccess != null) {
-                requireNbt(source.nbtAccess);
-            }
-
-            if (source.importAccess == Structures.ImportAccess.CONTENTS
-                    || importAccess == Structures.ImportAccess.NONE) {
-                importAccess = source.importAccess;
-            }
+    private void requireSource(BuildAction source) {
+        instruments.addAll(source.instruments);
+        reverse = reverse.plus(source.reverse);
+        scratchAccess |= source.scratchAccess;
+        if (source.nbtAccess != null) {
+            requireNbt(source.nbtAccess);
         }
+        if (source.importAccess == Structures.ImportAccess.CONTENTS
+                || importAccess == Structures.ImportAccess.NONE) {
+            importAccess = source.importAccess;
+        }
+    }
+
+    public void applyProtections(List<BuildAction> original) {
+        original.forEach(this::requireSource);
 
         var rules = original.stream().map(a -> a.protectedTarget).distinct().toList();
         var own = protectedTarget;
@@ -347,9 +454,87 @@ public final class BuildAction {
         return edits().stream().anyMatch(e -> other.contains(e.pos()));
     }
 
+    public boolean reserves(BlockBox area) {
+        return reserved(page -> SectionCells.overlaps(page.section(), page.cells(), area), area::contains);
+    }
+
+    public boolean reserves(SectionCells positions) {
+        return processed == 0 ? intersects(positions) : reserved(positions::intersects, positions::contains);
+    }
+
+    // Dispatched but unconfirmed writes still own their cells. Inspect individual positions
+    // only in the partially completed page and the linked tail.
+    private boolean reserved(Predicate<EditPages.Page> overlaps, Predicate<BlockPos> contains) {
+        var pages = pages();
+        if (pages != null) {
+            for (var page : pages.pages()) {
+                int end = page.start() + page.count();
+                if (end <= processed || !overlaps.test(page)) {
+                    continue;
+                }
+                if (page.start() >= processed) {
+                    return true;
+                }
+                for (int i = processed; i < end; i++) {
+                    if (contains.test(edits.get(i).pos())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        var cells = pages == null ? edits : tail;
+        for (int i = pages == null ? processed : Math.max(0, processed - pages.size()); i < cells.size(); i++) {
+            if (contains.test(cells.get(i).pos())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void sourceArea(BlockBox area) {
+        sourceArea = area;
+    }
+
+    public BlockBox sourceArea() {
+        return sourceArea;
+    }
+
+    /** A completed planner transfers its read mask without expanding it into individual coordinates. */
+    public void observedInputs(SectionCells positions) {
+        if (!positions.isEmpty()) {
+            archivedDependencies = positions;
+        }
+    }
+
+    /** Dependencies and skipped inputs can lie outside the actual edit bounds. */
+    public SectionCells referenceCells() {
+        var cells = new SectionCells();
+        cells.addAll(dependencies.keySet());
+        if (archivedDependencies != null) {
+            archivedDependencies.sections(cells::add);
+        }
+        if (excluded instanceof HistoryExceptions packed) {
+            packed.includeIn(cells);
+        } else {
+            cells.addAll(excluded.keySet());
+        }
+        var pages = pages();
+        if (pages != null) {
+            cells.addAll(pages.supports());
+        }
+        for (var edit : pages == null ? edits : tail) {
+            if (edit.support() != null) {
+                cells.add(edit.support().pos());
+            }
+        }
+        return cells;
+    }
+
     public boolean references(List<BlockBox> areas) {
         Predicate<BlockPos> denied = pos -> areas.stream().anyMatch(area -> area.contains(pos));
-        if (dependencies.keySet().stream().anyMatch(denied)) {
+        if (dependencies.keySet().stream().anyMatch(denied)
+                || archivedDependencies != null && areas.stream().anyMatch(archivedDependencies::overlaps)
+                || sourceArea != null && areas.stream().anyMatch(area -> area.aabb().intersects(sourceArea.aabb()))) {
             return true;
         }
         if (excluded instanceof HistoryExceptions packed
@@ -444,16 +629,43 @@ public final class BuildAction {
         return ObservedBlock.read(chunk, pos);
     }
 
-    public void rebase(Map<BlockPos, ObservedBlock> changes) {
-        UnaryOperator<Edit> patch = e -> changes.containsKey(e.pos())
-                ? new Edit(e.pos(), changes.get(e.pos()), e.onlyBiome()
-                        ? changes.get(e.pos()).image().withBiome(e.target().biome())
-                        : e.target(), e.support(), e.pinned())
-                : e;
+    public static void rebase(List<BuildAction> actions, Map<BlockPos, ObservedBlock> changes) {
+        var guards = new SectionCells();
+        for (var action : actions) {
+            for (var edit : action.linkedEdits()) {
+                if (!edit.onlyBiome()) {
+                    var partner = BlockLinks.partner(edit.pos(), edit.target().state());
+                    if (partner != null && changes.containsKey(partner)) {
+                        guards.add(partner);
+                    }
+                }
+            }
+        }
+        for (var action : actions) {
+            action.rebase(changes, guards);
+        }
+    }
+
+    private void rebase(Map<BlockPos, ObservedBlock> changes, SectionCells guards) {
+        UnaryOperator<Edit> patch = e -> {
+            var actual = changes.get(e.pos());
+            if (actual == null) {
+                return e;
+            }
+            var target = e.target();
+            if (e.onlyBiome()) {
+                if (actual.image().biome() == target.biome()) {
+                    return guards.contains(e.pos()) ? new Edit(e.pos(), actual, actual.image()) : null;
+                }
+                target = actual.image().withBiome(target.biome());
+            }
+            return new Edit(e.pos(), actual, target, e.support(), e.pinned());
+        };
         if (edits instanceof EditPages pages) {
             replace(pages.rewrite(patch, changes.keySet(), false));
         } else {
             edits.replaceAll(patch);
+            edits.removeIf(Objects::isNull);
             refreshBounds();
         }
     }
@@ -582,7 +794,9 @@ public final class BuildAction {
     }
 
     public void recordPlan(BuildPlan.Draft draft, JsonObject feedback) {
-        this.excluded = Collections.unmodifiableMap(draft.excluded());
+        this.excluded = draft.excluded() instanceof HistoryExceptions
+                ? draft.excluded()
+                : Collections.unmodifiableMap(draft.excluded());
         this.protectedTarget = draft.protectedTarget();
         this.feedback = feedback;
         displayOutline = null;
@@ -849,7 +1063,7 @@ public final class BuildAction {
                 || allowance <= 0) {
             return;
         }
-        if (player == null || player.level() != level || !player.getUUID().equals(owner)
+        if (player == null || WorkOrigin.level(player) != level || !player.getUUID().equals(owner)
                 || !NativeBatch.canBuild(player) || !toolsAllowed(player)) {
             stop("Owner left the world or lost permission");
             return;
@@ -934,6 +1148,103 @@ public final class BuildAction {
 
     public void instruments(Set<AxiomTool> required) {
         instruments.addAll(required);
+    }
+
+    record Requirements(boolean scratch, Predicate<ServerPlayer> nbt, Structures.ImportAccess imported,
+            Set<AxiomTool> tools) {
+
+        private static final Requirements NONE = new Requirements(false, null, Structures.ImportAccess.NONE, Set.of());
+
+        Requirements plus(Requirements other) {
+            var combined = EnumSet.noneOf(AxiomTool.class);
+            combined.addAll(tools);
+            combined.addAll(other.tools);
+            var access = imported == Structures.ImportAccess.NONE || other.imported == Structures.ImportAccess.CONTENTS
+                    ? other.imported
+                    : imported;
+            return new Requirements(scratch || other.scratch, nbt != null ? nbt : other.nbt, access,
+                    Set.copyOf(combined));
+        }
+
+        void check(ServerPlayer player) {
+            if (nbt != null && !nbt.test(player)) {
+                throw new IllegalStateException("NBT editing disabled or permission revoked");
+            }
+            if (scratch && !ScratchSpace.canUse(player)) {
+                throw new IllegalStateException("Scratch access revoked");
+            }
+            imported.require(player);
+            tools.forEach(tool -> tool.require(player));
+        }
+    }
+
+    private Requirements reverse = Requirements.NONE;
+
+    Requirements requirements() {
+        return new Requirements(scratchAccess, nbtAccess, importAccess, Set.copyOf(instruments));
+    }
+
+    Requirements reverseRequirements() {
+        return reverse;
+    }
+
+    private void apply(Requirements requirements) {
+        scratchAccess = requirements.scratch();
+        nbtAccess = requirements.nbt();
+        requireImport(requirements.imported());
+        instruments(requirements.tools());
+    }
+
+    public void checkReverse(ServerPlayer player) {
+        reverse.check(player);
+    }
+
+    // Reversing an undo or a compensation can recreate a restricted import just like a redo.
+    public void reverseOf(BuildAction source) {
+        apply(requirements().plus(source.reverse));
+        reverse = reverse.plus(source.requirements());
+    }
+
+    // A recovered action is a receipt. There is deliberately no path from this method to the queue.
+    void restoreReceipt(Phase terminal, String cause, Requirements requirements, Requirements reverse,
+            List<Edit> conflicts, Map<BlockPos, String> rejected) {
+        phase = terminal;
+        if (!finished()) {
+            throw new IllegalArgumentException("An unfinished action cannot be restored");
+        }
+        reason = cause;
+        apply(requirements);
+        this.reverse = reverse;
+        changes.seal();
+        skipped = HistoryExceptions.pack(rejected, storage);
+        for (var rejectedEdit : conflicts) {
+            var pos = rejectedEdit.pos();
+            bounds = bounds == null ? BlockBox.of(pos) : bounds.include(pos);
+        }
+        var missing = EditPages.pack(conflicts, storage);
+        edits = new AbstractList<>() {
+            @Override
+            public Edit get(int index) {
+                if (index >= changes.size()) {
+                    return missing.get(index - changes.size());
+                }
+                var change = changes.get(index);
+                return new Edit(change.pos(), change.before(), change.after().image(), null, change.pinned());
+            }
+
+            @Override
+            public int size() {
+                return changes.size() + missing.size();
+            }
+        };
+        processed = edits.size();
+        dispatched = processed;
+        undispatchedPlacements = 0;
+    }
+
+    void restoreChange(Change change) {
+        changes.add(change);
+        bounds = bounds == null ? BlockBox.of(change.pos()) : bounds.include(change.pos());
     }
 
     public void checkNbt(ServerPlayer player) {
@@ -1052,6 +1363,13 @@ public final class BuildAction {
             beforeRestore = null;
             releaseRestore();
             restoreGuard = null;
+            // Release observation images, but keep exact dependency positions for later privacy checks.
+            if (!dependencies.isEmpty()) {
+                if (archivedDependencies == null) {
+                    archivedDependencies = new SectionCells();
+                }
+                archivedDependencies.addAll(dependencies.keySet());
+            }
             dependencies = Map.of();
             approvedReferences = null;
             displayOutline = null;

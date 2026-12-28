@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.CompletableFuture;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -23,7 +22,6 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -33,11 +31,10 @@ import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
-import me.bluefunny.atelier.server.SelectionAccess;
 import me.bluefunny.atelier.survey.SceneData;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
-/** A bounded, stateless exchange. Neither editor globals nor client chunk contents are trusted. */
+/** Codec for a single transfer window. The server owns the full workspace and its revision history. */
 public final class AxiomCanvas {
     public static final int MAX_VOLUME = 65536;
 
@@ -57,61 +54,45 @@ public final class AxiomCanvas {
         return result;
     }
 
-    public static CompletableFuture<JsonObject> read(ServerPlayer player, JsonObject args,
-            Map<BlockPos, BlockState> overlay) {
-        var tool = AxiomTool.find(Values.required(args, "op"));
-        AxiomTool.check(args, tool.edit());
-        tools(args).forEach(t -> t.require(player));
-        var area = Values.box(args);
-        WorldSurvey.validateVolume(area, MAX_VOLUME);
-        SelectionAccess.current(player).checkRead(area);
-        return WorldSurvey.read(player, area, true).thenApply(world -> {
-            tools(args).forEach(t -> t.require(player));
-            SelectionAccess.current(player).checkRead(area);
-            var view = world.withProjection(overlay);
-            var reply = SceneData.encode(area, view);
-            if (!reply.has("error") && tool.edit()) {
-                reply.addProperty("revision", revision(area, view));
-            }
-
-            if (!reply.has("error") && tool == AxiomTool.ANALYZE) {
-                var keys = new TreeMap<String, Integer>();
-                var data = new JsonArray();
-                for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
-                    var origin = BiomePatch.origin(pos);
-                    if (!origin.equals(pos) && !(pos.getX() == Math.max(origin.getX(), area.min().getX())
-                            && pos.getY() == Math.max(origin.getY(), area.min().getY())
-                            && pos.getZ() == Math.max(origin.getZ(), area.min().getZ()))) {
-                        continue;
-                    }
-
-                    var chunk = view.chunk(pos);
-                    if (chunk == null) {
-                        data.add(-1);
-                        continue;
-                    }
-
-                    var prior = view.planned(pos);
-                    var biome = prior != null && prior.target().biome() != null
-                            ? prior.target().biome()
-                            : chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2).unwrapKey()
-                                    .orElse(null);
-                    if (biome == null) {
-                        data.add(-1);
-                        continue;
-                    }
-
-                    String code = biome.location().toString();
-                    data.add(keys.computeIfAbsent(code, k -> keys.size()));
+    public static JsonObject scene(BlockBox area, AxiomTool tool, WorldSurvey view) {
+        var reply = SceneData.encode(area, view);
+        if (!reply.has("error") && tool == AxiomTool.ANALYZE) {
+            var keys = new TreeMap<String, Integer>();
+            var data = new JsonArray();
+            for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
+                var origin = BiomePatch.origin(pos);
+                if (!origin.equals(pos) && !(pos.getX() == Math.max(origin.getX(), area.min().getX())
+                        && pos.getY() == Math.max(origin.getY(), area.min().getY())
+                        && pos.getZ() == Math.max(origin.getZ(), area.min().getZ()))) {
+                    continue;
                 }
-                var lookup = new JsonObject();
-                keys.forEach((k, v) -> lookup.addProperty(Integer.toString(v), k));
-                reply.add("biomes", data);
-                reply.add("biomeNames", lookup);
-            }
 
-            return reply;
-        });
+                var chunk = view.chunk(pos);
+                if (chunk == null) {
+                    data.add(-1);
+                    continue;
+                }
+
+                var prior = view.planned(pos);
+                var biome = prior != null && prior.target().biome() != null
+                        ? prior.target().biome()
+                        : chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2).unwrapKey()
+                                .orElse(null);
+                if (biome == null) {
+                    data.add(-1);
+                    continue;
+                }
+
+                String code = biome.location().toString();
+                data.add(keys.computeIfAbsent(code, k -> keys.size()));
+            }
+            var lookup = new JsonObject();
+            keys.forEach((k, v) -> lookup.addProperty(Integer.toString(v), k));
+            reply.add("biomes", data);
+            reply.add("biomeNames", lookup);
+        }
+
+        return reply;
     }
 
     // Also compare positions outside the output, e.g. the source of a copy and brush mask inputs.
@@ -145,7 +126,7 @@ public final class AxiomCanvas {
     public static String encode(BlockBox area, Map<BlockPos, BlockState> states) {
         WorldSurvey.validateVolume(area, MAX_VOLUME);
         if (states.size() > BuildPlan.MAX_BLOCKS) {
-            throw new IllegalArgumentException("Axiom tool result exceeds 32768 changed blocks. Narrow the brush.");
+            throw new IllegalArgumentException("Axiom transfer page contains too many changes");
         }
 
         try {

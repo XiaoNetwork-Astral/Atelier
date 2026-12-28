@@ -66,7 +66,7 @@ final class ProjectBookTest {
 
     @Test
     void regionalNotesFollowTheirSourceAndSpatialRecordsFollowTheirArea() {
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, JsonParser.parseString("{\"records\":{}}")).result().orElseThrow();
         var left = region(1, -10, 5);
         var right = region(2, 20, 30);
@@ -106,7 +106,7 @@ final class ProjectBookTest {
     void minimalNoteIsAvailableOnResumeAndUnknownKindExplainsChoices() {
         var saved = new JsonObject();
         saved.add("records", new JsonObject());
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
         var put = new JsonObject();
         put.addProperty("op", "put");
@@ -135,7 +135,7 @@ final class ProjectBookTest {
 
     @Test
     void resumeMentionsMatchingProtectionsOnceEvenWhenTheyAreOnALaterPage() {
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, JsonParser.parseString("{\"records\":{}}")).result().orElseThrow();
         var plot = JsonParser.parseString("""
                 {"kind":"task","name":"courtyard","area":{"from":[0,64,0],"to":[4,70,4]}}
@@ -182,7 +182,7 @@ final class ProjectBookTest {
         records.addProperty("project/source", "");
         var saved = new JsonObject();
         saved.add("records", records);
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
 
         for (String args : List.of(
@@ -215,7 +215,7 @@ final class ProjectBookTest {
 
         var saved = new JsonObject();
         saved.add("records", records);
-        var codec = ProjectBook.type(owner).codec();
+        var codec = ProjectBook.CODEC;
         var original = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
         var notes = new ArrayList<String>();
         for (int i = 10; i < 35; i++) {
@@ -286,7 +286,7 @@ final class ProjectBookTest {
     void acknowledgingAReviewPreservesTheRecordAndRejectsUnknownNames() {
         var saved = new JsonObject();
         saved.add("records", new JsonObject());
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
         var put = JsonParser.parseString("""
                 {"kind":"camera","name":"bridge-view","state":"ready","note":"Look from the dock",
@@ -328,7 +328,7 @@ final class ProjectBookTest {
         records.addProperty("receipt/" + id, receipt.toString());
         var saved = new JsonObject();
         saved.add("records", records);
-        var codec = ProjectBook.type(UUID.randomUUID()).codec();
+        var codec = ProjectBook.CODEC;
         var book = codec.parse(JsonOps.INSTANCE, saved).result().orElseThrow();
 
         var details = book.archivedDetails(id, 0, 32);

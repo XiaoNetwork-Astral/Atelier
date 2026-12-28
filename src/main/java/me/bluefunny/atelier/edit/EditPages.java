@@ -52,6 +52,10 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         public boolean contains(BlockPos pos) {
             return SectionPos.asLong(pos) == section && cells.get(SectionPos.sectionRelativePos(pos));
         }
+
+        boolean copyable() {
+            return uniform >= 0 && !supported && !linked;
+        }
     }
 
     private final List<Material> palette = new ArrayList<>();
@@ -79,6 +83,7 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
 
     public static final class Writer implements AutoCloseable {
         private EditPages result;
+        private EditPages source;
         private final Map<Material, Integer> indices = new HashMap<>();
 
         public Writer() {
@@ -188,7 +193,14 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
             result.bounds = result.bounds == null ? area : result.bounds.include(area.min()).include(area.max());
         }
 
-        private void palette(EditPages source) {
+        // Raw pages contain palette indices. Seed the writer before adding any new material.
+        Writer(EditPages source, Predicate<Page> keep) {
+            this(source.recordedOrder);
+            // If every surviving page will be re-encoded, retain only its live materials.
+            if (source.pages.stream().noneMatch(page -> page.copyable() && keep.test(page))) {
+                return;
+            }
+            this.source = source;
             for (var value : source.palette) {
                 indices.put(value, result.palette.size());
                 result.palette.add(value);
@@ -196,8 +208,8 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         }
 
         // Unchanged homogeneous pages need no materialization, grouping, or cell-level validation.
-        private boolean copy(EditPages source, Page p) {
-            if (p.uniform < 0 || p.supported || p.linked) {
+        boolean copy(Page p) {
+            if (source == null || !p.copyable()) {
                 return false;
             }
             write(source.read(p).duplicate());
@@ -425,10 +437,9 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
 
     private EditPages rewrite(UnaryOperator<Edit> map, Predicate<Page> touched,
             Predicate<Page> skip) {
-        try (var writer = new Writer(recordedOrder)) {
-            writer.palette(this);
+        try (var writer = new Writer(this, p -> !skip.test(p) && !touched.test(p))) {
             for (var page : pages) {
-                if (skip.test(page) || !touched.test(page) && writer.copy(this, page)) {
+                if (skip.test(page) || !touched.test(page) && writer.copy(page)) {
                     continue;
                 }
 
@@ -448,38 +459,65 @@ public final class EditPages extends AbstractList<Edit> implements RandomAccess,
         }
     }
 
-    public EditPages apply(Connections.Plan.Changes patch) {
-        if (patch.current().isEmpty() && patch.extra().isEmpty()) {
-            return this;
+    /** Rewrite connection changes one section at a time. Readers see each completed section immediately. */
+    public final class Revision implements AutoCloseable {
+        private Writer writer;
+        private int nextPage;
+
+        public Edit find(BlockPos pos) {
+            if (writer != null && writer.result.bySection.containsKey(SectionPos.asLong(pos))) {
+                return writer.find(pos);
+            }
+            return EditPages.this.find(pos);
         }
-        var extras = new LinkedHashMap<Long, List<Edit>>();
-        patch.extra().values()
-                .forEach(e -> extras.computeIfAbsent(SectionPos.asLong(e.pos()), k -> new ArrayList<>()).add(e));
-        var changed = new SectionCells();
-        changed.addAll(patch.current().keySet());
-        try (var writer = new Writer(recordedOrder)) {
-            writer.palette(this);
 
-            for (var page : pages) {
-                if (!extras.containsKey(page.section) && !changed.intersects(page) && writer.copy(this, page)) {
-                    continue;
+        public void apply(long section, Map<BlockPos, Edit> changes) {
+            if (writer == null) {
+                writer = new Writer(EditPages.this, page -> page.section != section);
+            }
+            var original = bySection.get(section);
+            var edits = new ArrayList<Edit>();
+            if (original != null) {
+                for (int i = 0; i < original.count; i++) {
+                    var edit = get(original.start + i);
+                    edits.add(changes.getOrDefault(edit.pos(), edit));
                 }
-                var part = new ArrayList<Edit>(page.count);
-                for (int i = 0; i < page.count; i++) {
-                    var edit = get(page.start + i);
-                    part.add(patch.current().getOrDefault(edit.pos(), edit));
+            }
+            for (var entry : changes.entrySet()) {
+                if (original == null || !original.contains(entry.getKey())) {
+                    edits.add(entry.getValue());
                 }
+            }
+            writer.page(section, edits);
+        }
 
-                var tail = extras.remove(page.section);
-                if (tail != null) {
-                    part.addAll(tail);
-                }
-                writer.page(page.section, part);
+        public boolean copyNext() {
+            if (writer == null || nextPage >= pages.size()) {
+                return false;
             }
 
-            extras.forEach(writer::page);
-            close();
+            var page = pages.get(nextPage++);
+            if (!writer.result.bySection.containsKey(page.section) && !writer.copy(page)) {
+                apply(page.section, Map.of());
+            }
+            return nextPage < pages.size();
+        }
+
+        public EditPages finish() {
+            if (writer == null) {
+                return EditPages.this;
+            }
+            if (nextPage != pages.size()) {
+                throw new IllegalStateException("The connection pass has not finished");
+            }
             return writer.finish();
+        }
+
+        @Override
+        public void close() {
+            if (writer != null) {
+                writer.close();
+            }
         }
     }
 

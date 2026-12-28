@@ -15,7 +15,6 @@ import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.moulberry.axiom.AxiomServer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.SharedConstants;
@@ -39,6 +38,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Server-side, bounded vanilla structure exchange without shared clipboards. */
@@ -71,10 +71,10 @@ public final class Structures {
             return CompletableFuture.completedFuture(result);
         }
 
-        var level = player.level();
+        var level = WorkOrigin.level(player);
         return WorldSurvey.read(player, bounds, true).thenApply(view -> {
             authorize(player, false, preview ? false : contents);
-            if (player.level() != level) {
+            if (WorkOrigin.level(player) != level) {
                 throw new IllegalStateException("Player changed worlds");
             }
 
@@ -229,13 +229,13 @@ public final class Structures {
     }
 
     public static boolean canReadContents(ServerPlayer player) {
-        return player.isCreative() && hasContentsPermission(player);
+        return WorkOrigin.creative(player) && hasContentsPermission(player);
     }
 
     public static boolean hasContentsPermission(ServerPlayer player) {
         return AtelierPermission.STRUCTURE_CONTENTS.allowed(player)
-                && AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)
-                && AxiomServer.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);
+                && WorkOrigin.hasPermission(player, AxiomPermission.BUILD_NBT)
+                && WorkOrigin.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);
     }
 
     private static JsonObject previewBase(BlockBox bounds, boolean contents, boolean allowedContents) {
@@ -358,7 +358,7 @@ public final class Structures {
 
                 spec.append(']');
             }
-            var state = Values.state(player.level(), spec.toString());
+            var state = Values.state(WorkOrigin.level(player), spec.toString());
             checkState(state);
             palette.add(state);
         }
@@ -443,7 +443,7 @@ public final class Structures {
     private static boolean canTransfer(ServerPlayer player, boolean importing) {
         return (importing ? AtelierPermission.STRUCTURE_IMPORT : AtelierPermission.STRUCTURE_EXPORT).allowed(player)
                 && (importing ? NativeBatch.canBuild(player) : WorldSurvey.canRead(player))
-                && AxiomServer.canUseAxiom(player,
+                && WorkOrigin.canUseAxiom(player,
                         importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS);
     }
 

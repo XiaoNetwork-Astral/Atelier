@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -19,6 +20,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 
@@ -34,6 +37,79 @@ public final class BuildHistory {
     private final Map<UUID, List<Step>> steps = new HashMap<>();
     private final Map<UUID, Step> inverses = new HashMap<>();
     private final List<BuildAction> pending = new ArrayList<>();
+    // Never put disk receipts into the pending, live action, or live conversation indexes.
+    private final Map<UUID, BuildAction> previous = new HashMap<>();
+    private final java.util.TreeMap<Long, BuildAction> timeline = new java.util.TreeMap<>();
+    private final Map<UUID, Long> sequence = new HashMap<>();
+    private boolean archiveEnabled = true;
+
+    public record Inverse(UUID original, boolean undone) {
+    }
+
+    public Inverse inverseOf(UUID id) {
+        var step = inverses.get(id);
+        return step == null ? null : new Inverse(step.original(), step.undone());
+    }
+
+    public BuildAction original(UUID id) {
+        var restored = archiveEnabled ? previous.get(id) : null;
+        return restored == null ? get(id) : restored;
+    }
+
+    public boolean recoverable(UUID id) {
+        return archiveEnabled && previous.containsKey(id) || contains(id);
+    }
+
+    public void archiveEnabled(boolean enabled) {
+        archiveEnabled = enabled;
+    }
+
+    public void clearArchive() {
+        inverses.keySet().removeAll(previous.keySet());
+        steps.values().removeIf(chain -> {
+            chain.removeIf(step -> previous.containsKey(step.action().id()));
+            return chain.isEmpty();
+        });
+        previous.clear();
+        timeline.clear();
+        sequence.clear();
+    }
+
+    void restore(BuildAction action, Inverse inverse, long order) {
+        if (!owner.equals(action.owner()) || !action.finished() || !archiveEnabled || recoverable(action.id())
+                || timeline.containsKey(order)) {
+            throw new IllegalArgumentException("Invalid archived action");
+        }
+        if (inverse != null) {
+            if (!previous.containsKey(inverse.original()) || inverses.containsKey(inverse.original())
+                    || sequence.get(inverse.original()) >= order) {
+                throw new IllegalArgumentException("Missing original for archived inverse");
+            }
+            var step = new Step(inverse.original(), action, inverse.undone());
+            var chain = steps.computeIfAbsent(inverse.original(), ignored -> new ArrayList<>());
+            int index = chain.size();
+            while (index > 0 && sequence.getOrDefault(chain.get(index - 1).action().id(), Long.MAX_VALUE) > order) {
+                index--;
+            }
+            chain.add(index, step);
+            inverses.put(action.id(), step);
+        }
+        previous.put(action.id(), action);
+        sequence.put(action.id(), order);
+        timeline.put(order, action);
+    }
+
+    HistoryStorage storage() {
+        return storage;
+    }
+
+    private Iterable<BuildAction> newestFirst() {
+        if (!archiveEnabled || previous.isEmpty()) {
+            return actions.reversed().values();
+        }
+        return () -> java.util.stream.Stream.concat(actions.reversed().values().stream(),
+                timeline.descendingMap().values().stream()).iterator();
+    }
 
     public BuildHistory(UUID owner) {
         this(owner, new HistoryStorage());
@@ -133,7 +209,7 @@ public final class BuildHistory {
         var states = new HashMap<UUID, Map<BlockPos, State>>();
         Predicate<BlockPos> selected = pos -> eligible(pos, area, protectedAreas);
         RestoredVersions versions = null;
-        for (var candidate : actions.reversed().values()) {
+        for (var candidate : newestFirst()) {
             var step = inverses.get(candidate.id());
             if (!owned.test(candidate) || !candidate.finished() || candidate.changes().isEmpty()
                     || (redo ? step == null || !step.undone() : step != null)
@@ -143,38 +219,103 @@ public final class BuildHistory {
 
             var originalId = redo ? step.original() : candidate.id();
             var chain = steps.getOrDefault(originalId, List.of());
-            if (hasPendingStep(chain)) {
+            if (!recoverable(originalId) || hasPendingStep(chain)) {
                 continue;
             }
-            if (chain.isEmpty()) {
-                if (candidate.changes().stream().anyMatch(change -> selected.test(change.pos()))) {
+            var original = redo ? original(originalId) : candidate;
+            var positions = chain.isEmpty()
+                    ? null
+                    : redo
+                            ? states.computeIfAbsent(originalId, id -> positions(original, chain, area, selected))
+                            : positions(original, chain, area, selected);
+            Map<BlockPos, Edit> linked = null;
+            for (var change : original.changes()) {
+                var pos = change.pos();
+                var current = change.after();
+                if (positions == null) {
+                    if (!selected(change, selected)) {
+                        continue;
+                    }
+                } else {
+                    var state = positions.get(pos);
+                    if (state == null || (redo ? !candidate.id().equals(state.undoneBy()) : state.undoneBy() != null)) {
+                        continue;
+                    }
+                    if (state.rejected() != null) {
+                        if (versions == null) {
+                            versions = restoredVersions(area, selected);
+                        }
+                        if (state.rejected().equals(versions.latest(state.rejected()))) {
+                            continue;
+                        }
+                    }
+                    current = state.expected();
+                }
+                var target = redo ? change.after().image() : change.before().image();
+                var edit = new Edit(pos, current, target);
+                if (BlockLinks.partner(edit) == null) {
                     return originalId;
                 }
-
-                continue;
+                if (linked == null) {
+                    linked = new HashMap<>();
+                }
+                linked.put(pos, edit);
+                var guard = companion(change);
+                if (guard != null) {
+                    linked.put(guard.pos(), guard);
+                }
             }
-            var positions = redo
-                    ? states.computeIfAbsent(originalId, id -> positions(get(id), chain, area, selected))
-                    : positions(candidate, chain, area, selected);
-            for (var change : candidate.changes()) {
-                var state = positions.get(change.pos());
-                if (state == null || !(redo ? candidate.id().equals(state.undoneBy()) : state.undoneBy() == null)) {
-                    continue;
+            if (linked != null) {
+                if (positions != null || area != null || !protectedAreas.isEmpty()) {
+                    excludeDetachedPartners(original, linked.keySet());
                 }
-                if (state.rejected() == null) {
-                    return originalId;
-                }
-
-                if (versions == null) {
-                    versions = restoredVersions(area, selected);
-                }
-                if (!state.rejected().equals(versions.latest(state.rejected()))) {
+                if (restorable(linked)) {
                     return originalId;
                 }
             }
         }
 
         throw new IllegalStateException(redo ? "Nothing to redo in this project" : "Nothing to undo in this project");
+    }
+
+    // A selection can cut a pair or a biome cell. Do not keep choosing an impossible
+    // operation ahead of an older complete one, or retire it for a wider selection.
+    // A data-only edit may rely on the other half of an unchanged pair in a different biome
+    // cell. Once the first half is filtered out, the remaining paint no longer exposes the
+    // dependency. Cut its ring too, before the ordinary incomplete-link check runs.
+    private static void excludeDetachedPartners(BuildAction original, Set<BlockPos> included) {
+        for (var change : original.changes()) {
+            var before = change.before().image();
+            var after = change.after().image();
+            if (before.state() == after.state() && !before.sameBlock(after) && !included.contains(change.pos())) {
+                var partner = BlockLinks.partner(change.pos(), before.state());
+                if (partner != null) {
+                    included.remove(partner);
+                }
+            }
+        }
+    }
+
+    private static boolean restorable(Map<BlockPos, Edit> linked) {
+        var incomplete = new HashMap<BlockPos, String>();
+        for (var edit : linked.values()) {
+            if (!BlockLinks.complete(edit, linked)) {
+                incomplete.put(edit.pos(), NativeBatch.LINKED_BLOCK_CHANGED);
+            }
+        }
+        if (!incomplete.isEmpty()) {
+            NativeBatch.propagateConflicts(linked, incomplete);
+        }
+        return linked.values().stream().anyMatch(e -> !e.guard() && !incomplete.containsKey(e.pos()));
+    }
+
+    private static boolean selected(Change change, Predicate<BlockPos> selected) {
+        return selected.test(change.pos()) && (change.companion() == null || selected.test(change.companionPos()));
+    }
+
+    private static Edit companion(Change change) {
+        var observed = change.companion();
+        return observed == null ? null : new Edit(change.companionPos(), observed, observed.image());
     }
 
     /** Track undo state per position. Reversing a single arch leaves the rest of the span eligible. */
@@ -198,28 +339,46 @@ public final class BuildHistory {
         if (source != null) {
             throw new IllegalArgumentException("Use the original action for undo or redo: " + source.original());
         }
-        var original = get(originalId);
+        var original = original(originalId);
         var chain = steps.getOrDefault(originalId, List.of());
         if (!original.finished() || hasPendingStep(chain)) {
             throw new IllegalStateException("Wait for this action to finish or stop it before undoing");
         }
 
-        var positions = positions(original, chain, area, pos -> eligible(pos, area, protectedAreas));
+        Predicate<BlockPos> selected = pos -> eligible(pos, area, protectedAreas);
+        var positions = positions(original, chain, area, selected);
         positions.values().removeIf(state -> (state.undoneBy() != null) != redo);
+        if (positions.size() < original.changes().size()) {
+            excludeDetachedPartners(original, positions.keySet());
+        }
         if (positions.isEmpty()) {
             throw new IllegalArgumentException("No recorded changes to restore in this area");
         }
 
-        var versions = restoredVersions(area == null ? original.bounds() : area, positions::containsKey);
         List<Edit> edits = new ArrayList<>();
+        var guards = new HashSet<BlockPos>();
         for (var change : redo ? original.changes() : original.changes().reversed()) {
             var pos = change.pos();
             var current = positions.get(pos);
             if (current != null) {
-                var expected = versions.latest(current.expected());
                 var target = redo ? change.after().image() : change.before().image();
-                edits.add(new Edit(pos, expected, target));
+                var edit = new Edit(pos, current.expected(), target);
+                edits.add(edit);
+                var guard = companion(change);
+                if (guard != null) {
+                    guards.add(guard.pos());
+                    edits.add(guard);
+                }
             }
+        }
+        if (!steps.isEmpty()) {
+            // A read-only companion can be outside the stored bounds of the written receipts.
+            var versions = restoredVersions(area == null && guards.isEmpty() ? original.bounds() : area,
+                    pos -> positions.containsKey(pos) || guards.contains(pos));
+            edits.replaceAll(edit -> {
+                var current = versions.latest(edit.before());
+                return current == edit.before() ? edit : new Edit(edit.pos(), current, edit.target());
+            });
         }
 
         verify.accept(edits);
@@ -227,6 +386,8 @@ public final class BuildHistory {
         var inverse = add(BuildAction.restoration(request, owner, agent, label, 256, edits));
         if (redo) {
             inverse.applyProtections(List.of(original));
+        } else {
+            inverse.reverseOf(original);
         }
 
         var step = new Step(originalId, inverse, !redo);
@@ -250,7 +411,10 @@ public final class BuildHistory {
     private RestoredVersions restoredVersions(BlockBox area, Predicate<BlockPos> selected) {
         var restorations = new ArrayList<Restoration>();
         for (var entry : steps.entrySet()) {
-            var original = get(entry.getKey());
+            if (!recoverable(entry.getKey())) {
+                continue;
+            }
+            var original = original(entry.getKey());
             if (!overlaps(original, area)) {
                 continue;
             }
@@ -335,7 +499,10 @@ public final class BuildHistory {
     }
 
     private static BlockPos partner(Change change, ObservedBlock observation) {
-        return BlockLinks.partner(change.pos(), observation.image().state());
+        // A biome receipt can cover just one half of an unchanged structure at the cell edge.
+        return change.companion() != null || change.before().image().sameBlock(change.after().image())
+                ? null
+                : BlockLinks.partner(change.pos(), observation.image().state());
     }
 
     private static boolean advanced(Change change) {
@@ -367,7 +534,7 @@ public final class BuildHistory {
         }
 
         for (var change : original.changes()) {
-            if (selected.test(change.pos())) {
+            if (selected(change, selected)) {
                 positions.put(change.pos(), new State(change.after(), null, null));
             }
         }
@@ -380,28 +547,99 @@ public final class BuildHistory {
 
             var skipped = action.skipped();
             for (var change : action.changes()) {
-                if (positions.containsKey(change.pos()) && !skipped.containsKey(change.pos())) {
+                // Readback can reject one layer after the other was written. Keep reporting
+                // the failure, but use the observed image when reversing the actual change.
+                if (positions.containsKey(change.pos())) {
                     positions.put(change.pos(), new State(change.after(), step.undone() ? action.id() : null, null));
                 }
             }
-            // A linked skip is conclusive only when the other half had a revision conflict.
             if (skipped.containsValue(NativeBatch.CHANGED_SINCE_READ)) {
-                for (var edit : action.edits()) {
-                    if (!positions.containsKey(edit.pos())) {
-                        continue;
-                    }
-
-                    String reason = skipped.get(edit.pos());
-                    if (NativeBatch.CHANGED_SINCE_READ.equals(reason)
-                            || NativeBatch.LINKED_BLOCK_CHANGED.equals(reason)
-                                    && NativeBatch.CHANGED_SINCE_READ.equals(skipped.get(BlockLinks.partner(edit)))) {
-                        positions.put(edit.pos(), positions.get(edit.pos()).withConflict(edit.before()));
-                    }
-                }
+                recordConflicts(positions, action, skipped);
             }
         }
 
         return positions;
+    }
+
+    // Paged actions dispatch every linked group in the tail. Index its rejected positions once;
+    // a long chain of displaced pairs must never rescan the original action for every hop.
+    private static void recordConflicts(Map<BlockPos, State> positions, BuildAction action,
+            Map<BlockPos, String> skipped) {
+        var pages = action.pages();
+        var queue = new ArrayDeque<BlockPos>();
+        int direct = 0;
+        var candidates = positions.size() <= skipped.size() ? positions.keySet() : skipped.keySet();
+        for (var pos : candidates) {
+            var state = positions.get(pos);
+            if (state == null) {
+                continue;
+            }
+            var reason = skipped.get(pos);
+            if (NativeBatch.LINKED_BLOCK_CHANGED.equals(reason)) {
+                queue.add(pos);
+            } else if (NativeBatch.CHANGED_SINCE_READ.equals(reason)) {
+                var edit = pages == null ? null : pages.find(pos);
+                if (edit == null) {
+                    direct++;
+                } else {
+                    positions.put(pos, state.withConflict(edit.before()));
+                }
+            }
+        }
+        if (queue.isEmpty() && direct == 0) {
+            return;
+        }
+
+        var edits = action.edits();
+        var index = new Long2IntOpenHashMap();
+        index.defaultReturnValue(-1);
+        for (int i = pages == null ? 0 : pages.size(); i < edits.size(); i++) {
+            var edit = edits.get(i);
+            var pos = edit.pos();
+            var reason = skipped.get(pos);
+            if (NativeBatch.CHANGED_SINCE_READ.equals(reason)) {
+                var state = positions.get(pos);
+                if (state != null) {
+                    positions.put(pos, state.withConflict(edit.before()));
+                    if (--direct == 0 && queue.isEmpty()) {
+                        return;
+                    }
+                }
+            } else if (!NativeBatch.LINKED_BLOCK_CHANGED.equals(reason)) {
+                continue;
+            }
+            if (!queue.isEmpty() && BlockLinks.partner(edit) != null) {
+                index.put(pos.asLong(), i);
+            }
+        }
+
+        // Decode only the rejected components reachable from this selection. Replaying the native
+        // walk distinguishes a stale revision from a linked skip caused by a permission denial.
+        var rejected = new HashMap<BlockPos, Edit>();
+        var conflicts = new HashMap<BlockPos, ObservedBlock>();
+        while (!queue.isEmpty()) {
+            var pos = queue.remove();
+            int i = index.remove(pos.asLong());
+            if (i < 0) {
+                continue;
+            }
+            var edit = edits.get(i);
+            rejected.put(pos, edit);
+            if (NativeBatch.CHANGED_SINCE_READ.equals(skipped.get(pos))) {
+                conflicts.put(pos, edit.before());
+            }
+            BlockLinks.visit(edit, other -> {
+                int offset = index.get(other.asLong());
+                return offset >= 0 && !edits.get(offset).onlyBiome();
+            }, queue::add);
+            if (edit.changesBiome()) {
+                queue.add(BiomePatch.previous(pos));
+            }
+        }
+        // A dependent skip is blocked by the stale observation, not its own unchanged
+        // revision. Restoring the conflicting cell must release the entire linked group.
+        NativeBatch.propagateConflicts(rejected, conflicts, cause -> cause);
+        conflicts.forEach((pos, cause) -> positions.computeIfPresent(pos, (p, state) -> state.withConflict(cause)));
     }
 
     private record Step(UUID original, BuildAction action, boolean undone) {

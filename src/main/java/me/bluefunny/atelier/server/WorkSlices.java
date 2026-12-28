@@ -45,9 +45,13 @@ final class WorkSlices {
         return work.isEmpty();
     }
 
+    void advance() {
+        work.remove().run();
+    }
+
     void tick(long end) {
         while (!work.isEmpty() && System.nanoTime() < end) {
-            work.remove().run();
+            advance();
         }
     }
 }

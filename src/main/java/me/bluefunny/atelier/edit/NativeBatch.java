@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -33,6 +32,7 @@ import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /**
@@ -68,19 +68,32 @@ public final class NativeBatch implements Consumer<PositionSet> {
             return changesBiome() && target.sameBlock(before.image());
         }
 
+        boolean guard() {
+            return target.matches(before.image()) && BlockLinks.partner(pos, target.state()) != null;
+        }
+
         public Edit {
             pos = pos.immutable();
         }
     }
 
-    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after, Set<String> pinned) {
+    public record Change(BlockPos pos, ObservedBlock before, ObservedBlock after, Set<String> pinned,
+            ObservedBlock companion) {
+        public Change(BlockPos pos, ObservedBlock before, ObservedBlock after, Set<String> pinned) {
+            this(pos, before, after, pinned, null);
+        }
+
+        // An observed, unchanged partner is a dispatch precondition, never a written cell.
+        public BlockPos companionPos() {
+            return BlockLinks.partner(pos, before.image().state());
+        }
     }
 
     public record Result(List<Change> changes, Map<BlockPos, String> skipped) {
     }
 
     private final ServerLevel level;
-    private final UUID owner;
+    private final ServerPlayer owner;
     private final BooleanSupplier active;
     private final boolean hasSupports;
     private final Map<BlockPos, Edit> pending = new LinkedHashMap<>();
@@ -94,8 +107,8 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
     NativeBatch(ServerPlayer player, List<Edit> edits, BooleanSupplier active, Consumer<Change> verified) {
         this.verified = verified;
-        this.level = player.level();
-        this.owner = player.getUUID();
+        this.level = WorkOrigin.level(player);
+        this.owner = player;
         this.active = active;
 
         var bytes = new ByteArrayOutputStream();
@@ -108,7 +121,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
 
             var target = edit.target;
             buffer.set(pos.getX(), pos.getY(), pos.getZ(), target.state());
-            if (target.data() != null && !edit.onlyBiome()) {
+            if (target.data() != null && !edit.onlyBiome() && !edit.guard()) {
                 buffer.putBlockEntity(pos.getX(), pos.getY(), pos.getZ(),
                         CompressedBlockEntity.compress(target.data(), bytes));
             }
@@ -155,11 +168,11 @@ public final class NativeBatch implements Consumer<PositionSet> {
     }
 
     public static boolean canEdit(ServerPlayer player) {
-        return WorldSurvey.canRead(player) && AxiomServer.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
+        return WorldSurvey.canRead(player) && WorkOrigin.canUseAxiom(player, AxiomPermission.BUILD_SECTION);
     }
 
     public static boolean mayEdit(ServerPlayer player, BlockPos pos) {
-        var level = player.level();
+        var level = WorkOrigin.level(player);
         return level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos)
                 && level.mayInteract(player, pos);
     }
@@ -173,15 +186,20 @@ public final class NativeBatch implements Consumer<PositionSet> {
     public ChunkProcessHandler guard(ChunkProcessHandler nativeHandler) {
         // Axiom can deliver these chunks on different ticks. Hold the write until the whole
         // group is present, then recheck identity, permissions and observations on this tick.
-        return new ChunkProcessHandler() {
+        return new WorkOrigin.Queued(owner, level) {
             final Map<Long, LevelChunk> ready = new LinkedHashMap<>();
             private TicketType hold;
+
+            @Override
+            public boolean attached() {
+                return !pending.isEmpty() && super.attached();
+            }
 
             @Override
             public void processChunk(ServerPlayer player, long now, ChunkPos pos, LevelChunk chunk) {
                 if (chunk == null || chunk.getLevel() != level) {
                     reject("chunk unavailable");
-                } else if (player == null || player.level() != level || !owner.equals(player.getUUID())) {
+                } else if (resolve(player) == null) {
                     reject("owner changed");
                 } else {
                     ready.put(pos.toLong(), chunk);
@@ -189,7 +207,11 @@ public final class NativeBatch implements Consumer<PositionSet> {
             }
 
             @Override
-            public void beforeWait(ServerPlayer player, long now) {
+            public void beforeWait(ServerPlayer source, long now) {
+                var player = resolve(source);
+                if (!pending.isEmpty() && (player == null || !canBuild(player) || !active.getAsBoolean())) {
+                    reject("owner, permission or action changed");
+                }
                 // Axiom stops renewing each column when it delivers it. Only a batch that
                 // actually crosses ticks needs its own tickets for already delivered chunks.
                 if (!ready.isEmpty() && !pending.isEmpty()) {
@@ -205,13 +227,13 @@ public final class NativeBatch implements Consumer<PositionSet> {
             }
 
             @Override
-            public void done(ServerPlayer player, long now) {
+            public void done(ServerPlayer source, long now) {
+                var player = resolve(source);
                 try {
                     if (pending.isEmpty()) {
                         return;
                     }
-                    if (player == null || player.level() != level || !owner.equals(player.getUUID())
-                            || !canBuild(player)) {
+                    if (player == null || !canBuild(player)) {
                         reject("owner or permission changed");
                         return;
                     }
@@ -262,7 +284,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
             } else if (!pending.isEmpty()) {
                 // Remove placeholder palette entries only once the guarded chunks have arrived.
                 for (var edit : pending.values()) {
-                    if (edit.onlyBiome()) {
+                    if (edit.onlyBiome() || edit.guard()) {
                         var p = edit.pos();
                         buffer.remove(p.getX(), p.getY(), p.getZ());
                     }
@@ -275,7 +297,8 @@ public final class NativeBatch implements Consumer<PositionSet> {
             for (var edit : pending.values()) {
                 var after = ObservedBlock.read(chunks.get(ChunkPos.asLong(edit.pos)), edit.pos);
                 if (!edit.before.image().equals(after.image())) {
-                    var change = new Change(edit.pos, edit.before, after, edit.pinned);
+                    var change = new Change(edit.pos, edit.before, after, edit.pinned,
+                            companion(edit, after, chunks));
                     changes.add(change);
                     if (verified != null && edit.target.matches(after.image())) {
                         verified.accept(change);
@@ -290,6 +313,20 @@ public final class NativeBatch implements Consumer<PositionSet> {
         }
     }
 
+    private ObservedBlock companion(Edit edit, ObservedBlock after, Map<Long, LevelChunk> chunks) {
+        var before = edit.before.image();
+        if (before.state() != after.image().state() || before.sameBlock(after.image())) {
+            return null;
+        }
+        var pos = BlockLinks.partner(edit.pos, before.state());
+        var other = pos == null ? null : pending.get(pos);
+        if (other == null || !other.guard()) {
+            return null;
+        }
+        var current = ObservedBlock.read(chunks.get(ChunkPos.asLong(pos)), pos);
+        return other.before.equals(current) ? current : null;
+    }
+
     private void prune(Function<Edit, String> conflict) {
         int previous = skipped.size();
         for (var edit : pending.values()) {
@@ -302,19 +339,7 @@ public final class NativeBatch implements Consumer<PositionSet> {
         if (skipped.size() == previous) {
             return;
         }
-        // Replacing a linked pair may join two old pairs. Propagate conflicts through
-        // both the previous and the new links before handing any palette to Axiom.
-        var queue = new ArrayDeque<>(skipped.keySet());
-        while (!queue.isEmpty()) {
-            var edit = pending.get(queue.remove());
-            if (edit != null) {
-                BlockLinks.visit(edit, pos -> {
-                    if (pending.containsKey(pos) && skipped.putIfAbsent(pos, LINKED_BLOCK_CHANGED) == null) {
-                        queue.add(pos);
-                    }
-                });
-            }
-        }
+        propagateConflicts(pending, skipped);
         // Axiom queues the section palettes by reference.
         pending.keySet().removeIf(pos -> {
             if (!skipped.containsKey(pos)) {
@@ -325,13 +350,40 @@ public final class NativeBatch implements Consumer<PositionSet> {
         });
     }
 
+    // Replacing a linked pair may join two old pairs. Propagate conflicts through both the
+    // previous and the new links before handing any palette to Axiom.
+    static void propagateConflicts(Map<BlockPos, Edit> pending, Map<BlockPos, String> skipped) {
+        propagateConflicts(pending, skipped, reason -> LINKED_BLOCK_CHANGED);
+    }
+
+    static <T> void propagateConflicts(Map<BlockPos, Edit> pending, Map<BlockPos, T> skipped, Function<T, T> linked) {
+        var queue = new ArrayDeque<>(skipped.keySet());
+        while (!queue.isEmpty()) {
+            var edit = pending.get(queue.remove());
+            if (edit != null) {
+                var cause = linked.apply(skipped.get(edit.pos()));
+                Consumer<BlockPos> reject = pos -> {
+                    if (pending.containsKey(pos) && skipped.putIfAbsent(pos, cause) == null) {
+                        queue.add(pos);
+                    }
+                };
+                BlockLinks.visit(edit, p -> pending.containsKey(p) && !pending.get(p).onlyBiome(), reject);
+                if (edit.changesBiome()) {
+                    // Area undo can cut the cycle into several runs. Each run ends at a missing
+                    // successor; walk back to its start so the origin cannot paint a partial cell.
+                    reject.accept(BiomePatch.previous(edit.pos()));
+                }
+            }
+        }
+    }
+
     /** Match the native guard before any part of a rewind is dispatched. */
     public static boolean canRestore(ServerPlayer player, Edit edit, Map<BlockPos, Edit> group) {
         return denied(player, edit) == null && BlockLinks.complete(edit, group);
     }
 
     static String denied(ServerPlayer player, Edit edit) {
-        if (edit.changesBiome() && (!AxiomServer.canUseAxiom(player, AxiomPermission.TOOL_BIOMEPAINTER)
+        if (edit.changesBiome() && (!WorkOrigin.canUseAxiom(player, AxiomPermission.TOOL_BIOMEPAINTER)
                 || !player.registryAccess().lookupOrThrow(Registries.BIOME)
                         .containsKey(edit.target().biome()))) {
             return "biome not authorized or unavailable";
@@ -344,16 +396,16 @@ public final class NativeBatch implements Consumer<PositionSet> {
             return "outside build limits";
         }
 
-        if (edit.onlyBiome()) {
+        if (edit.onlyBiome() || edit.guard()) {
             return null;
         }
-        if (!player.canUseGameMasterBlocks() && (edit.target.state().getBlock() instanceof GameMasterBlock
+        if (!WorkOrigin.canUseGameMasterBlocks(player) && (edit.target.state().getBlock() instanceof GameMasterBlock
                 || edit.before.image().state().getBlock() instanceof GameMasterBlock)) {
             return "restricted block";
         }
 
         if ((edit.target.data() != null || edit.before.image().data() != null)
-                && !AxiomServer.hasPermission(player, AxiomPermission.BUILD_NBT)) {
+                && !WorkOrigin.hasPermission(player, AxiomPermission.BUILD_NBT)) {
             return "block entity not authorized";
         }
         return null;

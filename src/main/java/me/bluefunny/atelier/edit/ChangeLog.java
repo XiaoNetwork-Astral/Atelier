@@ -14,7 +14,7 @@ import me.bluefunny.atelier.edit.NativeBatch.Change;
 
 /** Append-only history. Keep the exact before/after revisions and order without a graph per cell. */
 final class ChangeLog extends AbstractList<Change> implements RandomAccess {
-    private record Material(BlockImage before, BlockImage after, Set<String> pins) {
+    private record Material(BlockImage before, BlockImage after, Set<String> pins, ObservedBlock companion) {
     }
 
     private static final int PAGE = 1024;
@@ -61,7 +61,8 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
         if (!current.hasRemaining()) {
             current = ByteBuffer.allocate(current.capacity() * 2).put(current.flip());
         }
-        var material = new Material(change.before().image(), change.after().image(), change.pinned());
+        var material = new Material(change.before().image(), change.after().image(), change.pinned(),
+                change.companion());
         int id = palette.computeIfAbsent(material, key -> {
             materials.add(key);
             return materials.size() - 1;
@@ -86,6 +87,6 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
         var material = materials.get((int) data.getLong(offset + 8));
         return new Change(BlockPos.of(data.getLong(offset)),
                 new ObservedBlock(material.before(), data.getLong(offset + 16)),
-                new ObservedBlock(material.after(), data.getLong(offset + 24)), material.pins());
+                new ObservedBlock(material.after(), data.getLong(offset + 24)), material.pins(), material.companion());
     }
 }
