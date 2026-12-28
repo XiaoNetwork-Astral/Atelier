@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.BitSet;
+import java.util.List;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
@@ -18,6 +19,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.util.ExtraCodecs;
+
+import me.bluefunny.atelier.edit.SectionCells;
 
 final class SiteMarksTest {
     private static JsonObject layer(UUID owner, String project, UUID author, BlockPos... cells) {
@@ -68,6 +71,111 @@ final class SiteMarksTest {
             assertEquals(two.toString(), restored.author(scope, cell.east(2)));
             assertFalse(restored.stale(scope, "new-reader", cell.east(3)));
             assertEquals(1, restored.visitChanges(new SiteMarks.Scope(two, "city"), null, pos -> true));
+        }
+    }
+
+    @Test
+    void cancelledProposalsLeaveNoWatchAndAcceptedOnesDoNotGrantARead() {
+        var id = UUID.randomUUID();
+        var scope = new SiteMarks.Scope(id, "project");
+        var old = new BlockPos(0, 64, 0);
+        var next = old.east();
+        var data = new JsonObject();
+        var layers = new JsonArray();
+        layers.add(layer(id, "project", id, old));
+        data.add("layers", layers);
+        var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
+        var original = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
+        var both = new BitSet();
+        both.set(SectionPos.sectionRelativePos(old));
+        both.set(SectionPos.sectionRelativePos(next));
+        try (var cancelled = ledger.new Proposal(scope)) {
+            cancelled.stage(SectionPos.asLong(next), both);
+            assertEquals(original, SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow());
+        }
+        assertEquals(original, SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow());
+
+        try (var accepted = ledger.new Proposal(scope)) {
+            accepted.stage(SectionPos.asLong(next), both);
+            accepted.accept();
+        }
+        var saved = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
+        var loaded = SiteMarks.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow();
+        for (var active : List.of(ledger, loaded)) {
+            assertTrue(active.stale(scope, "", old));
+            assertFalse(active.stale(scope, "", next));
+            var snapshot = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, active).getOrThrow();
+            var layer = snapshot.getAsJsonObject().getAsJsonArray("layers").get(0).getAsJsonObject();
+            assertEquals(both, ExtraCodecs.BIT_SET.parse(JsonOps.INSTANCE, layer.get("watched")).getOrThrow());
+        }
+    }
+
+    @Test
+    void stagedReadsAreAtomicAndSurviveSavingBeforeMaintenance() {
+        var id = UUID.randomUUID();
+        var scope = new SiteMarks.Scope(id, "site");
+        var cell = new BlockPos(0, 64, 0);
+        var other = cell.east(64);
+        var data = new JsonObject();
+        var layers = new JsonArray();
+        layers.add(layer(id, "project", id, cell, cell.east()));
+        data.add("layers", layers);
+        var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
+        var inspection = ledger.new Inspection();
+        var first = new SectionCells();
+        first.add(cell);
+        first.add(other);
+        var tail = new SectionCells();
+        tail.add(other.east());
+        var slices = new WorkSlices();
+        var grant = ledger.observe(scope, "one", inspection, List.of(first, tail), slices, () -> false);
+
+        assertTrue(ledger.stale(scope, "one", cell));
+        slices.tick(Long.MAX_VALUE);
+        grant.join();
+        inspection.close();
+        var saved = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
+        assertFalse(ledger.stale(scope, "one", cell));
+        assertTrue(ledger.stale(scope, "two", cell));
+        assertTrue(ledger.stale(scope, "one", cell.east()));
+
+        var restored = SiteMarks.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow();
+        assertTrue(restored.stale(scope, "one", cell));
+        assertEquals(id.toString(), restored.author(scope, cell));
+        var merged = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, restored).getOrThrow();
+        var rows = merged.getAsJsonObject().getAsJsonArray("layers");
+        assertEquals(2, rows.size());
+        int observed = 0;
+        for (var row : rows) {
+            var bits = ExtraCodecs.BIT_SET.parse(JsonOps.INSTANCE, row.getAsJsonObject().get("surveyed")).getOrThrow();
+            observed += bits.cardinality();
+        }
+        assertEquals(3, observed);
+    }
+
+    @Test
+    void changedOrCancelledInspectionNeverPublishesAReceipt() {
+        var id = UUID.randomUUID();
+        var scope = new SiteMarks.Scope(id, "site");
+        var cell = new BlockPos(0, 64, 0);
+        var data = new JsonObject();
+        var layers = new JsonArray();
+        layers.add(layer(id, "project", id, cell));
+        data.add("layers", layers);
+        var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
+        for (boolean cancel : List.of(false, true)) {
+            var inspection = ledger.new Inspection();
+            var known = new SectionCells();
+            known.add(cell);
+            var slices = new WorkSlices();
+            var grant = ledger.observe(scope, "reader", inspection, List.of(known), slices, () -> cancel);
+            if (!cancel) {
+                inspection.changed.add(cell);
+            }
+            slices.tick(Long.MAX_VALUE);
+            assertTrue(grant.isCompletedExceptionally());
+            inspection.close();
+            assertTrue(ledger.stale(scope, "reader", cell));
         }
     }
 }
