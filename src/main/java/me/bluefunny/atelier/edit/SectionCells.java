@@ -30,9 +30,26 @@ public final class SectionCells extends AbstractSet<BlockPos> {
         count = 0;
     }
 
+    /** Transfer one section to a staged receipt without allocating a list of every position. */
+    public void drainSection(BiConsumer<Long, BitSet> recipient) {
+        long id = sections.firstLongKey();
+        var bits = sections.removeFirst();
+        count -= bits.cardinality();
+        recipient.accept(id, bits);
+    }
+
     public boolean intersects(EditPages.Page page) {
         var cells = sections.get(page.section());
         return cells != null && cells.intersects(page.cells());
+    }
+
+    void copyIntersection(EditPages.Page page, SectionCells target) {
+        var cells = sections.get(page.section());
+        if (cells != null && cells.intersects(page.cells())) {
+            var kept = (BitSet) cells.clone();
+            kept.and(page.cells());
+            target.add(page.section(), kept);
+        }
     }
 
     boolean covers(EditPages.Page page) {
@@ -172,7 +189,7 @@ public final class SectionCells extends AbstractSet<BlockPos> {
         return false;
     }
 
-    static boolean overlaps(long id, BitSet bits, BlockBox box) {
+    public static boolean overlaps(long id, BitSet bits, BlockBox box) {
         var min = box.min();
         var max = box.max();
         var section = SectionPos.of(id);

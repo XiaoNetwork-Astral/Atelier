@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
@@ -10,6 +12,22 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import it.unimi.dsi.fastutil.shorts.Short2LongOpenHashMap;
 
 public interface BlockRevisions {
+    // One clock orders changes across sections, including restored undo chains.
+    final class Clock {
+        private static final AtomicLong NEXT = new AtomicLong();
+
+        private Clock() {
+        }
+
+        public static long next() {
+            return NEXT.incrementAndGet();
+        }
+
+        public static void reserve(long through) {
+            NEXT.accumulateAndGet(through, Math::max);
+        }
+    }
+
     @FunctionalInterface
     interface Listener {
         void changed(int cell, boolean stateChanged);
@@ -18,6 +36,10 @@ public interface BlockRevisions {
     long atelier$revision(int x, int y, int z);
 
     void atelier$changed(int x, int y, int z, boolean stateChanged);
+
+    void atelier$beginBiomes();
+
+    void atelier$endBiomes();
 
     void atelier$observe(@Nullable Listener listener);
 
