@@ -20,6 +20,7 @@ import net.minecraft.network.chat.Component;
 import me.bluefunny.atelier.client.ui.AtelierScreen.Line;
 import me.bluefunny.atelier.client.ui.RegionCoordinates;
 import me.bluefunny.atelier.protocol.CodexRequests;
+import me.bluefunny.atelier.protocol.ToolCatalog;
 import me.bluefunny.atelier.protocol.ToolRole;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -342,8 +343,9 @@ public final class Team {
                 choices.add(I18n.get("atelier.team.deny"));
             } else if (args.has("choices")) {
                 var values = args.getAsJsonArray("choices");
-                if (values.size() > 2) {
-                    throw new IllegalArgumentException("Provide up to two choices.");
+                if (values.size() > ToolCatalog.MAX_QUESTION_CHOICES) {
+                    throw new IllegalArgumentException(
+                            "Provide up to " + ToolCatalog.MAX_QUESTION_CHOICES + " choices.");
                 }
 
                 for (var choice : values) {
@@ -742,12 +744,21 @@ public final class Team {
         return a;
     }
 
+    int availableWorkers() {
+        return owner.workspace().limit(false) - (int) agents.stream().filter(a -> a.active).count();
+    }
+
     JsonObject answerNative(JsonObject args) {
         boolean allow = Values.required(args, "op").equals("allow");
         var child = owner.nativeAgents.decide(Values.required(args, "request"),
-                allow ? () -> {
-                    // Native agents may only take an already-claimed area. Never block the client tick.
-                    var reply = delegate(null, args, true).getNow(null);
+                allow ? scope -> {
+                    // The lead makes the decision even for a nested worker. Its nearest game assignment
+                    // still controls the region and the maximum permission it may pass on.
+                    var parent = scope.parent();
+                    if (parent != null && (!parent.active || !parent.nativeWorker || parent.depth >= scope.depth())) {
+                        throw new IllegalStateException("Parent assignment expired");
+                    }
+                    var reply = delegate(parent, args, scope.depth()).getNow(null);
                     return agent(reply.get("worker").getAsInt());
                 } : null, System.nanoTime());
         if (child != null) {
@@ -760,13 +771,13 @@ public final class Team {
     }
 
     private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args) {
-        return delegate(worker, args, false);
+        return delegate(worker, args, 0);
     }
 
-    private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args, boolean nativeWorker) {
-        var state = owner.workspace();
-        int depth = worker == null ? 1 : worker.depth + 1;
-        if (depth > state.limit(true) || agents.stream().filter(a -> a.active).count() >= state.limit(false)) {
+    private CompletableFuture<JsonObject> delegate(Agent worker, JsonObject args, int nativeDepth) {
+        boolean nativeWorker = nativeDepth > 0;
+        int depth = nativeWorker ? nativeDepth : worker == null ? 1 : worker.depth + 1;
+        if (depth > owner.workspace().limit(true) || availableWorkers() <= 0) {
             throw new IllegalStateException("Agent count or nesting limit reached");
         }
 
@@ -786,7 +797,8 @@ public final class Team {
         if (anchors.hidden(bounds)) {
             throw new IllegalArgumentException("Selection unavailable");
         }
-        boolean read = Values.flag(args, "readOnly", false) || anchors.readOnly(parent);
+        boolean read = Values.flag(args, "readOnly", false) || anchors.readOnly(parent)
+                || worker != null && worker.read;
         for (var other : agents) {
             if (other.active && (worker == null || !worker.includes(other)) && !other.read && !read
                     && other.bounds.aabb().intersects(bounds.aabb())) {
@@ -946,6 +958,10 @@ public final class Team {
 
         public String name() {
             return name;
+        }
+
+        int region() {
+            return region;
         }
 
         public int depth() {

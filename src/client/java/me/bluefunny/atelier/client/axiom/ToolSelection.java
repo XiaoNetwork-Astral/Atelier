@@ -18,7 +18,6 @@ import com.moulberry.axiom.tools.magic_select.MagicSelectionTask;
 
 import org.joml.Vector2i;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -26,6 +25,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.axiom.AxiomTool;
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
 final class ToolSelection {
@@ -51,7 +51,7 @@ final class ToolSelection {
             var pos = new BlockPos(context.getX(), context.getY(), context.getZ());
             return canvas.area.contains(pos) && (!surface || canvas.surface(pos));
         };
-        var level = Minecraft.getInstance().level;
+        var level = AtelierClient.workLevel();
         int flags = (Values.flag(cfg, "up", true) ? MagicSelectionTask.PROPAGATION_FLAG_UP : 0)
                 | (Values.flag(cfg, "down", true) ? MagicSelectionTask.PROPAGATION_FLAG_DOWN : 0)
                 | (Values.flag(cfg, "horizontal", true) ? MagicSelectionTask.PROPAGATION_FLAG_HORIZONTAL : 0);

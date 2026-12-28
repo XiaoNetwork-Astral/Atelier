@@ -13,7 +13,6 @@ import com.google.gson.JsonObject;
 import com.moulberry.axiom.render.regions.ChunkedBlockRegion;
 import com.moulberry.axiom.world_modification.CompressedBlockEntity;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -54,7 +53,7 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
             throw new IllegalArgumentException("Invalid structure page", e);
         }
 
-        var registry = Minecraft.getInstance().level.registryAccess().lookupOrThrow(Registries.BLOCK);
+        var registry = AtelierClient.workLevel().registryAccess().lookupOrThrow(Registries.BLOCK);
         var palette = new ArrayList<BlockState>();
         for (var state : page.getList("palette", CompoundTag.TAG_COMPOUND)) {
             palette.add(NbtUtils.readBlockState(registry, (CompoundTag) state));

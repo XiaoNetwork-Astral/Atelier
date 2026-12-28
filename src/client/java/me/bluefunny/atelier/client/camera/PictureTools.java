@@ -27,6 +27,7 @@ import me.bluefunny.atelier.camera.PngImage;
 import me.bluefunny.atelier.camera.RasterCamera;
 import me.bluefunny.atelier.camera.ScenePlan;
 import me.bluefunny.atelier.camera.SurfaceQuality;
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.ServerLink;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
@@ -52,7 +53,7 @@ public final class PictureTools {
 
     public CompletableFuture<JsonObject> capture(JsonObject args, String version) {
         var client = Minecraft.getInstance();
-        if (!client.isSameThread() || client.level == null) {
+        if (!client.isSameThread() || AtelierClient.workLevel() == null) {
             throw new IllegalStateException("Capture requires a world on the client thread");
         }
         if (args.has("camera")) {
@@ -74,7 +75,7 @@ public final class PictureTools {
                 return frame(entry.getAsJsonObject("data"), version);
             });
         }
-        var world = client.level;
+        var world = AtelierClient.workLevel();
         var shot = captureNew(args, version);
         if (!args.has("save")) {
             return shot;
@@ -82,7 +83,7 @@ public final class PictureTools {
 
         String name = Values.required(args, "save");
         return shot.thenComposeAsync(result -> {
-            if (client.level != world) {
+            if (!AtelierClient.inWorkLevel(world)) {
                 throw new IllegalStateException("World changed before saving the camera");
             }
 
@@ -132,7 +133,7 @@ public final class PictureTools {
             throw new IllegalArgumentException("Use regions on their own, or provide an action or from/to");
         }
         if (args.has("action") && !args.has("from")) {
-            var level = Minecraft.getInstance().level;
+            var level = AtelierClient.workLevel();
             var query = new JsonObject();
             query.addProperty("op", "status");
             query.addProperty("action", Values.required(args, "action"));
@@ -201,7 +202,7 @@ public final class PictureTools {
     }
 
     private static BlockBox context(BlockBox subject) {
-        var level = Minecraft.getInstance().level;
+        var level = AtelierClient.workLevel();
         validateBounds(level, subject);
         var border = level.getWorldBorder();
         BlockBox outer = subject;
@@ -229,7 +230,7 @@ public final class PictureTools {
 
     private CompletableFuture<JsonObject> frame(JsonObject args, String version) {
         var minecraft = Minecraft.getInstance();
-        var level = minecraft.level;
+        var level = AtelierClient.workLevel();
         var regions = regions(args);
         regions.forEach(region -> validateBounds(level, region));
         var area = ScenePlan.enclosing(regions);
@@ -385,7 +386,7 @@ public final class PictureTools {
     }
 
     private static void requireWorld(ClientLevel level) {
-        if (level == null || Minecraft.getInstance().level != level) {
+        if (level == null || !AtelierClient.inWorkLevel(level)) {
             throw new IllegalStateException("World changed before capture");
         }
     }
