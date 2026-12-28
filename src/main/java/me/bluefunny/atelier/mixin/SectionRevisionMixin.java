@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.mixin;
 
-import java.util.concurrent.atomic.AtomicLong;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
@@ -9,6 +10,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 
@@ -19,13 +21,64 @@ import me.bluefunny.atelier.edit.BlockRevisions;
 @Mixin(LevelChunkSection.class)
 public abstract class SectionRevisionMixin implements BlockRevisions {
     @Unique
-    private static final AtomicLong ATELIER$NEXT_REVISION = new AtomicLong();
-
-    @Unique
     private volatile Short2LongOpenHashMap atelier$revisions;
 
     @Unique
     private volatile BlockRevisions.Listener atelier$listener;
+
+    @Unique
+    private Object[] atelier$biomes;
+
+    @Unique
+    private int atelier$biomeWrites;
+
+    // Vanilla replaces the palette; Axiom can also modify it in place. Compare the actual
+    // cells once per outer write, and only in sections with active reads or undo revisions.
+    @Override
+    public void atelier$beginBiomes() {
+        if (atelier$biomeWrites == 0 && atelier$listener == null && atelier$revisions == null) {
+            return;
+        }
+        if (atelier$biomeWrites++ != 0) {
+            return;
+        }
+        var section = (LevelChunkSection) (Object) this;
+        var previous = new Object[64];
+        for (int i = 0; i < previous.length; i++) {
+            previous[i] = section.getNoiseBiome(i & 3, i >> 4, i >> 2 & 3);
+        }
+        atelier$biomes = previous;
+    }
+
+    @Override
+    public void atelier$endBiomes() {
+        if (atelier$biomeWrites == 0 || --atelier$biomeWrites != 0) {
+            return;
+        }
+        var section = (LevelChunkSection) (Object) this;
+        var previous = atelier$biomes;
+        atelier$biomes = null;
+        for (int i = 0; i < previous.length; i++) {
+            int x = i & 3;
+            int y = i >> 4;
+            int z = i >> 2 & 3;
+            if (!previous[i].equals(section.getNoiseBiome(x, y, z))) {
+                for (int cell = 0; cell < 64; cell++) {
+                    atelier$changed(x * 4 + (cell & 3), y * 4 + (cell >> 4), z * 4 + (cell >> 2 & 3), false);
+                }
+            }
+        }
+    }
+
+    @WrapMethod(method = "fillBiomesFromNoise")
+    private void atelier$fillBiomes(BiomeResolver resolver, int x, int y, int z, Operation<Void> original) {
+        atelier$beginBiomes();
+        try {
+            original.call(resolver, x, y, z);
+        } finally {
+            atelier$endBiomes();
+        }
+    }
 
     @Override
     public void atelier$observe(@Nullable BlockRevisions.Listener listener) {
@@ -65,7 +118,7 @@ public abstract class SectionRevisionMixin implements BlockRevisions {
 
         long revision = atelier$revisions.get(key);
         if (revision == 0L) {
-            revision = ATELIER$NEXT_REVISION.incrementAndGet();
+            revision = BlockRevisions.Clock.next();
             atelier$revisions.put(key, revision);
         }
 
@@ -81,7 +134,7 @@ public abstract class SectionRevisionMixin implements BlockRevisions {
         }
 
         if (atelier$revisions != null && atelier$revisions.containsKey(key)) {
-            atelier$revisions.put(key, ATELIER$NEXT_REVISION.incrementAndGet());
+            atelier$revisions.put(key, BlockRevisions.Clock.next());
         }
     }
 
