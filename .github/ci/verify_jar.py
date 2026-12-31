@@ -37,12 +37,16 @@ def verify(path, number):
     classes, resources = production_files()
     manifest = "META-INF/MANIFEST.MF"
     with ZipFile(path) as jar:
-        files = [entry.filename for entry in jar.infolist() if not entry.is_dir()]
-        require(len(files) == len(set(files)), "Duplicate JAR entries")
-        require((classes.keys() | resources.keys()) <= set(files), "Missing production classes or resources")
+        files = set()
         client = set()
-        for name in files:
-            data = jar.read(name)
+        metadata = {}
+        for entry in jar.infolist():
+            if entry.is_dir():
+                continue
+            name = entry.filename
+            require(name not in files, "Duplicate JAR entries")
+            files.add(name)
+            data = jar.read(entry)
             if name.endswith(".class"):
                 owner = re.sub(r"\$[^/]+\.class$", ".class", name)
                 require(owner in classes, f"Unexpected class: {name}")
@@ -53,16 +57,19 @@ def verify(path, number):
                 require(name == manifest or name in resources, f"Unexpected resource: {name}")
                 require(name.endswith((".json", ".vsh", ".fsh", ".version")) or name == manifest,
                         f"Unreviewed resource type: {name}")
+                if name in ("fabric.mod.json", "atelier.version", manifest):
+                    metadata[name] = data
                 side = resources.get(name)
             if side == "client":
                 client.add(name)
 
-        mod = json.loads(jar.read("fabric.mod.json"))
+        require(classes.keys() <= files and resources.keys() <= files, "Missing production classes or resources")
+        mod = json.loads(metadata["fabric.mod.json"])
         version = mod["version"]
         suffix = f"ci.{number}" if number else "dev"
         require(mod["id"] == "atelier" and "jars" not in mod, "Unexpected mod identity or bundled JAR")
         require(re.fullmatch(r"\d+\.\d+\.\d+-" + re.escape(suffix), version), "Unexpected build version")
-        require(jar.read("atelier.version").decode().strip() == version, "MCP version mismatch")
+        require(metadata["atelier.version"].decode().strip() == version, "MCP version mismatch")
         require(path.name == f"atelier-mc{MINECRAFT}-{version}.jar", "Inconsistent archive name")
         deps = mod["depends"]
         require(deps["minecraft"] == MINECRAFT and deps["axiom"] == ["6.2.0", "6.2.1"]
@@ -72,7 +79,7 @@ def verify(path, number):
             for entry in mod["entrypoints"][side]:
                 require(classes[entry.replace(".", "/") + ".class"] == side, "Wrong entrypoint side")
 
-        lines = jar.read(manifest).decode().replace("\r\n", "\n").replace("\n ", "").splitlines()
+        lines = metadata[manifest].decode().replace("\r\n", "\n").replace("\n ", "").splitlines()
         attrs = dict(line.split(": ", 1) for line in lines if ": " in line)
         require(attrs["Main-Class"] == "me.bluefunny.atelier.bridge.StdioBridge"
                 and attrs["Fabric-Mapping-Namespace"] == NAMESPACE

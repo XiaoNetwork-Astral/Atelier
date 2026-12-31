@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# A removed or not-yet-published branch has no nightly target.
 [[ "$MINECRAFT" =~ ^[0-9]+(\.[0-9]+)+$ ]]
 ref="refs/remotes/origin/mc/$MINECRAFT"
 if ! git show-ref --verify --quiet "$ref"; then
