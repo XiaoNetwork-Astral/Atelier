@@ -3,6 +3,9 @@
   "id": "atelier",
   "version": "${version}",
   "name": "Atelier",
+  "authors": ["BlueFunny", "Codex"],
+  "license": "ARR",
+  "icon": "assets/atelier/icon.png",
   "description": "在 Minecraft 世界中通过自然语言委托 AI 建造。",
   "environment": "*",
   "mixins": [
