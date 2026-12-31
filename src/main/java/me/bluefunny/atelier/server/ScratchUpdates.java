@@ -6,7 +6,6 @@ import java.util.PriorityQueue;
 import java.util.Set;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.ticks.ScheduledTick;
@@ -31,11 +30,15 @@ final class ScratchUpdates {
         events.clear();
     }
 
-    void removeEdited(BlockPos base, ScratchCells<?> changes) {
-        blocks.removeIf(t -> changes.get(t.pos().subtract(base)) != null);
-        fluids.removeIf(t -> changes.get(t.pos().subtract(base)) != null);
-        queued.removeIf(k -> changes.get(k.pos.subtract(base)) != null);
-        events.removeIf(e -> changes.get(e.pos.subtract(base)) != null);
+    void removeEdited(BlockPos base, ScratchCells<Boolean> changes) {
+        blocks.removeIf(t -> edited(changes, base, t.pos()));
+        fluids.removeIf(t -> edited(changes, base, t.pos()));
+        queued.removeIf(k -> edited(changes, base, k.pos));
+        events.removeIf(e -> edited(changes, base, e.pos));
+    }
+
+    private static boolean edited(ScratchCells<Boolean> changes, BlockPos base, BlockPos pos) {
+        return changes.get(pos.getX() - base.getX(), pos.getY() - base.getY(), pos.getZ() - base.getZ()) != null;
     }
 
     boolean contains(BlockPos pos, Object type) {
@@ -54,31 +57,40 @@ final class ScratchUpdates {
         }
     }
 
-    void tick(ServerLevel level, long elapsed) {
+    void tick(ScratchTrial trial, long elapsed) {
+        var level = trial.world;
         while (!blocks.isEmpty() && blocks.peek().triggerTick() <= elapsed) {
-            var t = blocks.remove();
-            queued.remove(new Key(t.pos(), t.type()));
-            if (!ScratchSpace.neighbor(level, t.pos())) {
+            var next = blocks.peek();
+            if (!trial.beginCallback(next.pos(), "scheduled block tick")) {
                 return;
             }
+            blocks.remove();
+            queued.remove(new Key(next.pos(), next.type()));
 
-            var state = level.getBlockState(t.pos());
-            if (state.is(t.type())) {
-                state.tick(level, t.pos(), level.random);
+            var state = level.getBlockState(next.pos());
+            if (state.is(next.type())) {
+                state.tick(level, next.pos(), level.random);
+            }
+            if (!trial.endCallback()) {
+                return;
             }
         }
 
         while (!fluids.isEmpty() && fluids.peek().triggerTick() <= elapsed) {
-            var t = fluids.remove();
-            queued.remove(new Key(t.pos(), t.type()));
-            if (!ScratchSpace.neighbor(level, t.pos())) {
+            var next = fluids.peek();
+            if (!trial.beginCallback(next.pos(), "scheduled fluid tick")) {
                 return;
             }
+            fluids.remove();
+            queued.remove(new Key(next.pos(), next.type()));
 
-            var state = level.getBlockState(t.pos());
+            var state = level.getBlockState(next.pos());
             var fluid = state.getFluidState();
-            if (fluid.getType() == t.type()) {
-                fluid.tick(level, t.pos());
+            if (fluid.getType() == next.type()) {
+                fluid.tick(level, next.pos());
+            }
+            if (!trial.endCallback()) {
+                return;
             }
         }
     }
@@ -87,16 +99,21 @@ final class ScratchUpdates {
         events.add(new Event(pos.immutable(), block, type, data));
     }
 
-    void events(ServerLevel level) {
+    void events(ScratchTrial trial) {
+        var level = trial.world;
         while (!events.isEmpty()) {
-            var event = events.removeFirst();
-            if (!ScratchSpace.neighbor(level, event.pos)) {
+            var event = events.getFirst();
+            if (!trial.beginCallback(event.pos, "block event")) {
                 return;
             }
+            events.removeFirst();
 
             var state = level.getBlockState(event.pos);
             if (state.is(event.block)) {
                 state.triggerEvent(level, event.pos, event.type, event.data);
+            }
+            if (!trial.endCallback()) {
+                return;
             }
         }
     }

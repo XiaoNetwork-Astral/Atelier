@@ -8,20 +8,43 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.ShortTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.SmokerBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
-/** Older block entities read tags directly. Record typed reads on a detached default tag only. */
+import me.bluefunny.atelier.edit.BlockImage;
+
+/** Older block entities read tags directly. Validate typed reads and observe bounded field hints on detached input. */
 final class NbtFields extends CompoundTag {
+    private static final String LIT_TIME = "BurnTime";
+    private static final int MAX_HINTS = 128;
+    private static final int MAX_HINT_LENGTH = 256;
+
     private static final class Observation {
-        final Map<String, String> fields = new LinkedHashMap<>();
+        final Map<String, String> fields;
         boolean decoded = true;
+        boolean omitted;
+
+        Observation(boolean describe) {
+            fields = describe ? new LinkedHashMap<>() : null;
+        }
     }
 
     private final String prefix;
     private final Observation observation;
 
     NbtFields(CompoundTag input) {
-        this(input, "", new Observation());
+        this(input, "", new Observation(true));
+    }
+
+    static NbtFields validating(CompoundTag input) {
+        return new NbtFields(input, null, new Observation(false));
     }
 
     private NbtFields(CompoundTag input, String prefix, Observation observation) {
@@ -42,14 +65,65 @@ final class NbtFields extends CompoundTag {
         return observation.decoded;
     }
 
+    boolean omitted() {
+        return observation.omitted;
+    }
+
+    static boolean burningFurnace(BlockImage image) {
+        var state = image.state();
+        return (state.is(Blocks.FURNACE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMOKER))
+                && state.getValue(BlockStateProperties.LIT) && image.data() != null
+                && image.data().get(LIT_TIME) instanceof ShortTag remaining && remaining.getAsShort() > 0;
+    }
+
+    static boolean vanillaFurnaceEntity(BlockState state, BlockEntity entity) {
+        if (entity == null || entity.isRemoved()) {
+            return false;
+        }
+
+        return state.is(Blocks.FURNACE) && entity.getClass() == FurnaceBlockEntity.class
+                || state.is(Blocks.BLAST_FURNACE) && entity.getClass() == BlastFurnaceBlockEntity.class
+                || state.is(Blocks.SMOKER) && entity.getClass() == SmokerBlockEntity.class;
+    }
+
+    // A still-lit furnace can spend already-consumed fuel without changing its contents.
+    // Keep inventory, recipe progress, fuel duration and every other field exact.
+    static int furnaceCountdown(BlockImage previous, BlockImage current) {
+        var before = previous.data();
+        var after = current.data();
+        if (previous.state() != current.state() || before == null || after == null || before.size() != after.size()
+                || !(before.get(LIT_TIME) instanceof ShortTag start) || !(after.get(LIT_TIME) instanceof ShortTag end)
+                || end.getAsShort() <= 0 || end.getAsShort() > start.getAsShort()) {
+            return -1;
+        }
+
+        for (var key : before.getAllKeys()) {
+            if (!key.equals(LIT_TIME) && !before.get(key).equals(after.get(key))) {
+                return -1;
+            }
+        }
+
+        return start.getAsShort() - end.getAsShort();
+    }
+
     private void record(String key, String type) {
-        if (key.length() + prefix.length() > 256) {
+        var fields = observation.fields;
+        if (fields == null) {
+            return;
+        }
+        if (prefix == null || key.length() > MAX_HINT_LENGTH - prefix.length()) {
+            observation.omitted = true;
             return;
         }
         var path = prefix + key;
-        var fields = observation.fields;
         var previous = fields.get(path);
-        if (previous == null && fields.size() < 128 || "tag".equals(previous) || "list".equals(previous)) {
+        if (previous == null) {
+            if (fields.size() < MAX_HINTS) {
+                fields.put(path, type);
+            } else {
+                observation.omitted = true;
+            }
+        } else if ("tag".equals(previous) || "list".equals(previous)) {
             fields.put(path, type);
         }
     }
@@ -96,7 +170,10 @@ final class NbtFields extends CompoundTag {
             return value;
         }
 
-        var child = new NbtFields(value, prefix + key + ".", observation);
+        String path = prefix != null && key.length() < MAX_HINT_LENGTH - prefix.length()
+                ? prefix + key + "."
+                : null;
+        var child = new NbtFields(value, path, observation);
         if (super.contains(key, Tag.TAG_COMPOUND)) {
             put(key, child);
         }
@@ -160,7 +237,7 @@ final class NbtFields extends CompoundTag {
     @Override
     public boolean getBoolean(String key) {
         record(key, "boolean");
-        return super.getBoolean(key);
+        return getByte(key) != 0;
     }
 
     @Override

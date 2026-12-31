@@ -20,6 +20,7 @@ final class ProjectionCoverage {
     private final SectionPos section;
     private final BitSet cells;
     private final BitSet removed;
+    private final BitSet biomeOnly;
     private List<Anchors.Anchor> owners;
     final AABB bounds;
     final List<Part> parts = new ArrayList<>();
@@ -27,6 +28,7 @@ final class ProjectionCoverage {
     final class Part {
         final BitSet mask;
         final boolean removal;
+        final boolean biomeOnly;
         final Anchors.Anchor owner;
         final int minY;
         final int maxY;
@@ -34,10 +36,11 @@ final class ProjectionCoverage {
         private ProjectionSurface surface;
         private List<AABB> detail;
 
-        Part(BitSet mask, boolean removal, Anchors.Anchor owner) {
+        Part(BitSet mask, boolean removal, boolean biomeOnly, Anchors.Anchor owner) {
             this.mask = mask;
             this.owner = owner;
             this.removal = removal;
+            this.biomeOnly = biomeOnly;
             int min = 15;
             int max = 0;
             for (int i = mask.nextSetBit(0); i >= 0; i = mask.nextSetBit(i + 1)) {
@@ -64,12 +67,15 @@ final class ProjectionCoverage {
             if (ceiling <= minY) {
                 return;
             }
+            float r = biomeOnly ? .32f : removal ? 1 : .46f;
+            float g = biomeOnly ? .93f : removal ? .36f : .76f;
+            float b = biomeOnly ? .68f : removal ? .31f : .96f;
             if (distant && ceiling >= maxY + 1 && mask.cardinality() >= 64) {
                 if (surface == null) {
                     surface = new ProjectionSurface();
                 }
 
-                surface.draw(poses, out, bounds, camera, mask, removal);
+                surface.draw(poses, out, bounds, camera, mask, r, g, b);
                 return;
             }
             for (var box : boxes()) {
@@ -80,8 +86,7 @@ final class ProjectionCoverage {
                     box = box.setMaxY(ceiling);
                 }
 
-                PreviewGeometry.boxFaces(poses, out, box, removal ? 1 : .46f, removal ? .36f : .76f,
-                        removal ? .31f : .96f, .25f);
+                PreviewGeometry.boxFaces(poses, out, box, r, g, b, .25f);
             }
         }
     }
@@ -91,6 +96,7 @@ final class ProjectionCoverage {
         bounds = new AABB(section.origin()).expandTowards(15, 15, 15);
         cells = mask(event, "coverage");
         removed = mask(event, "removed");
+        biomeOnly = event.has("biomeOnly") ? mask(event, "biomeOnly") : null;
     }
 
     void draw(PoseStack poses, VertexConsumer out, Vec3 camera) {
@@ -142,16 +148,22 @@ final class ProjectionCoverage {
     }
 
     private void emit(BitSet part, Anchors.Anchor owner) {
+        if (biomeOnly != null && part.intersects(biomeOnly)) {
+            emitKind(part, biomeOnly, owner, false, true);
+        }
         if (part.intersects(removed)) {
-            var air = (BitSet) part.clone();
-            air.and(removed);
-            part.andNot(air);
-            parts.add(new Part(air, true, owner));
+            emitKind(part, removed, owner, true, false);
         }
-
         if (!part.isEmpty()) {
-            parts.add(new Part(part, false, owner));
+            parts.add(new Part(part, false, false, owner));
         }
+    }
+
+    private void emitKind(BitSet part, BitSet kind, Anchors.Anchor owner, boolean removal, boolean biomeOnly) {
+        var selected = (BitSet) part.clone();
+        selected.and(kind);
+        part.andNot(selected);
+        parts.add(new Part(selected, removal, biomeOnly, owner));
     }
 
     private static BitSet mask(JsonObject event, String field) {

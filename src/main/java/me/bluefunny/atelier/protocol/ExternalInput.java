@@ -1,15 +1,24 @@
 package me.bluefunny.atelier.protocol;
 
-import java.util.UUID;
-
-/** A host receipt is valid for a single stop and the exact peer that received it. */
+/** Tracks the external identity for diagnostics, not for in-game authorization. */
 public final class ExternalInput {
+    private static final long MAX_DELAY_MILLIS = 30_000;
+
+    public enum Observation {
+        OBSERVED,
+        UNKNOWN_SOURCE,
+        NOT_STOPPED,
+        BEFORE_STOP,
+        INVALID_TIMESTAMP,
+        STALE,
+        INVALID_FRAME,
+        UNAVAILABLE
+    }
+
     private McpServer.Peer active;
     private String session = "";
     private String thread = "";
-    private String ticket = "";
     private long since;
-    private long expires;
 
     public boolean bind(McpServer.Peer peer, McpServer.Caller caller, String env) {
         String host = caller.session().isBlank() ? env : caller.session();
@@ -23,18 +32,16 @@ public final class ExternalInput {
         active = peer;
         session = host;
         thread = caller.thread();
-        ticket = "";
         return true;
     }
 
     public void stop(long now) {
-        ticket = "";
         since = now;
     }
 
     public void clear() {
         active = null;
-        thread = session = ticket = "";
+        thread = session = "";
         since = 0;
     }
 
@@ -43,20 +50,20 @@ public final class ExternalInput {
                 && (id.equals(session) || id.equals(thread));
     }
 
-    public String issue(String id, long sent, long now) {
-        if (!matches(id) || since <= 0 || sent <= since || sent > now || now - sent > 5000) {
-            return "-";
+    public Observation observe(String id, long sent, long now) {
+        if (!matches(id)) {
+            return Observation.UNKNOWN_SOURCE;
         }
-        ticket = UUID.randomUUID().toString();
-        expires = now + 600_000;
-        return ticket;
-    }
+        if (sent <= 0 || sent > now) {
+            return Observation.INVALID_TIMESTAMP;
+        }
+        if (since == 0) {
+            return Observation.NOT_STOPPED;
+        }
+        if (sent <= since) {
+            return Observation.BEFORE_STOP;
+        }
 
-    public boolean consume(String token, long now) {
-        if (ticket.isEmpty() || !ticket.equals(token) || now > expires || active == null || !active.isOpen()) {
-            return false;
-        }
-        ticket = "";
-        return true;
+        return now - sent > MAX_DELAY_MILLIS ? Observation.STALE : Observation.OBSERVED;
     }
 }

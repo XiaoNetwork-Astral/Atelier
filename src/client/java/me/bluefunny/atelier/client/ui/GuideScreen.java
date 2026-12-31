@@ -1,12 +1,10 @@
 package me.bluefunny.atelier.client.ui;
 
-import java.util.List;
 import java.util.Locale;
 
 import org.lwjgl.glfw.GLFW;
 
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -17,17 +15,12 @@ public final class GuideScreen extends Window {
     private enum Page {
         AREA,
         CONNECT,
-        REFERENCE,
         SEND,
-        FOCUS,
-        FINISH
+        REVIEW
     }
 
-    private static final List<Page> SETUP = List.of(Page.AREA, Page.CONNECT, Page.FINISH);
-    private static final List<Page> CHAT = List.of(Page.REFERENCE, Page.SEND, Page.FOCUS);
-    private final Screen parent;
+    private static final Page[] PAGES = Page.values();
     private final AtelierSession session;
-    private List<Page> pages;
     private int index;
     private int left;
     private int top;
@@ -37,19 +30,9 @@ public final class GuideScreen extends Window {
     private int direction = 1;
     private boolean ready;
 
-    private GuideScreen(Screen parent, AtelierSession session, List<Page> pages) {
-        super(Component.translatable(pages == CHAT ? "atelier.guide.chat" : "atelier.guide.setup"), parent);
-        this.parent = parent;
+    GuideScreen(AtelierSession session) {
+        super(Component.translatable("atelier.guide.setup"), null);
         this.session = session;
-        this.pages = pages;
-    }
-
-    static GuideScreen setup(Screen parent, AtelierSession session) {
-        return new GuideScreen(parent, session, SETUP);
-    }
-
-    static GuideScreen chat(Screen parent, AtelierSession session) {
-        return new GuideScreen(parent, session, CHAT);
     }
 
     @Override
@@ -59,7 +42,7 @@ public final class GuideScreen extends Window {
     }
 
     private Page page() {
-        return pages.get(index);
+        return PAGES[index];
     }
 
     @Override
@@ -75,12 +58,8 @@ public final class GuideScreen extends Window {
         int y = top + h - Panel.FOOTER_Y;
         int size = Math.min(82, (w - 2 * Panel.INSET - 2 * Panel.GAP) / 3);
         ready = session.ready();
-        if (page() == Page.CONNECT) {
-            pages = ready ? List.of(Page.values()) : SETUP;
-        }
-
-        var back = index == 0 ? CommonComponents.GUI_CANCEL : CommonComponents.GUI_BACK;
-        var next = index == pages.size() - 1
+        var back = index == 0 ? Component.translatable("atelier.tips.skip") : CommonComponents.GUI_BACK;
+        var next = index == PAGES.length - 1
                 ? CommonComponents.GUI_DONE
                 : page() == Page.CONNECT && !ready
                         ? Component.translatable("atelier.guide.later")
@@ -98,7 +77,7 @@ public final class GuideScreen extends Window {
 
     @Override
     protected void update() {
-        if (ready != session.ready()) {
+        if (page() == Page.CONNECT && ready != session.ready()) {
             rebuildWidgets();
         }
     }
@@ -127,25 +106,21 @@ public final class GuideScreen extends Window {
             turn(-1);
         }
 
-        if (dy < 0 && index + 1 < pages.size()) {
+        if (dy < 0 && index + 1 < PAGES.length) {
             turn(1);
         }
         return true;
     }
 
     private void turn(int step) {
-        if (index + step < 0 || index + step == pages.size()) {
-            if (pages != CHAT) {
+        if (index + step < 0 || index + step == PAGES.length) {
+            if (step > 0 && session.ready()) {
                 session.workspace().set("intro", true);
-            }
-
-            if (step > 0 && parent == null && session.ready()) {
-                markChatSeen();
-                minecraft.setScreen(new AtelierScreen(session, session.anchors()));
+                session.workspace().openChat(session, false);
+                dismiss(false);
             } else {
                 onClose();
             }
-
             return;
         }
         direction = step;
@@ -154,19 +129,9 @@ public final class GuideScreen extends Window {
         rebuildWidgets();
     }
 
-    private void markChatSeen() {
-        if (CHAT.contains(page()) || page() == Page.FINISH && pages.contains(Page.FOCUS)) {
-            session.workspace().set("tour", true);
-        }
-    }
-
     @Override
     public void onClose() {
-        if (pages != CHAT) {
-            session.workspace().set("intro", true);
-        }
-
-        markChatSeen();
+        session.workspace().set("intro", true);
         super.onClose();
     }
 
@@ -175,17 +140,12 @@ public final class GuideScreen extends Window {
     }
 
     private Component body() {
-        var open = key("key.axiom_atelier.open");
         return switch (page()) {
             case AREA -> Component.translatable("atelier.guide.area.body",
-                    key("axiom.keybind.builder_tool_slot"), key("axiom.keybind.context"), key("key.atelier.manage"),
-                    key("key.atelier.details"));
-            case CONNECT ->
-                Component.translatable(ready ? "atelier.guide.connected" : "atelier.guide.connect.body", open);
-            case REFERENCE -> Component.translatable("atelier.guide.reference.body", key("key.atelier.manage"));
-            case SEND -> Component.translatable("atelier.guide.send.body");
-            case FOCUS -> Component.translatable("atelier.guide.focus.body", open);
-            case FINISH -> Component.translatable("atelier.guide.finish.body", open);
+                    key("axiom.keybind.builder_tool_slot"), key("axiom.keybind.context"));
+            case CONNECT -> Component.translatable(ready ? "atelier.guide.connected" : "atelier.guide.connect.body");
+            case SEND -> Component.translatable("atelier.guide.send.body", key("key.axiom_atelier.open"));
+            case REVIEW -> Component.translatable("atelier.guide.review.body");
         };
     }
 
@@ -203,19 +163,18 @@ public final class GuideScreen extends Window {
         Panel.divisions(g, left, top, w, h, opacity);
         int ink = Panel.alpha(tint(Panel.INK), .15f + .85f * eased);
         var icon = switch (page()) {
-            case AREA, REFERENCE -> Panel.Icon.BOX;
+            case AREA -> Panel.Icon.BOX;
             case CONNECT -> Panel.Icon.LINK;
             case SEND -> Panel.Icon.SUBMIT;
-            case FOCUS -> Panel.Icon.CHAT;
-            case FINISH -> Panel.Icon.CHECK;
+            case REVIEW -> Panel.Icon.CHECK;
         };
 
         icon.drawAligned(g, left + 16, top + Panel.HEADER / 2, tint(Panel.AQUA));
         var heading = Component.translatable("atelier.guide." + page().name().toLowerCase(Locale.ROOT));
-        String counter = (index + 1) + " / " + pages.size();
+        String counter = (index + 1) + " / " + PAGES.length;
         int countX = left + w - Panel.INSET - font.width(counter);
-        int segment = pages.size() <= 3 ? 10 : 5;
-        int track = countX - 6 - (segment + 2) * pages.size();
+        int segment = 8;
+        int track = countX - 6 - (segment + 2) * PAGES.length;
         String label = Panel.fit(font, heading.getString(), track - left - 36);
         g.drawString(font, label, left + 30, top + 11, ink, false);
         if (!label.equals(heading.getString()) && mx >= left + 30 && mx < track && my >= top
@@ -223,7 +182,7 @@ public final class GuideScreen extends Window {
             hover(heading, mx, my);
         }
 
-        for (int i = 0; i < pages.size(); i++) {
+        for (int i = 0; i < PAGES.length; i++) {
             int start = track + i * (segment + 2);
             Panel.Shape.DOT.fill(g, start, top + 13, segment, 4, tint(i <= index ? Panel.AQUA : Panel.TONAL));
         }
@@ -258,16 +217,13 @@ public final class GuideScreen extends Window {
         int aqua = Panel.alpha(tint(Panel.AQUA), t);
         int span = Math.round(42 * t);
         switch (page()) {
-            case AREA, REFERENCE -> {
+            case AREA -> {
                 int w = Math.max(1, span);
                 int h = Math.max(1, Math.round(16 * t));
                 g.fill(x - 21, y - 8, x - 21 + w, y - 8 + h, tint(0x3037b0cf));
                 g.renderOutline(x - 21, y - 8, w, h, aqua);
                 g.fill(x - 23, y - 10, x - 18, y - 5, tint(Panel.INK));
                 g.fill(x - 23 + w, y - 10 + h, x - 18 + w, y - 5 + h, aqua);
-                if (page() == Page.REFERENCE) {
-                    Panel.Icon.BOX.draw(g, x, y, aqua);
-                }
             }
 
             case CONNECT -> {
@@ -276,14 +232,16 @@ public final class GuideScreen extends Window {
                 Panel.Icon.LINK.draw(g, x + 28, y, aqua);
             }
 
-            case SEND, FOCUS -> {
+            case SEND -> {
                 Panel.Shape.ROUND.fill(g, x - 38, y - 10, 76, 20, tint(Panel.CANVAS));
-                g.fill(x - 34, y, x - 34 + span, y + 1, aqua);
-                var action = page() == Page.FOCUS ? Panel.Icon.CLOSE : t < .5f ? Panel.Icon.SUBMIT : Panel.Icon.STOP;
-                action.drawAligned(g, x + 29, y, action == Panel.Icon.STOP ? tint(Panel.WARN) : aqua);
+                Panel.Icon.BOX.draw(g, x - 29, y, aqua);
+                g.fill(x - 19, y, x - 19 + span, y + 1, aqua);
+                Panel.Icon.SUBMIT.drawAligned(g, x + 30, y, aqua);
             }
 
-            case FINISH -> {
+            case REVIEW -> {
+                Panel.Icon.CHECK.drawAligned(g, x - 30, y, aqua);
+                Panel.Icon.STOP.drawAligned(g, x + 30, y, tint(Panel.WARN));
                 g.renderOutline(x - 10, y - 2, 20, 12, aqua);
                 g.fill(x - 2, y + 3, x + 2, y + 10, aqua);
                 for (int i = 0; i < Math.round(5 * t); i++) {

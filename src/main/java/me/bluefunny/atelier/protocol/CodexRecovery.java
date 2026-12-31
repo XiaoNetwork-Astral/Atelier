@@ -1,6 +1,6 @@
 package me.bluefunny.atelier.protocol;
 
-/** Reattach the original thread after transport loss. Never replay instructions. */
+/** Schedules another attachment only after a retryable transport failure. */
 public final class CodexRecovery {
     private int failures;
     private long due;
@@ -12,14 +12,14 @@ public final class CodexRecovery {
         failure = null;
     }
 
-    public void failed(String key, long now, boolean local) {
+    public void failed(String key, long now, boolean retryable) {
         failure = key;
         due = 0;
-        if (!local || key.endsWith(".missing")) {
+        if (!retryable || "atelier.codex.failure.missing".equals(key)) {
             return;
         }
 
-        long seconds = Math.min(60, 1L << Math.min(failures, 6));
+        long seconds = Math.min(60, 1L << failures);
         failures = Math.min(failures + 1, 6);
         due = now + seconds * 1_000_000_000L;
     }

@@ -8,9 +8,9 @@ import java.util.Set;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonSyntaxException;
 
 import me.bluefunny.atelier.protocol.ModelChoice;
+import me.bluefunny.atelier.protocol.ServiceError;
 import me.bluefunny.atelier.protocol.StrictJson;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 
@@ -22,8 +22,8 @@ public final class ResponsesJson {
 
     private final boolean vision;
     private final boolean grouped;
-    private final JsonArray tools = new JsonArray();
-    private final Set<String> functions = new HashSet<>();
+    private final JsonArray tools;
+    private final Set<String> functions;
 
     ResponsesJson(boolean vision) {
         this(vision, true);
@@ -36,6 +36,12 @@ public final class ResponsesJson {
     public ResponsesJson(boolean vision, boolean grouped, JsonArray catalog) {
         this.grouped = grouped;
         this.vision = vision;
+        functions = new HashSet<>();
+        if (catalog == null) {
+            tools = null;
+            return;
+        }
+
         var definitions = new JsonArray();
         for (var tool : catalog) {
             var schema = tool.getAsJsonObject();
@@ -45,37 +51,87 @@ public final class ResponsesJson {
             }
 
             String leaf = grouped ? name.substring(PREFIX.length()) : name;
+            functions.add(leaf);
             var function = item("function");
             function.addProperty("name", leaf);
             function.add("description", schema.get("description"));
             function.add("parameters", schema.get("inputSchema"));
             function.addProperty("strict", false);
             definitions.add(function);
-            functions.add(leaf);
         }
 
         if (!grouped) {
-            tools.addAll(definitions);
+            tools = definitions;
             return;
         }
         var namespace = item("namespace");
         namespace.addProperty("name", NAMESPACE);
         namespace.addProperty("description", "Read the Minecraft world and manage Atelier construction.");
         namespace.add("tools", definitions);
+        tools = new JsonArray();
         tools.add(namespace);
     }
 
+    public static ResponsesJson forSummary(boolean vision) {
+        return new ResponsesJson(vision, false, null);
+    }
+
     public JsonObject request(String model, JsonArray history) {
+        return request(model, history, true);
+    }
+
+    JsonObject request(String model, JsonArray history, boolean offerTools) {
+        var request = request(history, offerTools ? tools : null);
+        request.addProperty("model", model);
+        request.addProperty("stream", true);
+        return request;
+    }
+
+    public JsonObject request(JsonArray history) {
+        return request(history, tools);
+    }
+
+    private JsonObject request(JsonArray history, JsonArray tools) {
+        var request = new JsonObject();
+        request.addProperty("store", false);
+        var include = new JsonArray();
+        include.add("reasoning.encrypted_content");
+        request.add("include", include);
+        request.add("input", input(history, vision, false));
+        if (tools != null) {
+            request.add("tools", tools);
+        }
+        return request;
+    }
+
+    public JsonObject compact(String model, JsonArray history) {
+        return compact(model, history, vision);
+    }
+
+    public static JsonObject compact(String model, JsonArray history, boolean vision) {
+        var request = new JsonObject();
+        request.addProperty("model", model);
+        request.add("input", input(history, vision, true));
+        return request;
+    }
+
+    private static JsonArray input(JsonArray history, boolean vision, boolean compact) {
         var input = new JsonArray();
         for (var entry : history) {
             var message = entry.getAsJsonObject();
             switch (string(message, "role")) {
                 case "system", "developer" -> input.add(message("developer", string(message, "content")));
-                case "user" -> addUserMessage(input, message);
+                case "user" -> addUserMessage(input, message, vision);
                 case "assistant" -> {
                     // AgentLoop retains this field with the tool batch or standalone reply.
                     if (message.has(REPLAY)) {
-                        input.addAll(message.getAsJsonArray(REPLAY).deepCopy());
+                        for (var retained : message.getAsJsonArray(REPLAY)) {
+                            if (compact && "configuration_update".equals(
+                                    string(retained.getAsJsonObject(), "type"))) {
+                                continue;
+                            }
+                            input.add(retained.deepCopy());
+                        }
                     } else {
                         input.add(message("assistant", string(message, "content")));
                     }
@@ -92,23 +148,7 @@ public final class ResponsesJson {
             }
         }
 
-        var request = new JsonObject();
-        request.addProperty("model", model);
-        request.addProperty("store", false);
-        request.addProperty("stream", true);
-        request.add("input", input);
-        request.add("tools", tools);
-        return request;
-    }
-
-    public JsonObject compact(String model, JsonArray history) {
-        var body = request(model, history);
-        body.remove("store");
-        body.remove("stream");
-        body.remove("tools");
-        body.getAsJsonArray("input").asList()
-                .removeIf(item -> "configuration_update".equals(string(item.getAsJsonObject(), "type")));
-        return body;
+        return input;
     }
 
     public static JsonObject compacted(JsonObject response) {
@@ -137,7 +177,7 @@ public final class ResponsesJson {
         return summary;
     }
 
-    private void addUserMessage(JsonArray input, JsonObject source) {
+    private static void addUserMessage(JsonArray input, JsonObject source, boolean vision) {
         if (!source.get("content").isJsonArray()) {
             input.add(message("user", string(source, "content")));
             return;
@@ -174,7 +214,23 @@ public final class ResponsesJson {
     }
 
     public JsonObject reply(JsonObject response, Map<String, JsonObject> completedReasoning) {
-        if (!"completed".equals(string(response, "status")) || object(response, "error") != null) {
+        if (response == null || response.has("error") && !response.get("error").isJsonNull()
+                || response.has("object") && !"response".equals(string(response, "object"))) {
+            throw invalid();
+        }
+        String status = string(response, "status");
+        if ("incomplete".equals(status)) {
+            var detail = object(response, "incomplete_details");
+            String reason = detail == null ? "" : string(detail, "reason");
+            if ("max_output_tokens".equals(reason)) {
+                throw new ServiceError("Response length limit", "max_output_tokens");
+            }
+            if ("content_filter".equals(reason)) {
+                throw new ServiceError("Provider refused the request", "content_filter");
+            }
+        }
+        if (!"completed".equals(status) || response.has("incomplete_details")
+                && !response.get("incomplete_details").isJsonNull()) {
             throw invalid();
         }
         var calls = new JsonArray();
@@ -185,6 +241,11 @@ public final class ResponsesJson {
 
         for (var entry : response.getAsJsonArray("output")) {
             var output = entry.getAsJsonObject();
+            if (output.has("status") && !output.get("status").isJsonNull()
+                    && !"completed".equals(string(output, "status"))) {
+                throw invalid();
+            }
+
             switch (string(output, "type")) {
                 case "message" -> {
                     if (!"assistant".equals(string(output, "role"))) {
@@ -194,10 +255,10 @@ public final class ResponsesJson {
                     for (var part : output.getAsJsonArray("content")) {
                         var block = part.getAsJsonObject();
                         switch (string(block, "type")) {
-                            case "output_text" -> text.append(string(block, "text"));
+                            case "output_text" -> text.append(requiredString(block, "text"));
                             case "refusal" -> {
                                 refused = true;
-                                text.append(string(block, "refusal"));
+                                text.append(requiredString(block, "refusal"));
                             }
 
                             default -> throw invalid();
@@ -205,13 +266,16 @@ public final class ResponsesJson {
                     }
                 }
                 case "function_call" -> calls.add(call(output, ids));
-                case "reasoning" -> output = completedReasoning.getOrDefault(string(output, "id"), output);
+                case "reasoning" -> {
+                    var done = completedReasoning.get(string(output, "id"));
+                    if (done != null && !string(done, "encrypted_content").isEmpty()) {
+                        output = done;
+                    }
+                }
+                case "configuration_update" -> {
+                    continue;
+                }
                 default -> throw invalid();
-            }
-
-            String status = string(output, "status");
-            if (!status.isEmpty() && !"completed".equals(status)) {
-                throw invalid();
             }
             var retained = output.deepCopy();
             retained.remove("created_by");
@@ -236,9 +300,10 @@ public final class ResponsesJson {
         String id = string(item, "call_id");
         String args = string(item, "arguments");
         var caller = object(item, "caller");
-        if ((!namespace.isEmpty() && !NAMESPACE.equals(namespace)) || !functions.contains(method)
+        if ((!namespace.isEmpty() && (!grouped || !NAMESPACE.equals(namespace))) || !functions.contains(method)
                 || id.isBlank() || !ids.add(id) || parse(args) == null
-                || (caller != null && !"direct".equals(string(caller, "type")))) {
+                || (item.has("caller") && !item.get("caller").isJsonNull()
+                        && (caller == null || !"direct".equals(string(caller, "type"))))) {
             throw invalid();
         }
 
@@ -251,21 +316,20 @@ public final class ResponsesJson {
         return call;
     }
 
-    static List<String> models(String body) {
-        return catalog(body).stream().map(ModelChoice::id).toList();
-    }
-
     static List<ModelChoice> catalog(String body) {
         var models = new ArrayList<ModelChoice>();
+        var seen = new HashSet<String>();
         var catalog = parse(body);
         if (catalog == null || !catalog.has("models") || !catalog.get("models").isJsonArray()) {
             throw invalid();
         }
 
         for (var entry : catalog.getAsJsonArray("models")) {
-            var model = entry.getAsJsonObject();
-            String slug = string(model, "slug");
-            if ("list".equals(string(model, "visibility")) && !slug.isBlank()) {
+            if (!(entry instanceof JsonObject model)) {
+                continue;
+            }
+            String slug = string(model, "slug").strip();
+            if ("list".equals(string(model, "visibility")) && !slug.isEmpty() && seen.add(slug)) {
                 models.add(ModelChoice.parse(model, true));
             }
         }
@@ -274,15 +338,7 @@ public final class ResponsesJson {
     }
 
     static JsonObject parse(String text) {
-        var parsed = StrictJson.parse(text);
-        if (parsed.isJsonNull()) {
-            return null;
-        }
-
-        if (!parsed.isJsonObject()) {
-            throw new JsonSyntaxException("Expected an object");
-        }
-        return parsed.getAsJsonObject();
+        return StrictJson.parseObject(text);
     }
 
     static JsonObject object(JsonObject source, String key) {
@@ -295,6 +351,14 @@ public final class ResponsesJson {
         return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
                 ? value.getAsString()
                 : "";
+    }
+
+    private static String requiredString(JsonObject source, String key) {
+        var value = source.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            throw invalid();
+        }
+        return value.getAsString();
     }
 
     private static JsonObject item(String type) {

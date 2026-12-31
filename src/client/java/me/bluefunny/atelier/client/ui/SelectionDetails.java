@@ -2,14 +2,18 @@ package me.bluefunny.atelier.client.ui;
 
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonObject;
 
 import org.lwjgl.glfw.GLFW;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.BlockBox;
+import net.minecraft.core.BlockPos;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 
@@ -18,10 +22,12 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.SelectionPanelData;
 import me.bluefunny.atelier.client.SelectionPanelData.Node;
+import me.bluefunny.atelier.client.WorkResults;
 import me.bluefunny.atelier.protocol.Values;
 
 final class SelectionDetails extends Window {
     private final Anchors anchors;
+    private final DifferenceBrowser differences = new DifferenceBrowser();
     private int id;
     private int x;
     private int y;
@@ -37,16 +43,22 @@ final class SelectionDetails extends Window {
     private boolean editing;
     private boolean confirming;
     private boolean visiting;
+    private int visitSequence;
     private Panel.Field field;
     private String error = "";
-    private boolean problem;
+    private boolean canAcknowledge;
     private boolean locked;
+    private boolean dragging;
+    private boolean persistent;
+    private boolean shown;
+    private boolean differenceLayout;
+    private Anchors.Permission permission;
     private AtelierSession source;
     private AtelierSession linked;
     private ManagedSelection managed;
 
-    void owner(ManagementPage.Owner owner, JsonObject row, Runnable refresh) {
-        managed = new ManagedSelection(owner, row, refresh);
+    void owner(ManagementPage.Owner owner, JsonObject row, Runnable refresh, Predicate<JsonObject> ownerChanged) {
+        managed = new ManagedSelection(owner, row, refresh, ownerChanged);
     }
 
     boolean delegated() {
@@ -62,18 +74,67 @@ final class SelectionDetails extends Window {
         return delegated() ? ManagementPage.OWNER_TOP : super.topMargin();
     }
 
+    @Override
+    protected ManagementPage.OwnerFrame decoration() {
+        return delegated() ? ManagementPage.OwnerFrame.of(font, x, y, fullWidth, h, managed.owner, true) : null;
+    }
+
     private boolean locked(Anchors.Anchor a) {
-        return delegated() ? managed.locked() : anchors.locked(a);
+        return delegated() ? managed.locked() : anchors.locked(a) || anchors.dragging(a);
     }
 
     private Anchors.Permission permission(Anchors.Anchor a) {
         return delegated() ? managed.permission() : anchors.permission(a);
     }
 
+    private boolean persistent(Anchors.Anchor a) {
+        return delegated() ? managed.persistent() : anchors.persistent(a);
+    }
+
+    private boolean online() {
+        return !delegated() || managed.owner.online();
+    }
+
+    private boolean canSetPermission(Anchors.Anchor a, Anchors.Permission value) {
+        return !editing && !visiting && anchor() == a
+                && (delegated() ? managed.canSetPermission(value) : anchors.canSetPermission(a, value));
+    }
+
+    private boolean canSetPersistent(Anchors.Anchor a) {
+        return !delegated() && !editing && !visiting && anchor() == a && anchors.canSetPersistent(a);
+    }
+
+    private boolean canSetShown(Anchors.Anchor a) {
+        return !delegated() && !editing && !visiting && anchor() == a;
+    }
+
+    private void toggleShown(Anchors.Anchor a) {
+        if (canSetShown(a)) {
+            anchors.shown(a, !anchors.shown(a));
+            rebuildWidgets();
+        }
+    }
+
+    private void setPersistent(Anchors.Anchor a, boolean enabled) {
+        if (!canSetPersistent(a)) {
+            return;
+        }
+        if (anchors.setPersistent(a, enabled)) {
+            cancel();
+        } else {
+            failed("atelier.region.persistence_failed");
+        }
+    }
+
     private Component problem(Anchors.Anchor a) {
-        return delegated()
-                ? managed.problem()
-                : (linked == null ? AtelierClient.session() : linked).results().problemLabel(a);
+        if (delegated()) {
+            return managed.problem();
+        }
+        return linked == null ? Component.empty() : linked.results(a).problemLabel(a);
+    }
+
+    private boolean canAcknowledge(Anchors.Anchor a, AtelierSession session) {
+        return !delegated() && session != null && session.results(a).canAcknowledge(a);
     }
 
     private String linkedTitle() {
@@ -87,28 +148,51 @@ final class SelectionDetails extends Window {
     }
 
     void refreshed(boolean background) {
-        if (background && (confirming || editing)) {
+        if (!background) {
             cancel();
+        } else if (confirming || editing) {
+            clearEdit();
             failed("atelier.management.failed");
-        } else if (background) {
-            rebuildWidgets();
         } else {
-            cancel();
+            rebuildWidgets();
         }
+    }
+
+    static SelectionDetails openLocal(Window parent, Anchors anchors, int id, AtelierSession source) {
+        if (parent == null) {
+            var client = Minecraft.getInstance();
+            var workspace = AtelierClient.session().workspace();
+            return workspace.open(client, SelectionDetails.class,
+                    () -> new SelectionDetails(null, anchors, id, source));
+        }
+
+        var details = parent.find(SelectionDetails.class);
+        if (details != null && details.anchors != anchors) {
+            details.dismiss(false);
+            details = null;
+        }
+        if (details == null) {
+            details = new SelectionDetails(parent, anchors, id, source);
+        } else {
+            details.select(id, source);
+        }
+
+        parent.open(details);
+        return details;
     }
 
     SelectionDetails(Screen parent, Anchors anchors, int id) {
         this(parent, anchors, id, null);
     }
 
-    SelectionDetails(Screen parent, Anchors anchors, int id, AtelierSession source) {
+    private SelectionDetails(Screen parent, Anchors anchors, int id, AtelierSession source) {
         super(Component.translatable("atelier.details"), parent);
         this.anchors = anchors;
         this.id = id;
         this.source = source;
     }
 
-    void select(int id, AtelierSession source) {
+    private void select(int id, AtelierSession source) {
         if (!delegated() && this.id == id && this.source == source) {
             return;
         }
@@ -120,12 +204,14 @@ final class SelectionDetails extends Window {
     }
 
     void switched(int id) {
+        differences.open = false;
         this.id = id;
         if (treeOnly) {
             collapsed = true;
         }
 
-        editing = confirming = false;
+        visitSequence++;
+        editing = confirming = visiting = false;
         error = "";
         field = null;
         rebuildWidgets();
@@ -186,21 +272,26 @@ final class SelectionDetails extends Window {
         var current = anchor();
         if (current == null || source != null && !source.conversations().all().contains(source)) {
             onClose();
-        } else if (!family.equals(nodes())
-                || !editing && (!sessionTitle.equals(linkedTitle()) || linked != association()
-                        || locked != anchors.locked(current)
-                        || problem == (linked == null ? AtelierClient.session() : linked).results().problem(current)
-                                .isEmpty())) {
+        } else if (!family.equals(nodes()) || !editing && (!sessionTitle.equals(linkedTitle())
+                || linked != association() || locked != locked(current) || dragging != anchors.dragging(current)
+                || persistent != persistent(current) || shown != anchors.shown(current)
+                || permission != permission(current) || differenceLayout != hasDifferences(current)
+                || canAcknowledge != canAcknowledge(current, linked))) {
             rebuildWidgets();
+        } else if (differenceLayout || differences.open) {
+            differences.sync(current);
         }
+    }
+
+    private boolean hasDifferences(Anchors.Anchor a) {
+        return !delegated() && linked != null && linked.results(a).hasDifferences(a);
     }
 
     private AtelierSession association() {
         if (delegated()) {
             return null;
         }
-        var current = AtelierClient.session().conversations().linked(id);
-        return current == null ? source : current;
+        return SelectionPanelData.associatedSession(anchors, id);
     }
 
     @Override
@@ -210,21 +301,20 @@ final class SelectionDetails extends Window {
 
     private void openLinked() {
         var next = association();
-        if (next == null) {
+        if (next == null || next != linked || next == source || !next.conversations().all().contains(next)) {
             return;
         }
 
-        next.conversations().select(next);
         var chat = find(AtelierScreen.class);
-        if (chat != null) {
-            chat.select(next);
-            open(chat);
-        } else {
-            var previous = next.workspace().resume();
-            var screen = previous == null ? new AtelierScreen(next.rootSession(), anchors) : previous;
-            open(screen);
-            screen.select(next);
+        if (embedded()) {
+            onClose();
         }
+        if (chat == null) {
+            next.conversations().select(next);
+        } else {
+            chat.select(next);
+        }
+        next.workspace().openChat(next, false);
     }
 
     @Override
@@ -238,12 +328,13 @@ final class SelectionDetails extends Window {
         linked = association();
         sessionTitle = linkedTitle();
         family = nodes();
-        var body = embedded() ? find(AtelierScreen.class).detailBounds(width, height) : null;
-        w = embedded() ? body.width() : ManagementPage.listWidth(width);
-        h = embedded() ? body.height() : Math.min(height - topMargin() - 8, 184);
-        int available = width - w - (embedded() ? body.left() + 4 : 16);
-        boolean wide = available >= 170;
-        boolean expanded = !family.isEmpty() && !collapsed && (wide || treeOnly);
+        var chat = embedded() ? find(AtelierScreen.class) : null;
+        var body = chat == null ? null : chat.detailBounds(width, height);
+        w = body == null ? ManagementPage.listWidth(width) : body.width();
+        h = body == null ? Math.min(height - topMargin() - 8, 184) : body.height();
+        int available = width - w - (body == null ? 16 : body.left() + 4);
+        boolean wide = available >= 170 && (chat == null || chat.managementBounds(width, height).width() == w);
+        boolean expanded = !differences.open && !family.isEmpty() && !collapsed && (wide || treeOnly);
         treeOnly = expanded && !wide;
         fullWidth = w + (expanded && wide ? Math.min(w, available) : 0);
         var list = find(SelectionScreen.class);
@@ -261,7 +352,23 @@ final class SelectionDetails extends Window {
         if (a == null) {
             return;
         }
+        locked = locked(a);
+        dragging = !delegated() && anchors.dragging(a);
+        persistent = persistent(a);
+        shown = !delegated() && anchors.shown(a);
+        permission = permission(a);
+        differenceLayout = hasDifferences(a);
+        canAcknowledge = canAcknowledge(a, linked);
+        differences.clearControls();
+        if (!differenceLayout && !differences.open) {
+            differences.clearSnapshot();
+        }
         int bar = y + (embedded() ? Panel.GAP : Panel.HEADER_Y);
+        if (differences.open) {
+            tree = null;
+            differences.init(a, bar);
+            return;
+        }
         if (expanded) {
             int edge = treeOnly ? x : x + w;
             int span = x + fullWidth - edge;
@@ -285,7 +392,7 @@ final class SelectionDetails extends Window {
         if (!sessionTitle.isEmpty()) {
             int size = Math.min(w / 2, 24 + font.width(sessionTitle));
             titleEnd -= size;
-            addRenderableWidget(new SessionLink(x + titleEnd, bar, size)).active = !delegated() && !embedded();
+            addRenderableWidget(new SessionLink(x + titleEnd, bar, size)).active = !delegated() && linked != source;
         }
 
         if (!expanded && !family.isEmpty()) {
@@ -296,28 +403,49 @@ final class SelectionDetails extends Window {
             }).selected(true));
         }
 
-        int line = y + actionsTop();
+        int line = actionsTop();
         int half = (w - 20 - Panel.GAP) / 2;
         int second = 10 + half + Panel.GAP;
         int other = w - second - 10;
-        int actions = actionsTop() + (embedded() ? 1 : 2) * Panel.STEP;
+        int actions = line + 2 * Panel.STEP;
         if (!editing || !embedded()) {
-            locked = locked(a);
-            addRenderableWidget(new PermissionSlider(x + 10, line, w - 20, permission(a), value -> {
-                if (delegated()) {
-                    managed.request(this, "permission", value.name());
-                } else {
-                    anchors.permission(a, value);
-                    cancel();
-                }
-            })).active = !editing && !locked && source == null
-                    && (delegated() ? managed.parent() : anchors.parent(a)) == 0;
+            addRenderableWidget(new PermissionSlider(x + 10, y + line, w - 20, permission,
+                    value -> canSetPermission(a, value), value -> {
+                        if (!canSetPermission(a, value)) {
+                            return;
+                        }
+                        if (delegated()) {
+                            managed.request(this, "permission", value.name());
+                        } else {
+                            anchors.permission(a, value);
+                            cancel();
+                        }
+                    }));
+        }
+
+        int visitWidth = !delegated() && !embedded() ? (w - 20 - 2 * Panel.GAP) / 3 : half;
+        if (!editing || embedded()) {
+            String key = persistent ? "atelier.region.persistent" : "atelier.region.temporary";
+            int left = embedded() ? 10 : 10 + visitWidth + Panel.GAP;
+            int span = delegated() ? other : embedded() ? half : visitWidth;
+            var persistence = button(key, left, actions - Panel.STEP, span,
+                    () -> setPersistent(a, !persistent)).tonal().toggle(persistent);
+            persistence.active = canSetPersistent(a);
+            persistence.help(Component.translatable("atelier.region.persistence_help"));
+            if (!delegated()) {
+                int display = left + span + Panel.GAP;
+                var visibility = button(shown ? "atelier.region.shown" : "atelier.region.hidden", display,
+                        actions - Panel.STEP, w - display - 10, () -> toggleShown(a)).tonal().toggle(shown);
+                visibility.active = canSetShown(a);
+                visibility.help(Component.translatable("atelier.region.visibility_help"));
+            }
         }
 
         if (editing) {
             String value = field == null ? a.name() : field.getValue();
+            int fieldY = y + (embedded() ? line : actions - Panel.STEP);
             field = addRenderableWidget(
-                    new Panel.Field(font, x + 10, y + actions - Panel.STEP, w - 20, Panel.CONTROL,
+                    new Panel.Field(font, x + 10, fieldY, w - 20, Panel.CONTROL,
                             Component.translatable("atelier.rename")));
             field.setMaxLength(36);
             field.setValue(value);
@@ -330,30 +458,35 @@ final class SelectionDetails extends Window {
                 confirming = false;
             }
 
-            problem = !problem(a).getString().isEmpty();
-            if (problem) {
+            var displayed = linked;
+            if (differenceLayout) {
+                differences.review = button("atelier.differences.title", 10, h - Panel.STEP, w - 20,
+                        () -> differences.show(a)).tonal();
+                differences.review.help(Component.translatable("atelier.differences.review_help"));
+                differences.sync(a);
+            } else if (canAcknowledge) {
                 button("atelier.ack", w - 55, h - 20, 45, () -> {
-                    if (delegated()) {
-                        managed.acknowledge();
-                    } else {
-                        (linked == null ? AtelierClient.session() : linked).results().acknowledge(a);
+                    if (anchor() == a && association() == displayed && canAcknowledge(a, displayed)) {
+                        displayed.results(a).acknowledge(a);
                     }
-
                     rebuildWidgets();
                 }).bounds(x + w - 55, y + h - 20, 45, 16);
             }
             if (source != null) {
-                button("atelier.rename", 10, actions, half, this::rename).quiet();
+                button("atelier.rename", 10, actions, half, this::rename).quiet().active = !locked && !visiting;
                 button("atelier.visit", second, actions, other, () -> visit(a)).active = !visiting;
                 return;
             }
 
-            button("atelier.visit", 10, actions - Panel.STEP, w - 20,
-                    () -> visit(a)).active = !visiting;
-            button("atelier.rename", 10, actions, half, this::rename).quiet();
+            button("atelier.visit", 10, actions - Panel.STEP, visitWidth, () -> visit(a)).active = online()
+                    && !visiting;
+            button("atelier.rename", 10, actions, half, this::rename).quiet().active = online() && !locked && !visiting;
             var remove = button(locked ? "atelier.locked" : confirming ? "atelier.remove_confirm" : "atelier.remove",
                     second,
                     actions, other, () -> {
+                        if (anchor() != a || locked(a) || visiting) {
+                            return;
+                        }
                         if (!confirming && !Screen.hasShiftDown()) {
                             confirming = true;
                             rebuildWidgets();
@@ -374,7 +507,7 @@ final class SelectionDetails extends Window {
                 remove.quiet();
             }
 
-            remove.active = !locked;
+            remove.active = !locked && !visiting;
         }
     }
 
@@ -407,7 +540,7 @@ final class SelectionDetails extends Window {
     }
 
     private int actionsTop() {
-        return embedded() ? Math.min(98, h - 62) : Math.min(102, h - 84);
+        return Math.min(embedded() ? 98 : 102, h - (differenceLayout && !editing ? 100 : 84));
     }
 
     private Panel.Action button(String key, int dx, int dy, int width, Runnable run) {
@@ -415,7 +548,8 @@ final class SelectionDetails extends Window {
     }
 
     void rename() {
-        if (delegated() && managed.navigating()) {
+        var a = anchor();
+        if (a == null || !online() || visiting || locked(a) || delegated() && managed.navigating()) {
             return;
         }
         editing = true;
@@ -426,18 +560,30 @@ final class SelectionDetails extends Window {
     }
 
     private void visit(Anchors.Anchor a) {
-        if (delegated()) {
-            managed.request(this, "visit", "");
-        } else {
-            travel(a);
-        }
+        visit(a, null);
     }
 
-    private void travel(Anchors.Anchor a) {
+    private void visit(Anchors.Anchor a, BlockPos point) {
+        if (!online() || visiting || anchor() != a || point != null && !differences.current(a)) {
+            return;
+        }
         visiting = true;
         error = "";
+        if (delegated()) {
+            if (!managed.request(this, "visit", "")) {
+                visiting = false;
+            }
+            if (present()) {
+                rebuildWidgets();
+            }
+            return;
+        }
         rebuildWidgets();
-        visitNearby(a, result -> {
+        int attempt = ++visitSequence;
+        visitNearby(a, point == null ? a.bounds() : BlockBox.of(point), result -> {
+            if (attempt != visitSequence) {
+                return;
+            }
             visiting = false;
             if (!present()) {
                 return;
@@ -455,17 +601,37 @@ final class SelectionDetails extends Window {
     }
 
     static void visitNearby(Anchors.Anchor a, Consumer<String> callback) {
-        var args = Values.box(a.bounds());
+        visitNearby(a, a.bounds(), callback);
+    }
+
+    private static void visitNearby(Anchors.Anchor a, BlockBox target, Consumer<String> callback) {
+        var args = Values.box(target);
         args.addProperty("dimension", a.dimension());
-        AtelierClient.session().link().call("selection_visit", args).whenComplete((reply, failure) -> {
-            if (failure == null && Values.flag(reply, "visited", false)) {
-                callback.accept("");
-            } else {
-                callback.accept(failure == null && "permission".equals(Values.text(reply, "error", ""))
-                        ? "atelier.no_permission"
-                        : "atelier.no_landing");
-            }
-        });
+        AtelierClient.session().link().call("selection_visit", args).whenComplete((reply, failure) -> Minecraft
+                .getInstance().execute(() -> callback.accept(visitProblem(failure == null ? reply : null))));
+    }
+
+    static String visitProblem(JsonObject reply) {
+        if (reply == null) {
+            return "atelier.connection.failed";
+        }
+        if (Values.flag(reply, "visited", false)) {
+            return "";
+        }
+        if ("access_pending".equals(Values.text(reply, "code", ""))) {
+            return "atelier.access_failed";
+        }
+        return switch (Values.text(reply, "error", "")) {
+            case "permission" -> "atelier.no_permission";
+            case "dead" -> "atelier.visit_dead";
+            case "riding" -> "atelier.visit_riding";
+            case "sleeping" -> "atelier.visit_sleeping";
+            case "visit_pending" -> "atelier.visit_pending";
+            case "bounds" -> "atelier.visit_bounds";
+            case "dimension" -> "atelier.visit_dimension";
+            case "unsafe" -> "atelier.no_landing";
+            default -> "atelier.management.failed";
+        };
     }
 
     private void save() {
@@ -482,12 +648,16 @@ final class SelectionDetails extends Window {
         }
     }
 
-    private void cancel() {
+    private void clearEdit() {
         if (editing || confirming) {
             refreshContent();
         }
         editing = confirming = false;
         field = null;
+    }
+
+    private void cancel() {
+        clearEdit();
         error = "";
         rebuildWidgets();
     }
@@ -498,6 +668,10 @@ final class SelectionDetails extends Window {
             return super.keyPressed(key, scan, mods);
         }
 
+        if (differences.open && key == GLFW.GLFW_KEY_ESCAPE) {
+            differences.back();
+            return true;
+        }
         if (treeOnly && key == GLFW.GLFW_KEY_ESCAPE) {
             toggleTree();
             return true;
@@ -522,15 +696,20 @@ final class SelectionDetails extends Window {
             return;
         }
         if (embedded()) {
-            Panel.Shape.PANE.fill(g, x + 3, y, fullWidth - 6, h - 4, tint(Panel.SURFACE));
+            Panel.page(g, x, y, fullWidth, h, opacity);
         } else {
             frame(g, x, y, fullWidth, h, opacity);
         }
 
-        if (delegated()) {
-            ManagementPage.ownerFrame(g, font, x, y, fullWidth, h, managed.owner.name(), opacity);
+        var decoration = decoration();
+        if (decoration != null) {
+            decoration.render(g, opacity);
         }
         int titleY = y + (embedded() ? 9 : 11);
+        if (differences.open) {
+            differences.paint(a, g, mx, my, delta, titleY);
+            return;
+        }
         if (tree != null) {
             int edge = treeOnly ? x : x + w;
             Panel.surface(g, edge + 5, y + 29, x + fullWidth - edge - 10, h - 34, tint(0xa2081720));
@@ -555,59 +734,250 @@ final class SelectionDetails extends Window {
         if (!title.equals(a.title()) && mx >= x + start && mx < x + titleEnd && my >= y + 4 && my < y + 25) {
             Panel.tooltip(g, font, Component.literal(a.title()), mx, my);
         }
-        int rows = 5;
         int area = actionsTop();
-        int first = y + (embedded() ? 30 : 34);
-        int step = Math.clamp((area - (first - y) - 16) / (rows - 1), 10, 13);
-        boolean compact = first - y + step * (rows - 1) + 16 > area;
-        if (compact) {
-            first = y + Math.clamp(area - 43, 26, embedded() ? 30 : 34);
-            step = Math.clamp((area - (first - y) - 16) / (rows - 2), 9, 12);
+        int first = y + Math.clamp(area - 43, 26, embedded() ? 30 : 34);
+        int step = Math.clamp((y + area - first - 16) / 3, 9, 13);
+        int begin = x + 17;
+        int infoWidth = w - 34;
+        Panel.Shape.PANE.fill(g, x + Panel.INSET, first - 4, w - 2 * Panel.INSET, step * 3 + 16,
+                tint(embedded() ? Panel.FLOATING : Panel.SURFACE));
+        String name = delegated() ? managed.owner.name() : minecraft.player.getName().getString();
+        int color = delegated() ? managed.owner.color() : Panel.GREEN;
+        var owner = Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
+                Component.literal(name).withColor(color & 0xffffff));
+        var clippedOwner = font.substrByWidth(owner, infoWidth);
+        g.drawString(font, Language.getInstance().getVisualOrder(clippedOwner), begin, first, tint(Panel.INK), false);
+        if (mx >= begin && mx < begin + infoWidth && my >= first && my < first + 9 && font.width(owner) > infoWidth) {
+            Panel.tooltip(g, font, owner, mx, my);
         }
 
-        Panel.Shape.PANE.fill(g, x + Panel.INSET, first - 4, w - 2 * Panel.INSET, step * (compact ? 3 : 4) + 16,
-                tint(embedded() ? Panel.FLOATING : Panel.SURFACE));
-        g.drawString(font,
-                Component.translatable(a.ai() ? "atelier.ai.creator" : "atelier.owner",
-                        delegated() ? managed.owner.name() : minecraft.player.getName().getString()),
-                x + 17,
-                first, tint(Panel.INK), false);
         String dim = a.worldName().equals(a.dimension()) ? a.dimension() : a.worldName() + " (" + a.dimension() + ")";
-        g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), w - 34),
-                x + 17, first + step, tint(Panel.MUTED), false);
-        int begin = x + 17;
+        g.drawString(font, Panel.fit(font, Component.translatable("atelier.dimension", dim).getString(), infoWidth),
+                begin, first + step, tint(Panel.MUTED), false);
         String range = Component.translatable("atelier.range").getString();
         g.drawString(font, range, begin, first + step * 2, tint(Panel.MUTED), false);
         new RegionCoordinates(font, List.of(a)).draw(g, font, a, begin + font.width(range), first + step * 2,
-                w - 34 - font.width(range), opacity);
-        if (!compact) {
-            g.drawString(font,
-                    Component.translatable("atelier.permission", Component.translatable(permission(a).key)),
-                    begin,
-                    first + step * 3, tint(Panel.MUTED), false);
-        }
+                infoWidth - font.width(range), opacity);
 
         String state = Component.translatable("atelier.state").getString();
-        String activity = delegated() ? managed.activity() : anchors.activity(a, System.nanoTime());
-        int statusY = first + step * (compact ? 3 : 4);
+        String activity = delegated() ? managed.activity() : anchors.activity(a);
+        int statusY = first + step * 3;
         g.drawString(font, state, begin, statusY, tint(Panel.MUTED), false);
         g.drawString(font, Anchors.state(activity), begin + font.width(state), statusY,
                 tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity)), false);
         var problem = problem(a);
-        if (error.isEmpty() && !problem.getString().isEmpty()) {
-            var text = Component.literal("! ").append(problem);
-            var clipped = font.substrByWidth(text, w - 78);
-            g.drawString(font, Language.getInstance().getVisualOrder(clipped), begin, y + h - 16,
-                    tint(0xffffed58), false);
-            if (mx >= begin && mx < x + w - 58 && my >= y + h - 22 && my < y + h - 2 && font.width(text) > w - 78) {
-                Panel.tooltip(g, font, problem, mx, my);
+        if (differenceLayout && !editing) {
+            differences.sync(a);
+            var notice = error.isEmpty() ? history(problem) : Component.translatable(error);
+            line(g, notice, begin, y + h - 35, infoWidth, mx, my, error.isEmpty() ? 0xffffed58 : Panel.RED, 2, 10);
+        } else {
+            Component notice = !error.isEmpty()
+                    ? Component.translatable(error)
+                    : problem.getString().isEmpty() ? problem : Component.literal("! ").append(problem);
+            line(g, notice, begin, y + h - 16, w - (!editing && canAcknowledge ? 78 : 34), mx, my,
+                    error.isEmpty() ? 0xffffed58 : Panel.RED, 6, 14);
+        }
+        widgets(g, mx, my, delta);
+        paintRefresh(g, x + 10, y + area, w - 20, 3 * Panel.STEP);
+    }
+
+    private static Component history(Component reason) {
+        return reason.getString().isEmpty() ? reason : Component.translatable("atelier.differences.history", reason);
+    }
+
+    private void line(GuiGraphics g, Component text, int left, int top, int span, int mx, int my, int color) {
+        line(g, text, left, top, span, mx, my, color, 2, 10);
+    }
+
+    private void line(GuiGraphics g, Component text, int left, int top, int span, int mx, int my, int color,
+            int before, int after) {
+        if (text.getString().isEmpty()) {
+            return;
+        }
+        var clipped = font.substrByWidth(text, span);
+        g.drawString(font, Language.getInstance().getVisualOrder(clipped), left, top, tint(color), false);
+        if (mx >= left && mx < left + span && my >= top - before && my < top + after && font.width(text) > span) {
+            Panel.tooltip(g, font, text, mx, my);
+        }
+    }
+
+    private final class DifferenceBrowser {
+        private boolean open;
+        private Anchors.Anchor target;
+        private WorkResults results;
+        private long revision = -1;
+        private List<BlockPos> points = List.of();
+        private int unlocated;
+        private int index;
+        private boolean controlsDirty;
+        private Panel.Action review, previous, point, next, teleport;
+
+        private void clearControls() {
+            review = previous = point = next = teleport = null;
+            controlsDirty = true;
+        }
+
+        private void clearSnapshot() {
+            target = null;
+            results = null;
+            revision = -1;
+            points = List.of();
+            unlocated = index = 0;
+        }
+
+        private WorkResults source(Anchors.Anchor a) {
+            return !delegated() && linked != null ? linked.results(a) : null;
+        }
+
+        private void sync(Anchors.Anchor a) {
+            var src = source(a);
+            long version = src == null ? -1 : src.differencesRevision(a);
+            if (target != a || results != src || revision != version) {
+                var selected = open && target == a && results == src ? selected() : null;
+                target = a;
+                results = src;
+                revision = version;
+                var snapshot = version < 0 ? null : src.differences(a);
+                points = snapshot == null ? List.of() : snapshot.positions();
+                unlocated = snapshot == null ? 0 : snapshot.unlocated();
+                int retained = selected == null ? -1 : points.indexOf(selected);
+                index = Math.max(0, retained);
+                controlsDirty = true;
+            }
+            if (controlsDirty) {
+                controlsDirty = false;
+                widgetsState();
             }
         }
 
-        if (!error.isEmpty()) {
-            g.drawString(font, Component.translatable(error), x + 11, y + h - 16, tint(Panel.RED), false);
+        private boolean current(Anchors.Anchor a) {
+            var src = source(a);
+            if (open && !visiting && target == a && src != null && results == src && revision >= 0
+                    && src.differencesRevision(a) == revision && selected() != null
+                    && present() && anchor() == a && association() == linked) {
+                return true;
+            }
+            if (open && anchor() == a) {
+                sync(a);
+            }
+            return false;
         }
-        widgets(g, mx, my, delta);
-        paintRefresh(g, x + 10, y + area, w - 20, source == null ? 69 : 44);
+
+        private int count() {
+            return points.size() + unlocated;
+        }
+
+        private BlockPos selected() {
+            return points.isEmpty() ? null : points.get(index);
+        }
+
+        private void show(Anchors.Anchor a) {
+            if (anchor() != a || delegated() || editing || visiting || !present() || association() != linked) {
+                return;
+            }
+            sync(a);
+            if (count() == 0) {
+                return;
+            }
+
+            open = true;
+            index = 0;
+            confirming = false;
+            error = "";
+            rebuildWidgets();
+        }
+
+        private void back() {
+            open = false;
+            error = "";
+            rebuildWidgets();
+            if (review != null && review.active) {
+                setFocused(review);
+            }
+        }
+
+        private void init(Anchors.Anchor a, int bar) {
+            var back = addRenderableWidget(Panel.icon(x + 6, bar, "gui.back", Panel.Icon.BACK, this::back));
+            int row = browserRow();
+            previous = addRenderableWidget(Panel.icon(x + 10, y + row, "atelier.previous", Panel.Icon.BACK,
+                    () -> move(a, -1)));
+            point = button("atelier.differences.no_coordinates", 10 + Panel.STEP, row, w - 20 - 2 * Panel.STEP,
+                    () -> {
+                        if (current(a)) {
+                            minecraft.keyboardHandler.setClipboard(RegionCoordinates.point(selected()).getString());
+                        }
+                    }).tonal();
+            next = addRenderableWidget(Panel.icon(x + w - 10 - Panel.CONTROL, y + row, "atelier.next",
+                    Panel.Icon.NEXT, () -> move(a, 1)));
+            teleport = button("atelier.visit", 10, row + Panel.STEP, w - 20, () -> {
+                var selected = selected();
+                if (selected != null) {
+                    visit(a, selected);
+                }
+            }).tonal();
+            sync(a);
+            setInitialFocus(back);
+        }
+
+        private int browserRow() {
+            return Math.min(100, h - 60);
+        }
+
+        private void move(Anchors.Anchor a, int step) {
+            if (current(a)) {
+                index = Math.clamp(index + step, 0, points.size() - 1);
+                widgetsState();
+            }
+        }
+
+        private void widgetsState() {
+            if (review != null) {
+                review.visible = count() > 0;
+                review.active = review.visible && !visiting;
+                review.setMessage(review.visible
+                        ? Component.translatable("atelier.differences.review", count())
+                        : Component.translatable("atelier.differences.title"));
+            }
+            if (point != null) {
+                var selected = selected();
+                point.setMessage(selected == null
+                        ? Component.translatable("atelier.differences.no_coordinates")
+                        : RegionCoordinates.point(selected));
+                point.help(selected == null ? null : Component.translatable("atelier.differences.copy"));
+                teleport.help(selected == null ? null : Component.translatable("atelier.differences.visit_help"));
+                point.active = teleport.active = selected != null && !visiting;
+                previous.active = point.active && index > 0;
+                next.active = point.active && index + 1 < points.size();
+            }
+        }
+
+        private void paint(Anchors.Anchor a, GuiGraphics g, int mx, int my, float delta, int titleY) {
+            sync(a);
+            int left = x + 17;
+            int span = w - 34;
+            int row = y + browserRow();
+            int first = y + (embedded() ? 27 : 31);
+            int step = Math.clamp((row - first - 12) / 3, 9, 13);
+            line(g, Component.translatable("atelier.differences.title"), x + 30, titleY, w - 40, mx, my, Panel.INK);
+            line(g, Component.translatable("atelier.permission", Component.translatable(permission(a).key)),
+                    left, first, span, mx, my, Panel.INK);
+            line(g, history(problem(a)), left, first + step, span, mx, my, 0xffffed58);
+            var pending = count() == 0
+                    ? Component.translatable("atelier.differences.empty")
+                    : Component.translatable("atelier.conflicts", count());
+            line(g, pending, left, first + 2 * step, span, mx, my, Panel.INK);
+            var position = selected() == null
+                    ? Component.empty()
+                    : Component.translatable("atelier.differences.index", index + 1, points.size());
+            if (unlocated > 0) {
+                position.append(selected() == null ? "" : "    ")
+                        .append(Component.translatable("atelier.differences.unlocated", unlocated));
+            }
+            line(g, position, left, first + 3 * step, span, mx, my, Panel.MUTED);
+            if (!error.isEmpty()) {
+                line(g, Component.translatable(error), left, y + h - 16, span, mx, my, Panel.RED);
+            }
+            widgets(g, mx, my, delta);
+        }
     }
 }

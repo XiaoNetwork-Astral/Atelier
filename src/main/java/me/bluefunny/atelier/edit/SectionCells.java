@@ -159,6 +159,28 @@ public final class SectionCells extends AbstractSet<BlockPos> {
         }
     }
 
+    public void page(int offset, int limit, Consumer<BlockPos> consume) {
+        for (var entry : sections.long2ObjectEntrySet()) {
+            var cells = entry.getValue();
+            int size = cells.cardinality();
+            if (offset >= size) {
+                offset -= size;
+                continue;
+            }
+            var section = SectionPos.of(entry.getLongKey());
+            for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                if (offset > 0) {
+                    offset--;
+                } else {
+                    consume.accept(section.relativeToBlockPos((short) cell));
+                    if (--limit == 0) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     public boolean coveredBy(List<BlockBox> areas) {
         for (var entry : sections.long2ObjectEntrySet()) {
             var section = SectionPos.of(entry.getLongKey());

@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.moulberry.axiom.mask.LuaHelper;
 
@@ -27,6 +29,7 @@ import org.luaj.vm2.lib.VarArgFunction;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.client.AtelierClient;
@@ -40,87 +43,184 @@ final class ScriptPaint {
     private ScriptPaint() {
     }
 
-    static void run(Canvas c, JsonObject cfg, Set<BlockPos> cells) {
+    static void run(Canvas c, JsonObject cfg) {
+        var mode = Canvas.choice(cfg, "mode", "brush", "command");
+        Set<BlockPos> cells;
+        if (mode.equals("command")) {
+            if (cfg.has("points") || cfg.has("brush") || cfg.has("radius") || cfg.has("brushHeight")) {
+                throw new IllegalArgumentException("A script command uses at, not a brush or points");
+            }
+            cells = Set.of(c.point(cfg, "at"));
+        } else {
+            if (cfg.has("at")) {
+                throw new IllegalArgumentException("Use at with mode=command");
+            }
+            cells = c.stroke(cfg).cells();
+        }
+        var execute = c.source(cfg);
+        var brush = compile(c, cfg, true);
+        for (var p : cells) {
+            c.cost(1);
+            if (c.at(p).is(Blocks.VOID_AIR) || !execute.test(p)) {
+                continue;
+            }
+            var result = brush.evaluate(p).arg1();
+            if (result.isnil()) {
+                continue;
+            }
+            if (!result.isint()) {
+                throw new IllegalArgumentException("Lua brush must return a block ID such as blocks.stone or nil");
+            }
+            BlockState state = LuaHelper.internalIdToState(result.toint());
+            if (state == null) {
+                throw new IllegalArgumentException("Lua brush returned an unknown block ID");
+            }
+            output(c, p, state);
+        }
+    }
+
+    static Predicate<BlockPos> condition(Canvas c, JsonElement value) {
+        if (!value.isJsonObject()
+                || !Set.of("script", "variables", "parameters").containsAll(value.getAsJsonObject().keySet())) {
+            throw new IllegalArgumentException("lua expects script with optional variables and parameters");
+        }
+        var predicate = compile(c, value.getAsJsonObject(), false);
+        return p -> {
+            var result = predicate.evaluate(p);
+            if (result.narg() != 1 || !result.arg1().isboolean()) {
+                throw new IllegalArgumentException("Lua condition must return exactly one boolean");
+            }
+            return result.arg1().toboolean();
+        };
+    }
+
+    private record Program(Globals globals, LuaClosure closure, Meter meter, String name) {
+        Varargs evaluate(BlockPos p) {
+            try {
+                LuaHelper.setPosition(globals, p.getX(), p.getY(), p.getZ());
+                meter.begin();
+                var result = closure.invoke();
+                meter.finish();
+                return result;
+            } catch (LuaError ex) {
+                throw failure(name, ex);
+            } catch (StackOverflowError ex) {
+                throw new IllegalArgumentException("Lua " + name + " runtime error: stack limit exceeded", ex);
+            }
+        }
+    }
+
+    private static IllegalArgumentException failure(String name, LuaError ex) {
+        if (ex.getCause() instanceof IllegalArgumentException rejected) {
+            return rejected;
+        }
+        return new IllegalArgumentException("Lua " + name + " runtime error: " + ex.getMessage(), ex);
+    }
+
+    private static Program compile(Canvas c, JsonObject cfg, boolean brush) {
+        var name = brush ? "brush" : "condition";
         String source = Values.required(cfg, "script");
         if (source.length() > 2048) {
-            throw new IllegalArgumentException("Shorten the Lua brush to 2048 characters");
+            throw new IllegalArgumentException("Shorten the Lua " + name + " to 2048 characters");
         }
 
+        Prototype program;
         try {
-            var program = LuaC.instance.compile(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)),
-                    "brush");
-            validate(program);
+            program = LuaC.instance.compile(new ByteArrayInputStream(source.getBytes(StandardCharsets.UTF_8)), name);
+        } catch (IOException | LuaError ex) {
+            throw new IllegalArgumentException("Lua " + name + " syntax error: " + ex.getMessage(), ex);
+        } catch (StackOverflowError ex) {
+            throw new IllegalArgumentException("Lua " + name + " syntax is too deeply nested", ex);
+        }
+
+        validate(program);
+        try {
             var environment = new Globals();
             var helpers = new Globals();
-            LuaHelper.initializeGeneric(helpers, (x, y, z, state) -> c.put(new BlockPos(x, y, z), state));
-            // Only import native pure material operations and the explicitly supplied output sink.
+            LuaHelper.initializeGeneric(helpers, (x, y, z, state) -> {
+                if (!brush) {
+                    throw new LuaError("Lua conditions cannot write blocks");
+                }
+                output(c, new BlockPos(x, y, z), state);
+            });
             for (String key : List.of("isSolid", "isBlockTagged", "getFluidBlockStateOrAir", "getSimplexNoise",
                     "getVoronoiEdgeNoise", "getBlockProperty", "getBlockRGB", "findClosestBlockToRGB",
-                    "withBlockProperty", "setBlock", "blocks")) {
+                    "withBlockProperty", "blocks")) {
                 environment.set(key, helpers.get(key));
             }
 
             environment.set("getBlock",
-                    fn(a -> LuaValue.valueOf(LuaHelper.blockToInternalId(c.at(point(a)).getBlock()))));
-            environment.set("getBlockState", fn(a -> LuaValue.valueOf(LuaHelper.stateToInternalId(c.at(point(a))))));
-            environment.set("isSelected", fn(a -> LuaValue.valueOf(c.selected(point(a)))));
+                    fn(a -> LuaValue.valueOf(LuaHelper.blockToInternalId(read(c, point(a)).getBlock()))));
+            environment.set("getBlockState",
+                    fn(a -> LuaValue.valueOf(LuaHelper.stateToInternalId(read(c, point(a))))));
             environment.set("getHighestBlockYAt", fn(a -> {
                 int x = a.checkint(1);
                 int z = a.checkint(2);
+                int top = c.area.max().getY();
+                c.inside(new BlockPos(x, top, z));
 
-                for (int y = c.area.max().getY(); y >= c.area.min().getY(); y--) {
+                for (int y = top; y >= c.area.min().getY(); y--) {
                     c.cost(1);
-                    if (!c.at(new BlockPos(x, y, z)).isAir()) {
+                    var p = new BlockPos(x, y, z);
+                    if (!read(c, p).isAir() && c.collision(p)) {
                         return LuaValue.valueOf(y);
                     }
                 }
 
                 return LuaValue.NIL;
             }));
-            var vars = new LuaTable();
-            if (cfg.has("variables")) {
-                cfg.getAsJsonObject("variables").entrySet().forEach(e -> vars.set(e.getKey(),
-                        LuaValue.valueOf(Canvas.number(e.getValue(), e.getKey(), -1e9, 1e9))));
-            }
-
-            var player = Minecraft.getInstance().player;
-            var active = cfg.has("block") ? Canvas.block(cfg) : null;
-            if (player != null && !AtelierClient.session().anchors().hidden(BlockBox.of(player.blockPosition()))) {
-                EditorInput.run(c, active == null ? Canvas.AIR : active, null, () -> {
-                    LuaHelper.updateExtraVariables(environment);
-                    return null;
-                });
-            }
-
-            environment.set("activeBlockState", active == null
-                    ? LuaValue.NIL
-                    : LuaValue.valueOf(LuaHelper.stateToInternalId(active)));
-            environment.set("variables", vars);
-            environment.set("math", math(Canvas.random(cfg)));
-            // Debug hooks are host-only. Expose no debug table to the script.
-            environment.load(new Budget());
-            environment.set("debug", LuaValue.NIL);
-            var brush = new LuaClosure(program, environment);
-            for (var p : cells) {
-                LuaHelper.setPosition(environment, p.getX(), p.getY(), p.getZ());
-                var result = brush.call();
-                if (!result.isnil()) {
-                    if (!result.isint()) {
-                        throw new IllegalArgumentException("Return a block id such as blocks.stone or nil");
-                    }
-
-                    BlockState state = LuaHelper.internalIdToState(result.toint());
-                    if (state == null) {
-                        throw new IllegalArgumentException("Invalid brush result");
-                    }
-                    c.put(p, state);
+            if (brush) {
+                environment.set("setBlock", helpers.get("setBlock"));
+                environment.set("isSelected", fn(a -> LuaValue.valueOf(c.selected(point(a)))));
+                var player = Minecraft.getInstance().player;
+                var active = cfg.has("block") ? Canvas.block(cfg) : null;
+                if (player != null && !AtelierClient.session().anchors().hidden(BlockBox.of(player.blockPosition()))) {
+                    EditorInput.run(c, active == null ? Canvas.AIR : active, null, () -> {
+                        LuaHelper.updateExtraVariables(environment);
+                        return null;
+                    });
                 }
+
+                environment.set("activeBlockState", active == null
+                        ? LuaValue.NIL
+                        : LuaValue.valueOf(LuaHelper.stateToInternalId(active)));
             }
-        } catch (IOException | LuaError | StackOverflowError ex) {
-            throw new IllegalArgumentException(
-                    "Invalid or over-budget Lua brush. Use local numeric logic, blocks, getBlock or setBlock in the workspace.",
-                    ex);
+            environment.set("variables", ScriptParameters.bind(cfg));
+            environment.set("math", math(brush ? Canvas.random(cfg) : null));
+            // Each environment owns its hook; every script on this canvas consumes the same meter.
+            var meter = c.scriptMeter();
+            environment.load(new Budget(meter));
+            environment.set("debug", LuaValue.NIL);
+            return new Program(environment, new LuaClosure(program, environment), meter, name);
+        } catch (LuaError ex) {
+            throw failure(name, ex);
+        } catch (StackOverflowError ex) {
+            throw new IllegalArgumentException("Lua " + name + " runtime error: stack limit exceeded", ex);
         }
+    }
+
+    private static BlockState read(Canvas c, BlockPos p) {
+        var state = c.at(c.inside(p));
+        if (!c.known(p) || state.is(Blocks.VOID_AIR)) {
+            throw new IllegalArgumentException("Lua cannot read " + p.toShortString() + " as a block");
+        }
+        return state;
+    }
+
+    private static void output(Canvas c, BlockPos p, BlockState state) {
+        c.inside(p);
+        if (!c.selected(p)) {
+            c.cost(1);
+            return;
+        }
+        if (state == null || state.is(Blocks.VOID_AIR)) {
+            throw new IllegalArgumentException("Provide a valid Lua brush material; VOID_AIR is not a material");
+        }
+        var before = read(c, p);
+        if (state != before && (before.hasBlockEntity() || c.entity(p) == Canvas.ENTITY_PRESENT)) {
+            throw new IllegalArgumentException("Lua brush cannot preserve block entity data at " + p.toShortString());
+        }
+        c.put(p, state, false);
     }
 
     private static BlockPos point(Varargs a) {
@@ -141,6 +241,9 @@ final class ScriptPaint {
         math.set("pi", LuaValue.valueOf(Math.PI));
         for (String id : List.of("sin", "cos", "tan", "atan", "atan2", "abs", "min", "max", "floor", "ceil", "sqrt",
                 "exp", "log", "pow", "random")) {
+            if (random == null && id.equals("random")) {
+                continue;
+            }
             math.set(id, fn(a -> {
                 if (id.equals("random")) {
                     if (a.narg() == 0) {
@@ -204,9 +307,38 @@ final class ScriptPaint {
         }
     }
 
+    static final class Meter {
+        private int remaining = 1_500_000;
+        private long nanos = 100_000_000L;
+        private long start;
+
+        void begin() {
+            start = System.nanoTime();
+        }
+
+        void finish() {
+            nanos -= System.nanoTime() - start;
+            if (nanos <= 0) {
+                throw new LuaError("Lua execution time budget exceeded (100 ms)");
+            }
+        }
+
+        void step() {
+            if (--remaining <= 0) {
+                throw new LuaError("Lua instruction budget exceeded (1500000 instructions)");
+            }
+            if ((remaining & 255) == 0 && System.nanoTime() - start >= nanos) {
+                throw new LuaError("Lua execution time budget exceeded (100 ms)");
+            }
+        }
+    }
+
     private static final class Budget extends DebugLib {
-        int remaining = 1_500_000;
-        final long end = System.nanoTime() + 100_000_000L;
+        private final Meter meter;
+
+        Budget(Meter meter) {
+            this.meter = meter;
+        }
 
         @Override
         public void onCall(LuaFunction f) {
@@ -222,14 +354,12 @@ final class ScriptPaint {
 
         @Override
         public String traceback(int level) {
-            return "brush";
+            return "script";
         }
 
         @Override
         public void onInstruction(int pc, Varargs v, int top) {
-            if (--remaining <= 0 || (remaining & 255) == 0 && System.nanoTime() > end) {
-                throw new LuaError("Brush instruction limit exceeded");
-            }
+            meter.step();
         }
     }
 }

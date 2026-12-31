@@ -14,9 +14,11 @@ import com.moulberry.axiom.world_modification.ServerChunkLoadProvider.ChunkProce
 
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
 
 /** A visit changes the camera. Only the server that admitted the visitor can resolve the original work world. */
 public final class WorkOrigin {
@@ -32,27 +34,27 @@ public final class WorkOrigin {
         REACTIVATED
     }
 
-    private static final Map<ServerPlayer, WeakReference<ScratchLevel>> CAMERAS = new WeakHashMap<>();
+    private static final Map<ServerGamePacketListenerImpl, ScratchVisits.Origin> VISITS = new WeakHashMap<>();
 
     private static final AxiomPermission[] PERMISSIONS = AxiomPermission.values();
 
-    private record Handoff(WeakReference<ServerLevel> world, Set<AxiomPermission> ceiling, long started) {
+    private record Handoff(WeakReference<ServerPlayer> owner, WeakReference<ServerLevel> world,
+            Set<AxiomPermission> ceiling, long started) {
         boolean compensating() {
             return System.nanoTime() - started < AtelierPackets.REPLY_TIMEOUT_NANOS;
         }
 
         boolean ready(ServerPlayer player) {
-            if (!AxiomServer.canUseAxiom(player, AxiomPermission.USE)) {
+            if (nativeDecision(player, AxiomPermission.USE, true) != Decision.ALLOWED) {
                 return false;
             }
             // A revoked home grant can still agree with both the entry and camera snapshots.
             // Compare the cache with live home permissions before trusting it again.
             var context = AtelierPermission.capture(player);
-            boolean waiting = compensating();
             for (var permission : PERMISSIONS) {
-                boolean cached = AxiomServer.hasPermission(player, permission);
-                if ((cached || waiting && ceiling.contains(permission))
-                        && cached != AtelierPermission.allowsOriginal(player, permission, context)) {
+                var cached = nativeDecision(player, permission, false);
+                if (cached == Decision.UNAVAILABLE || (cached == Decision.ALLOWED || ceiling.contains(permission))
+                        && cached != AtelierPermission.originalAxiomDecision(player, permission, context)) {
                     return false;
                 }
             }
@@ -61,10 +63,10 @@ public final class WorkOrigin {
     }
 
     private final WeakReference<ServerPlayer> visitor;
+    private final WeakReference<ScratchLevel> camera;
     private final ServerLevel world;
     private final ScratchVisits visits;
     private final Vec3 eye;
-    private final boolean creative;
     private final boolean gameMaster;
     private final boolean activeAtEntry;
     private boolean awaitingHandshake;
@@ -72,34 +74,46 @@ public final class WorkOrigin {
     private final Set<AtelierPermission> grants = EnumSet.noneOf(AtelierPermission.class);
     private final Set<AxiomPermission> axiom = EnumSet.noneOf(AxiomPermission.class);
 
-    WorkOrigin(ServerPlayer player, ScratchVisits visits) {
+    WorkOrigin(ServerPlayer player, ScratchLevel camera, ScratchVisits visits) {
         this.visits = visits;
+        this.camera = new WeakReference<>(camera);
         visitor = new WeakReference<>(player);
         world = player.serverLevel();
         eye = player.getEyePosition();
-        creative = player.isCreative();
         gameMaster = player.canUseGameMasterBlocks();
         var handoff = returning(player);
         activeAtEntry = !NEEDS_ACTIVATION.containsKey(player) && (handoff == null
                 ? AxiomServer.canUseAxiom(player)
-                : authorized(player, handoff, AxiomPermission.USE));
+                : entryGrant(authorized(player, handoff, AxiomPermission.USE)));
         awaitingHandshake = handoff != null && activeAtEntry;
         permissionContext = AtelierPermission.capture(player);
         // A permission granted only in the spectator dimension must never expand original-world access.
         // These sets are ceilings. The live permission checks still run on every operation and dispatch.
         for (var permission : AtelierPermission.values()) {
-            if (permission.allowed(player)) {
+            if (entryGrant(permission.decisionAt(player, permissionContext))) {
                 grants.add(permission);
             }
         }
         boolean waiting = handoff != null && handoff.compensating();
         for (var permission : PERMISSIONS) {
             if ((handoff == null || handoff.ceiling().contains(permission))
-                    && (waiting || AxiomServer.hasPermission(player, permission))
-                    && AtelierPermission.allowsOriginal(player, permission, permissionContext)) {
+                    && (waiting || entryGrant(nativeDecision(player, permission, false)))
+                    && entryGrant(AtelierPermission.originalAxiomDecision(player, permission, permissionContext))) {
                 axiom.add(permission);
             }
         }
+    }
+
+    private static boolean entryGrant(Decision decision) {
+        if (decision == Decision.UNAVAILABLE) {
+            throw new IllegalStateException("Cannot verify work permissions for this visit");
+        }
+        return decision == Decision.ALLOWED;
+    }
+
+    private static boolean connected(ServerPlayer player) {
+        return player != null && !player.hasDisconnected() && !player.isRemoved()
+                && player.serverLevel().getServer().getPlayerList().getPlayer(player.getUUID()) == player;
     }
 
     private static WorkOrigin find(ServerPlayer player) {
@@ -108,48 +122,71 @@ public final class WorkOrigin {
                 : null;
     }
 
-    // Losing spectator mode forces a return. Only the departure path may use this
-    // record without spectator mode; all work requests still go through find().
-    private static WorkOrigin recorded(ServerPlayer player, ScratchLevel scratch) {
-        if (scratch == null || player.hasDisconnected()) {
+    private static ScratchVisits.Origin visit(ServerPlayer player) {
+        var origin = VISITS.get(player.connection);
+        if (origin != null && origin.work().visitor.get() != player) {
+            if (player.connection.player == player) {
+                VISITS.remove(player.connection, origin);
+            }
             return null;
         }
-        var saved = scratch.origins.get(player.getUUID());
-        if (saved == null) {
+        return origin;
+    }
+
+    // The vanilla logout save runs after the Fabric disconnect event and may run in an
+    // intermediate dimension after an external teleport.
+    static ScratchVisits.Origin saved(ServerPlayer player) {
+        var saved = visit(player);
+        if (saved != null && player.hasDisconnected()) {
+            VISITS.remove(player.connection, saved);
+        }
+        return saved;
+    }
+
+    boolean homeAvailable(ServerPlayer player) {
+        return !ScratchSpace.isScratch(world.dimension())
+                && player.serverLevel().getServer().getLevel(world.dimension()) == world;
+    }
+
+    private static WorkOrigin recorded(ServerPlayer player, ScratchLevel camera) {
+        var saved = visit(player);
+        if (saved == null || player.hasDisconnected()) {
             return null;
         }
         var origin = saved.work();
-        return origin.visitor.get() == player && origin.visits.watching(player)
-                && !ScratchSpace.isScratch(origin.world.dimension())
-                && scratch.getServer().getLevel(origin.world.dimension()) == origin.world ? origin : null;
+        return origin.camera.get() == camera && origin.visits.watching(player) && origin.homeAvailable(player)
+                ? origin
+                : null;
     }
 
-    static void entered(ServerPlayer player, ScratchLevel camera) {
+    static void entered(ServerPlayer player, ScratchVisits.Origin origin) {
         RETURNS.remove(player);
-        CAMERAS.put(player, new WeakReference<>(camera));
+        VISITS.put(player.connection, origin);
     }
 
-    static void departed(ServerPlayer player) {
-        CAMERAS.remove(player);
+    static void departed(ScratchVisits.Origin origin) {
+        var player = origin.work().visitor.get();
+        if (player != null) {
+            VISITS.remove(player.connection, origin);
+        }
     }
 
     // Commands may change mode or teleport the visitor between server ticks. Complete the
     // departure before a request, a queued delivery or lease maintenance samples permissions.
     static boolean finishDeparture(ServerPlayer player) {
-        var reference = CAMERAS.get(player);
-        if (reference == null) {
+        var saved = visit(player);
+        if (saved == null) {
             return true;
         }
-        var camera = reference.get();
-        if (camera == null || player.isSpectator() && player.serverLevel() == camera) {
+        var work = saved.work();
+        if (player.isSpectator() && player.serverLevel() == work.camera.get()) {
             return true;
         }
-        var saved = camera.origins.get(player.getUUID());
-        if (saved == null || saved.work().visitor.get() != player || player.hasDisconnected()) {
+        if (player.hasDisconnected()) {
             return false;
         }
-        saved.work().visits.back(player);
-        return !CAMERAS.containsKey(player);
+        work.visits.back(player);
+        return visit(player) == null;
     }
 
     // Axiom's level-local lookup misses spectators in the camera world. Bind both the task
@@ -164,8 +201,7 @@ public final class WorkOrigin {
         }
 
         public boolean attached() {
-            return !actor.hasDisconnected() && !actor.isRemoved()
-                    && target.getServer().getPlayerList().getPlayer(actor.getUUID()) == actor
+            return connected(actor) && target.getServer().getLevel(target.dimension()) == target
                     && finishDeparture(actor) && level(actor) == target;
         }
 
@@ -180,7 +216,7 @@ public final class WorkOrigin {
 
     static WorkOrigin leaving(ServerPlayer player, ScratchLevel camera) {
         var origin = recorded(player, camera);
-        if (origin != null && !origin.active(player)) {
+        if (origin != null && origin.active(player) == Decision.DENIED) {
             requireActivation(player, origin.axiom);
         }
         return origin;
@@ -188,7 +224,7 @@ public final class WorkOrigin {
 
     void arrived(ServerPlayer player) {
         if (visitor.get() == player && player.serverLevel() == world && !player.hasDisconnected()) {
-            RETURNS.put(player, new Handoff(new WeakReference<>(world), axiom, System.nanoTime()));
+            RETURNS.put(player, new Handoff(visitor, new WeakReference<>(world), axiom, System.nanoTime()));
         }
     }
 
@@ -213,11 +249,11 @@ public final class WorkOrigin {
     static void revoke(ServerPlayer player) {
         // Revoking atelier.use alone must not disrupt the player's native Axiom session.
         var origin = find(player);
-        if (origin != null && !origin.active(player)) {
+        if (origin != null && origin.active(player) == Decision.DENIED) {
             requireActivation(player, origin.axiom);
         }
         var handoff = returning(player);
-        if (handoff != null && !authorized(player, handoff, AxiomPermission.USE)) {
+        if (handoff != null && authorized(player, handoff, AxiomPermission.USE) == Decision.DENIED) {
             requireActivation(player, handoff.ceiling());
         }
     }
@@ -230,12 +266,13 @@ public final class WorkOrigin {
     }
 
     private static boolean liveUse(ServerPlayer player) {
-        return AtelierPermission.allowsOriginal(player, AxiomPermission.USE, AtelierPermission.capture(player));
+        return AtelierPermission.originalAxiomDecision(player, AxiomPermission.USE,
+                AtelierPermission.capture(player)) == Decision.ALLOWED;
     }
 
     public static void activated(ServerPlayer player) {
-        if (NEEDS_ACTIVATION.containsKey(player) && outsideVisit(player) && !player.hasDisconnected()
-                && AxiomServer.canUseAxiom(player, AxiomPermission.USE) && liveUse(player)) {
+        if (NEEDS_ACTIVATION.containsKey(player) && outsideVisit(player) && connected(player)
+                && nativeDecision(player, AxiomPermission.USE, true) == Decision.ALLOWED && liveUse(player)) {
             // A hello may finish between observing a revocation and the next access poll. Keep
             // denying requests until the previous generation and its actions have been retired.
             if (!NEEDS_ACTIVATION.remove(player, Revocation.STOPPED)) {
@@ -256,7 +293,7 @@ public final class WorkOrigin {
 
     public static void cameraDenied(ServerPlayer player) {
         var origin = find(player);
-        if (origin != null && !AxiomServer.hasPermission(player, AxiomPermission.USE)) {
+        if (origin != null && nativeDecision(player, AxiomPermission.USE, false) == Decision.DENIED) {
             origin.awaitingHandshake = true;
         }
     }
@@ -264,7 +301,7 @@ public final class WorkOrigin {
     static void disconnect(ServerPlayer player) {
         RETURNS.remove(player);
         NEEDS_ACTIVATION.remove(player);
-        departed(player);
+        // The visit snapshot is still needed for the terminal vanilla save.
     }
 
     private static Handoff returning(ServerPlayer player) {
@@ -273,46 +310,68 @@ public final class WorkOrigin {
             return null;
         }
 
-        if (player.hasDisconnected() || handoff.world().get() != player.serverLevel()) {
+        if (handoff.owner().get() != player || player.hasDisconnected()
+                || handoff.world().get() != player.serverLevel()) {
             RETURNS.remove(player);
             return null;
         }
         return handoff;
     }
 
-    private static boolean authorized(ServerPlayer player, Handoff handoff, AxiomPermission permission) {
+    private static Decision authorized(ServerPlayer player, Handoff handoff, AxiomPermission permission) {
         if (!handoff.ceiling().contains(AxiomPermission.USE) || !handoff.ceiling().contains(permission)) {
-            return false;
-        }
-        // A stale, unrelated camera grant must not disable a settled home permission.
-        // After the grace period require the native grant as well as the live home check.
-        if (!handoff.compensating() && (!AxiomServer.canUseAxiom(player, AxiomPermission.USE)
-                || permission != AxiomPermission.USE && !AxiomServer.hasPermission(player, permission))) {
-            return false;
+            return Decision.DENIED;
         }
         var context = AtelierPermission.capture(player);
-        if (!AtelierPermission.allowsOriginal(player, AxiomPermission.USE, context)) {
+        var use = AtelierPermission.originalAxiomDecision(player, AxiomPermission.USE, context);
+        if (use == Decision.DENIED) {
             requireActivation(player, handoff.ceiling());
-            return false;
         }
-        return permission == AxiomPermission.USE || AtelierPermission.allowsOriginal(player, permission, context);
+        if (use != Decision.ALLOWED) {
+            return use;
+        }
+        if (permission != AxiomPermission.USE) {
+            var grant = AtelierPermission.originalAxiomDecision(player, permission, context);
+            if (grant != Decision.ALLOWED) {
+                return grant;
+            }
+        }
+        // After the grace period an unsettled native cache cannot authorize work or revoke a live grant.
+        if (!handoff.compensating() && (nativeDecision(player, AxiomPermission.USE, true) != Decision.ALLOWED
+                || permission != AxiomPermission.USE
+                        && nativeDecision(player, permission, false) != Decision.ALLOWED)) {
+            return Decision.UNAVAILABLE;
+        }
+        return Decision.ALLOWED;
     }
 
-    public static boolean keepsBudget(ServerPlayer player) {
-        return !NEEDS_ACTIVATION.containsKey(player) && visitBudget(player);
+    public static void limitFlight(ServerPlayer player) {
+        if (player.serverLevel() instanceof ScratchLevel && player.isSpectator()) {
+            var origin = visit(player);
+            if (origin != null) {
+                origin.work().visits.limitFlight(player);
+            }
+        }
     }
 
-    // A native hello can reset the client before Atelier retires the revoked generation.
-    // Synchronizing an existing balance must neither replenish it nor enable work.
-    public static boolean visitBudget(ServerPlayer player) {
-        if (player.hasDisconnected()) {
+    public static boolean refillsVisitBudget(ServerPlayer player) {
+        if (player.hasDisconnected() || NEEDS_ACTIVATION.containsKey(player)) {
             return false;
         }
-        if (CAMERAS.containsKey(player)) {
-            return true;
+        var saved = visit(player);
+        if (saved != null) {
+            var work = saved.work();
+            return work.activeAtEntry && work.visits.watching(player) && work.homeAvailable(player);
         }
         var handoff = returning(player);
-        return handoff != null && handoff.compensating();
+        return handoff != null && handoff.compensating() && handoff.ceiling().contains(AxiomPermission.USE);
+    }
+
+    // A pending departure can already be in another world or game mode. Accounting must not
+    // use the spectator-only authorization lookup.
+    public static ServerLevel budgetLevel(ServerPlayer player) {
+        var saved = visit(player);
+        return saved != null && saved.work().homeAvailable(player) ? saved.work().world : player.serverLevel();
     }
 
     public static ServerLevel level(ServerPlayer player) {
@@ -324,7 +383,7 @@ public final class WorkOrigin {
         var origin = find(player);
         if (origin != null) {
             origin.visits.back(player);
-            if (player.level() != origin.world) {
+            if (player.serverLevel() != origin.world) {
                 throw new IllegalStateException("Could not return the visitor to the original world");
             }
         }
@@ -335,25 +394,21 @@ public final class WorkOrigin {
         return origin == null ? player.getEyePosition() : origin.eye;
     }
 
-    public static boolean creative(ServerPlayer player) {
-        var origin = find(player);
-        return origin == null ? player.isCreative() : origin.creative;
-    }
-
     private static boolean outsideVisit(ServerPlayer player) {
-        return !CAMERAS.containsKey(player) && !ScratchSpace.isScratch(player.serverLevel().dimension());
+        return visit(player) == null && !ScratchSpace.isScratch(player.serverLevel().dimension());
     }
 
-    static boolean permits(ServerPlayer player, AtelierPermission permission) {
+    public static Decision atelierDecision(ServerPlayer player, AtelierPermission permission) {
+        if (!connected(player)) {
+            return Decision.DENIED;
+        }
         var origin = find(player);
-        return origin == null
-                ? outsideVisit(player)
-                : origin.grants.contains(permission);
-    }
-
-    static Object permissionContext(ServerPlayer player) {
-        var origin = find(player);
-        return origin == null ? null : origin.permissionContext;
+        if (origin == null) {
+            return outsideVisit(player) ? permission.decisionAt(player, null) : Decision.DENIED;
+        }
+        return origin.grants.contains(permission)
+                ? permission.decisionAt(player, origin.permissionContext)
+                : Decision.DENIED;
     }
 
     public static boolean canUseGameMasterBlocks(ServerPlayer player) {
@@ -366,38 +421,24 @@ public final class WorkOrigin {
     }
 
     public static boolean hasPermission(ServerPlayer player, AxiomPermission permission) {
-        if (NEEDS_ACTIVATION.containsKey(player)) {
-            return false;
-        }
-        var origin = find(player);
-        if (origin == null) {
-            var handoff = returning(player);
-            if (handoff != null) {
-                return authorized(player, handoff, permission);
-            }
-            return outsideVisit(player)
-                    && AxiomServer.hasPermission(player, permission);
-        }
-        return origin.allowed(player, permission);
+        return axiomPermissionDecision(player, permission) == Decision.ALLOWED;
     }
 
-    private boolean allowed(ServerPlayer player, AxiomPermission permission) {
-        if (!axiom.contains(permission)) {
-            return false;
-        }
-        if (AtelierPermission.allowsOriginal(player, permission, permissionContext)) {
-            return true;
-        }
-        // A queued callback can see a home revocation before the next server permission poll.
-        if (permission == AxiomPermission.USE) {
-            requireActivation(player, axiom);
-        }
-        return false;
+    public static Decision axiomPermissionDecision(ServerPlayer player, AxiomPermission permission) {
+        return axiomDecision(player, permission, false);
     }
 
     public static boolean canUseAxiom(ServerPlayer player, AxiomPermission permission) {
-        if (NEEDS_ACTIVATION.containsKey(player)) {
-            return false;
+        return axiomDecision(player, permission) == Decision.ALLOWED;
+    }
+
+    public static Decision axiomDecision(ServerPlayer player, AxiomPermission permission) {
+        return axiomDecision(player, permission, true);
+    }
+
+    private static Decision axiomDecision(ServerPlayer player, AxiomPermission permission, boolean active) {
+        if (!connected(player) || NEEDS_ACTIVATION.containsKey(player)) {
+            return Decision.DENIED;
         }
         var origin = find(player);
         if (origin == null) {
@@ -405,25 +446,57 @@ public final class WorkOrigin {
             if (handoff != null) {
                 return authorized(player, handoff, permission);
             }
-            return outsideVisit(player)
-                    && AxiomServer.canUseAxiom(player, permission);
+            return outsideVisit(player) ? nativeDecision(player, permission, active) : Decision.DENIED;
         }
-
-        return origin.active(player) && (permission == AxiomPermission.USE || origin.allowed(player, permission));
+        if (!active) {
+            return origin.axiomGrant(player, permission);
+        }
+        var use = origin.active(player);
+        return permission == AxiomPermission.USE ? use : use.and(origin.axiomGrant(player, permission));
     }
 
-    private boolean active(ServerPlayer player) {
+    private static Decision nativeDecision(ServerPlayer player, AxiomPermission permission, boolean active) {
+        try {
+            return Decision.of(active
+                    ? AxiomServer.canUseAxiom(player, permission)
+                    : AxiomServer.hasPermission(player, permission));
+        } catch (RuntimeException | LinkageError error) {
+            return AtelierPermission.unavailable(permission.getPermissionNode(), error);
+        }
+    }
+
+    private Decision axiomGrant(ServerPlayer player, AxiomPermission permission) {
+        if (!axiom.contains(permission)) {
+            return Decision.DENIED;
+        }
+        var grant = AtelierPermission.originalAxiomDecision(player, permission, permissionContext);
+        // A queued callback can see a home revocation before the next server permission poll.
+        if (permission == AxiomPermission.USE && grant == Decision.DENIED) {
+            requireActivation(player, axiom);
+        }
+        return grant;
+    }
+
+    private Decision active(ServerPlayer player) {
         // Axiom drops the active flag each tick when the camera dimension denies USE. The same
         // connected visitor may work only at the original site, with the original and live grants.
-        if (!activeAtEntry || !allowed(player, AxiomPermission.USE)) {
-            return false;
+        if (!activeAtEntry) {
+            return Decision.DENIED;
+        }
+        var use = axiomGrant(player, AxiomPermission.USE);
+        if (use != Decision.ALLOWED) {
+            return use;
         }
         boolean active = AxiomServer.canUseAxiom(player);
-        if (!AxiomServer.hasPermission(player, AxiomPermission.USE)) {
+        var camera = nativeDecision(player, AxiomPermission.USE, false);
+        if (camera == Decision.DENIED) {
             awaitingHandshake = true;
-        } else if (active) {
+        } else if (camera == Decision.ALLOWED && active) {
             awaitingHandshake = false;
         }
-        return active || awaitingHandshake;
+        if (active || awaitingHandshake) {
+            return Decision.ALLOWED;
+        }
+        return camera == Decision.UNAVAILABLE ? camera : Decision.DENIED;
     }
 }

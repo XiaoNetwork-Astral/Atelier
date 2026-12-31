@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 
+import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
@@ -37,6 +39,33 @@ final class CanvasPagesTest {
             }
             assertEquals(box.sizeX() * box.sizeY() * box.sizeZ(), distinct.size());
         }
+    }
+
+    @Test
+    void biomeEncodingLimitAppliesToEachWindowNotTheWholeWorkspace() {
+        var area = BlockBox.of(new BlockPos(-32, 0, -32), new BlockPos(31, 15, 31));
+        int total = 0;
+        for (var page : CanvasPages.split(area)) {
+            var origins = new LinkedHashSet<BlockPos>();
+            for (int z = page.min().getZ(); z <= page.max().getZ(); z += 4) {
+                for (int y = page.min().getY(); y <= page.max().getY(); y += 4) {
+                    for (int x = page.min().getX(); x <= page.max().getX(); x += 4) {
+                        origins.add(new BlockPos(x, y, z));
+                    }
+                }
+            }
+            total += BiomePatch.encode(origins).split(",").length;
+        }
+        assertEquals(1024, total);
+    }
+
+    @Test
+    void pagingTheSnapshotDoesNotRaiseItsCellBudget() {
+        var low = new BlockPos(-1, 0, 0);
+        var atLimit = BlockBox.of(low, new BlockPos(1998, 374, 3));
+        assertEquals(3_000_000, CanvasPages.split(atLimit).stream().mapToInt(CanvasPages::workspaceCells).sum());
+        var overLimit = BlockBox.of(low, atLimit.max().east());
+        assertThrows(IllegalArgumentException.class, () -> CanvasPages.split(overLimit));
     }
 
     @Test

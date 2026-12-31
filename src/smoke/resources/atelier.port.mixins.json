@@ -2,8 +2,9 @@
   "required": true,
   "package": "me.bluefunny.atelier.test.mixin",
   "compatibilityLevel": "JAVA_21",
+  "mixins": ["CpuClockMixin", "NbtLoadTrialMixin"],
   "server": ["QueueAccessMixin"],
-  "client": ["PortWindowMixin", "TestCursorMixin", "TestSoundMixin"],
+  "client": ["ChunkRequestMixin", "WindowFrameMixin", "KeyboardAccess", "ScrollAccess", "PortWindowMixin", "TestCursorMixin", "TestSoundMixin"],
   "injectors": {
     "defaultRequire": 1
   }

@@ -11,7 +11,6 @@ import java.util.concurrent.CompletableFuture;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -72,13 +71,13 @@ public final class PictureTools {
                     throw new IllegalArgumentException("The named camera is not available in this project");
                 }
 
-                return frame(entry.getAsJsonObject("data"), version);
+                return frame(entry.getAsJsonObject("data"), version).thenApply(RenderedShot::response);
             });
         }
         var world = AtelierClient.workLevel();
         var shot = captureNew(args, version);
         if (!args.has("save")) {
-            return shot;
+            return shot.thenApply(RenderedShot::response);
         }
 
         String name = Values.required(args, "save");
@@ -87,8 +86,7 @@ public final class PictureTools {
                 throw new IllegalStateException("World changed before saving the camera");
             }
 
-            var text = result.getAsJsonArray("content").get(0).getAsJsonObject();
-            var info = JsonParser.parseString(text.get("text").getAsString()).getAsJsonObject();
+            var info = result.info();
             var view = new JsonObject();
             for (var key : List.of("from", "to", "regions", "anchors", "focus", "eye", "target", "rotation", "fov",
                     "orthoWidth", "width", "height", "quality")) {
@@ -107,8 +105,7 @@ public final class PictureTools {
             return link.call("atelier_project", record).thenApply(saved -> {
                 checkCamera(saved);
                 info.addProperty("saved", name);
-                text.addProperty("text", info.toString());
-                return result;
+                return result.response();
             });
         }, client);
     }
@@ -128,7 +125,7 @@ public final class PictureTools {
         }
     }
 
-    private CompletableFuture<JsonObject> captureNew(JsonObject args, String version) {
+    private CompletableFuture<RenderedShot> captureNew(JsonObject args, String version) {
         if (args.has("regions") && (args.has("action") || args.has("from") || args.has("to"))) {
             throw new IllegalArgumentException("Use regions on their own, or provide an action or from/to");
         }
@@ -228,7 +225,7 @@ public final class PictureTools {
         return ScenePlan.fits(subject) ? subject : outer;
     }
 
-    private CompletableFuture<JsonObject> frame(JsonObject args, String version) {
+    private CompletableFuture<RenderedShot> frame(JsonObject args, String version) {
         var minecraft = Minecraft.getInstance();
         var level = AtelierClient.workLevel();
         var regions = regions(args);
@@ -391,7 +388,7 @@ public final class PictureTools {
         }
     }
 
-    private static JsonObject render(Capture capture, BlockBox scene, BlockBox focus, Framing.Options options) {
+    private static RenderedShot render(Capture capture, BlockBox scene, BlockBox focus, Framing.Options options) {
         long started = capture.timings.now();
         var faces = (options.eye() == null && options.rotation() == null
                 || options.width() == 0 && options.height() == 0 && !options.quality().equals("draft"))
@@ -401,11 +398,8 @@ public final class PictureTools {
         capture.timings.framing += capture.timings.elapsed(started);
         var info = capture.info;
         capture.scene.scene.describe(info);
-        var content = new JsonArray();
-        var text = new JsonObject();
-        text.addProperty("type", "text");
-        content.add(text);
-        attach(content, capture, shot, info, options.quality());
+        var image = renderImage(capture, shot, info, options.quality());
+        JsonObject detailImage = null;
         if (shot.detail() < 18 && options.eye() == null && options.rotation() == null && options.width() == 0
                 && options.height() == 0
                 && options.quality().equals("auto") && !options.view().equals("plan")) {
@@ -417,16 +411,13 @@ public final class PictureTools {
 
                 var local = new Framing(scene, box, capture.scene.scene, capture.scene.mesh.surfaces(box)).choose(zoom);
                 capture.timings.framing += capture.timings.elapsed(started);
-                attach(content, capture, local, inset, "detail");
+                detailImage = renderImage(capture, local, inset, "detail");
                 info.add("detail", inset);
             }
         }
 
         capture.timings.describe(info);
-        text.addProperty("text", info.toString());
-        var result = new JsonObject();
-        result.add("content", content);
-        return result;
+        return new RenderedShot(info, image, detailImage);
     }
 
     private static BlockBox detailBox(BlockBox focus, Map<BlockPos, BlockState> blocks) {
@@ -456,7 +447,7 @@ public final class PictureTools {
                         Math.min(max.getY(), nearest.getY() + 5), Math.min(max.getZ(), nearest.getZ() + 5)));
     }
 
-    private static void attach(JsonArray content, Capture capture, Framing.Shot shot, JsonObject info, String quality) {
+    private static JsonObject renderImage(Capture capture, Framing.Shot shot, JsonObject info, String quality) {
         var view = shot.camera();
         boolean oversample = !quality.equals("draft") && (long) view.width() * view.height() <= 1_048_576;
         info.add("eye", vector(view.eye().x, view.eye().y, view.eye().z));
@@ -490,7 +481,7 @@ public final class PictureTools {
         image.addProperty("type", "image");
         image.addProperty("data", capture.scene.image(view, oversample, capture.timings));
         image.addProperty("mimeType", "image/png");
-        content.add(image);
+        return image;
     }
 
     private static String encode(WorldMesh mesh, RasterCamera.View view, boolean oversample, ShotTimings timings) {
@@ -559,6 +550,24 @@ public final class PictureTools {
     }
 
     private record Capture(Snapshot scene, JsonObject info, ShotTimings timings) {
+    }
+
+    private record RenderedShot(JsonObject info, JsonObject image, JsonObject detailImage) {
+        JsonObject response() {
+            var content = new JsonArray(detailImage == null ? 2 : 3);
+            var text = new JsonObject();
+            text.addProperty("type", "text");
+            text.addProperty("text", info.toString());
+            content.add(text);
+            content.add(image);
+            if (detailImage != null) {
+                content.add(detailImage);
+            }
+
+            var result = new JsonObject();
+            result.add("content", content);
+            return result;
+        }
     }
 
     private static final class Snapshot {

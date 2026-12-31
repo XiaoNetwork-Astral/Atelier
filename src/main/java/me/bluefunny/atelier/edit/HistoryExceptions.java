@@ -9,8 +9,11 @@ import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.BitSet;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -35,9 +38,17 @@ public final class HistoryExceptions extends AbstractMap<BlockPos, String> {
     private final List<HistoryStorage.Block> order = new ArrayList<>();
     private final List<String> encoded = new ArrayList<>();
     private final List<BlockPos> retained = new ArrayList<>();
+    private BitSet hiddenOrder;
+    private int[] visibleThroughPage;
     private int size;
 
     private HistoryExceptions() {
+    }
+
+    static String reasons(Map<BlockPos, String> excluded) {
+        return String.join("、", excluded instanceof HistoryExceptions packed
+                ? packed.groups.keySet()
+                : new LinkedHashSet<>(excluded.values()));
     }
 
     static List<BlockPos> retained(Map<BlockPos, String> excluded) {
@@ -158,6 +169,10 @@ public final class HistoryExceptions extends AbstractMap<BlockPos, String> {
     }
 
     static Map<BlockPos, String> pack(Map<BlockPos, String> source, HistoryStorage storage) {
+        return pack(source, storage, null);
+    }
+
+    static Map<BlockPos, String> pack(Map<BlockPos, String> source, HistoryStorage storage, SectionCells hidden) {
         if (source.isEmpty()) {
             return Map.of();
         }
@@ -165,22 +180,106 @@ public final class HistoryExceptions extends AbstractMap<BlockPos, String> {
             return source;
         }
 
-        return new HistoryExceptions(source, storage);
+        return new HistoryExceptions(source, storage, hidden);
     }
 
-    private HistoryExceptions(Map<BlockPos, String> source, HistoryStorage storage) {
+    private HistoryExceptions(Map<BlockPos, String> source, HistoryStorage storage, SectionCells hidden) {
         size = source.size();
+        if (hidden != null && !hidden.isEmpty()) {
+            hiddenOrder = new BitSet();
+            visibleThroughPage = new int[(size - 1) / PAGE + 1];
+        }
         var entries = source.entrySet().iterator();
+        int visible = 0;
         for (int start = 0; start < size; start += PAGE) {
-            var data = ByteBuffer.allocate(Math.min(PAGE, size - start) * Long.BYTES);
-            while (data.hasRemaining()) {
+            int count = Math.min(PAGE, size - start);
+            var data = ByteBuffer.allocate(count * Long.BYTES);
+            for (int i = 0; i < count; i++) {
                 var entry = entries.next();
-                groups.computeIfAbsent(entry.getValue(), ignored -> new SectionCells()).add(entry.getKey());
-                sample(entry.getKey(), entry.getValue());
-                data.putLong(entry.getKey().asLong());
+                var pos = entry.getKey();
+                groups.computeIfAbsent(entry.getValue(), ignored -> new SectionCells()).add(pos);
+                sample(pos, entry.getValue());
+                data.putLong(pos.asLong());
+                if (hiddenOrder != null && hidden.contains(pos)) {
+                    hiddenOrder.set(start + i);
+                } else {
+                    visible++;
+                }
+            }
+            if (visibleThroughPage != null) {
+                visibleThroughPage[start / PAGE] = visible;
             }
 
             order.add(storage.store(data.flip()));
+        }
+    }
+
+    static Map<BlockPos, String> writeConflicts(Map<BlockPos, String> source, SectionCells guards) {
+        if (source instanceof HistoryExceptions) {
+            return guards.isEmpty() ? source : new WriteConflicts(source, guards);
+        }
+        return new WriteConflicts(Collections.unmodifiableMap(source), guards);
+    }
+
+    static Iterator<Entry<BlockPos, String>> from(Map<BlockPos, String> source, int offset) {
+        if (source instanceof HistoryExceptions packed) {
+            return packed.from(offset);
+        }
+        if (source instanceof WriteConflicts writes) {
+            return writes.from(offset);
+        }
+        return source.entrySet().stream().skip(Math.max(0, offset)).iterator();
+    }
+
+    private static final class WriteConflicts extends AbstractMap<BlockPos, String> {
+        private final Map<BlockPos, String> source;
+        private final SectionCells guards;
+
+        WriteConflicts(Map<BlockPos, String> source, SectionCells guards) {
+            this.source = source;
+            this.guards = guards;
+        }
+
+        @Override
+        public int size() {
+            return source.size() - guards.size();
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return source.containsKey(key) && !guards.contains(key);
+        }
+
+        @Override
+        public String get(Object key) {
+            var reason = source.get(key);
+            return reason == null || guards.contains(key) ? null : reason;
+        }
+
+        Iterator<Entry<BlockPos, String>> from(int offset) {
+            int start = Math.max(0, offset);
+            if (guards.isEmpty()) {
+                return HistoryExceptions.from(source, start);
+            }
+            if (source instanceof HistoryExceptions packed && packed.hiddenOrder != null) {
+                return packed.orderedFrom(packed.visibleOffset(start), packed.hiddenOrder);
+            }
+            return source.entrySet().stream().filter(entry -> !guards.contains(entry.getKey())).skip(start).iterator();
+        }
+
+        @Override
+        public Set<Entry<BlockPos, String>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public int size() {
+                    return WriteConflicts.this.size();
+                }
+
+                @Override
+                public Iterator<Entry<BlockPos, String>> iterator() {
+                    return from(0);
+                }
+            };
         }
     }
 
@@ -221,8 +320,36 @@ public final class HistoryExceptions extends AbstractMap<BlockPos, String> {
     }
 
     Iterator<Entry<BlockPos, String>> from(int offset) {
+        return orderedFrom(Math.max(0, offset), null);
+    }
+
+    private int visibleOffset(int offset) {
+        // Find the first page with more visible positions than the requested offset.
+        int lo = 0;
+        int hi = visibleThroughPage.length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (visibleThroughPage[mid] <= offset) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo == visibleThroughPage.length) {
+            return size;
+        }
+        int index = hiddenOrder.nextClearBit(lo * PAGE);
+        int remaining = offset - (lo == 0 ? 0 : visibleThroughPage[lo - 1]);
+        while (remaining-- > 0) {
+            index = hiddenOrder.nextClearBit(index + 1);
+        }
+        return index;
+    }
+
+    private Iterator<Entry<BlockPos, String>> orderedFrom(int start, BitSet hidden) {
         return new Iterator<>() {
-            int index = Math.max(0, offset);
+            int index = start;
+            int loadedPage = -1;
             ByteBuffer data;
 
             @Override
@@ -235,13 +362,16 @@ public final class HistoryExceptions extends AbstractMap<BlockPos, String> {
                 if (!hasNext()) {
                     throw new NoSuchElementException();
                 }
-                if (data == null || index % PAGE == 0) {
+                int page = index / PAGE;
+                if (loadedPage != page) {
                     data = encoded.isEmpty()
-                            ? order.get(index / PAGE).read()
-                            : data(JsonParser.parseString(encoded.get(index / PAGE)).getAsJsonObject());
+                            ? order.get(page).read()
+                            : data(JsonParser.parseString(encoded.get(page)).getAsJsonObject());
+                    loadedPage = page;
                 }
 
-                var pos = BlockPos.of(data.getLong(index++ % PAGE * Long.BYTES));
+                var pos = BlockPos.of(data.getLong(index % PAGE * Long.BYTES));
+                index = hidden == null ? index + 1 : hidden.nextClearBit(index + 1);
                 return Map.entry(pos, get(pos));
             }
         };

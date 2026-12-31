@@ -8,57 +8,89 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.ConnectException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
+import java.net.Inet6Address;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Forwards newline-delimited UTF-8 protocol messages between stdio and a local game client. */
 public final class StdioBridge {
-    private static final Pattern DESCRIPTOR = Pattern.compile(
-            "\\s*\\{\\s*\\\"port\\\"\\s*:\\s*(\\d+)\\s*,\\s*\\\"token\\\"\\s*:\\s*\\\"([0-9a-f]{64})\\\"\\s*}\\s*");
     private static final long RECONNECT_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(3);
+
+    private final long started = System.nanoTime();
+    private int attempts;
+    private String stage = "arguments";
+    private String family = "unknown";
 
     private StdioBridge() {
     }
 
+    // Never include exception messages, protocol frames, descriptor paths or credentials in host logs.
+    private void report(String point, Exception failure) {
+        String reason = switch (failure) {
+            case BridgeDescriptor.Invalid invalid -> invalid.reason;
+            case NoSuchFileException missing -> "missing";
+            case AccessDeniedException denied -> "access_denied";
+            case SecurityException denied -> "access_denied";
+            case SocketTimeoutException timeout -> "timeout";
+            case ConnectException refused -> "refused";
+            case SocketException socket -> "socket_io";
+            case java.nio.charset.CharacterCodingException encoding -> "invalid_encoding";
+            case java.nio.file.InvalidPathException path -> "invalid_path";
+            case IOException io -> "io";
+            default -> "runtime";
+        };
+        int line = 0;
+        for (var frame : failure.getStackTrace()) {
+            if (StdioBridge.class.getName().equals(frame.getClassName())) {
+                line = frame.getLineNumber();
+                break;
+            }
+        }
+        System.err.println("[Atelier] Local stdio bridge failed stage=" + point + " reason=" + reason
+                + " type=" + failure.getClass().getSimpleName() + " attempts=" + attempts
+                + " elapsed_ms=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                + " loopback=" + family + " line=" + line);
+    }
+
     public static void main(String[] args) {
         if (args.length != 1 && (args.length != 2 || !"--resume".equals(args[1]))) {
-            System.err.println("Usage: StdioBridge <local bridge descriptor> [--resume]");
+            System.err.println("[Atelier] Usage: StdioBridge <local bridge descriptor> [--resume]");
             System.exit(2);
             return;
         }
 
+        var bridge = new StdioBridge();
         try {
             var input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             Path descriptor = Path.of(args[0]);
             boolean resume = args.length == 2;
             if (!resume) {
-                forwardUntilDisconnect(descriptor, input);
+                bridge.forwardUntilDisconnect(descriptor, input);
                 return;
             }
 
             try (input) {
                 String request = null;
                 do {
-                    request = forward(descriptor, input, request, true);
+                    request = bridge.forward(descriptor, input, request);
                 } while (request != null);
             }
         } catch (IOException | RuntimeException failure) {
-            System.err.println("Local stdio bridge failed: " + failure.getMessage());
+            bridge.report(bridge.stage, failure);
             System.exit(1);
         }
     }
 
-    private static void forwardUntilDisconnect(Path descriptor, BufferedReader input) throws IOException {
+    private void forwardUntilDisconnect(Path descriptor, BufferedReader input) throws IOException {
         BufferedWriter standardOutput = new BufferedWriter(
                 new OutputStreamWriter(new FileOutputStream(FileDescriptor.out), StandardCharsets.UTF_8));
         try (Connected connected = connect(descriptor, false)) {
@@ -123,37 +155,22 @@ public final class StdioBridge {
         }
     }
 
-    private static Descriptor readDescriptor(Path descriptorPath) throws IOException {
+    private static BridgeDescriptor readDescriptor(Path descriptorPath) throws IOException {
         if (Files.notExists(descriptorPath, LinkOption.NOFOLLOW_LINKS)) {
             throw new NoSuchFileException(descriptorPath.toString());
         }
         if (Files.isSymbolicLink(descriptorPath)
                 || !Files.isRegularFile(descriptorPath, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Bridge descriptor must be a regular, non-symlink file");
+            throw new BridgeDescriptor.Invalid("not_regular");
         }
 
-        Matcher matcher = DESCRIPTOR.matcher(Files.readString(descriptorPath, StandardCharsets.UTF_8));
-        if (!matcher.matches()) {
-            throw new IOException("Invalid local bridge descriptor");
-        }
-        int port;
-        try {
-            port = Integer.parseInt(matcher.group(1));
-        } catch (NumberFormatException failure) {
-            throw new IOException("Invalid local bridge port", failure);
-        }
-        if (port < 1 || port > 65535) {
-            throw new IOException("Invalid local bridge port");
-        }
-
-        return new Descriptor(port, matcher.group(2));
+        return BridgeDescriptor.parse(Files.readString(descriptorPath, StandardCharsets.UTF_8));
     }
 
-    private static String forward(Path descriptorPath, BufferedReader input, String request, boolean resume)
-            throws IOException {
+    private String forward(Path descriptorPath, BufferedReader input, String request) throws IOException {
         BufferedWriter standardOutput = new BufferedWriter(
                 new OutputStreamWriter(new FileOutputStream(FileDescriptor.out), StandardCharsets.UTF_8));
-        try (Connected connected = connect(descriptorPath, resume)) {
+        try (Connected connected = connect(descriptorPath, true)) {
             Socket socket = connected.socket();
             socket.setTcpNoDelay(true);
             try (BufferedReader socketInput = new BufferedReader(
@@ -176,7 +193,7 @@ public final class StdioBridge {
                         }
                     } catch (IOException failure) {
                         if (!socket.isClosed()) {
-                            System.err.println("Local stdio bridge receive failed: " + failure.getMessage());
+                            report("receive", failure);
                         }
                     }
                 });
@@ -185,6 +202,9 @@ public final class StdioBridge {
                     request = input.readLine();
                 }
                 while (request != null) {
+                    if (request.startsWith("#")) {
+                        throw new IOException("Invalid protocol frame");
+                    }
                     if (!receiver.isAlive()) {
                         return request;
                     }
@@ -208,24 +228,32 @@ public final class StdioBridge {
     }
 
     static String prompt(Path descriptor, String signal) throws IOException {
-        try (var connection = connect(descriptor, false)) {
+        try (var connection = new StdioBridge().connect(descriptor, false)) {
             var socket = connection.socket();
-            socket.setSoTimeout(1500);
+            socket.setSoTimeout(3000);
             socket.getOutputStream()
                     .write((connection.token() + "\n#prompt " + signal + "\n").getBytes(StandardCharsets.UTF_8));
+            socket.shutdownOutput();
             return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
                     .readLine();
         }
     }
 
-    private static Connected connect(Path path, boolean resume) throws IOException {
+    private Connected connect(Path path, boolean resume) throws IOException {
         long deadline = System.nanoTime() + RECONNECT_TIMEOUT_NANOS;
         while (true) {
             try {
+                stage = "descriptor";
+                family = "unknown";
+                attempts++;
                 var descriptor = readDescriptor(path);
+                stage = "connect";
+                var endpoint = descriptor.endpoint();
+                family = endpoint.getAddress() instanceof Inet6Address ? "ipv6" : "ipv4";
                 var socket = new Socket();
                 try {
-                    socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), descriptor.port()), 3000);
+                    socket.connect(endpoint, 3000);
+                    stage = "forward";
                     return new Connected(socket, descriptor.token());
                 } catch (IOException failure) {
                     socket.close();
@@ -244,9 +272,6 @@ public final class StdioBridge {
                 }
             }
         }
-    }
-
-    private record Descriptor(int port, String token) {
     }
 
     private record Connected(Socket socket, String token) implements AutoCloseable {

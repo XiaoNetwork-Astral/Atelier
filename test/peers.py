@@ -148,9 +148,12 @@ def run(config, folder):
         wait_for(lambda: "Done (" in log("server"), "server startup")
         if f"127.0.0.1:{port}" not in log("server"):
             raise RuntimeError("Server did not report the designated loopback address")
-        for role in ROLES:
-            processes[role] = launch(config, folder, port, world, role)
-            wait_for(lambda: (folder / role / "ready").is_file(), role + " login and camera")
+        # Starting both 1.21.1 clients together can abort native font atlas initialization.
+        builder, observer = ROLES
+        processes[builder] = launch(config, folder, port, world, builder)
+        wait_for(lambda: f"{builder} joined the game" in log("server"), "builder login")
+        processes[observer] = launch(config, folder, port, world, observer)
+        wait_for(lambda: all((folder / role / "ready").is_file() for role in ROLES), "both logins and cameras")
         wait_for(lambda: all(processes[r].poll() is not None for r in ROLES), "clients to finish")
     finally:
         try:

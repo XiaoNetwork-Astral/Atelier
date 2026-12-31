@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.gson.JsonSyntaxException;
@@ -12,9 +13,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 final class StrictJsonTest {
     @ParameterizedTest
     @ValueSource(strings = {"truE", "falsE", "NULL", "[True]", "\"ab\ncd\"", "\"\\'\"", "\"\\\n\"",
-            "{\"key\":true} false", "{'k':0}", "1 /*comment*/", "[]\f", "00"})
+            "{\"key\":true} false", "{'k':0}", "1 /*comment*/", "[]\f", "00", "\"\\u12xz\""})
     void rejectsLegacyExtensions(String input) {
         assertThrows(JsonSyntaxException.class, () -> StrictJson.parse(input));
+    }
+
+    @Test
+    void distinguishesAbsentObjectsFromMalformedDocuments() {
+        assertNull(StrictJson.parseObject(" \t\r\n"));
+        assertNull(StrictJson.parseObject("null"));
+        assertThrows(JsonSyntaxException.class, () -> StrictJson.parseObject("{"));
+        assertThrows(JsonSyntaxException.class, () -> StrictJson.parseObject("[]"));
+        assertThrows(JsonSyntaxException.class, () -> StrictJson.parseObject("null {}"));
     }
 
     @Test

@@ -26,6 +26,10 @@ import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -36,112 +40,322 @@ import me.bluefunny.atelier.server.ScratchSpace;
 
 /** Axiom owns input dispatch. Atelier's references survive switching tools. */
 public final class SelectionTool implements BuilderTool {
-    private static int airDistance = 5;
-    private static Vec3 dragOrigin;
-    private static BlockPos dragGrip;
-    private static double distanceAtGrab;
+    private static final double EPSILON = .00001;
+    private static final double WIRE = .13;
+    private static final double NO_HIT = Double.POSITIVE_INFINITY;
+    private static final Pointing NO_POINTING = new Pointing(null, null);
 
-    private record Handle(Anchors.Anchor anchor, BlockPos cell,
-            boolean move, double distance) {
+    private static int airDistance = 5;
+    private static DragGrip grip;
+
+    private record Ray(Vec3 eye, Vec3 view, double limit, BlockPos block) {
+        Vec3 at(double distance) {
+            return eye.add(view.scale(distance));
+        }
     }
 
-    private static Handle handle(Minecraft mc) {
-        if (mc.player == null || mc.level == null || mc.screen != null || Screen.hasAltDown()
-                || !AtelierClient.session().workspace().showRegions()) {
+    private record Handle(Anchors.Anchor anchor, BlockPos cell, boolean move, double distance) {
+    }
+
+    private record DragGrip(BlockPos cell, Vec3 origin, double distance) {
+    }
+
+    private record Pointing(Anchors.Anchor anchor, Handle handle) {
+    }
+
+    private static boolean worldSelection(Minecraft mc) {
+        return mc.player != null && mc.level != null && mc.screen == null && mc.getOverlay() == null
+                && !mc.options.hideGui && !ScratchSpace.isScratch(mc.level.dimension())
+                && AtelierClient.session().workspace().showRegions();
+    }
+
+    private static boolean loaded(Minecraft mc, int x, int z) {
+        return mc.level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false) != null;
+    }
+
+    static boolean inReach(Minecraft mc, BlockPos pos) {
+        if (mc.player == null || mc.level == null) {
+            return false;
+        }
+
+        int reach = AtelierClient.session().workspace().selectionReach();
+        return (reach == 0 || new AABB(pos).distanceToSqr(mc.player.getEyePosition()) <= (double) reach * reach)
+                && loaded(mc, pos.getX() >> 4, pos.getZ() >> 4);
+    }
+
+    private static double loadedDistance(Minecraft mc, Vec3 eye, Vec3 view, double limit) {
+        int x = Mth.floor(view.x == 0 ? eye.x : Math.nextAfter(eye.x, Math.copySign(NO_HIT, view.x))) >> 4;
+        int z = Mth.floor(view.z == 0 ? eye.z : Math.nextAfter(eye.z, Math.copySign(NO_HIT, view.z))) >> 4;
+        int dx = view.x < 0 ? -1 : 1;
+        int dz = view.z < 0 ? -1 : 1;
+        double strideX = 16 / Math.abs(view.x);
+        double strideZ = 16 / Math.abs(view.z);
+        double nextX = view.x == 0 ? NO_HIT : ((x + (dx > 0 ? 1 : 0)) * 16 - eye.x) / view.x;
+        double nextZ = view.z == 0 ? NO_HIT : ((z + (dz > 0 ? 1 : 0)) * 16 - eye.z) / view.z;
+        double entered = 0;
+
+        // Stop at the first gap instead of treating unsent chunks as empty space.
+        while (loaded(mc, x, z)) {
+            entered = Math.min(nextX, nextZ);
+            if (entered > limit) {
+                return limit;
+            }
+            if (nextX == entered) {
+                x += dx;
+                nextX += strideX;
+            }
+            if (nextZ == entered) {
+                z += dz;
+                nextZ += strideZ;
+            }
+        }
+
+        // The block clip nudges its endpoint forward.
+        return Math.max(0, entered - Math.max(EPSILON, entered * 1e-7));
+    }
+
+    private static double boundary(double eye, double view, double min, double max) {
+        if (view > 0) {
+            return (max - eye) / view;
+        }
+        if (view < 0) {
+            return (min - eye) / view;
+        }
+        return eye >= min && eye < max ? NO_HIT : 0;
+    }
+
+    private static Ray ray(Minecraft mc, double requested) {
+        var eye = mc.player.getEyePosition();
+        var view = mc.player.getViewVector(1f).normalize();
+        var world = mc.level;
+        var border = world.getWorldBorder();
+        double low = world.getMinBuildHeight();
+        double high = world.getMaxBuildHeight();
+        int reach = AtelierClient.session().workspace().selectionReach();
+        double limit = reach == 0 ? requested : Math.min(requested, reach);
+        limit = Math.min(limit, boundary(eye.x, view.x, border.getMinX(), border.getMaxX()));
+        limit = Math.min(limit, boundary(eye.y, view.y, low, high));
+        limit = Math.min(limit, boundary(eye.z, view.z, border.getMinZ(), border.getMaxZ()));
+        if (limit <= 0) {
+            return new Ray(eye, view, 0, null);
+        }
+
+        limit = loadedDistance(mc, eye, view, limit);
+        double start = eye.y < low && view.y > 0
+                ? (low - eye.y) / view.y
+                : eye.y >= high && view.y < 0 ? (high - eye.y) / view.y : 0;
+        if (start >= limit) {
+            return new Ray(eye, view, limit, null);
+        }
+
+        var end = eye.add(view.scale(limit));
+        var hit = world.clip(new ClipContext(start == 0 ? eye : eye.add(view.scale(start)), end,
+                ClipContext.Block.OUTLINE, mc.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER,
+                mc.player));
+
+        BlockPos block = null;
+        if (hit.getType() == HitResult.Type.BLOCK) {
+            limit = Math.min(limit, eye.distanceTo(hit.getLocation()));
+            end = hit.getLocation();
+            block = hit.getBlockPos();
+        }
+
+        var entity = ProjectileUtil.getEntityHitResult(mc.player, eye, end,
+                new AABB(eye, end).inflate(1), e -> !e.isSpectator() && e.isPickable(), limit * limit);
+        if (entity != null) {
+            double distance = eye.distanceTo(entity.getLocation());
+            if (distance < limit || block == null) {
+                return new Ray(eye, view, Math.max(0, distance - EPSILON), null);
+            }
+        }
+        return new Ray(eye, view, limit, block);
+    }
+
+    private static double near(double eye, double view, double min, double max) {
+        if (view == 0) {
+            return eye >= min && eye <= max ? -NO_HIT : NO_HIT;
+        }
+        return ((view > 0 ? min : max) - eye) / view;
+    }
+
+    private static double far(double eye, double view, double min, double max) {
+        if (view == 0) {
+            return eye >= min && eye <= max ? NO_HIT : -NO_HIT;
+        }
+        return ((view > 0 ? max : min) - eye) / view;
+    }
+
+    private static double intersect(Ray ray, double x0, double y0, double z0, double x1, double y1, double z1,
+            boolean exit) {
+        var eye = ray.eye();
+        var view = ray.view();
+        double enter = Math.max(0, Math.max(near(eye.x, view.x, x0, x1),
+                Math.max(near(eye.y, view.y, y0, y1), near(eye.z, view.z, z0, z1))));
+        double leave = Math.min(far(eye.x, view.x, x0, x1),
+                Math.min(far(eye.y, view.y, y0, y1), far(eye.z, view.z, z0, z1)));
+        double distance = exit ? leave : enter;
+        return enter <= leave && distance <= ray.limit() ? distance : NO_HIT;
+    }
+
+    private static boolean nearWire(Ray ray, AABB box) {
+        return intersect(ray, box.minX - WIRE, box.minY - WIRE, box.minZ - WIRE,
+                box.maxX + WIRE, box.maxY + WIRE, box.maxZ + WIRE, false) != NO_HIT;
+    }
+
+    private static double wireDepth(double limit, double band, double a, double b, double viewA, double viewB) {
+        if (band == NO_HIT) {
+            return NO_HIT;
+        }
+
+        // Tolerance widens the grip, but a wire behind the obstruction is still not a target.
+        double depth = Math.max(0, band + (a - band * viewA) * viewA + (b - band * viewB) * viewB);
+        return depth <= limit ? depth : NO_HIT;
+    }
+
+    private static double wire(Ray ray, AABB box) {
+        var eye = ray.eye();
+        var view = ray.view();
+        double closest = NO_HIT;
+        for (int i = 0; i < 2; i++) {
+            double x = i == 0 ? box.minX : box.maxX;
+            double y = i == 0 ? box.minY : box.maxY;
+            for (int j = 0; j < 2; j++) {
+                double ySide = j == 0 ? box.minY : box.maxY;
+                double z = j == 0 ? box.minZ : box.maxZ;
+                double horizontal = intersect(ray, box.minX, y - WIRE, z - WIRE,
+                        box.maxX, y + WIRE, z + WIRE, false);
+                double vertical = intersect(ray, x - WIRE, box.minY, z - WIRE,
+                        x + WIRE, box.maxY, z + WIRE, false);
+                double lateral = intersect(ray, x - WIRE, ySide - WIRE, box.minZ,
+                        x + WIRE, ySide + WIRE, box.maxZ, false);
+                closest = Math.min(closest, wireDepth(ray.limit(), horizontal, y - eye.y, z - eye.z, view.y, view.z));
+                closest = Math.min(closest, wireDepth(ray.limit(), vertical, x - eye.x, z - eye.z, view.x, view.z));
+                closest = Math.min(closest, wireDepth(ray.limit(), lateral, x - eye.x, ySide - eye.y, view.x, view.y));
+            }
+        }
+        return closest;
+    }
+
+    private static Handle endpoint(Ray ray, Anchors.Anchor anchor, BlockPos cell, Handle chosen) {
+        var box = new AABB(cell);
+        double distance = nearWire(ray, box) ? wire(ray, box) : NO_HIT;
+        if (distance != NO_HIT && (chosen == null || distance < chosen.distance()
+                || (distance == chosen.distance() && chosen.move()))) {
+            return new Handle(anchor, cell, false, distance);
+        }
+        return chosen;
+    }
+
+    private static Pointing pointing(Ray ray, Anchors anchors, List<Anchors.Anchor> entries, boolean handles) {
+        if (ray.limit() <= 0 || entries.isEmpty()) {
+            return NO_POINTING;
+        }
+
+        Anchors.Anchor outline = null;
+        double nearest = NO_HIT;
+        Handle handle = null;
+
+        for (var anchor : entries) {
+            if (!anchors.shown(anchor)) {
+                continue;
+            }
+            var box = anchor.bounds().aabb();
+            boolean inside = box.contains(ray.eye());
+            double distance = intersect(ray, box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ, inside);
+            if (distance < nearest) {
+                outline = anchor;
+                nearest = distance;
+            }
+
+            if (!handles || !nearWire(ray, box) || !anchors.editable(anchor)) {
+                continue;
+            }
+
+            handle = endpoint(ray, anchor, anchor.from(), handle);
+            handle = endpoint(ray, anchor, anchor.to(), handle);
+            double edge = wire(ray, box);
+            if (edge != NO_HIT && (handle == null || edge < handle.distance())) {
+                var point = BlockPos.containing(ray.at(edge));
+                var min = anchor.bounds().min();
+                var max = anchor.bounds().max();
+                var cell = new BlockPos(Math.clamp(point.getX(), min.getX(), max.getX()),
+                        Math.clamp(point.getY(), min.getY(), max.getY()),
+                        Math.clamp(point.getZ(), min.getZ(), max.getZ()));
+                handle = new Handle(anchor, cell, true, edge);
+            }
+        }
+
+        return new Pointing(handle != null ? handle.anchor() : outline, handle);
+    }
+
+    public static Anchors.Anchor pointed(Minecraft mc) {
+        if (!worldSelection(mc)) {
             return null;
         }
 
         var anchors = AtelierClient.session().anchors();
-        if (anchors.dragging()) {
+        var entries = anchors.entries();
+        if (entries.isEmpty()) {
             return null;
         }
-        var eye = mc.player.getEyePosition();
-        var view = mc.player.getViewVector(1f);
-        var end = anchors.visibleEnd(eye,
-                eye.add(view.scale(AtelierControls.reach(mc))));
-        Handle closest = null;
-        var hits = anchors.regionsAlong(eye, end);
-
-        for (var a : hits) {
-            if (anchors.editable(a)) {
-                for (var p : List.of(a.from(), a.to())) {
-                    var grip = new AABB(p);
-                    var hit = grip.clip(eye, end).orElse(null);
-                    if (hit != null && (closest == null || eye.distanceTo(hit) < closest.distance())) {
-                        closest = new Handle(a, p, false, eye.distanceTo(hit));
-                    }
-                }
-            }
-        }
-
-        if (closest != null) {
-            return closest;
-        }
-        for (var a : hits) {
-            if (!anchors.editable(a)) {
-                continue;
-            }
-
-            var box = a.bounds().aabb();
-            boolean inside = box.contains(eye);
-            var point = (inside ? box.clip(end, eye) : box.clip(eye, end)).orElse(null);
-            if (point == null) {
-                continue;
-            }
-
-            var cell = BlockPos.containing(point.add(view.scale(inside ? -.001 : .001)));
-            if (!a.bounds().contains(cell)) {
-                continue;
-            }
-            double[] gaps = {Math.abs(point.x - box.minX), Math.abs(point.x - box.maxX), Math.abs(point.y - box.minY),
-                    Math.abs(point.y - box.maxY), Math.abs(point.z - box.minZ), Math.abs(point.z - box.maxZ)};
-            int edges = 0;
-
-            for (double gap : gaps) {
-                if (gap < .20) {
-                    edges++;
-                }
-            }
-
-            if (edges > 1) {
-                return new Handle(a, cell, true, eye.distanceTo(point));
-            }
-        }
-        return null;
+        return pointing(ray(mc, NO_HIT), anchors, entries,
+                active(mc) && !anchors.dragging() && !Screen.hasAltDown()).anchor();
     }
 
     static boolean grab(Minecraft mc) {
-        dragOrigin = null;
-        var h = handle(mc);
-        if (h == null || !AtelierClient.session().anchors().beginEdit(h.anchor(), h.cell(), h.move())) {
+        grip = null;
+        partial = 0;
+        var anchors = AtelierClient.session().anchors();
+        if (!active(mc) || Screen.hasAltDown() || anchors.dragging()) {
+            return false;
+        }
+        var entries = anchors.entries();
+        if (entries.isEmpty()) {
             return false;
         }
 
-        distanceAtGrab = h.distance();
-        dragOrigin = mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(distanceAtGrab));
-        dragGrip = h.cell();
+        var ray = ray(mc, NO_HIT);
+        var handle = pointing(ray, anchors, entries, true).handle();
+        if (handle == null || !anchors.beginEdit(handle.anchor(), handle.cell(), handle.move())) {
+            return false;
+        }
+
+        grip = new DragGrip(handle.cell(), ray.at(handle.distance()), handle.distance());
         return true;
+    }
+
+    static BlockPos aim(Minecraft mc, boolean air) {
+        if (air) {
+            return BlockPos.containing(mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(airDistance)));
+        }
+        return ray(mc, NO_HIT).block();
     }
 
     static BlockPos target(Minecraft mc) {
         var anchors = AtelierClient.session().anchors();
+        if (!active(mc)) {
+            return null;
+        }
         if (Screen.hasAltDown()) {
             anchors.holdAir();
         }
-
-        if (dragOrigin == null || !anchors.editing() || anchors.airDrag()) {
-            return AtelierControls.aim(mc, anchors.airDrag());
+        if (anchors.airDrag()) {
+            return aim(mc, true);
         }
-        var delta = mc.player.getEyePosition().add(mc.player.getViewVector(1f).scale(distanceAtGrab))
-                .subtract(dragOrigin);
-        if (AtelierClient.session().anchors().sizing()) {
-            if (delta.lengthSqr() < 0.000001) {
-                return dragGrip;
+
+        BlockPos point;
+        if (grip != null && anchors.editing()) {
+            var ray = ray(mc, grip.distance() + EPSILON);
+            if (ray.limit() + EPSILON < grip.distance()) {
+                return null;
             }
-
-            return AtelierControls.aim(mc, false);
+            var delta = ray.at(grip.distance()).subtract(grip.origin());
+            point = grip.cell().offset((int) Math.round(delta.x), (int) Math.round(delta.y),
+                    (int) Math.round(delta.z));
+        } else {
+            point = aim(mc, false);
         }
-        return dragGrip.offset((int) Math.round(delta.x), (int) Math.round(delta.y), (int) Math.round(delta.z));
+        return point != null && inReach(mc, anchors.dragTarget(point)) ? point : null;
     }
 
     private static final int AXIOM_HINT = 0x80ffffff;
@@ -171,12 +385,7 @@ public final class SelectionTool implements BuilderTool {
         if (mc.level != null && ScratchSpace.isScratch(mc.level.dimension())) {
             return mc.screen == null && !mc.options.hideGui ? hints : null;
         }
-        return BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
-                && !ContextMenuManager.getInstance().isActive() ? hints : null;
-    }
-
-    static int distance() {
-        return airDistance;
+        return active(mc) ? hints : null;
     }
 
     static String airKey() {
@@ -191,28 +400,34 @@ public final class SelectionTool implements BuilderTool {
         return "Alt";
     }
 
-    public static BlockPos airPreview(Minecraft client) {
-        if (client.screen != null || client.player == null || client.level == null
-                || ContextMenuManager.getInstance().isActive() || !BuilderToolManager.isToolSlotActive()
-                || !BuilderToolManager.selectedToolIs(SelectionTool.class) || !Screen.hasAltDown()) {
+    public static BlockPos cursorPreview(Minecraft client) {
+        if (!active(client)) {
             return null;
         }
 
-        return AtelierControls.aim(client, true);
+        var anchors = AtelierClient.session().anchors();
+        if (airMode(anchors)) {
+            return aim(client, true);
+        }
+        if (anchors.dragging()) {
+            return null;
+        }
+
+        var ray = ray(client, NO_HIT);
+        if (ray.block() != null) {
+            var entries = anchors.entries();
+            return entries.isEmpty() || pointing(ray, anchors, entries, true).handle() == null ? ray.block() : null;
+        }
+
+        return outsideCursor(client, ray.eye(), ray.view());
     }
 
-    public static BlockPos cursorPreview(Minecraft client) {
-        if (client.player == null || client.level == null || !active(client)) {
+    private static BlockPos outsideCursor(Minecraft mc, Vec3 eye, Vec3 view) {
+        if (eye.y >= mc.level.getMinBuildHeight() && eye.y < mc.level.getMaxBuildHeight()) {
             return null;
         }
-        var target = AtelierControls.aim(client, true);
-        if (Screen.hasAltDown()) {
-            return target;
-        }
-        // Outside the build height there is no solid block to hit.
-        return !Anchors.selectable(target) && AtelierControls.aim(client, false) == null
-                ? target
-                : null;
+        var pos = BlockPos.containing(eye.add(view));
+        return Anchors.selectable(pos) ? null : pos;
     }
 
     @Override
@@ -222,32 +437,33 @@ public final class SelectionTool implements BuilderTool {
 
     @Override
     public EnumSet<AxiomPermission> requiredPermissions() {
-        return EnumSet.of(AxiomPermission.BUILD_SECTION);
+        return EnumSet.noneOf(AxiomPermission.class);
     }
 
     @Override
     public void leftClick(HitResult hit) {
-        AtelierControls.corner(false, hit);
+        if (active(Minecraft.getInstance())) {
+            AtelierControls.corner(false);
+        }
     }
 
     @Override
     public void rightClick(HitResult hit) {
-        AtelierControls.corner(true, hit);
+        if (active(Minecraft.getInstance())) {
+            AtelierControls.corner(true);
+        }
     }
 
     @Override
     public boolean setPos1(BlockPos pos) {
-        if (Minecraft.getInstance().options.hideGui || !AtelierControls.inReach(pos)) {
-            return false;
-        }
-
-        return AtelierClient.session().anchors().add(pos);
+        var mc = Minecraft.getInstance();
+        return active(mc) && inReach(mc, pos) && AtelierClient.session().anchors().add(pos);
     }
 
     @Override
     public boolean setPos2(BlockPos pos) {
-        return !Minecraft.getInstance().options.hideGui && AtelierControls.inReach(pos)
-                && AtelierClient.session().anchors().extend(pos);
+        var mc = Minecraft.getInstance();
+        return active(mc) && inReach(mc, pos) && AtelierClient.session().anchors().extend(pos);
     }
 
     @Override
@@ -256,66 +472,124 @@ public final class SelectionTool implements BuilderTool {
     }
 
     public static boolean active(Minecraft mc) {
-        return !mc.options.hideGui && mc.screen == null && BuilderToolManager.isToolSlotActive()
-                && BuilderToolManager.selectedToolIs(SelectionTool.class)
+        return worldSelection(mc) && AtelierClient.session().usageAllowed()
+                && BuilderToolManager.isToolSlotActive() && BuilderToolManager.selectedToolIs(SelectionTool.class)
                 && !ContextMenuManager.getInstance().isActive();
     }
 
+    private enum WheelMode {
+        NONE,
+        SIZE,
+        AIR_CURSOR,
+        AIR_DRAG
+    }
+
+    private static WheelMode wheelMode = WheelMode.NONE;
+    private static boolean wheelAlt;
     private static double partial;
 
-    public static boolean wheel(double delta) {
-        var mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null || !active(mc)) {
-            return false;
+    private static boolean airMode(Anchors anchors) {
+        return anchors.dragging() ? anchors.airDrag() : Screen.hasAltDown();
+    }
+
+    private static void clearInput() {
+        grip = null;
+        partial = 0;
+        wheelMode = WheelMode.NONE;
+        wheelAlt = false;
+    }
+
+    static void updateInput(Minecraft mc) {
+        if (!active(mc)) {
+            clearInput();
+            return;
         }
 
         var anchors = AtelierClient.session().anchors();
-        boolean air = Screen.hasAltDown();
-        if (!air && !(anchors.dragging() && mc.options.keyAttack.isDown())) {
+        boolean held = anchors.dragging() && mc.options.keyAttack.isDown();
+        boolean alt = Screen.hasAltDown();
+        if (!held || !anchors.editing()) {
+            grip = null;
+        }
+        if (held && alt) {
+            anchors.holdAir();
+        }
+
+        WheelMode mode = WheelMode.NONE;
+        if (held) {
+            mode = anchors.airDrag() ? WheelMode.AIR_DRAG : anchors.sizing() ? WheelMode.SIZE : WheelMode.NONE;
+        } else if (alt) {
+            mode = WheelMode.AIR_CURSOR;
+        }
+
+        if (wheelMode != mode || wheelAlt != alt) {
+            partial = 0;
+            wheelMode = mode;
+            wheelAlt = alt;
+        }
+    }
+
+    public static boolean wheel(double delta) {
+        var mc = Minecraft.getInstance();
+        updateInput(mc);
+        if (delta == 0 || wheelMode == WheelMode.NONE) {
+            return false;
+        }
+
+        boolean air = wheelMode != WheelMode.SIZE;
+        if (air && (delta < 0 && airDistance == 1 || delta > 0 && airDistance == Integer.MAX_VALUE)) {
+            partial = 0;
             return false;
         }
         if (partial * delta < 0) {
             partial = 0;
         }
 
-        partial += delta;
-        int amount = (int) partial;
-        partial -= amount;
-        if (air) {
-            airDistance = Math.clamp((long) airDistance + amount, 1, Integer.MAX_VALUE);
-        } else {
-            var v = mc.player.getViewVector(1f);
-            Direction axis;
-            if (Math.abs(v.y) >= Math.max(Math.abs(v.x), Math.abs(v.z))) {
-                axis = v.y > 0 ? Direction.UP : Direction.DOWN;
-            } else if (Math.abs(v.x) >= Math.abs(v.z)) {
-                axis = v.x > 0 ? Direction.EAST : Direction.WEST;
-            } else {
-                axis = v.z > 0 ? Direction.SOUTH : Direction.NORTH;
-            }
-
-            anchors.scroll(axis, amount);
+        double sum = partial + delta;
+        int steps = (int) sum;
+        partial = sum % 1;
+        if (steps == 0) {
+            return true;
         }
-        return true;
+        if (air) {
+            airDistance = Math.clamp((long) airDistance + steps, 1, Integer.MAX_VALUE);
+            return true;
+        }
+
+        var view = mc.player.getViewVector(1f);
+        Direction axis;
+        if (Math.abs(view.y) >= Math.max(Math.abs(view.x), Math.abs(view.z))) {
+            axis = view.y > 0 ? Direction.UP : Direction.DOWN;
+        } else if (Math.abs(view.x) >= Math.abs(view.z)) {
+            axis = view.x > 0 ? Direction.EAST : Direction.WEST;
+        } else {
+            axis = view.z > 0 ? Direction.SOUTH : Direction.NORTH;
+        }
+
+        if (AtelierClient.session().anchors().scroll(axis, steps, point -> inReach(mc, point))) {
+            return true;
+        }
+        partial = 0;
+        return false;
     }
 
     @Override
     public boolean shouldRenderBlockOutline(BlockPos pos) {
-        return !Screen.hasAltDown() && !AtelierClient.session().anchors().airDrag();
+        return !active(Minecraft.getInstance());
     }
 
     @Override
     public void reset(boolean apply) {
         feedback = null;
         hints = null;
+        clearInput();
         AtelierClient.session().anchors().finishDrag();
     }
 
     @Override
     public void renderScreen(GuiGraphics graphics, int width, int height, float tick) {
         var mc = Minecraft.getInstance();
-        if (!mc.options.hideGui && mc.level != null
-                && !ScratchSpace.isScratch(mc.level.dimension())) {
+        if (mc.level != null && !ScratchSpace.isScratch(mc.level.dimension()) && active(mc)) {
             drawHints(graphics, width, height);
         }
     }
@@ -327,29 +601,31 @@ public final class SelectionTool implements BuilderTool {
         }
 
         var anchors = AtelierClient.session().anchors();
-        var cursor = cursorPreview(mc);
-        boolean air = cursor != null && Screen.hasAltDown();
-        boolean invalid = anchors.rejectedDrag() != null
-                || !anchors.dragging() && cursor != null && !Anchors.selectable(cursor);
-        var point = anchors.dragging() ? null : anchors.extendablePoint();
-        // Keep the hints below the selected block when Alt is released.
+        boolean air = airMode(anchors);
+        boolean dragging = anchors.dragging();
+        var ray = !air && !dragging ? ray(mc, NO_HIT) : null;
+        var cursor = air
+                ? aim(mc, true)
+                : ray == null
+                        ? null
+                        : ray.block() != null ? ray.block() : outsideCursor(mc, ray.eye(), ray.view());
+        boolean valid = Anchors.selectable(cursor);
+        String warning = anchors.rejectedDrag() != null
+                ? anchors.dragOutOfBounds() ? "atelier.hint.out_of_bounds" : "atelier.hint.selection_blocked"
+                : !dragging && cursor != null && !valid ? "atelier.hint.out_of_bounds" : null;
+        var point = !dragging && valid ? anchors.extendablePoint() : null;
         float distance = air ? airDistance : 0;
-        if (!air && point != null && AtelierClient.session().workspace().showRegions()) {
-            var eye = mc.player.getEyePosition();
-            var box = point.bounds().aabb();
-            if (box.clip(eye, eye.add(mc.player.getViewVector(1f).scale(eye.distanceTo(box.getCenter()) + 1)))
-                    .isPresent()) {
-                distance = (float) eye.distanceTo(box.getCenter());
-            }
+        var handle = ray == null ? null : pointing(ray, anchors, anchors.entries(), true).handle();
+        if (handle != null) {
+            distance = (float) handle.distance();
         }
 
         int clearance = distance > 0
                 ? Math.min(Math.max(0, height / 2 - 110), Math.round(height * .85f / distance))
                 : 0;
         var help = new ArrayList<Hint>(5);
-        if (invalid || feedback != null && System.nanoTime() < feedbackUntil) {
-            help.add(new Hint(I18n.get(invalid ? "atelier.hint.out_of_bounds" : feedback), null, "",
-                    Panel.alpha(Panel.RED, .8f)));
+        if (warning != null || feedback != null && System.nanoTime() < feedbackUntil) {
+            help.add(new Hint(I18n.get(warning != null ? warning : feedback), null, "", Panel.alpha(Panel.RED, .8f)));
         }
 
         if (anchors.dragHints()) {
@@ -358,17 +634,26 @@ public final class SelectionTool implements BuilderTool {
                 help.add(Hint.text(I18n.get("atelier.hint.stretch")));
             }
 
-            help.add(Hint.text(I18n.get("atelier.hint.alt", airKey())));
-        } else {
-            var h = handle(mc);
-            help.add(Hint.key(h != null
-                    ? (h.move() ? "atelier.hint.move" : "atelier.hint.endpoint")
-                    : "atelier.hint.select", mc.options.keyAttack));
-            if (point != null) {
-                help.add(Hint.key("atelier.hint.extend", mc.options.keyUse));
+            if (!air) {
+                help.add(Hint.text(I18n.get("atelier.hint.alt", airKey())));
             }
-
-            help.add(Hint.key("atelier.hint.drag", mc.options.keyAttack));
+        } else {
+            if (!dragging) {
+                if (handle != null) {
+                    String subject = handle.anchor().title();
+                    if (!handle.move()) {
+                        subject += " (" + handle.cell().toShortString() + ")";
+                    }
+                    help.add(Hint.key(handle.move() ? "atelier.hint.move" : "atelier.hint.endpoint",
+                            mc.options.keyAttack).subject(subject));
+                } else if (valid) {
+                    help.add(Hint.key("atelier.hint.select", mc.options.keyAttack));
+                    help.add(Hint.key("atelier.hint.drag", mc.options.keyAttack));
+                }
+                if (point != null) {
+                    help.add(Hint.key("atelier.hint.extend", mc.options.keyUse).subject(point.title()));
+                }
+            }
             if (!air) {
                 help.add(Hint.text(I18n.get("atelier.hint.alt", airKey())));
             }
@@ -384,6 +669,13 @@ public final class SelectionTool implements BuilderTool {
     private record Hint(String before, ResourceLocation icon, String after, int color) {
         static Hint text(String value) {
             return new Hint(value, null, "", AXIOM_HINT);
+        }
+
+        Hint subject(String name) {
+            String label = " (" + name + ")";
+            return icon == null
+                    ? new Hint(before + label, null, after, color)
+                    : new Hint(before, icon, after + label, color);
         }
 
         static Hint key(String name, KeyMapping mapping) {
@@ -438,16 +730,15 @@ public final class SelectionTool implements BuilderTool {
                 g.drawString(font, hint.before, iconX - font.width(hint.before), line, hint.color);
                 RenderSystem.enableBlend();
                 g.setColor(1, 1, 1, (AXIOM_HINT >>> 24) / 255f);
-
                 try {
                     g.blit(hint.icon, iconX, line - 4, 0f, 0f, 16, 16, 16, 16);
                 } finally {
                     g.setColor(1, 1, 1, 1);
                     RenderSystem.disableBlend();
                 }
-
                 g.drawString(font, Panel.fit(font, hint.after, x + w - iconX - 24), iconX + 16, line, hint.color);
             }
+
             line += 13;
         }
     }

@@ -22,10 +22,15 @@ final class ModelRequestsTest {
     void hasThreeFixedRoundsAndHonorsTheLongerServerWait() {
         var attempts = new AtomicInteger();
         var delays = new ArrayList<Long>();
+        var retries = new ArrayList<ModelRequests.Retry>();
         var future = ModelRequests.send(Runnable::run, () -> {
             long seconds = attempts.incrementAndGet() == 3 ? 120 : 0;
             return CompletableFuture.failedFuture(
-                    new ServiceError("HTTP 429", "rate_limit_exceeded", Duration.ofSeconds(seconds), false));
+                    new ServiceError("HTTP 429  rate_limit_exceeded", "Slow down", Duration.ofSeconds(seconds), false));
+        }, retry -> {
+            if (retry != null) {
+                retries.add(retry);
+            }
         }, delay -> {
             delays.add(delay.toSeconds());
             return CompletableFuture.completedFuture(null);
@@ -33,6 +38,10 @@ final class ModelRequestsTest {
         assertThrows(CompletionException.class, future::join);
         assertEquals(15, attempts.get());
         assertEquals(List.of(2L, 2L, 120L, 2L, 30L, 2L, 2L, 2L, 2L, 60L, 2L, 2L, 2L, 2L), delays);
+        assertEquals(List.of("1:2", "1:3", "1:4", "1:5", "2:1", "2:2", "2:3", "2:4", "2:5",
+                "3:1", "3:2", "3:3", "3:4", "3:5"),
+                retries.stream().map(retry -> retry.round() + ":" + retry.attempt()).toList());
+        assertTrue(retries.stream().allMatch(retry -> "HTTP 429".equals(retry.reason())));
         var headers = HttpHeaders.of(Map.of("Retry-After", List.of("Wed, 21 Oct 2015 07:28:00 GMT")),
                 (n, v) -> true);
         assertEquals(Duration.ofSeconds(90),
@@ -46,15 +55,36 @@ final class ModelRequestsTest {
                 "quota exhausted", "insufficient_credits", "余额已耗尽")) {
             assertFalse(ModelRequests.temporary(new ServiceError("HTTP 429", detail)));
         }
-        assertFalse(ModelRequests.temporary(new ServiceError("HTTP 403", "rate_limit_exceeded")));
+        assertFalse(ModelRequests.temporary(new ServiceError("HTTP 403  rate_limit_exceeded", "")));
+        assertFalse(ModelRequests.temporary(new ServiceError("HTTP 503", "chatpass_v2_scope_not_authorized")));
+        assertFalse(ModelRequests.temporary(new ServiceError("HTTP 503", "maximum context length exceeded")));
         assertFalse(ModelRequests.temporary(new IllegalArgumentException("server_error")));
         assertTrue(ModelRequests.temporary(new ServiceError("HTTP 503", "unavailable")));
     }
 
     @Test
+    void exposesFirstEventAndIdleTimeoutsButDoesNotRetryAbsoluteTimeout() {
+        var failures = new ArrayList<>(List.of(
+                new ServiceError(ModelRequests.FIRST_EVENT_TIMEOUT, "", Duration.ZERO, true),
+                new ServiceError(ModelRequests.STREAM_IDLE_TIMEOUT, "", Duration.ZERO, true),
+                new ServiceError("Stream reached its absolute time limit", "")));
+        var reasons = new ArrayList<String>();
+        var result = ModelRequests.send(Runnable::run, () -> CompletableFuture.failedFuture(failures.removeFirst()),
+                retry -> {
+                    if (retry != null) {
+                        reasons.add(retry.reason());
+                    }
+                }, delay -> CompletableFuture.completedFuture(null));
+        var error = assertThrows(CompletionException.class, result::join);
+        assertEquals("Stream reached its absolute time limit", error.getCause().getMessage());
+        assertEquals(List.of(ModelRequests.FIRST_EVENT_TIMEOUT, ModelRequests.STREAM_IDLE_TIMEOUT), reasons);
+    }
+
+    @Test
     void cancelsEitherAnActiveRequestOrItsScheduledRetry() {
         var pending = new CompletableFuture<String>();
-        var inFlight = ModelRequests.send(Runnable::run, () -> pending);
+        var inFlight = ModelRequests.send(Runnable::run, () -> pending, retry -> {
+        });
         inFlight.cancel(true);
         assertTrue(pending.isCancelled());
 
@@ -63,6 +93,7 @@ final class ModelRequestsTest {
         var delayed = ModelRequests.send(Runnable::run, () -> {
             attempts.incrementAndGet();
             return CompletableFuture.failedFuture(new ServiceError("HTTP 502", "upstream"));
+        }, retry -> {
         }, delay -> timer);
         delayed.cancel(true);
         assertTrue(timer.isCancelled());

@@ -42,16 +42,25 @@ final class ScratchReportTest {
         assertEquals("0 0, 0, 0 minecraft:stone", trace.get(0).getAsString());
         assertEquals("1 0, 0, 0 minecraft:air", trace.get(1).getAsString());
         assertEquals("65 0, 0, 0 minecraft:glass", trace.get(64).getAsString());
+        var history = first.getAsJsonObject("updateHistory");
+        assertEquals("snapshot_refresh", history.get("scope").getAsString());
+        assertEquals("first_64_then_latest_per_cell", history.get("retention").getAsString());
+        assertEquals(1, history.get("coalesced").getAsLong());
         var last = new JsonObject();
         report.updates(last, box, first.get("nextUpdateOffset").getAsLong());
         assertEquals(129, last.getAsJsonArray("updates").size());
         assertFalse(last.has("nextUpdateOffset"));
+        assertEquals(history, last.getAsJsonObject("updateHistory"));
 
         var filtered = new JsonObject();
         report.updates(filtered, BlockBox.of(new BlockPos(1, 0, 0), box.max()), 319);
         assertEquals("64 320, 0, 0 minecraft:stone", filtered.getAsJsonArray("updates").get(0).getAsString());
+        assertEquals(history, filtered.getAsJsonObject("updateHistory"));
+
         report.clear();
-        report.updates(filtered, box, 0);
-        assertTrue(filtered.getAsJsonArray("updates").isEmpty());
+        report.updates(first, box, 0);
+        assertTrue(first.getAsJsonArray("updates").isEmpty());
+        assertFalse(first.has("nextUpdateOffset"));
+        assertEquals(0, first.getAsJsonObject("updateHistory").get("coalesced").getAsLong());
     }
 }

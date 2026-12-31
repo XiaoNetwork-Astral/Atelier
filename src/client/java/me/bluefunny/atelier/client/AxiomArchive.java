@@ -1,16 +1,27 @@
 package me.bluefunny.atelier.client;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
+import com.google.common.io.ByteStreams;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.moulberry.axiom.Axiom;
 import com.moulberry.axiom.blueprint.BlueprintHeader;
 import com.moulberry.axiom.blueprint.BlueprintIo;
@@ -19,13 +30,32 @@ import com.moulberry.axiom.downgrade.DowngradeVersionList;
 import com.moulberry.axiom.editor.schematic.SchematicLoader;
 import com.moulberry.axiom.editor.windows.save_world.SaveSchematicAction;
 import com.moulberry.axiom.utils.Authorization;
+import com.moulberry.axiom.utils.DFUHelper;
+import com.moulberry.axiom.world_modification.CompressedBlockEntity;
+
+import io.netty.buffer.Unpooled;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.ByteArrayTag;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.ShortTag;
+import net.minecraft.nbt.StreamTagVisitor;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.TagType;
+import net.minecraft.nbt.visitors.CollectFields;
+import net.minecraft.nbt.visitors.CollectToTag;
+import net.minecraft.nbt.visitors.FieldSelector;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.util.FastColor;
+
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 
 import me.bluefunny.atelier.AtelierPaths;
 import me.bluefunny.atelier.edit.Structures;
@@ -48,15 +78,11 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
             case "bp" -> Axiom.getInstance().getBlueprintDirectory();
             case "schem", "schematic", "litematic" -> SchematicLoader.getDefaultSchematicDir();
             case "nbt" -> AtelierPaths.directory(game).resolve("structures");
-            default -> throw new IllegalArgumentException(
-                    "Use bp or schem. Legacy schematic export requires an Axiom commercial license. Litematic and vanilla NBT are import-only.");
+            default -> throw new IllegalArgumentException("Use bp, schem, schematic, litematic or nbt");
         };
 
         if (directory == null) {
             throw new IllegalStateException("Axiom has not initialized its structure directory yet");
-        }
-        if (exporting && (format.equals("litematic") || format.equals("nbt"))) {
-            throw new IllegalArgumentException("Export a blueprint (.bp) or schematic (.schem or .schematic)");
         }
         if (name.toLowerCase(Locale.ROOT).endsWith("." + format)) {
             name = name.substring(0, name.length() - format.length() - 1);
@@ -72,7 +98,7 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
         }
 
         DowngradeVersion target = null;
-        if (exporting && !format.equals("bp")) {
+        if (exporting && (format.equals("schem") || format.equals("schematic"))) {
             var versions = DowngradeVersionList.getVersions();
             String selected = Values.text(args, "version", format.equals("schematic") ? "1.12" : "");
             int data = Structures.currentVersion();
@@ -84,14 +110,6 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
                     .findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("Use one of Axiom's schematic versions: " +
                             versions.stream().map(DowngradeVersion::getVersionString).toList()));
-            if (target.getMaxDataVersion() < data && !Authorization.hasCommercialLicense()) {
-                throw new IllegalStateException("Axiom requires a commercial license to export older versions");
-            }
-            if (target.getMinDataVersion() > data
-                    || (target.getMaxDataVersion() < 1631) != format.equals("schematic")) {
-                throw new IllegalArgumentException(
-                        "Choose the matching format: schematic through 1.12, schem for newer versions up to this game version");
-            }
         } else if (args.has("version")) {
             throw new IllegalArgumentException("Specify version only when exporting a schematic");
         }
@@ -99,7 +117,39 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
         return new AxiomArchive(file, name, format, target);
     }
 
-    void save(StructureClipboard data) {
+    boolean writable() {
+        return !format.equals("litematic") && !format.equals("nbt");
+    }
+
+    boolean downgrades() {
+        return target != null && target.getMaxDataVersion() < Structures.currentVersion();
+    }
+
+    String exportProblem(BlockPos size) {
+        if (!writable()) {
+            return "This format is import-only; export bp, schem or schematic";
+        }
+        if (target == null) {
+            return null;
+        }
+        if (target.getMinDataVersion() > Structures.currentVersion()
+                || (target.getMaxDataVersion() < 1631) != format.equals("schematic")) {
+            return "Use schematic through 1.12 or schem for newer versions up to this game version";
+        }
+        if (downgrades() && !Authorization.hasCommercialLicense()) {
+            return "Axiom requires a commercial license to export older versions";
+        }
+        if (size.getX() > Short.MAX_VALUE || size.getY() > Short.MAX_VALUE || size.getZ() > Short.MAX_VALUE) {
+            return "The dimensions exceed the schematic format limit";
+        }
+        return null;
+    }
+
+    long save(StructureClipboard data) {
+        var problem = exportProblem(data.region().max().subtract(data.region().min()).offset(1, 1, 1));
+        if (problem != null) {
+            throw new IllegalStateException(problem);
+        }
         var author = Minecraft.getInstance().getUser().getName();
         try {
             Files.createDirectories(file.getParent());
@@ -111,18 +161,27 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
                     try (var image = thumbnail(data); var out = Files.newOutputStream(tmp)) {
                         BlueprintIo.write(out, header, image, data.region(), data.entities(), List.of());
                     }
+                    if (!data.entities().isEmpty()) {
+                        try (var channel = FileChannel.open(tmp, StandardOpenOption.READ); var in = input(channel)) {
+                            verifyRoundTrip(data, readBlueprint(channel, in));
+                        }
+                    }
                 } else {
                     if (!new SaveSchematicAction(tmp, data.region(), data.entities(), target, name, author,
                             new CompoundTag()).run()) {
-                        throw new IllegalArgumentException(
-                                "Axiom found incompatible blocks. Choose a compatible version or resolve conversion in the editor.");
+                        throw new IllegalArgumentException("Axiom could not encode this schematic without conversion");
+                    }
+                    try (var in = Files.newInputStream(tmp)) {
+                        verifyRoundTrip(data, readSchematic(in));
                     }
                 }
 
-                if (Files.size(tmp) == 0) {
+                long size = Files.size(tmp);
+                if (size == 0) {
                     throw new IOException("Axiom returned no structure");
                 }
                 Files.move(tmp, file);
+                return size;
             } finally {
                 Files.deleteIfExists(tmp);
             }
@@ -131,28 +190,580 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
         }
     }
 
-    StructureClipboard read() {
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("No such file in the configured structure directory");
+    JsonObject inspect() {
+        var result = new JsonObject();
+        result.addProperty("file", file.getFileName().toString());
+        result.addProperty("format", format);
+        result.addProperty("formatWritable", writable());
+        result.addProperty("payloadChecked", false);
+        result.addProperty("transferVerified", false);
+        result.addProperty("transport", "paged");
+        if (format.equals("nbt")) {
+            result.addProperty("requirements", "Same DataVersion, one palette and no ordinary entities");
         }
-        try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+        try (var channel = open(); var in = input(channel)) {
+            result.addProperty("fileBytes", channel.size());
+            String problem;
             if (format.equals("bp")) {
-                try (var bp = BlueprintIo.readBlueprint(in)) {
-                    return new StructureClipboard(bp.blockRegion(), bp.blockEntities());
+                var header = BlueprintIo.readHeader(in);
+                result.addProperty("fileVersion", header.version());
+                result.addProperty("blocks", header.blockCount());
+                result.addProperty("containsAir", header.containsAir());
+                problem = blueprintProblem(header);
+                if (problem == null) {
+                    var metadata = readMetadata(blueprintPayload(in), new FieldSelector(IntTag.TYPE, "DataVersion"));
+                    version(result, optionalInt(metadata, "DataVersion"));
+                    problem = blueprintVersionProblem(metadata);
+                } else {
+                    version(result, -1);
                 }
+            } else {
+                var metadata = readMetadata(in, metadataFields());
+                var root = schematicRoot(metadata);
+                version(result, sourceVersion(root));
+                if (root.get("Version") instanceof IntTag number) {
+                    result.addProperty("fileVersion", number.getAsInt());
+                }
+                var size = dimensions(root);
+                if (size != null) {
+                    result.add("size", Values.point(size));
+                }
+                if (root.get("Metadata") instanceof CompoundTag details
+                        && details.get("TotalBlocks") instanceof IntTag count) {
+                    result.addProperty("blocks", count.getAsInt());
+                }
+                problem = sourceProblem(root, size);
             }
 
-            var nbt = NbtIo.readCompressed(in,
-                    NbtAccounter.create(Math.min(Runtime.getRuntime().maxMemory() / 8, 256L << 20)));
-            var loaded = switch (format) {
-                case "schematic" -> SchematicLoader.loadLegacy(nbt);
-                case "litematic" -> SchematicLoader.loadLitematic(nbt);
-                default -> SchematicLoader.loadSponge(nbt);
-            };
-            return new StructureClipboard(loaded.blockRegion(), loaded.blockEntities());
+            result.addProperty("formatReadable", problem == null);
+            if (problem != null) {
+                result.addProperty("reason", problem);
+            }
+            return result;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Invalid structure header", e);
+        }
+    }
+
+    StructureClipboard read() {
+        try (var channel = open(); var in = input(channel)) {
+            if (channel.size() > memoryBudget()) {
+                throw new IllegalArgumentException("Structure file exceeds available client memory");
+            }
+
+            if (format.equals("bp")) {
+                return readBlueprint(channel, in);
+            }
+            if (format.equals("nbt")) {
+                return StructureClipboard.fromTemplate(NbtIo.readCompressed(in, NbtAccounter.create(memoryBudget())));
+            }
+            return readSchematic(in);
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid or unsupported structure", e);
         }
+    }
+
+    private static StructureClipboard readBlueprint(FileChannel channel, InputStream in) throws IOException {
+        require(blueprintProblem(BlueprintIo.readHeader(in)));
+        var payload = scanBlueprint(in);
+        require(blueprintVersionProblem((CompoundTag) payload.getResult()));
+        channel.position(0);
+        try (var bp = BlueprintIo.readBlueprint(in)) {
+            if (!bp.entities().isEmpty()) {
+                throw new IllegalArgumentException("Ordinary entities cannot be transferred from this blueprint");
+            }
+            if (bp.blockEntities().size() != payload.blockEntities) {
+                throw new IllegalArgumentException("Axiom cannot preserve all blueprint block entities");
+            }
+            return new StructureClipboard(bp.blockRegion(), bp.blockEntities());
+        }
+    }
+
+    private FileChannel open() throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("No such file in the configured structure directory");
+        }
+        return FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static InputStream input(FileChannel channel) {
+        return new FilterInputStream(Channels.newInputStream(channel)) {
+            @Override
+            public int available() throws IOException {
+                return Math.clamp(channel.size() - channel.position(), 0, Integer.MAX_VALUE);
+            }
+        };
+    }
+
+    private static long memoryBudget() {
+        return Math.min(Runtime.getRuntime().maxMemory() / 8, 256L << 20);
+    }
+
+    private static InputStream blueprintPayload(InputStream in) throws IOException {
+        var prefix = new DataInputStream(in);
+        int thumbnailBytes = prefix.readInt();
+        if (thumbnailBytes < 0 || thumbnailBytes > 1_000_000) {
+            throw new IllegalArgumentException("Invalid blueprint thumbnail size");
+        }
+        prefix.skipNBytes(thumbnailBytes);
+        int payloadBytes = prefix.readInt();
+        if (payloadBytes <= 0 || payloadBytes > in.available()) {
+            throw new IllegalArgumentException("Invalid blueprint payload size");
+        }
+        return ByteStreams.limit(in, payloadBytes);
+    }
+
+    private static BlueprintContents scanBlueprint(InputStream in) throws IOException {
+        var visitor = new BlueprintContents();
+        scanMetadata(blueprintPayload(in), visitor);
+        if (!(visitor.getResult() instanceof CompoundTag) || visitor.sections == 0) {
+            throw new IllegalArgumentException("Blueprint has no block sections");
+        }
+        return visitor;
+    }
+
+    private static final class BlueprintContents extends CollectToTag {
+        private String list;
+        private int blockEntities;
+        private int sections;
+
+        @Override
+        public EntryResult visitEntry(TagType<?> type, String name) {
+            switch (name) {
+                case "DataVersion" -> {
+                    if (type != IntTag.TYPE) {
+                        throw new IllegalArgumentException("Invalid blueprint DataVersion");
+                    }
+                }
+                case "BlockRegion", "BlockEntities", "Entities" -> {
+                    if (type != ListTag.TYPE) {
+                        throw new IllegalArgumentException("Invalid blueprint " + name);
+                    }
+                    list = name;
+                }
+                default -> {
+                    return EntryResult.SKIP;
+                }
+            }
+            return super.visitEntry(type, name);
+        }
+
+        @Override
+        public ValueResult visitList(TagType<?> type, int count) {
+            if (count > 0 && type != CompoundTag.TYPE) {
+                throw new IllegalArgumentException("Invalid blueprint entries in " + list);
+            }
+            switch (list) {
+                case "BlockRegion" -> sections = count;
+                case "BlockEntities" -> blockEntities = count;
+                case "Entities" -> {
+                    if (count != 0) {
+                        throw new IllegalArgumentException(
+                                "Ordinary entities cannot be transferred from this blueprint");
+                    }
+                }
+            }
+            return ValueResult.BREAK;
+        }
+    }
+
+    private static String blueprintProblem(BlueprintHeader header) {
+        return header.version() < 0 || header.version() > BlueprintHeader.CURRENT_VERSION
+                ? "Unsupported Axiom blueprint format version " + header.version()
+                : null;
+    }
+
+    private static String blueprintVersionProblem(CompoundTag metadata) {
+        int source = optionalInt(metadata, "DataVersion");
+        return metadata.contains("DataVersion") && source <= 0
+                ? "Invalid blueprint DataVersion"
+                : newerVersion(source);
+    }
+
+    private FieldSelector[] metadataFields() {
+        return switch (format) {
+            case "nbt" -> new FieldSelector[]{new FieldSelector(IntTag.TYPE, "DataVersion"),
+                    new FieldSelector(ListTag.TYPE, "size")};
+            case "litematic" -> new FieldSelector[]{new FieldSelector(IntTag.TYPE, "Version"),
+                    new FieldSelector(IntTag.TYPE, "MinecraftDataVersion"),
+                    new FieldSelector("Metadata", IntTag.TYPE, "TotalBlocks"),
+                    new FieldSelector("Metadata", CompoundTag.TYPE, "EnclosingSize")};
+            default -> new FieldSelector[]{new FieldSelector(IntTag.TYPE, "Version"),
+                    new FieldSelector(StringTag.TYPE, "Materials"), new FieldSelector(IntTag.TYPE, "DataVersion"),
+                    new FieldSelector(ShortTag.TYPE, "Width"),
+                    new FieldSelector(ShortTag.TYPE, "Height"), new FieldSelector(ShortTag.TYPE, "Length"),
+                    new FieldSelector("Schematic", IntTag.TYPE, "Version"),
+                    new FieldSelector("Schematic", IntTag.TYPE, "DataVersion"),
+                    new FieldSelector("Schematic", ShortTag.TYPE, "Width"),
+                    new FieldSelector("Schematic", ShortTag.TYPE, "Height"),
+                    new FieldSelector("Schematic", ShortTag.TYPE, "Length")};
+        };
+    }
+
+    private static CompoundTag readMetadata(InputStream in, FieldSelector... fields) throws IOException {
+        var visitor = new CollectFields(fields);
+        scanMetadata(in, visitor);
+        if (!(visitor.getResult() instanceof CompoundTag root)) {
+            throw new IllegalArgumentException("Expected a structure compound");
+        }
+        return root;
+    }
+
+    private static void scanMetadata(InputStream in, StreamTagVisitor visitor) throws IOException {
+        var unowned = new FilterInputStream(in) {
+            @Override
+            public void close() {
+            }
+        };
+        try (var gzip = new GZIPInputStream(unowned);
+                var data = new DataInputStream(new BufferedInputStream(ByteStreams.limit(gzip, 256L << 20)))) {
+            NbtIo.parse(data, visitor, NbtAccounter.create(64L << 10));
+        }
+    }
+
+    private int sourceVersion(CompoundTag root) {
+        return optionalInt(root, format.equals("litematic") ? "MinecraftDataVersion" : "DataVersion");
+    }
+
+    private static int optionalInt(CompoundTag root, String field) {
+        var value = root.get(field);
+        if (value == null) {
+            return -1;
+        }
+        if (!(value instanceof IntTag number)) {
+            throw new IllegalArgumentException("Invalid " + field);
+        }
+        return number.getAsInt();
+    }
+
+    private CompoundTag schematicRoot(CompoundTag root) {
+        if (!format.equals("schem") || !root.contains("Schematic")) {
+            return root;
+        }
+        if (!(root.get("Schematic") instanceof CompoundTag schematic)) {
+            throw new IllegalArgumentException("Invalid Schematic compound");
+        }
+        return schematic;
+    }
+
+    private static void version(JsonObject result, int source) {
+        if (source >= 0) {
+            result.addProperty("dataVersion", source);
+        }
+        result.addProperty("currentDataVersion", Structures.currentVersion());
+    }
+
+    private BlockPos dimensions(CompoundTag root) {
+        if (format.equals("nbt")) {
+            return root.get("size") instanceof ListTag size ? Structures.readVector(size) : null;
+        }
+        if (format.equals("litematic")) {
+            if (root.get("Metadata") instanceof CompoundTag details
+                    && details.get("EnclosingSize") instanceof CompoundTag size) {
+                return integerDimensions(size);
+            }
+            return null;
+        }
+        return root.get("Width") instanceof ShortTag x && root.get("Height") instanceof ShortTag y
+                && root.get("Length") instanceof ShortTag z
+                        ? new BlockPos(x.getAsShort(), y.getAsShort(), z.getAsShort())
+                        : null;
+    }
+
+    private static BlockPos integerDimensions(CompoundTag size) {
+        return size.get("x") instanceof IntTag x && size.get("y") instanceof IntTag y
+                && size.get("z") instanceof IntTag z
+                        ? new BlockPos(x.getAsInt(), y.getAsInt(), z.getAsInt())
+                        : null;
+    }
+
+    private static boolean litematicSizeDeclared(CompoundTag root) {
+        return root.contains("Metadata") && (!(root.get("Metadata") instanceof CompoundTag details)
+                || details.contains("EnclosingSize"));
+    }
+
+    private String sourceProblem(CompoundTag root, BlockPos size) {
+        int source = sourceVersion(root);
+        if (format.equals("nbt") && source != Structures.currentVersion()) {
+            return "Vanilla NBT DataVersion must match this game (" + Structures.currentVersion()
+                    + "); use a native conversion tool before importing";
+        }
+        var newer = newerVersion(source);
+        if (newer != null) {
+            return newer;
+        }
+        int version = optionalInt(root, "Version");
+        if (format.equals("schem") && (source < 0 || version != 2 && version != 3)) {
+            return "Axiom requires Sponge schematic format version 2 or 3 and a DataVersion";
+        }
+        if (format.equals("schematic") && root.contains("Materials")
+                && (!(root.get("Materials") instanceof StringTag materials)
+                        || !materials.getAsString().equals("Alpha"))) {
+            return "Axiom only supports Alpha legacy schematic materials";
+        }
+        if (format.equals("litematic") && source < 0) {
+            return "Litematic MinecraftDataVersion is missing";
+        }
+        if (size == null
+                ? !format.equals("litematic") || litematicSizeDeclared(root)
+                : size.getX() <= 0 || size.getY() <= 0 || size.getZ() <= 0) {
+            return "Missing or invalid structure dimensions";
+        }
+        return null;
+    }
+
+    private static String newerVersion(int source) {
+        return source > Structures.currentVersion()
+                ? "File DataVersion " + source + " is newer than this game ("
+                        + Structures.currentVersion() + ")"
+                : null;
+    }
+
+    private StructureClipboard readSchematic(InputStream in) throws IOException {
+        var nbt = NbtIo.readCompressed(in, NbtAccounter.create(memoryBudget()));
+        var root = schematicRoot(nbt);
+        var size = dimensions(root);
+        require(sourceProblem(root, size));
+        long cells = 0;
+        if (!format.equals("litematic")) {
+            if (size.getX() > memoryBudget() / size.getY() / size.getZ()) {
+                throw new IllegalArgumentException("Structure dimensions exceed available client memory");
+            }
+            cells = (long) size.getX() * size.getY() * size.getZ();
+        }
+
+        rejectEntities(root);
+        if (root != nbt) {
+            rejectEntities(nbt);
+        }
+        if (root.contains("Biomes") || root.contains("BiomeData")) {
+            throw new IllegalArgumentException("Schematic biome data cannot be transferred");
+        }
+        int expectedBlockEntities;
+        if (format.equals("litematic")) {
+            expectedBlockEntities = 0;
+            long remaining = memoryBudget();
+            if (!(root.get("Regions") instanceof CompoundTag regions)) {
+                throw new IllegalArgumentException("Missing litematic regions");
+            }
+            int source = sourceVersion(root);
+            for (var name : regions.getAllKeys()) {
+                if (!(regions.get(name) instanceof CompoundTag region)) {
+                    throw new IllegalArgumentException("Invalid litematic region");
+                }
+                var extent = region.get("Size") instanceof CompoundTag dimensions
+                        ? integerDimensions(dimensions)
+                        : null;
+                if (extent == null) {
+                    throw new IllegalArgumentException("Invalid or oversized litematic region: " + name);
+                }
+                long x = Math.abs((long) extent.getX());
+                long y = Math.abs((long) extent.getY());
+                long z = Math.abs((long) extent.getZ());
+                if (x == 0 || y == 0 || z == 0 || x > remaining / y / z) {
+                    throw new IllegalArgumentException("Invalid or oversized litematic region: " + name);
+                }
+                long volume = x * y * z;
+                remaining -= volume;
+                rejectEntities(region);
+                expectedBlockEntities = Math.addExact(expectedBlockEntities, count(region, "TileEntities"));
+                validateLitematicPalette(region, name, volume, source);
+            }
+        } else if (format.equals("schematic")) {
+            if (count(root, "TileEntities") != 0) {
+                throw new IllegalArgumentException("Axiom's legacy schematic loader cannot preserve tile entities");
+            }
+            expectedBlockEntities = 0;
+            if (byteArray(root, "Blocks").length != cells || byteArray(root, "Data").length != cells) {
+                throw new IllegalArgumentException("Legacy schematic block data does not match its dimensions");
+            }
+            if (root.contains("AddBlocks")) {
+                for (byte highId : byteArray(root, "AddBlocks")) {
+                    if (highId != 0) {
+                        throw new IllegalArgumentException("Axiom cannot import extended legacy block IDs");
+                    }
+                }
+            }
+        } else {
+            CompoundTag blocks = root;
+            if (optionalInt(root, "Version") == 3) {
+                if (!(root.get("Blocks") instanceof CompoundTag section)) {
+                    throw new IllegalArgumentException("Missing schematic Blocks compound");
+                }
+                blocks = section;
+            }
+            expectedBlockEntities = count(blocks, "BlockEntities");
+            if (blocks != root) {
+                expectedBlockEntities += count(root, "BlockEntities");
+            }
+            validateSpongePalette(blocks, blocks == root ? "BlockData" : "Data", cells, sourceVersion(root));
+        }
+
+        var loaded = switch (format) {
+            case "schematic" -> SchematicLoader.loadLegacy(root);
+            case "litematic" -> SchematicLoader.loadLitematic(root);
+            default -> SchematicLoader.loadSponge(root);
+        };
+        if (!loaded.entities().isEmpty() || loaded.blockEntities().size() != expectedBlockEntities) {
+            throw new IllegalArgumentException("Axiom cannot load all entities from this file without dropping data");
+        }
+        if (cells != 0 && loaded.blockRegion().count() != cells) {
+            throw new IllegalArgumentException("Axiom could not load all schematic blocks");
+        }
+        return new StructureClipboard(loaded.blockRegion(), loaded.blockEntities());
+    }
+
+    private static void validateLitematicPalette(CompoundTag region, String name, long cells, int source) {
+        if (!(region.get("BlockStatePalette") instanceof ListTag palette) || palette.isEmpty()) {
+            throw new IllegalArgumentException("Invalid block data in litematic region " + name);
+        }
+        if (!(region.get("BlockStates") instanceof LongArrayTag packed)) {
+            throw new IllegalArgumentException("Missing block data in litematic region " + name);
+        }
+        var words = packed.getAsLongArray();
+        int bits = Math.max(2, Integer.SIZE - Integer.numberOfLeadingZeros(palette.size() - 1));
+        long length = cells * bits;
+        if (words.length != (length + 63) / 64) {
+            throw new IllegalArgumentException("Invalid block data in litematic region " + name);
+        }
+
+        long mask = (1L << bits) - 1;
+        var used = new BitSet();
+        for (long bit = 0; bit < length; bit += bits) {
+            int word = (int) (bit >>> 6);
+            int shift = (int) bit & 63;
+            long value = words[word] >>> shift;
+            if (shift + bits > 64) {
+                value |= words[word + 1] << (64 - shift);
+            }
+
+            int index = (int) (value & mask);
+            if (index >= palette.size()) {
+                throw new IllegalArgumentException("Invalid palette index in litematic region " + name);
+            }
+            if (!used.get(index)) {
+                if (!(palette.get(index) instanceof CompoundTag block)
+                        || DFUHelper.updateBlockState(block, source).result().isEmpty()) {
+                    throw new IllegalArgumentException("Unresolvable block state in litematic region " + name);
+                }
+                used.set(index);
+            }
+        }
+    }
+
+    private static void validateSpongePalette(CompoundTag blocks, String dataKey, long cells, int source) {
+        if (!(blocks.get("Palette") instanceof CompoundTag palette)) {
+            throw new IllegalArgumentException("Missing schematic palette");
+        }
+        var states = new Int2ObjectOpenHashMap<String>();
+        for (String state : palette.getAllKeys()) {
+            if (!(palette.get(state) instanceof IntTag index) || index.getAsInt() < 0
+                    || states.put(index.getAsInt(), state) != null) {
+                throw new IllegalArgumentException("Invalid or duplicate schematic palette index");
+            }
+        }
+
+        // Axiom's native loader treats missing palette indices and some unresolvable states as air.
+        var used = new IntOpenHashSet();
+        var data = new FriendlyByteBuf(Unpooled.wrappedBuffer(byteArray(blocks, dataKey)));
+        try {
+            for (long cell = 0; cell < cells; cell++) {
+                int id = data.readVarInt();
+                if (used.add(id)) {
+                    String state = states.get(id);
+                    if (state == null) {
+                        throw new IllegalArgumentException("Missing schematic palette index " + id);
+                    }
+                    requireKnownState(state, source);
+                }
+            }
+            if (data.isReadable()) {
+                throw new IllegalArgumentException("Extra schematic block data");
+            }
+        } catch (IndexOutOfBoundsException e) {
+            throw new IllegalArgumentException("Truncated schematic block data", e);
+        } finally {
+            data.release();
+        }
+    }
+
+    private static void requireKnownState(String state, int source) {
+        try {
+            var tag = DFUHelper.createBlockTag(state, source);
+            if (DFUHelper.updateBlockState(tag, source).result().isEmpty()) {
+                throw new IllegalArgumentException("Unresolvable schematic block state: " + state);
+            }
+        } catch (CommandSyntaxException e) {
+            throw new IllegalArgumentException("Invalid schematic block state: " + state, e);
+        }
+    }
+
+    private static byte[] byteArray(CompoundTag root, String field) {
+        if (!(root.get(field) instanceof ByteArrayTag bytes)) {
+            throw new IllegalArgumentException("Missing " + field);
+        }
+        return bytes.getAsByteArray();
+    }
+
+    private static void rejectEntities(CompoundTag root) {
+        if (count(root, "Entities") > 0 || count(root, "PendingBlockTicks") > 0
+                || count(root, "PendingFluidTicks") > 0) {
+            throw new IllegalArgumentException("Ordinary entities and scheduled ticks cannot be transferred");
+        }
+    }
+
+    private static int count(CompoundTag root, String key) {
+        var value = root.get(key);
+        if (value == null) {
+            return 0;
+        }
+        if (!(value instanceof ListTag list)) {
+            throw new IllegalArgumentException("Invalid " + key);
+        }
+        return list.size();
+    }
+
+    private static void require(String problem) {
+        if (problem != null) {
+            throw new IllegalArgumentException(problem);
+        }
+    }
+
+    private void verifyRoundTrip(StructureClipboard expected, StructureClipboard written) {
+        var kind = format.equals("bp") ? "Blueprint" : "Schematic conversion";
+        var min = expected.region().min();
+        var actualMin = written.region().min();
+        if (expected.region().count() != written.region().count()
+                || expected.entities().size() != written.entities().size()
+                || !expected.region().max().subtract(min).equals(written.region().max().subtract(actualMin))) {
+            throw new IllegalArgumentException(kind + " changes dimensions or loses block entity data");
+        }
+
+        var offset = actualMin.subtract(min);
+        expected.region().forEachEntry((x, y, z, state) -> {
+            var at = new BlockPos(x, y, z);
+            if (state != written.region().getBlockState(at.offset(offset))) {
+                throw new IllegalArgumentException(kind + " changes block state at " + at.toShortString());
+            }
+        });
+        for (var entry : expected.entities().long2ObjectEntrySet()) {
+            var at = BlockPos.of(entry.getLongKey());
+            var readback = written.entities().get(at.offset(offset).asLong());
+            if (expected.region().getBlockState(at).isAir()
+                    || readback == null || !contents(entry.getValue()).equals(contents(readback))) {
+                throw new IllegalArgumentException(kind + " changes block data at " + at.toShortString());
+            }
+        }
+    }
+
+    private static CompoundTag contents(CompressedBlockEntity entity) {
+        var tag = StructureClipboard.decompress(entity);
+        // The block state and relative position are checked separately from the inventory payload.
+        tag.remove("id");
+        tag.remove("x");
+        tag.remove("y");
+        tag.remove("z");
+        return tag;
     }
 
     private static NativeImage thumbnail(StructureClipboard data) {

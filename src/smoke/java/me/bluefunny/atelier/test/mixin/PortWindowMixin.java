@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Window.class)
 abstract class PortWindowMixin {
-    // Both loaders set the same window hints. NeoForge replaces the actual create call.
+    // Hook the shared hints because NeoForge replaces the window creation call.
     @Inject(method = "<init>", at = @At(value = "INVOKE", remap = false, ordinal = 5, shift = At.Shift.AFTER, target = "Lorg/lwjgl/glfw/GLFW;glfwWindowHint(II)V"))
     private void hide(CallbackInfo ci) {
         GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);

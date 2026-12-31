@@ -10,8 +10,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
-import java.util.function.BiPredicate;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -20,11 +21,13 @@ import com.google.gson.JsonObject;
 /** Per lead, confined to the game thread. Tool arguments never identify a caller. */
 public final class NativeAgents<A> {
     public static final long TIMEOUT_NANOS = 30_000_000_000L;
+    public static final long PREPARATION_TIMEOUT_NANOS = 120_000_000_000L;
     private static final String DENIED = "Atelier access not granted. Return the task to the verified lead.";
     private final Map<String, Entry<A>> entries = new HashMap<>();
     // Remember only that an ancestor needed a grant. Its actual permissions expire with the worker.
     private final Set<String> previouslyAssigned = new HashSet<>();
     private final BiConsumer<A, Boolean> release;
+    private final LongSupplier clock;
 
     private static final class Entry<A> {
         final McpServer.Peer peer;
@@ -35,7 +38,13 @@ public final class NativeAgents<A> {
         final Set<String> endedDuringVerification = new HashSet<>();
         List<String> parents = List.of();
         Assignment<A> offered;
+        boolean delivered;
+        long decisionSince;
         A worker;
+
+        boolean expired(long now) {
+            return delivered ? now - decisionSince >= TIMEOUT_NANOS : now - since >= PREPARATION_TIMEOUT_NANOS;
+        }
 
         Entry(McpServer.Peer peer, String thread, long now) {
             this.peer = peer;
@@ -45,7 +54,12 @@ public final class NativeAgents<A> {
     }
 
     public NativeAgents(BiConsumer<A, Boolean> release) {
+        this(release, System::nanoTime);
+    }
+
+    NativeAgents(BiConsumer<A, Boolean> release, LongSupplier clock) {
         this.release = release;
+        this.clock = clock;
     }
 
     public record Assignment<A>(int depth, A parent) {
@@ -123,7 +137,7 @@ public final class NativeAgents<A> {
 
     public CompletableFuture<A> request(McpServer.Peer peer, String thread, int available, int depth,
             Supplier<CompletableFuture<List<String>>> proof,
-            BiPredicate<String, Assignment<A>> ask, long now) {
+            BiFunction<String, Assignment<A>, CompletableFuture<Boolean>> ask, long now) {
         if (!peer.isOpen() || thread.isBlank() || depth < 1) {
             return denied();
         }
@@ -132,13 +146,13 @@ public final class NativeAgents<A> {
             if (old.peer != peer || old.parents.size() >= depth) {
                 return denied();
             }
-            if (old.offered != null && !valid(old)) {
+            if (old.worker == null && old.expired(now) || old.offered != null && !valid(old)) {
                 end(thread, false);
                 return denied();
             }
             return old.decision;
         }
-        if (entries.values().stream().filter(e -> !e.decision.isDone()).count() >= available) {
+        if (pendingCount() >= available) {
             return denied();
         }
 
@@ -149,7 +163,8 @@ public final class NativeAgents<A> {
                 if (entries.get(thread) != entry || entry.decision.isDone()) {
                     return;
                 }
-                if (error == null && parents != null && parents.size() < depth && peer.isOpen()) {
+                if (error == null && parents != null && parents.size() < depth && peer.isOpen()
+                        && !entry.expired(clock.getAsLong())) {
                     try {
                         if (parents.stream().anyMatch(entry.endedDuringVerification::contains)) {
                             reject(entry);
@@ -161,9 +176,20 @@ public final class NativeAgents<A> {
                         // A formerly out-of-game intermediate parent is now asking for its own restrictions.
                         // Old descendant grants cannot be reused under a different chain.
                         revokeChildren(thread);
-                        if (ask.test(entry.request, entry.offered)) {
-                            return;
-                        }
+                        ask.apply(entry.request, entry.offered).whenComplete((delivered, failure) -> {
+                            if (entries.get(thread) != entry || entry.decision.isDone()) {
+                                return;
+                            }
+                            long received = clock.getAsLong();
+                            if (failure == null && Boolean.TRUE.equals(delivered) && peer.isOpen()
+                                    && !entry.expired(received) && valid(entry)) {
+                                entry.decisionSince = received;
+                                entry.delivered = true;
+                            } else {
+                                reject(entry);
+                            }
+                        });
+                        return;
                     } catch (RuntimeException ignored) {
                         // A disconnected or busy lead cannot authorize a worker.
                     }
@@ -185,8 +211,8 @@ public final class NativeAgents<A> {
     }
 
     public A decide(String request, Function<Assignment<A>, A> grant, long now) {
-        var current = entries.values().stream().filter(e -> e.request.equals(request) && e.offered != null
-                && !e.decision.isDone() && e.peer.isOpen() && now - e.since < TIMEOUT_NANOS)
+        var current = entries.values().stream().filter(e -> e.request.equals(request) && e.delivered
+                && !e.decision.isDone() && e.peer.isOpen() && !e.expired(now))
                 .findFirst().orElseThrow(() -> new IllegalArgumentException("Unknown or expired child request"));
         if (grant == null) {
             reject(current);
@@ -198,23 +224,35 @@ public final class NativeAgents<A> {
             reject(current);
             throw new IllegalStateException(DENIED);
         }
-        current.worker = Objects.requireNonNull(grant.apply(current.offered));
+        try {
+            current.worker = Objects.requireNonNull(grant.apply(current.offered));
+        } catch (RuntimeException failure) {
+            reject(current);
+            throw failure;
+        }
         previouslyAssigned.add(current.thread);
         current.decision.complete(current.worker);
         return current.worker;
     }
 
     public String challenge(McpServer.Peer peer, String thread) {
-        return probing(peer, thread) ? entries.get(thread).request : null;
-    }
-
-    public boolean probing(McpServer.Peer peer, String thread) {
         var entry = entries.get(thread);
-        return entry != null && entry.peer == peer && entry.offered == null && !entry.decision.isDone();
+        return entry != null && entry.peer == peer && entry.offered == null && !entry.decision.isDone()
+                ? entry.request
+                : null;
     }
 
     public boolean pending() {
         return entries.values().stream().anyMatch(e -> !e.decision.isDone());
+    }
+
+    public int pendingCount() {
+        return (int) entries.values().stream().filter(e -> !e.decision.isDone()).count();
+    }
+
+    public A worker(String thread) {
+        var entry = entries.get(thread);
+        return entry != null && entry.worker != null && entry.peer.isOpen() && valid(entry) ? entry.worker : null;
     }
 
     public boolean busy() {
@@ -224,7 +262,7 @@ public final class NativeAgents<A> {
     public void tick(long now, Predicate<A> active) {
         for (var e : List.copyOf(entries.values())) {
             if (!e.peer.isOpen() || e.worker != null && !active.test(e.worker)
-                    || e.worker == null && now - e.since >= TIMEOUT_NANOS) {
+                    || e.worker == null && e.expired(now)) {
                 end(e.thread, false);
             }
         }

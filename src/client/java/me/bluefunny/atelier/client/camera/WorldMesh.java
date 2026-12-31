@@ -161,6 +161,7 @@ public final class WorldMesh {
         var box = focus.aabb().inflate(0.001);
         var selection = new ArrayList<MeshQuad>(96);
         int seen = 0;
+        // Keep the reservoir sample deterministic and compute normals only for selected quads.
         var random = new Random(42);
         for (var quad : quads) {
             var v = quad.vertices;
@@ -168,7 +169,6 @@ public final class WorldMesh {
                     (v[0].z() + v[2].z()) * 0.5)) {
                 continue;
             }
-            // Deterministic reservoir sampling avoids allocating a normal for every quad in a city block.
             seen++;
             int slot = selection.size() < 96 ? selection.size() : random.nextInt(seen);
             if (slot == selection.size() && slot < 96) {
@@ -307,7 +307,7 @@ public final class WorldMesh {
                 tangentA[2] + tangentB[2]);
         int dark = (occludes(snapshot, sideA) ? 1 : 0) + (occludes(snapshot, sideB) ? 1 : 0)
                 + (occludes(snapshot, diagonal) ? 1 : 0);
-        return Math.max(0.84f, 1.0f - dark * 0.035f);
+        return 1.0f - dark * 0.035f;
     }
 
     private static boolean occludes(Map<BlockPos, BlockState> snapshot, BlockPos pos) {

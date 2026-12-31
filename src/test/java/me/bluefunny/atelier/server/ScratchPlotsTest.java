@@ -1,67 +1,73 @@
 package me.bluefunny.atelier.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import java.util.List;
-
-import com.google.gson.JsonObject;
 
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.Level;
 
 final class ScratchPlotsTest {
     @Test
-    void reserveEveryFaceAndAvoidReusingUnloadingChunks() {
+    void simulatedAndDisplayedPlotsReserveOnlyTheirWholeColumns() {
         var plots = new ScratchPlots();
-        int last = 0;
-        for (int size : new int[]{8, 16, 32, 64, 128, 256, 512, 1024, 4095, 8206, 8207, 8208}) {
-            var box = BlockBox.of(BlockPos.ZERO, new BlockPos(size - 1, 381, size - 1));
-            var base = plots.allocate(box, -64, 384);
-            var shell = plots.shells().iterator().next();
-            assertEquals(base.offset(-1, -1, -1), shell.min());
-            assertEquals(base.offset(size, 382, size), shell.max());
-            assertEquals(-64, shell.min().getY());
-            assertEquals(319, shell.max().getY());
-            assertTrue(shell.min().getX() > last + 64);
-            assertEquals(shell.min().getX() >> 4, base.getX() >> 4);
-            assertEquals(shell.max().getZ() >> 4, (base.getZ() + size - 1) >> 4);
+        int previousEnd = 0;
+        for (int width : new int[]{16, 32, 128, 256, 1024, 4096, 8208}) {
+            var box = BlockBox.of(BlockPos.ZERO, new BlockPos(width - 1, 383, 31));
+            var base = plots.allocate(box, -64, -64, 384);
+            assertEquals(-64, base.getY());
+            assertEquals(319, base.getY() + box.max().getY());
+            assertTrue(base.getX() >= previousEnd + 96);
+            assertEquals(0, base.getX() & 15);
+            assertEquals(0, base.getZ() & 15);
+            assertEquals(width / 16, ((base.getX() + width - 1) >> 4) - (base.getX() >> 4) + 1);
 
             var display = ScratchPlots.display(base, box);
             assertEquals(base.getX(), display.getX());
-            assertEquals(-base.getZ(), display.getZ() + size - 1);
-            last = shell.max().getX();
-            plots.free(base);
+            assertEquals(base.getY(), display.getY());
+            assertEquals(0, display.getZ() & 15);
+            assertEquals(-base.getZ() - 1, display.getZ() + box.max().getZ());
+            previousEnd = base.getX() + width;
         }
     }
 
     @Test
-    void visitsMeasureDistanceFromActualPlotsIncludingTheirFarEnds() {
-        var huge = BlockBox.of(new BlockPos(2048, 64, -10240), new BlockPos(10239, 80, -2049));
-        var small = BlockBox.of(new BlockPos(18432, 64, -2049));
-        var scene = new ScratchVisits.Scene(List.of(new ScratchDisplay.Plot(huge, new ScratchCells<>(huge)),
-                new ScratchDisplay.Plot(small, new ScratchCells<>(small))), new JsonObject());
-        assertTrue(scene.inRange(new Vec3(2048, 68, -10240)));
-        assertTrue(scene.inRange(new Vec3(10239, 68, -2049)));
-        assertTrue(scene.inRange(new Vec3(18432, 64, -2049)));
-        assertTrue(scene.inRange(new Vec3(849, 65, -2049)));
-        assertFalse(scene.inRange(new Vec3(848, 65, -2049)));
-        assertFalse(scene.inRange(new Vec3(15000, 65, -2049)));
+    void fullHeightOfEachSourceFitsWithoutReservingAFloorOrRoof() {
+        var plots = new ScratchPlots();
+        var nether = BlockBox.of(BlockPos.ZERO, new BlockPos(15, 255, 15));
+        assertEquals(0, plots.allocate(nether, 0, -64, 384).getY());
+        assertEquals(-64, plots.allocate(nether, -128, -64, 384).getY());
+        assertEquals(64, plots.allocate(nether, 256, -64, 384).getY());
+        var tall = BlockBox.of(BlockPos.ZERO, new BlockPos(15, 4063, 15));
+        assertThrows(ScratchPlots.Exhausted.class, () -> plots.allocate(tall, -2032, -64, 384));
+        assertEquals(-2032, plots.allocate(tall, -2032, -2032, 4064).getY());
     }
 
     @Test
     void startsANewRowAndRejectsOverflow() {
         var plots = new ScratchPlots();
-        var box = BlockBox.of(BlockPos.ZERO, new BlockPos(20_000_000, 30, 15));
-        var first = plots.allocate(box, 0, 128);
-        var next = plots.allocate(box, 0, 128);
+        var box = BlockBox.of(BlockPos.ZERO, new BlockPos(19_999_999, 127, 15));
+        var first = plots.allocate(box, 0, 0, 128);
+        var next = plots.allocate(box, 0, 0, 128);
         assertEquals(first.getX(), next.getX());
-        assertTrue(next.getZ() - first.getZ() > box.sizeZ());
+        assertTrue(next.getZ() - first.getZ() >= box.sizeZ() + 96);
         assertThrows(IllegalArgumentException.class, () -> ScratchPlots.check(new BlockPos(Integer.MAX_VALUE, 1, 1)));
+    }
+
+    @Test
+    void aBorderFillingPlotRequiresAnotherWorldEvenAfterRelease() {
+        var plots = new ScratchPlots();
+        int size = Level.MAX_LEVEL_SIZE - 16 - 2048;
+        ScratchPlots.check(new BlockPos(size, 128, size));
+        assertThrows(IllegalArgumentException.class, () -> ScratchPlots.check(new BlockPos(16, 128, size + 16)));
+        var box = BlockBox.of(BlockPos.ZERO, new BlockPos(size - 1, 127, size - 1));
+        var base = plots.allocate(box, 0, 0, 128);
+        assertEquals(Level.MAX_LEVEL_SIZE - 16, base.getX() + size);
+        assertEquals(-Level.MAX_LEVEL_SIZE + 16, ScratchPlots.display(base, box).getZ());
+        assertThrows(ScratchPlots.Exhausted.class, () -> plots.allocate(box, 0, 0, 128));
+        assertEquals(base, new ScratchPlots().allocate(box, 0, 0, 128));
     }
 }

@@ -8,17 +8,20 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 
+import me.bluefunny.atelier.edit.BuildMaterials;
 import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.WorkOrigin;
@@ -27,6 +30,7 @@ import me.bluefunny.atelier.server.WorkOrigin;
 public final class ExactSurvey {
     static final int SNAPSHOT_BYTES = 32 * 1024 * 1024;
     private static final int WINDOW = 4096;
+    private static final int SECTION_WINDOW = 512;
     private static final Set<String> MODES = Set.of("match", "section", "clearance", "corridor", "terrain",
             "connectivity", "cavities", "walk");
     private final BlockBox bounds;
@@ -39,9 +43,9 @@ public final class ExactSurvey {
     private final SpatialMeasure.Columns columns;
     private final AirSearch air;
     private final Walkability.Search walk;
+    private final Walkability.Scope walkScope;
     private final Runs section;
-    private final String spec;
-    private final BlockState target;
+    private final WorldSurvey.MatchCount match;
     private final JsonArray samples = new JsonArray();
     private final long volume;
     private long positive;
@@ -58,7 +62,8 @@ public final class ExactSurvey {
         }
 
         var level = WorkOrigin.level(player);
-        var area = mode.equals("walk") ? Walkability.bounds(level, args) : Values.box(args);
+        var walk = mode.equals("walk") ? Walkability.scope(player, args) : null;
+        var area = walk == null ? Values.box(args) : walk.bounds();
         if (!mode.equals("section") && WorldSurvey.fitsWindow(area, Survey.MAX_VOLUME)) {
             return null;
         }
@@ -68,19 +73,24 @@ public final class ExactSurvey {
             Values.integer(args, "step", 1, 1, Survey.MAX_STEP);
         }
         String requested = mode.equals("match") ? Values.required(args, "block") : null;
-        var state = requested == null ? null : Values.state(level, requested);
-        return new ExactSurvey(area, mode, args, projection, requested, state);
+        var target = requested == null ? null : BuildMaterials.blockMatch(level, requested);
+        return new ExactSurvey(area, mode, args, projection, requested, target, walk);
     }
 
     ExactSurvey(BlockBox area, String mode, JsonObject args, Map<BlockPos, BlockState> projection, String spec,
-            BlockState target) {
+            Predicate<BlockState> target) {
+        this(area, mode, args, projection, spec, target, null);
+    }
+
+    private ExactSurvey(BlockBox area, String mode, JsonObject args, Map<BlockPos, BlockState> projection,
+            String spec, Predicate<BlockState> target, Walkability.Scope walkScope) {
         this.bounds = area;
         this.size = new WorldSurvey.Dimensions(area);
         this.mode = mode;
         this.load = Values.flag(args, "load", true);
         this.projection = projection;
-        this.spec = spec;
-        this.target = target;
+        this.match = target == null ? null : new WorldSurvey.MatchCount(spec, target);
+        this.walkScope = walkScope;
         volume = Math.multiplyExact(Math.multiplyExact(size.x(), size.y()), size.z());
         boolean detail = Values.flag(args, "detail", false);
         columns = mode.equals("terrain") || mode.equals("corridor")
@@ -95,11 +105,10 @@ public final class ExactSurvey {
             throw new IllegalArgumentException("Section offset must identify a cell in the requested region");
         }
         section = mode.equals("section") ? new Runs(offset) : null;
-        if (columns == null) {
-            // A section can contain a different state at every cell. Combine complete internal
-            // pages in one reply until the actual response budget is exhausted.
-            int limit = section == null ? WINDOW : Survey.MAX_SECTION_RUNS;
-            windows = new BlockWindows(area, limit, mode.equals("match"), offset);
+        if (walk != null) {
+            windows = null;
+        } else if (columns == null) {
+            windows = new BlockWindows(area, section == null ? WINDOW : SECTION_WINDOW, mode.equals("match"), offset);
         } else {
             var last = new BlockPos(area.max().getX(), area.min().getY(), area.max().getZ());
             windows = new BlockWindows(BlockBox.of(area.min(), last), Math.max(1, WINDOW / area.sizeY()));
@@ -196,39 +205,33 @@ public final class ExactSurvey {
     }
 
     boolean accept(BlockBox page, Function<BlockPos, BlockState> read) {
-        var measured = Survey.observing(read, this::observe);
         if (section != null) {
             done = !section.accept(page, read);
-        } else if (columns != null) {
-            boolean terrain = mode.equals("terrain");
-            columns.add(page, terrain ? read : measured, terrain ? this::observe : null);
-        } else if (air != null) {
-            air.add(page, measured);
+        } else if (columns != null && mode.equals("terrain")) {
+            columns.add(page, read, this::observe);
         } else {
-            count(page, measured);
+            var measured = Survey.observing(read, this::observe);
+            if (columns != null) {
+                columns.add(page, measured, null);
+            } else if (air != null) {
+                air.add(page, measured);
+            } else if (match != null) {
+                match.add(page, measured);
+            } else {
+                clearance(page, measured);
+            }
         }
         done |= !windows.hasNext() && air == null;
         return !done;
     }
 
-    private void count(BlockBox page, Function<BlockPos, BlockState> measured) {
-        JsonObject part;
-        JsonArray examples;
-        if (target != null) {
-            part = WorldSurvey.match(page, spec, target, measured);
-            positive += part.get("matched").getAsLong();
-            negative += part.get("different").getAsLong();
-            unknown += part.get("unknown").getAsLong();
-            examples = part.getAsJsonArray("differences");
-        } else {
-            long cells = (long) page.sizeX() * page.sizeY() * page.sizeZ();
-            part = Survey.clearance(page, measured, cells);
-            positive += part.get("clear").getAsLong();
-            negative += part.get("blocked").getAsLong();
-            unknown += part.getAsJsonObject("volume").get("unknown").getAsLong();
-            examples = part.getAsJsonArray("blockerSamples");
-        }
-        for (var example : examples) {
+    private void clearance(BlockBox page, Function<BlockPos, BlockState> measured) {
+        long cells = (long) page.sizeX() * page.sizeY() * page.sizeZ();
+        var part = Survey.clearance(page, measured, cells);
+        positive += part.get("clear").getAsLong();
+        negative += part.get("blocked").getAsLong();
+        unknown += part.getAsJsonObject("volume").get("unknown").getAsLong();
+        for (var example : part.getAsJsonArray("blockerSamples")) {
             if (samples.size() == 32) {
                 break;
             }
@@ -253,18 +256,11 @@ public final class ExactSurvey {
             value = air.result();
         } else if (columns != null) {
             value = columns.result();
+        } else if (match != null) {
+            value = match.report(volume);
         } else {
             value = new JsonObject();
             value.addProperty("ok", true);
-            if (target != null) {
-                value.addProperty("block", spec);
-                value.addProperty("matched", positive);
-                value.addProperty("unknown", unknown);
-                value.addProperty("different", negative);
-                value.add("differences", samples);
-                return value;
-            }
-
             value.addProperty("mode", "clearance");
             Survey.addVolume(value, volume, positive + negative, unknown);
             value.addProperty("measurable", unknown == 0);
@@ -273,7 +269,8 @@ public final class ExactSurvey {
             value.add("blockerSamples", samples);
             value.addProperty("blockerSamplesTruncated", negative > samples.size());
         }
-        return Survey.finish(value, bounds, size, null, volume);
+        var result = Survey.finish(value, bounds, size, null, volume);
+        return walkScope == null ? result : walkScope.describe(result);
     }
 
     /**
@@ -337,7 +334,12 @@ public final class ExactSurvey {
         private boolean append(BlockPos pos, BlockState block) {
             JsonArray run = null;
             if (length == 0 || !Objects.equals(block, state)) {
-                run = Survey.sectionRun(pos.getX(), pos.getY(), pos.getZ(), 1, block);
+                run = new JsonArray();
+                run.add(pos.getX());
+                run.add(pos.getY());
+                run.add(pos.getZ());
+                run.add(1);
+                run.add(block == null ? "?" : BlockStateParser.serialize(block));
                 characters += run.toString().length() + (runs.isEmpty() ? 0 : 1);
             } else if (length + 1 == nextDigit) {
                 characters++;
@@ -391,8 +393,8 @@ public final class ExactSurvey {
             result.addProperty("totalCells", volume);
             if (more) {
                 result.addProperty("nextOffset", cursor);
-                result.addProperty("next", "The remaining exact states do not fit in the response page. "
-                        + "Use the same bounds and source with offset=nextOffset. Only reported cells count as read.");
+                result.addProperty("next",
+                        "Call atelier_section with the same bounds and source, setting offset=nextOffset.");
             }
             Survey.addVolume(result, cursor - offset, readable, cursor - offset - readable);
             return result;
@@ -409,7 +411,8 @@ public final class ExactSurvey {
                 tail = null;
             }
             if (cursor == offset) {
-                return Values.error("One exact block state cannot fit in a 48000-character response.");
+                return Values.error("One exact block state cannot fit in a " + Survey.MAX_RESPONSE_CHARS
+                        + "-character response.");
             }
             closeRun();
             var result = header(cursor < volume);

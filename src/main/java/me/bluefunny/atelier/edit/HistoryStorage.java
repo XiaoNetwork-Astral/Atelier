@@ -106,7 +106,7 @@ public final class HistoryStorage implements AutoCloseable {
                     // A full disk must not discard undo data or interrupt a batch that has already written blocks.
                     if (!failed) {
                         LoggerFactory.getLogger("Atelier")
-                                .warn("History storage unavailable. Retaining construction history in memory.");
+                                .warn("[Atelier] History storage unavailable. Retaining construction history in memory.");
                     }
                     failed = true;
                     return;
@@ -132,7 +132,7 @@ public final class HistoryStorage implements AutoCloseable {
                 file.close();
             }
         } catch (IOException failure) {
-            LoggerFactory.getLogger("Atelier").warn("Could not close temporary construction history");
+            LoggerFactory.getLogger("Atelier").warn("[Atelier] Could not close temporary construction history");
         }
     }
 }

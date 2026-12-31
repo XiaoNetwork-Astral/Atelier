@@ -2,6 +2,7 @@ package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -19,6 +20,11 @@ import me.bluefunny.atelier.protocol.Values;
 /** A union of spatial selectors. Boxes stay analytical and native masks use their existing rasterizers. */
 final class BuildSelection {
     private static final int MAX_RASTERS = 16;
+    private static final Set<String> POSITIONS = Set.of("positions");
+    private static final Set<String> BOX = Set.of("shape", "from", "to");
+    private static final Set<String> BRUSH = Set.of("shape", "brush", "center", "points", "radius", "height");
+    private static final Set<String> NATIVE = Set.of("shape", "mask");
+    private static final Set<String> MASK = Set.of("from", "to", "data");
 
     private final List<BlockBox> boxes = new ArrayList<>();
     private final ShapePages<Boolean> cells = new ShapePages<>();
@@ -28,9 +34,9 @@ final class BuildSelection {
 
     void add(JsonObject selector, Consumer<Supplier<BooleanSupplier>> schedule) {
         if (selector.has("positions")) {
+            requireFields(selector, POSITIONS);
             var points = selector.get("positions");
-            if (selector.has("from") || selector.has("to") || selector.has("shape")
-                    || !points.isJsonArray() || points.getAsJsonArray().isEmpty()) {
+            if (!points.isJsonArray() || points.getAsJsonArray().isEmpty()) {
                 throw new IllegalArgumentException("A positions selector needs a non-empty array of points");
             }
 
@@ -55,31 +61,43 @@ final class BuildSelection {
         }
 
         var shape = Values.text(selector, "shape", "box");
-        if (shape.equals("box")) {
-            boxes.add(Values.box(selector));
-            return;
+        switch (shape) {
+            case "box" -> {
+                requireFields(selector, BOX);
+                boxes.add(Values.box(selector));
+                return;
+            }
+            case "brush" -> requireFields(selector, BRUSH);
+            case "native" -> {
+                requireFields(selector, NATIVE);
+                if (!selector.has("mask") || !selector.get("mask").isJsonObject()) {
+                    throw new IllegalArgumentException("A native selection requires a mask");
+                }
+                requireFields(selector.getAsJsonObject("mask"), MASK);
+            }
+            default -> throw new IllegalArgumentException("Unknown selection shape: " + shape);
         }
         if (++rasters > MAX_RASTERS) {
             throw new IllegalArgumentException("Use at most " + MAX_RASTERS + " rasterized shapes in one selection");
         }
-        if (schedule != null && (shape.equals("brush") || shape.equals("native"))) {
-            if (shape.equals("native") && (!selector.has("mask") || !selector.get("mask").isJsonObject())) {
-                throw new IllegalArgumentException("A native selection requires a mask");
-            }
+        if (schedule != null) {
             schedule.accept(() -> ShapeSteps.plan(selector, this::add, null));
-            return;
+        } else if (shape.equals("brush")) {
+            NativeBrush.emit(selector, this::addImmediate);
+        } else {
+            ShapeMask.emit(selector.getAsJsonObject("mask"), this::addImmediate);
         }
+    }
 
-        switch (shape) {
-            case "brush" -> NativeBrush.emit(selector, this::addImmediate);
-            case "native" -> {
-                if (!selector.has("mask") || !selector.get("mask").isJsonObject()) {
-                    throw new IllegalArgumentException("A native selection requires a mask");
-                }
+    boolean isEmpty() {
+        return boxes.isEmpty() && cellBounds == null;
+    }
 
-                ShapeMask.emit(selector.getAsJsonObject("mask"), this::addImmediate);
+    private static void requireFields(JsonObject selector, Set<String> fields) {
+        for (var key : selector.keySet()) {
+            if (!fields.contains(key)) {
+                throw new IllegalArgumentException("Unsupported spatial selection field: " + key);
             }
-            default -> throw new IllegalArgumentException("Unknown selection shape: " + shape);
         }
     }
 

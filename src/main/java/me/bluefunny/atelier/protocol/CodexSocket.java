@@ -15,11 +15,16 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -46,29 +51,53 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         }
     }
 
-    private final Consumer<JsonObject> notification;
+    private static final int MESSAGE_LIMIT = 4 * 1024 * 1024;
+
+    public static final class OversizedResponse extends IOException {
+        OversizedResponse() {
+            super("App-server response too large");
+        }
+    }
+
+    @FunctionalInterface
+    interface Incoming {
+        void event(JsonObject event, int size);
+
+        default void oversized(String method, String thread) throws IOException {
+            throw new IOException("App-server notification too large");
+        }
+    }
+
+    private final Incoming notification;
     private final Runnable onDisconnect;
     private final Map<Long, CompletableFuture<JsonObject>> pending = new ConcurrentHashMap<>();
     private final AtomicLong nextId = new AtomicLong();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final StringBuilder incoming = new StringBuilder();
+    private StringBuilder incoming = new StringBuilder();
+    private Oversized oversized;
     private final Object sendLock = new Object();
     private CompletableFuture<Void> sendTail = CompletableFuture.completedFuture(null);
     private volatile WebSocket socket;
     public static final URI LOCAL = URI.create("stdio://localhost");
     private volatile Process child;
     private CodexSocket upstream;
+    private Routes routes;
+    private String thread;
+    private boolean active;
+    private Opening opening;
+    private EventBuffer early;
+    private long openedAfter;
+    private final Map<String, Prompt> prompts = new HashMap<>();
 
     // One initialized pipe per game connection. Each view owns only its thread and callbacks.
     public static final class Service implements AutoCloseable {
-        private final Set<CodexSocket> views = ConcurrentHashMap.newKeySet();
         private CompletableFuture<CodexSocket> ready;
         private CodexSocket transport;
-        private volatile int epoch;
+        private Routes current;
 
         @FunctionalInterface
         interface Launcher {
-            CompletableFuture<CodexSocket> open(URI endpoint, Consumer<JsonObject> notification, Runnable lost);
+            CompletableFuture<CodexSocket> open(URI endpoint, Incoming notification, Runnable lost);
         }
 
         private final Launcher launcher;
@@ -81,96 +110,496 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
             this.launcher = launcher;
         }
 
-        private void deliver(int token, JsonObject event) {
-            if (token != epoch) {
-                return;
-            }
-            for (var view : views) {
-                if (!view.closed.get()) {
-                    view.notification.accept(event.deepCopy());
+        private void retire(Routes expected) {
+            CodexSocket pipe = null;
+            synchronized (this) {
+                if (current == expected) {
+                    current = null;
+                    ready = null;
+                    pipe = transport;
+                    transport = null;
                 }
             }
-        }
-
-        private synchronized void lost(int expected) {
-            if (expected != epoch) {
-                return;
+            expected.lost();
+            if (pipe != null) {
+                pipe.close();
             }
-            epoch++;
-            ready = null;
-            transport = null;
-            var old = List.copyOf(views);
-            views.clear();
-            old.forEach(v -> v.disconnect(new IOException("App-server stopped")));
         }
 
         public synchronized CompletableFuture<CodexSocket> attach(URI endpoint, Consumer<JsonObject> notification,
                 Runnable onDisconnect) {
             if (!LOCAL.equals(endpoint)) {
-                return connect(endpoint, notification, onDisconnect);
+                var routes = new Routes(false);
+                return connect(endpoint, routes, routes::lost)
+                        .thenApply(pipe -> routes.view(pipe, notification, onDisconnect));
             }
 
-            int token = epoch;
             if (ready == null) {
-                var launch = launcher.open(LOCAL, event -> deliver(token, event), () -> lost(token));
-                ready = launch.thenCompose(pipe -> {
+                var routes = new Routes(true);
+                current = routes;
+                var stage = new CompletableFuture<CodexSocket>();
+                ready = stage;
+                launcher.open(LOCAL, routes, () -> retire(routes)).thenCompose(pipe -> {
+                    boolean accepted;
                     synchronized (this) {
-                        if (token != epoch) {
-                            pipe.close();
-                            return CompletableFuture.failedFuture(new IOException("World changed"));
+                        accepted = current == routes;
+                        if (accepted) {
+                            transport = pipe;
                         }
-
-                        transport = pipe;
+                    }
+                    if (!accepted) {
+                        pipe.close();
+                        return CompletableFuture.failedFuture(new IOException("World changed"));
                     }
                     return CodexThreads.initialize(pipe).thenApply(ignored -> pipe);
-                });
-                var stage = ready;
-                stage.whenComplete((pipe, error) -> {
-                    if (error != null) {
-                        closeIfCurrent(token);
+                }).whenComplete((pipe, failure) -> {
+                    if (failure != null) {
+                        retire(routes);
+                        stage.completeExceptionally(failure);
+                    } else {
+                        stage.complete(pipe);
                     }
                 });
-
-                return view(stage, token, notification, onDisconnect);
+                return stage.thenApply(pipe -> routes.view(pipe, notification, onDisconnect));
             }
-            return view(ready, token, notification, onDisconnect);
+            var routes = current;
+            return ready.thenApply(pipe -> routes.view(pipe, notification, onDisconnect));
         }
 
-        private CompletableFuture<CodexSocket> view(CompletableFuture<CodexSocket> stage, int token,
-                Consumer<JsonObject> notification, Runnable onDisconnect) {
-            return stage.thenApply(pipe -> {
-                synchronized (this) {
-                    if (token != epoch || pipe.closed.get()) {
-                        throw new IllegalStateException("App-server closed");
-                    }
-
-                    var view = new CodexSocket(notification, onDisconnect);
-                    view.upstream = pipe;
-                    views.add(view);
-                    return view;
-                }
-            });
-        }
-
-        public synchronized void detach(CodexSocket view) {
-            views.remove(view);
+        public void detach(CodexSocket view) {
             view.close();
         }
 
-        private synchronized void closeIfCurrent(int token) {
-            if (token == epoch) {
-                close();
+        @Override
+        public void close() {
+            Routes routes;
+            synchronized (this) {
+                routes = current;
+            }
+            if (routes != null) {
+                retire(routes);
+            }
+        }
+    }
+
+    private record Opening(long after, boolean unbound) {
+    }
+
+    private record Routed(JsonObject event, long sequence) {
+    }
+
+    private record Prompt(String thread, JsonElement id) {
+    }
+
+    private static final class EventBuffer {
+        final List<Routed> events = new ArrayList<>();
+        final long priorGap;
+        int chars;
+        long lost;
+
+        EventBuffer(long priorGap) {
+            this.priorGap = priorGap;
+        }
+
+        boolean add(JsonObject event, long sequence, int size) {
+            if (events.size() >= 256 || size > MESSAGE_LIMIT / 4 - chars) {
+                lost = sequence;
+                return false;
+            }
+            events.add(new Routed(event, sequence));
+            chars += size;
+            return true;
+        }
+    }
+
+    private static final class Routes implements Incoming {
+        private final boolean shared;
+        private final Set<CodexSocket> views = new HashSet<>();
+        private final Map<String, CodexSocket> owners = new HashMap<>();
+        private final Map<String, EventBuffer> candidates = new HashMap<>();
+        private final Map<String, Long> ended = new LinkedHashMap<>();
+        private long sequence;
+        private long unknownGap;
+        private long expiredEnds;
+        private int unbound;
+        private boolean closed;
+        private CodexSocket pipe;
+
+        Routes(boolean shared) {
+            this.shared = shared;
+        }
+
+        synchronized CodexSocket view(CodexSocket pipe, Consumer<JsonObject> notification, Runnable onDisconnect) {
+            if (closed || pipe.closed.get()) {
+                throw new CompletionException(new IOException("App-server closed"));
+            }
+            this.pipe = pipe;
+            var view = new CodexSocket((event, size) -> notification.accept(event), onDisconnect);
+            view.upstream = pipe;
+            view.routes = this;
+            views.add(view);
+            return view;
+        }
+
+        void lost() {
+            List<CodexSocket> old;
+            synchronized (this) {
+                if (closed) {
+                    return;
+                }
+                closed = true;
+                pipe = null;
+                old = List.copyOf(views);
+                views.clear();
+                owners.clear();
+                candidates.clear();
+                ended.clear();
+                for (var view : old) {
+                    view.opening = null;
+                    view.early = null;
+                    view.prompts.clear();
+                }
+            }
+            old.forEach(view -> view.disconnect(new IOException("App-server stopped")));
+        }
+
+        private boolean contains(CodexSocket view) {
+            return !closed && views.contains(view) && !view.upstream.closed.get();
+        }
+
+        Opening begin(CodexSocket view, String knownThread) {
+            if (view.thread != null || view.opening != null
+                    || knownThread != null && owners.containsKey(knownThread)) {
+                throw new IllegalStateException("Thread cannot be opened on this view");
+            }
+            var attempt = new Opening(sequence, knownThread == null);
+            view.opening = attempt;
+            if (attempt.unbound()) {
+                unbound++;
+            } else {
+                owners.put(knownThread, view);
+                view.thread = knownThread;
+                view.early = new EventBuffer(0);
+            }
+            return attempt;
+        }
+
+        synchronized JsonObject opened(CodexSocket view, Opening attempt, JsonObject result) {
+            if (!contains(view) || view.opening != attempt) {
+                throw new CompletionException(new IOException("App-server view closed during setup"));
+            }
+            String id = text(object(result, "thread"), "id");
+            if (id == null || id.isBlank() || (attempt.unbound() ? owners.containsKey(id) : !id.equals(view.thread))) {
+                failed(view, attempt);
+                throw new IllegalStateException("App-server returned the wrong thread");
+            }
+            if (attempt.unbound()) {
+                var found = candidates.remove(id);
+                owners.put(id, view);
+                view.thread = id;
+                view.early = found == null ? new EventBuffer(unknownGap) : found;
+            }
+            view.openedAfter = attempt.after();
+            finishOpening(view);
+            return result;
+        }
+
+        synchronized void failed(CodexSocket view, Opening attempt) {
+            if (view.opening != attempt) {
+                return;
+            }
+            if (view.thread != null) {
+                owners.remove(view.thread, view);
+                discard(view.upstream, view.early);
+                view.thread = null;
+                view.early = null;
+            }
+            finishOpening(view);
+        }
+
+        private void finishOpening(CodexSocket view) {
+            if (view.opening != null && view.opening.unbound() && --unbound == 0) {
+                candidates.values().forEach(buffer -> discard(view.upstream, buffer));
+                candidates.clear();
+                unknownGap = 0;
+            }
+            view.opening = null;
+        }
+
+        synchronized void activate(CodexSocket view, String thread, Consumer<JsonObject> replay) throws IOException {
+            if (!contains(view) || view.active || view.opening != null || !thread.equals(view.thread)) {
+                throw new IOException("App-server thread not ready");
+            }
+            var buffer = view.early;
+            if (Math.max(buffer.priorGap, buffer.lost) > view.openedAfter) {
+                detach(view);
+                throw new IOException("App-server notifications missing; reread thread");
+            }
+            view.early = null;
+            view.active = true;
+            for (var routed : buffer.events) {
+                if (!contains(view)) {
+                    throw new IOException("App-server view closed during startup");
+                }
+                if (routed.sequence() > view.openedAfter) {
+                    emit(view, thread, routed.event(), replay);
+                }
+            }
+        }
+
+        synchronized void detach(CodexSocket view) {
+            if (!views.remove(view)) {
+                return;
+            }
+            owners.values().removeIf(owner -> owner == view);
+            discard(view.upstream, view.early);
+            view.early = null;
+            finishOpening(view);
+            view.prompts.values().forEach(prompt -> view.upstream.reject(prompt.id(), -32000, "Thread not available"));
+            view.prompts.clear();
+            view.disconnect(new IOException("App-server view closed"));
+            if (!shared) {
+                view.upstream.close();
             }
         }
 
         @Override
-        public synchronized void close() {
-            var pipe = transport;
-            lost(epoch);
-            if (pipe != null) {
-                pipe.close();
+        public synchronized void event(JsonObject event, int size) {
+            if (closed) {
+                return;
+            }
+            var method = text(event, "method");
+            var params = object(event, "params");
+            var id = text(params, "threadId");
+            if (id == null && "thread/started".equals(method)) {
+                id = text(object(params, "thread"), "id");
+            }
+            if (id == null) {
+                if (account(method) && !event.has("id")) {
+                    for (var view : List.copyOf(views)) {
+                        if (view.active && contains(view)) {
+                            view.notification.event(event.deepCopy(), size);
+                        }
+                    }
+                } else {
+                    reject(event);
+                }
+                return;
+            }
+            boolean request = event.has("id");
+            if (request ? !event.get("id").isJsonPrimitive() : !threadEvent(method)) {
+                return;
+            }
+            long at = ++sequence;
+            if (terminal(method)) {
+                rememberEnd(id, at);
+            }
+            var view = owners.get(id);
+            if (view != null && contains(view)) {
+                if (id.equals(view.thread) && threadEnded(method)) {
+                    detach(view);
+                } else if (view.active) {
+                    if (id.equals(view.thread) || userInput(method) || nativeLifecycle(method)) {
+                        emit(view, id, event, item -> view.notification.event(item, size));
+                    } else {
+                        reject(event);
+                    }
+                } else if (!view.early.add(event, at, size)) {
+                    reject(event);
+                    detach(view);
+                }
+            } else if (unbound > 0) {
+                var buffer = candidate(id);
+                if (buffer == null) {
+                    unknownGap = at;
+                    reject(event);
+                } else if (threadEnded(method)) {
+                    buffer.lost = at;
+                } else if (!buffer.add(event, at, size)) {
+                    reject(event);
+                }
+            } else {
+                reject(event);
             }
         }
+
+        @Override
+        public synchronized void oversized(String method, String thread) {
+            if (closed || thread == null || !threadEvent(method)) {
+                return;
+            }
+            long at = ++sequence;
+            if (terminal(method)) {
+                rememberEnd(thread, at);
+            }
+            var view = owners.get(thread);
+            if (view != null) {
+                if (thread.equals(view.thread) || nativeLifecycle(method)) {
+                    detach(view);
+                }
+            } else if (unbound > 0) {
+                var buffer = candidate(thread);
+                if (buffer == null) {
+                    unknownGap = at;
+                } else {
+                    buffer.lost = at;
+                }
+            }
+        }
+
+        private EventBuffer candidate(String thread) {
+            var buffer = candidates.get(thread);
+            if (buffer == null && candidates.size() < 16) {
+                buffer = new EventBuffer(unknownGap);
+                candidates.put(thread, buffer);
+            }
+            return buffer;
+        }
+
+        private void rememberEnd(String thread, long at) {
+            ended.remove(thread);
+            ended.put(thread, at);
+            if (ended.size() > 256) {
+                var iterator = ended.values().iterator();
+                expiredEnds = iterator.next();
+                iterator.remove();
+            }
+        }
+
+        private static void emit(CodexSocket view, String thread, JsonObject event, Consumer<JsonObject> sink) {
+            var id = event.get("id");
+            if (id != null && id.isJsonPrimitive()) {
+                if (view.prompts.containsKey(id.toString())) {
+                    return;
+                }
+                if (view.prompts.size() >= 64) {
+                    view.upstream.reject(id, -32000, "Thread not available");
+                    return;
+                }
+                view.prompts.put(id.toString(), new Prompt(thread, id));
+            } else if ("serverRequest/resolved".equals(text(event, "method"))) {
+                var resolved = object(event, "params").get("requestId");
+                var prompt = view.prompts.get(String.valueOf(resolved));
+                if (prompt != null && thread.equals(prompt.thread())) {
+                    view.prompts.remove(String.valueOf(resolved));
+                }
+            }
+            sink.accept(event);
+        }
+
+        private void reject(JsonObject event) {
+            var id = event.get("id");
+            if (id != null && pipe != null) {
+                pipe.reject(id, -32000, "Thread not available");
+            }
+        }
+
+        private static void discard(CodexSocket pipe, EventBuffer buffer) {
+            if (buffer == null) {
+                return;
+            }
+            var pending = new HashMap<String, JsonElement>();
+            for (var routed : buffer.events) {
+                var event = routed.event();
+                var id = event.get("id");
+                if (id != null) {
+                    pending.put(id.toString(), id);
+                } else if ("serverRequest/resolved".equals(text(event, "method"))) {
+                    pending.remove(String.valueOf(object(event, "params").get("requestId")));
+                }
+            }
+            pending.values().forEach(id -> pipe.reject(id, -32000, "Thread not available"));
+        }
+
+        synchronized void respond(CodexSocket view, JsonElement id, JsonObject result) {
+            if (contains(view) && view.prompts.remove(id.toString()) != null) {
+                view.upstream.respond(id, result);
+            }
+        }
+
+        synchronized long checkpoint(CodexSocket view) {
+            if (!contains(view) || !view.active) {
+                throw new IllegalStateException("App-server thread not ready");
+            }
+            return sequence;
+        }
+
+        synchronized void addNative(CodexSocket view, String thread, List<String> ancestors, long checkpoint) {
+            if (!contains(view) || !view.active || thread.isBlank() || thread.equals(view.thread)
+                    || owners.containsKey(thread) && owners.get(thread) != view
+                    || checkpoint < expiredEnds || ended.getOrDefault(thread, 0L) > checkpoint
+                    || ancestors.stream().anyMatch(id -> ended.getOrDefault(id, 0L) > checkpoint)) {
+                throw new IllegalStateException("Native thread cannot be routed");
+            }
+            owners.put(thread, view);
+        }
+
+        synchronized void removeNative(CodexSocket view, String thread) {
+            if (!thread.equals(view.thread) && owners.remove(thread, view)) {
+                view.prompts.values().removeIf(prompt -> {
+                    if (!thread.equals(prompt.thread())) {
+                        return false;
+                    }
+                    view.upstream.reject(prompt.id(), -32000, "Thread not available");
+                    return true;
+                });
+            }
+        }
+    }
+
+    private static boolean account(String method) {
+        return "account/updated".equals(method) || "account/login/completed".equals(method)
+                || "account/rateLimits/updated".equals(method);
+    }
+
+    private static boolean terminal(String method) {
+        return "turn/completed".equals(method) || threadEnded(method);
+    }
+
+    private static boolean threadEnded(String method) {
+        return "thread/closed".equals(method) || "thread/archived".equals(method);
+    }
+
+    private static boolean nativeLifecycle(String method) {
+        return terminal(method) || "turn/started".equals(method) || "serverRequest/resolved".equals(method);
+    }
+
+    private static boolean userInput(String method) {
+        return "item/tool/requestUserInput".equals(method) || "tool/requestUserInput".equals(method);
+    }
+
+    private static boolean threadEvent(String method) {
+        return terminal(method) || "thread/started".equals(method) || "thread/settings/updated".equals(method)
+                || "turn/started".equals(method) || "item/started".equals(method) || "item/completed".equals(method)
+                || "serverRequest/resolved".equals(method) || method != null && CodexRequests.supports(method);
+    }
+
+    private static JsonObject object(JsonObject parent, String key) {
+        var value = parent == null ? null : parent.get(key);
+        return value != null && value.isJsonObject() ? value.getAsJsonObject() : null;
+    }
+
+    private static String text(JsonObject parent, String key) {
+        var value = parent == null ? null : parent.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString()
+                : null;
+    }
+
+    public void activate(String thread, Consumer<JsonObject> replay) throws IOException {
+        routes.activate(this, thread, replay);
+    }
+
+    public long eventCheckpoint() {
+        return routes.checkpoint(this);
+    }
+
+    public void routeNativeThread(String thread, List<String> ancestors, long checkpoint) {
+        routes.addNative(this, thread, ancestors, checkpoint);
+    }
+
+    public void unrouteNativeThread(String thread) {
+        routes.removeNative(this, thread);
     }
 
     private static Path executable() throws IOException {
@@ -208,6 +637,10 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
 
     static CodexSocket launch(ProcessBuilder builder, Consumer<JsonObject> notification, Runnable onDisconnect)
             throws IOException {
+        return launch(builder, (event, size) -> notification.accept(event), onDisconnect);
+    }
+
+    static CodexSocket launch(ProcessBuilder builder, Incoming notification, Runnable onDisconnect) throws IOException {
         var connection = new CodexSocket(notification, onDisconnect);
         var process = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
         connection.child = process;
@@ -219,13 +652,14 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
                     for (int i = 0; i < n; i++) {
                         char c = buffer[i];
                         if (c == '\n') {
-                            if (!connection.incoming.isEmpty()) {
+                            if (connection.oversized != null || !connection.incoming.isEmpty()) {
                                 connection.parse();
                             }
                         } else if (c != '\r') {
-                            connection.incoming.append(c);
-                            if (connection.incoming.length() > 4 * 1024 * 1024) {
-                                throw new IOException("App-server message too large");
+                            if (connection.oversized == null && connection.incoming.length() < MESSAGE_LIMIT) {
+                                connection.incoming.append(c);
+                            } else {
+                                connection.skipPayload().read(c);
                             }
                         }
                     }
@@ -239,23 +673,201 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         return connection;
     }
 
+    private Oversized skipPayload() {
+        if (oversized == null) {
+            oversized = new Oversized();
+            oversized.read(incoming);
+            incoming = new StringBuilder();
+        }
+        return oversized;
+    }
+
     private void parse() throws IOException {
+        if (closed.get()) {
+            incoming.setLength(0);
+            oversized = null;
+            return;
+        }
+        if (oversized != null) {
+            var envelope = oversized;
+            oversized = null;
+            if (envelope.method != null) {
+                if (envelope.id != null) {
+                    reject(envelope.id, -32000, "App-server request too large");
+                }
+                String thread = envelope.thread;
+                if (thread == null && "thread/started".equals(envelope.method)) {
+                    thread = envelope.started;
+                }
+                notification.oversized(envelope.method, thread);
+            } else if (envelope.id != null) {
+                var result = takeResponse(envelope.id);
+                if (result != null) {
+                    result.completeExceptionally(new OversizedResponse());
+                }
+            } else {
+                throw new IOException("App-server message too large");
+            }
+            return;
+        }
+
+        int size = incoming.length();
         JsonElement parsed = JsonParser.parseString(incoming.toString());
-        incoming.setLength(0);
+        if (incoming.capacity() > 64 * 1024) {
+            incoming = new StringBuilder();
+        } else {
+            incoming.setLength(0);
+        }
         if (!parsed.isJsonObject()) {
             throw new IOException("Invalid app-server message");
         }
 
-        receive(parsed.getAsJsonObject());
+        receive(parsed.getAsJsonObject(), size);
     }
 
-    private CodexSocket(Consumer<JsonObject> notification, Runnable onDisconnect) {
+    // An over-limit message is discarded, retaining only its routing envelope, regardless of member order.
+    private static final class Oversized {
+        private final StringBuilder token = new StringBuilder();
+        private int depth;
+        private int params;
+        private int nestedThread;
+        private boolean key;
+        private boolean quoted;
+        private boolean escaped;
+        private boolean capture;
+        private boolean number;
+        private String field;
+        private JsonElement id;
+        private String method;
+        private String thread;
+        private String started;
+
+        void read(CharSequence chars) {
+            for (int i = 0; i < chars.length(); i++) {
+                read(chars.charAt(i));
+            }
+        }
+
+        void read(char c) {
+            if (quoted) {
+                append(c);
+                if (!escaped && c == '"') {
+                    quoted = false;
+                    save();
+                } else {
+                    escaped = !escaped && c == '\\';
+                }
+                return;
+            }
+            if (number) {
+                if (c != ',' && c != '}' && c != ']' && !Character.isWhitespace(c)) {
+                    append(c);
+                    return;
+                }
+                number = false;
+                save();
+            }
+
+            switch (c) {
+                case '"' -> {
+                    quoted = true;
+                    capture = scope() && (key || target());
+                    token.setLength(0);
+                    append(c);
+                }
+                case '{', '[' -> {
+                    boolean paramsObject = c == '{' && depth == 1 && "params".equals(field);
+                    boolean threadObject = c == '{' && params != 0 && depth == params && "thread".equals(field);
+                    depth++;
+                    if (paramsObject) {
+                        params = depth;
+                    } else if (threadObject) {
+                        nestedThread = depth;
+                    }
+                    key = scope() && c == '{';
+                    field = null;
+                }
+                case '}', ']' -> {
+                    if (depth == nestedThread) {
+                        nestedThread = 0;
+                    }
+                    if (depth == params) {
+                        params = 0;
+                    }
+                    depth--;
+                    key = false;
+                    field = null;
+                }
+                case ',' -> {
+                    key = scope();
+                    field = null;
+                }
+                case ':' -> key = false;
+                default -> {
+                    if (depth == 1 && "id".equals(field) && !Character.isWhitespace(c)) {
+                        number = true;
+                        capture = true;
+                        token.setLength(0);
+                        append(c);
+                    }
+                }
+            }
+        }
+
+        private boolean scope() {
+            return depth > 0 && (depth == 1 || depth == params || depth == nestedThread);
+        }
+
+        private boolean target() {
+            if (depth == 1) {
+                return "id".equals(field) || "method".equals(field);
+            }
+            return depth == params ? "threadId".equals(field) : "id".equals(field);
+        }
+
+        private void append(char c) {
+            if (capture && token.length() <= 1024) {
+                token.append(c);
+            }
+        }
+
+        private void save() {
+            if (!capture || token.length() > 1024) {
+                return;
+            }
+            JsonElement value = JsonParser.parseString(token.toString());
+            if (!value.isJsonPrimitive()) {
+                return;
+            }
+            var primitive = value.getAsJsonPrimitive();
+            if (key) {
+                field = primitive.getAsString();
+            } else if (depth == 1 && "id".equals(field)) {
+                id = primitive;
+            } else if (primitive.isString()) {
+                if (depth == 1) {
+                    method = primitive.getAsString();
+                } else if (depth == params) {
+                    thread = primitive.getAsString();
+                } else {
+                    started = primitive.getAsString();
+                }
+            }
+        }
+    }
+
+    private CodexSocket(Incoming notification, Runnable onDisconnect) {
         this.notification = Objects.requireNonNull(notification, "notification");
         this.onDisconnect = Objects.requireNonNull(onDisconnect, "onDisconnect");
     }
 
     public static CompletableFuture<CodexSocket> connect(
             URI uri, Consumer<JsonObject> notification, Runnable onDisconnect) {
+        Objects.requireNonNull(notification, "notification");
+        return connect(uri, (event, size) -> notification.accept(event), onDisconnect);
+    }
+
+    private static CompletableFuture<CodexSocket> connect(URI uri, Incoming notification, Runnable onDisconnect) {
         Objects.requireNonNull(uri, "uri");
         if (LOCAL.equals(uri)) {
             var result = new CompletableFuture<CodexSocket>();
@@ -303,7 +915,7 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
                 result.completeExceptionally(failure);
             } else if (connection.closed.get()) {
                 ws.abort();
-                result.completeExceptionally(new IllegalStateException("Connection closed during setup"));
+                result.completeExceptionally(new IOException("Connection closed during setup"));
             } else if (!result.complete(connection)) {
                 connection.close();
             }
@@ -315,14 +927,31 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     public CompletableFuture<JsonObject> request(String method, JsonObject params) {
         Objects.requireNonNull(method, "method");
         if (upstream != null) {
-            if (closed.get()) {
-                return CompletableFuture.failedFuture(new IOException("Session closed"));
-            }
+            synchronized (routes) {
+                if (!routes.contains(this)) {
+                    return CompletableFuture.failedFuture(new IOException("Session closed"));
+                }
 
-            if (method.equals("initialize")) {
-                return CompletableFuture.completedFuture(new JsonObject());
+                if (routes.shared && method.equals("initialize")) {
+                    return CompletableFuture.completedFuture(new JsonObject());
+                }
+                if (!method.equals("thread/start") && !method.equals("thread/resume")
+                        && !method.equals("thread/fork")) {
+                    return upstream.request(method, params);
+                }
+                Opening attempt;
+                try {
+                    attempt = routes.begin(this, method.equals("thread/resume") ? text(params, "threadId") : null);
+                } catch (IllegalStateException failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+                return upstream.request(method, params).thenApply(result -> routes.opened(this, attempt, result))
+                        .whenComplete((result, failure) -> {
+                            if (failure != null) {
+                                routes.failed(this, attempt);
+                            }
+                        });
             }
-            return upstream.request(method, params);
         }
 
         long id = nextId.incrementAndGet();
@@ -342,14 +971,15 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     }
 
     public void notify(String method, JsonObject params) {
+        Objects.requireNonNull(method, "method");
         if (upstream != null) {
-            if (!closed.get() && !method.equals("initialized")) {
-                upstream.notify(method, params);
+            synchronized (routes) {
+                if (routes.contains(this) && (!routes.shared || !method.equals("initialized"))) {
+                    upstream.notify(method, params);
+                }
             }
-
             return;
         }
-        Objects.requireNonNull(method, "method");
         synchronized (sendLock) {
             if (closed.get()) {
                 throw new IllegalStateException("Connection closed");
@@ -387,11 +1017,10 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
 
             return socket.sendText(text, true).thenApply(ws -> null);
         });
-        sendTail.whenComplete((ignored, failure) -> {
-            if (failure != null) {
-                disconnect(failure);
-            }
-        });
+        sendTail.exceptionallyAsync(failure -> {
+            disconnect(failure);
+            return null;
+        }, Thread::startVirtualThread);
     }
 
     @Override
@@ -403,9 +1032,10 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
     @Override
     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         try {
-            incoming.append(data);
-            if (incoming.length() > 4 * 1024 * 1024) {
-                throw new IOException("WebSocket message too large");
+            if (oversized == null && data.length() <= MESSAGE_LIMIT - incoming.length()) {
+                incoming.append(data);
+            } else {
+                skipPayload().read(data);
             }
             if (last) {
                 parse();
@@ -420,10 +1050,7 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
 
     public void respond(JsonElement id, JsonObject result) {
         if (upstream != null) {
-            if (!closed.get()) {
-                upstream.respond(id, result);
-            }
-
+            routes.respond(this, id, result);
             return;
         }
         var response = new JsonObject();
@@ -436,40 +1063,46 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
         }
     }
 
-    private void receive(JsonObject message) throws IOException {
-        if (message.has("method")) {
-            if (message.has("id") && !CodexRequests.supports(message.get("method").getAsString())) {
-                JsonObject error = new JsonObject();
-                error.addProperty("code", -32601);
-                error.addProperty("message", "Method not found");
-                JsonObject response = new JsonObject();
-                response.add("id", message.get("id").deepCopy());
-                response.add("error", error);
-
-                synchronized (sendLock) {
-                    if (!closed.get()) {
-                        queueSend(response.toString());
-                    }
-                }
-            } else {
-                notification.accept(message.deepCopy());
+    private void reject(JsonElement id, int code, String reason) {
+        if (!id.isJsonPrimitive()) {
+            return;
+        }
+        JsonObject error = new JsonObject();
+        error.addProperty("code", code);
+        error.addProperty("message", reason);
+        JsonObject response = new JsonObject();
+        response.add("id", id);
+        response.add("error", error);
+        synchronized (sendLock) {
+            if (!closed.get()) {
+                queueSend(response.toString());
             }
-
-            return;
         }
-        JsonElement id = message.get("id");
+    }
+
+    private CompletableFuture<JsonObject> takeResponse(JsonElement id) {
         if (id == null || !id.isJsonPrimitive() || !id.getAsJsonPrimitive().isNumber()) {
-            return;
+            return null;
         }
-
-        long number;
         try {
-            number = Long.parseLong(id.getAsString());
+            return pending.remove(Long.parseLong(id.getAsString()));
         } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private void receive(JsonObject message, int size) {
+        String method = text(message, "method");
+        if (method != null) {
+            if (message.has("id") && !CodexRequests.supports(method)) {
+                reject(message.get("id"), -32601, "Method not found");
+            } else {
+                notification.event(message, size);
+            }
             return;
         }
 
-        CompletableFuture<JsonObject> result = pending.remove(number);
+        CompletableFuture<JsonObject> result = takeResponse(message.get("id"));
         if (result == null) {
             return;
         }
@@ -482,7 +1115,7 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
                 result.completeExceptionally(new IOException("Invalid app-server error", invalid));
             }
         } else if (message.has("result") && message.get("result").isJsonObject()) {
-            result.complete(message.getAsJsonObject("result").deepCopy());
+            result.complete(message.getAsJsonObject("result"));
         } else {
             result.completeExceptionally(new IOException("Invalid app-server response"));
         }
@@ -552,6 +1185,10 @@ public final class CodexSocket implements AutoCloseable, WebSocket.Listener {
 
     @Override
     public void close() {
-        disconnect(new IOException("Connection closed"));
+        if (routes != null) {
+            routes.detach(this);
+        } else {
+            disconnect(new IOException("Connection closed"));
+        }
     }
 }

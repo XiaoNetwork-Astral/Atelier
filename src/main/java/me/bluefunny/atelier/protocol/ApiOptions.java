@@ -8,6 +8,9 @@ import com.google.gson.JsonObject;
 public record ApiOptions(Format format, String model, boolean vision, boolean stream, String effort,
         Double temperature, Double topP, Integer maxTokens, int timeoutSeconds, boolean autoVision,
         boolean thinkingSwitch) {
+
+    public static final int DEFAULT_MESSAGES_MAX_TOKENS = 4096;
+
     public ApiOptions(Format format, String model, boolean vision, boolean stream, String effort, Double temperature,
             Double topP, Integer maxTokens, int timeoutSeconds) {
         this(format, model, vision, stream, effort, temperature, topP, maxTokens, timeoutSeconds, false, false);
@@ -46,8 +49,9 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
                 || thinkingSwitch && format != Format.CHAT
                 || temperature != null && (!Double.isFinite(temperature) || temperature < 0
                         || temperature > (format == Format.MESSAGES ? 1 : 2))
-                || topP != null && (!Double.isFinite(topP) || topP <= 0 || topP > 1)
-                || maxTokens != null && maxTokens < 1 || timeoutSeconds < 1 || timeoutSeconds > 3600) {
+                || topP != null && (!Double.isFinite(topP) || topP < 0 || topP > 1)
+                || maxTokens != null && maxTokens < 1
+                || timeoutSeconds < 1 || timeoutSeconds > 3600) {
             throw new IllegalArgumentException("Invalid model settings");
         }
     }
@@ -57,8 +61,13 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
     }
 
     public ApiOptions withModel(String name, String level) {
-        return new ApiOptions(format, name, vision, stream, level, temperature, topP, maxTokens, timeoutSeconds,
-                autoVision, thinkingSwitch);
+        String selected = name.strip();
+        return new ApiOptions(format, selected, vision && model.equals(selected), stream, level,
+                temperature, topP, maxTokens, timeoutSeconds, autoVision, thinkingSwitch);
+    }
+
+    public int outputLimit() {
+        return maxTokens != null ? maxTokens : format == Format.MESSAGES ? DEFAULT_MESSAGES_MAX_TOKENS : 0;
     }
 
     public String label() {
@@ -83,14 +92,13 @@ public record ApiOptions(Format format, String model, boolean vision, boolean st
         if (topP != null) {
             body.addProperty("top_p", topP);
         }
-        if (maxTokens != null) {
+        int limit = outputLimit();
+        if (limit != 0) {
             body.addProperty(switch (format) {
                 case CHAT -> thinkingSwitch ? "max_tokens" : "max_completion_tokens";
                 case RESPONSES -> "max_output_tokens";
-                default -> "max_tokens";
-            }, maxTokens);
-        } else if (format == Format.MESSAGES) {
-            body.addProperty("max_tokens", 4096);
+                case MESSAGES -> "max_tokens";
+            }, limit);
         }
 
         if (effort.isEmpty()) {

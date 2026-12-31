@@ -2,6 +2,7 @@ package me.bluefunny.atelier.server;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,9 +14,10 @@ import java.util.function.Predicate;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.block.state.BlockState;
 
+import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.BuildPlan;
@@ -29,13 +31,19 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** A proposal has exactly one receipt. No page becomes visible until all of them have passed validation. */
 final class DraftAssembly implements AutoCloseable {
+    private record Guard(Edit edit, boolean projected) {
+    }
+
     private final EditPages.Writer writer;
     private final ArrayList<Edit> small = new ArrayList<>();
     private final Map<BlockPos, ObservedBlock> dependencies = new HashMap<>();
+    private Map<BlockPos, Guard> companions;
+    private Iterator<Map.Entry<Long, Map<BlockPos, Edit>>> companionSections;
     private Map<BlockPos, String> excluded = new LinkedHashMap<>();
     private final HistoryExceptions.Builder packed = new HistoryExceptions.Builder();
     private final Connections.Plan connections;
-    private BiPredicate<BlockPos, BlockState> guard = (pos, state) -> false;
+    private BiPredicate<BlockPos, BlockImage> guard = (pos, image) -> false;
+    private Predicate<BlockPos> protectedSpace = pos -> false;
     final SectionCells replaced = new SectionCells();
     final SectionCells indirect = new SectionCells();
     final List<BlockBox> regions;
@@ -64,13 +72,22 @@ final class DraftAssembly implements AutoCloseable {
     }
 
     void append(BuildPlan plan, BuildPlan.Draft part, Predicate<BlockPos> mayReplace) {
-        part.dependencies().forEach((pos, observation) -> {
-            var old = dependencies.putIfAbsent(pos, observation);
-            if (old != null && !old.equals(observation)) {
-                throw new IllegalStateException("Connection point changed during preparation. Read it again.");
+        part.dependencies().forEach(this::dependOn);
+        for (var companion : plan.companions()) {
+            var edit = companion.guard();
+            var pos = edit.pos();
+            proposal.watchCompanion(companion.chunk(), pos);
+            indirect.add(pos);
+            if (companions == null) {
+                companions = new HashMap<>();
             }
-        });
+            var prior = companions.putIfAbsent(pos, new Guard(edit, companion.projected()));
+            if (prior != null && !prior.edit().before().equals(edit.before())) {
+                throw new IllegalStateException("A linked observation changed during preparation. Read it again.");
+            }
+        }
         guard = part.protectedTarget();
+        protectedSpace = part.protectedSpace();
         if (writer == null) {
             excluded.putAll(part.excluded());
         } else {
@@ -92,6 +109,28 @@ final class DraftAssembly implements AutoCloseable {
         } else {
             writer.append(part.edits());
         }
+    }
+
+    private void dependOn(BlockPos pos, ObservedBlock observation) {
+        var old = dependencies.putIfAbsent(pos, observation);
+        if (old != null && !old.equals(observation)) {
+            throw new IllegalStateException("A reference block changed during preparation. Read it again.");
+        }
+    }
+
+    SectionCells logicalReplacements() {
+        SectionCells writes = null;
+        Iterable<Edit> edits = pages == null ? small : pages.guards();
+        for (var edit : edits) {
+            if (edit.guard() && replaced.contains(edit.pos())) {
+                if (writes == null) {
+                    writes = new SectionCells();
+                    replaced.sections(writes::add);
+                }
+                writes.remove(edit.pos());
+            }
+        }
+        return writes == null ? replaced : writes;
     }
 
     void revise(BuildAction action) {
@@ -123,9 +162,9 @@ final class DraftAssembly implements AutoCloseable {
         return preparing();
     }
 
-    void inherit(BuildAction addition, SectionCells inherited) {
+    void inherit(BuildAction addition, SectionCells inherited, SectionCells inheritedData) {
         if (!inherited.isEmpty()) {
-            previous.forEach(revision -> revision.carryTo(addition, inherited));
+            previous.forEach(revision -> revision.carryTo(addition, inherited, inheritedData));
         }
     }
 
@@ -154,22 +193,20 @@ final class DraftAssembly implements AutoCloseable {
     }
 
     boolean needsConnections() {
-        return connections != null && connections.pending();
+        return connections != null && connections.pending() || companions != null;
     }
 
     CompletableFuture<Boolean> connect(ServerPlayer player, BooleanSupplier cancelled, Runnable guard) {
         guard.run();
-        if (!connections.pending()) {
-            return CompletableFuture.completedFuture(revision != null && revision.copyNext());
+        if (connections == null || !connections.pending()) {
+            return CompletableFuture.completedFuture(mergeCompanions());
         }
 
         if (writer != null && pages == null) {
-            pages = writer.finish();
-            excluded = packed.finish();
+            openPages();
             revision = pages.new Revision();
-        } else if (writer == null && byPos == null) {
-            byPos = new HashMap<>();
-            small.forEach(e -> byPos.put(e.pos(), e));
+        } else if (writer == null) {
+            indexSmall();
         }
 
         var window = connections.window();
@@ -195,20 +232,85 @@ final class DraftAssembly implements AutoCloseable {
                 });
     }
 
+    private void openPages() {
+        pages = writer.finish();
+        excluded = packed.finish();
+    }
+
+    private void indexSmall() {
+        if (byPos == null) {
+            byPos = new HashMap<>();
+            small.forEach(edit -> byPos.put(edit.pos(), edit));
+        }
+    }
+
+    private boolean mergeCompanions() {
+        if (companionSections != null && companionSections.hasNext()) {
+            var section = companionSections.next();
+            revision.apply(section.getKey(), section.getValue());
+            return true;
+        }
+        if (revision != null && revision.copyNext()) {
+            return true;
+        }
+        if (companions == null) {
+            return false;
+        }
+        if (writer == null) {
+            indexSmall();
+            companions.forEach((pos, guard) -> {
+                if (!byPos.containsKey(pos) && needsGuard(guard)) {
+                    byPos.put(pos, guard.edit());
+                    small.add(guard.edit());
+                    replaced.add(pos);
+                }
+            });
+        } else {
+            if (pages == null) {
+                openPages();
+            } else if (revision != null) {
+                finishRevision();
+            }
+
+            var groups = new LinkedHashMap<Long, Map<BlockPos, Edit>>();
+            for (var guard : companions.values()) {
+                var pos = guard.edit().pos();
+                if (needsGuard(guard) && pages.find(pos) == null) {
+                    groups.computeIfAbsent(SectionPos.asLong(pos), key -> new HashMap<>()).put(pos, guard.edit());
+                    replaced.add(pos);
+                }
+            }
+            if (!groups.isEmpty()) {
+                revision = pages.new Revision();
+                companionSections = groups.entrySet().iterator();
+            }
+        }
+        companions = null;
+        return companionSections != null && companionSections.hasNext();
+    }
+
+    private boolean needsGuard(Guard guard) {
+        return !guard.projected() || replaced.contains(guard.edit().pos());
+    }
+
+    private void finishRevision() {
+        var resolved = revision.finish();
+        if (pages != resolved) {
+            pages.close();
+            pages = resolved;
+        }
+        revision = null;
+    }
+
     BuildPlan.Draft finish(BuildPlan plan) {
         if (needsConnections()) {
             throw new IllegalStateException("Connections have not been resolved");
         }
         if (writer != null) {
-            if (revision == null) {
-                pages = writer.finish();
-                excluded = packed.finish();
-            } else {
-                var resolved = revision.finish();
-                if (pages != resolved) {
-                    pages.close();
-                    pages = resolved;
-                }
+            if (pages == null) {
+                openPages();
+            } else if (revision != null) {
+                finishRevision();
             }
             if (!pages.isEmpty() || !packed.isEmpty()) {
                 plan.feedback().remove("alreadyMatched");
@@ -216,7 +318,9 @@ final class DraftAssembly implements AutoCloseable {
         } else if (byPos != null) {
             small.replaceAll(edit -> byPos.get(edit.pos()));
         }
-        return new BuildPlan.Draft(pages == null ? small : pages, dependencies, excluded, guard);
+        List<Edit> edits = pages == null ? small : pages;
+        plan.finishNbt(edits);
+        return new BuildPlan.Draft(edits, dependencies, excluded, guard, protectedSpace);
     }
 
     @Override

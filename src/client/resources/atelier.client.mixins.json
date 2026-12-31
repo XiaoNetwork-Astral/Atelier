@@ -7,6 +7,8 @@
     "MaskSourceMixin",
     "EditorMaskMixin",
     "MagicOriginMixin",
+    "ShapeDistanceFieldMixin",
+    "ShapeMetaballMixin",
     "ModelSurfaceInvoker",
     "AnnotationInvoker",
     "GradientPainterAccess",
@@ -17,6 +19,7 @@
     "SpriteContentsAccessor",
     "BuilderToolsMixin",
     "BuilderIconMixin",
+    "ScratchFlightMixin",
     "SelectionScrollMixin"
   ],
   "injectors": {

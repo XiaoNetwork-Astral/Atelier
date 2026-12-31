@@ -27,9 +27,9 @@ public final class ScenePlan {
 
     public static List<BlockBox> tiles(List<BlockBox> regions, BlockBox focus, List<BlockPos> anchors,
             boolean singlePacket) {
-        var bounds = enclosing(regions);
-        if (singlePacket && regions.size() == 1 && fits(bounds)) {
-            return List.of(bounds);
+        var first = regions.getFirst();
+        if (singlePacket && regions.size() == 1 && fits(first)) {
+            return List.of(first);
         }
 
         var whole = new ArrayList<BlockBox>();

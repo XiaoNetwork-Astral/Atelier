@@ -3,10 +3,11 @@ package me.bluefunny.atelier.protocol;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -20,43 +21,75 @@ import org.junit.jupiter.api.Test;
 
 final class MailboxTest {
     @Test
-    void editingKeepsDeliveryBarriersAndTheLatestRedactedContext() {
+    void appendingRequiresTheTailDestinationSnapshotAndCurrentToolBarrier() {
         var mailbox = new Mailbox();
-        var sent = mailbox.submit("same", null);
+        var sent = mailbox.submit("sent", null);
         assertEquals(sent, mailbox.pollReady());
         long tool = mailbox.beginTool();
         var context = new JsonObject();
         context.addProperty("private", "old");
-        var first = mailbox.submit("same", context, "current");
-        var last = mailbox.submit("same", null, "current");
-        assertEquals(Set.of(first.id(), last.id()), mailbox.hold(Set.of(sent.id(), first.id(), last.id())));
+        context.addProperty("grant", 1);
+        var first = mailbox.submit("first", context, "current");
+        var last = mailbox.submit("last", context, "current");
+
+        assertNull(mailbox.appendQueued(sent.id(), "late", null, "current"));
+        assertNull(mailbox.appendQueued(first.id(), "not the tail", context, "current"));
+        assertNull(mailbox.appendQueued(last.id(), "wrong destination", context, "other"));
+        var otherGrant = context.deepCopy();
+        otherGrant.addProperty("grant", 2);
+        assertNull(mailbox.appendQueued(last.id(), "wrong grant", otherGrant, "current"));
+        long laterTool = mailbox.beginTool();
+        assertNull(mailbox.appendQueued(last.id(), "different barrier", context, "current"));
+        mailbox.finishTool(laterTool);
+
         mailbox.redact(value -> value.remove("private"));
-        var question = mailbox.submitAgentRequest("question", null, "current");
-        assertEquals(question, mailbox.pollReady());
-        mailbox.release(Map.of(sent.id(), "late", last.id(), "corrected"));
-        assertTrue(mailbox.takeReady().isEmpty());
-        assertTrue(mailbox.select("current", null).isEmpty());
-        mailbox.hold(Set.of(first.id(), last.id()));
+        assertNull(mailbox.appendQueued(last.id(), "stale snapshot", context, "current"));
+        var current = last.context();
+        assertEquals("last\n  corrected  ", mailbox.appendQueued(last.id(), "  corrected  ", current, "current"));
+        current.addProperty("grant", 3);
+        assertNull(mailbox.pollReady());
         mailbox.finishTool(tool);
-        assertTrue(mailbox.takeReadyIf(entry -> {
-            throw new AssertionError("A held message was offered to a channel");
-        }).isEmpty());
-        assertEquals(null, mailbox.pollReady());
-        mailbox.release(Map.of(first.id(), "updated", last.id(), "  "));
-        assertEquals(List.of(new Mailbox.Message(first.id(), "updated", null),
-                new Mailbox.Message(last.id(), "corrected", null)), mailbox.takeReady());
-        assertTrue(mailbox.takeReady().isEmpty());
+        var ready = mailbox.takeReady();
+        assertEquals(List.of(first, new Mailbox.Message(last.id(), "last\n  corrected  ", last.context())), ready);
+        assertFalse(ready.getLast().context().has("private"));
+        assertEquals(1, ready.getLast().context().get("grant").getAsInt());
     }
 
     @Test
-    void releasingAnEditCannotResurrectDiscardedMessages() {
+    void appendCountsUtf16UnitsIncludingTheNewlineAndLeavesOverflowUnchanged() {
         var mailbox = new Mailbox();
-        var pending = mailbox.submit("old", null, "old endpoint");
-        mailbox.hold(Set.of(pending.id()));
-        assertEquals(List.of(pending), mailbox.discard("old endpoint"));
-        var next = mailbox.submit("new", null, "new endpoint");
-        mailbox.release(Map.of(pending.id(), "late"));
-        assertEquals(List.of(next), mailbox.takeReady());
+        String original = "\uD83C\uDF09".repeat(4095);
+        var queued = mailbox.submit(original, null);
+        assertEquals(original + "\nx", mailbox.appendQueued(queued.id(), "x", null, null));
+        assertNull(mailbox.appendQueued(queued.id(), "y", null, null));
+        assertEquals(original + "\nx", mailbox.pollReady().text());
+    }
+
+    @Test
+    void withdrawingOrDiscardingMessagesDoesNotBlockOrChangeTheOtherEntries() {
+        var mailbox = new Mailbox();
+        long tool = mailbox.beginTool();
+        var withdrawn = mailbox.submit("withdraw", null, "current");
+        var kept = mailbox.submit("keep", null, "current");
+        var discarded = mailbox.submit("old endpoint", null, "old");
+        assertTrue(mailbox.withdraw(withdrawn.id()));
+        assertFalse(mailbox.withdraw(withdrawn.id()));
+        assertEquals(List.of(discarded), mailbox.discard("old"));
+        assertNull(mailbox.appendQueued(withdrawn.id(), "late", null, "current"));
+        assertNull(mailbox.appendQueued(discarded.id(), "late", null, "old"));
+        assertNull(mailbox.pollReady());
+
+        mailbox.finishTool(tool);
+        assertEquals(List.of(kept), mailbox.takeReady());
+        assertFalse(mailbox.withdraw(kept.id()));
+    }
+
+    @Test
+    void anAgentRequestIsNotAnAppendTargetEvenWhenItIsTheOnlyPendingMessage() {
+        var mailbox = new Mailbox();
+        var question = mailbox.submitAgentRequest("decide", null, "current");
+        assertNull(mailbox.appendQueued(question.id(), "player text", null, "current"));
+        assertEquals(question, mailbox.pollReady());
     }
 
     @Test
@@ -95,19 +128,18 @@ final class MailboxTest {
     }
 
     @Test
-    void switchingDestinationKeepsOfflineAndProvisionalMessagesOnly() {
+    void switchingDestinationKeepsOfflineAndSelectedThreadMessagesOnly() {
         var mailbox = new Mailbox();
         long tool = mailbox.beginTool();
         var previous = mailbox.submit("old thread", null, "old");
         var offline = mailbox.submit("offline", null);
-        var connecting = mailbox.submit("during the selected connection attempt", null, "connecting");
         var same = mailbox.submit("already addressed to the selected thread", null, "new");
 
-        assertEquals(List.of(previous), mailbox.select("new", "connecting"));
+        assertEquals(List.of(previous), mailbox.select("new"));
         assertTrue(mailbox.takeReady().isEmpty());
         mailbox.finishTools();
         mailbox.finishTool(tool);
-        assertEquals(List.of(offline, connecting, same), mailbox.takeReady());
+        assertEquals(List.of(offline, same), mailbox.takeReady());
     }
 
     @Test
@@ -117,7 +149,7 @@ final class MailboxTest {
         var offline = mailbox.submit("waiting for a connection", null);
 
         assertEquals(List.of(previous), mailbox.discard("peer"));
-        assertEquals(List.of(), mailbox.select("next", null));
+        assertEquals(List.of(), mailbox.select("next"));
         assertEquals(List.of(offline), mailbox.takeReady());
     }
 
@@ -156,20 +188,72 @@ final class MailboxTest {
     }
 
     @Test
+    void immediateSendCannotFrontRunAnUnrelatedReceiptOrReleaseAnInternalContinuation() {
+        var mailbox = new Mailbox();
+        long tool = mailbox.beginTool();
+        var first = mailbox.submit("one", null, "active");
+        var internal = mailbox.submit("check", null, "active");
+        var later = mailbox.submit("later", null, "active");
+        var player = Set.of(first.id(), later.id());
+        assertFalse(mailbox.canExpedite("former", player));
+        mailbox.expedite("former", player);
+        assertNull(mailbox.pollReady());
+        var agent = mailbox.submitAgentRequest("child", null, "active");
+        assertFalse(mailbox.canExpedite("active", player));
+        assertEquals(agent, mailbox.pollReady());
+        assertTrue(mailbox.canExpedite("active", player));
+        mailbox.expedite("active", player);
+        assertEquals(List.of(first), mailbox.takeReady());
+        assertTrue(mailbox.executing());
+        assertFalse(mailbox.canExpedite("active", player));
+        mailbox.expedite("active", player);
+        assertTrue(mailbox.takeReady().isEmpty());
+        mailbox.finishTool(tool);
+        assertEquals(List.of(internal, later), mailbox.takeReady());
+    }
+
+    @Test
+    void pushExpeditedCommitsOnlyTheAcceptedPrefixAndDoesNotReleaseRejectedBarriers() {
+        var mailbox = new Mailbox();
+        long tool = mailbox.beginTool();
+        var first = mailbox.submit("accepted", null, "active");
+        var second = mailbox.submit("original text", null, "active");
+        var later = mailbox.submit("later", null, "active");
+        var player = Set.of(first.id(), second.id(), later.id());
+        var offered = new ArrayList<Mailbox.Message>();
+
+        assertFalse(mailbox.pushExpedited("active", player, message -> false));
+        assertNull(mailbox.pollReady());
+        assertTrue(mailbox.pushExpedited("active", player, message -> {
+            offered.add(message);
+            return message.id() == first.id();
+        }));
+        assertEquals(List.of(first, second), offered);
+        assertTrue(mailbox.executing());
+        assertFalse(mailbox.withdraw(first.id()));
+        assertTrue(mailbox.takeReady().isEmpty());
+        assertTrue(mailbox.withdraw(later.id()));
+        assertEquals("original text\nrevised", mailbox.appendQueued(second.id(), "revised", null, "active"));
+        mailbox.finishTool(tool);
+        assertEquals("original text\nrevised", mailbox.pollReady().text());
+        assertTrue(mailbox.takeReady().isEmpty());
+    }
+
+    @Test
     void expediteMakesOnlyAlreadySubmittedMessagesReadyAndPreservesOrder() {
         Mailbox mailbox = new Mailbox();
         long tool = mailbox.beginTool();
         Mailbox.Message first = mailbox.submit("first", new JsonObject());
         Mailbox.Message second = mailbox.submit("second", new JsonObject());
 
-        mailbox.expedite();
-        Mailbox.Message submittedAfterEsc = mailbox.submit("after esc", new JsonObject());
+        mailbox.expedite(null, Set.of(first.id(), second.id()));
+        Mailbox.Message submittedAfterSend = mailbox.submit("after send", new JsonObject());
         assertEquals(3, mailbox.pending());
         assertEquals(List.of(first, second), mailbox.takeReady());
         assertTrue(mailbox.takeReady().isEmpty());
 
         mailbox.finishTool(tool);
-        assertEquals(List.of(submittedAfterEsc), mailbox.takeReady());
+        assertEquals(List.of(submittedAfterSend), mailbox.takeReady());
         assertEquals(0, mailbox.pending());
     }
 

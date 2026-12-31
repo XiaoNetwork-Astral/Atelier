@@ -39,8 +39,9 @@ class BuildProgressTest {
         assertEquals("clear 6", view.tasks().getFirst().label());
         assertEquals("clear 4", view.tasks().getLast().label());
         hud.receive(event(6, "stopped", 10), 200_000_000_000L);
-        assertEquals(2, hud.view(3, 200_000_000_001L).more());
-        assertEquals("clear 5", hud.view(3, 200_000_000_001L).tasks().getFirst().label());
+        var afterStop = hud.view(3, 200_000_000_001L);
+        assertEquals(2, afterStop.more());
+        assertEquals("clear 5", afterStop.tasks().getFirst().label());
         hud.clear();
         assertNull(hud.view(3, 0));
     }

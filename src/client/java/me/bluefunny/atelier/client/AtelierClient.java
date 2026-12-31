@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.moulberry.axiom.utils.Authorization;
 
@@ -22,22 +23,25 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockBox;
+import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.client.axiom.SharedOverlays;
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
 import me.bluefunny.atelier.client.ui.AtelierControls;
 import me.bluefunny.atelier.network.AtelierPackets;
+import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.ScratchSpace;
+import me.bluefunny.atelier.server.SelectionOutlineMessage;
 
 public final class AtelierClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("Atelier");
     private static final AtelierSession SESSION = new AtelierSession();
+    private static final PeerOutlines OUTLINES = new PeerOutlines();
 
-    private static final ServerLink ADMIN = new ServerLink();
-    private static boolean persistentUndo;
-
-    static boolean persistentUndo() {
-        return persistentUndo && Authorization.hasCommercialLicense();
-    }
+    static final ServerLink ADMIN = new ServerLink();
+    private static boolean reportedCommercialLicense;
 
     static void syncUndoPreference() {
         var client = Minecraft.getInstance();
@@ -48,9 +52,9 @@ public final class AtelierClient implements ClientModInitializer {
 
         // Axiom may learn about a commercial server license after the player has joined.
         boolean current = Authorization.hasCommercialLicense();
-        if (persistentUndo != current) {
+        if (reportedCommercialLicense != current) {
             ClientPlayNetworking.send(new AtelierPackets.HistoryPreference(current));
-            persistentUndo = current;
+            reportedCommercialLicense = current;
         }
     }
 
@@ -108,6 +112,20 @@ public final class AtelierClient implements ClientModInitializer {
 
     private static final Set<ClientLevel> returnedLevels = Collections.newSetFromMap(new WeakHashMap<>());
     private static JsonObject visitOrigin;
+    private static BlockBox visitBounds;
+
+    public static Vec3 limitFlight(LocalPlayer player, Vec3 motion) {
+        var box = visitBounds;
+        if (box == null || !player.isSpectator() || !ScratchSpace.isScratch(player.level().dimension())) {
+            return motion;
+        }
+        double half = player.getBbWidth() * .5;
+        double x = player.getX() + motion.x;
+        double z = player.getZ() + motion.z;
+        double cx = ScratchSpace.clampToPlot(x, box.min().getX(), box.max().getX(), half);
+        double cz = ScratchSpace.clampToPlot(z, box.min().getZ(), box.max().getZ(), half);
+        return x == cx && z == cz ? motion : new Vec3(cx - player.getX(), motion.y, cz - player.getZ());
+    }
 
     /** Use only for work metadata and request identity. Original-world block reads still go through the server. */
     public static ClientLevel workLevel() {
@@ -131,8 +149,19 @@ public final class AtelierClient implements ClientModInitializer {
         return SESSION;
     }
 
+    public static PeerOutlines outlines() {
+        return OUTLINES;
+    }
+
+    private static void selectionAdjustments(PreviewRenderer previews, ClientLevel world) {
+        boolean available = world != null && world == SESSION.workLevel(world)
+                && !ScratchSpace.isScratch(world.dimension()) && SESSION.siteReadable();
+        previews.selectionAdjustments(available ? SESSION.conversations().active() : null);
+    }
+
     @Override
     public void onInitializeClient() {
+        var annotations = new SharedOverlays(url -> SESSION.conversations().active().playerImage(url));
         var previews = new PreviewRenderer(SESSION.anchors(), SESSION.workspace());
         previews.register();
         SESSION.renderer(previews::receive);
@@ -145,13 +174,37 @@ public final class AtelierClient implements ClientModInitializer {
                 });
 
         Consumer<ClientLevel> joinWorld = world -> {
+            if (world == null) {
+                return;
+            }
+
             returnedLevels.clear();
             SESSION.workspace().notices().progress().clear();
             previews.clear();
             SESSION.join(world);
         };
         ClientPlayNetworking.registerGlobalReceiver(AtelierPackets.DISPLAY_TYPE, (event, context) -> {
-            var change = JsonParser.parseString(event.json()).getAsJsonObject();
+            JsonObject change;
+            try {
+                if (!(JsonParser.parseString(event.json()) instanceof JsonObject parsed)) {
+                    return;
+                }
+                change = parsed;
+            } catch (JsonParseException invalid) {
+                return;
+            }
+            if (change.has(SelectionOutlineMessage.EVENT)) {
+                OUTLINES.receive(change);
+                return;
+            }
+            if (change.has("annotationSync")) {
+                var level = Minecraft.getInstance().level;
+                if (level != null && !ScratchSpace.isScratch(level.dimension())
+                        && level.dimension().location().toString().equals(Values.required(change, "dimension"))) {
+                    annotations.update(change);
+                }
+                return;
+            }
             if (change.has("selectionRequest")) {
                 SelectionPanelData.receive(change);
                 return;
@@ -164,19 +217,26 @@ public final class AtelierClient implements ClientModInitializer {
             }
 
             if (change.has("usageAllowed")) {
-                boolean allowed = change.get("usageAllowed").getAsBoolean();
-                SESSION.usage(allowed, change.get("accessGeneration").getAsLong());
-                if (!allowed) {
+                if (SESSION.usage(change)) {
+                    ADMIN.accessChanged();
+                    TRIALS.accessChanged();
+                }
+                if (!SESSION.canViewOutlines()) {
+                    OUTLINES.withdraw();
+                }
+                if (!SESSION.siteReadable()) {
+                    annotations.clear();
                     previews.clear();
-                    SESSION.workspace().notices().progress().clear();
                 }
 
                 return;
             }
-            if (change.has("scratchReset") || change.has("scratchUnavailable")) {
+            if (change.has("scratchState") || change.has("scratchReset") || change.has("scratchUnavailable")) {
                 var session = SESSION.conversations().recipient(change);
                 if (session != null) {
-                    if (change.has("scratchUnavailable")) {
+                    if (change.has("scratchState")) {
+                        session.scratchControl(change);
+                    } else if (change.has("scratchUnavailable")) {
                         session.scratchUnavailable();
                     } else {
                         session.scratchReset(change.has("diskMiB") ? change.get("diskMiB").getAsInt() : 0);
@@ -187,27 +247,69 @@ public final class AtelierClient implements ClientModInitializer {
             }
             if (change.has("scratchReturn")) {
                 var world = Minecraft.getInstance().level;
-                if (change.get("scratchReturn").getAsBoolean() && SESSION.returnFromVisit(world)) {
+                boolean original = change.get("scratchReturn").getAsBoolean();
+                if (original && SESSION.returnFromVisit(world)) {
                     ADMIN.returned(world);
                     TRIALS.returned(world);
+                    SESSION.resubscribeOutlines(world);
+                } else if (original && SESSION.workLevel(world) == world) {
+                    joinWorld.accept(world);
                 } else {
                     // A replacement world cannot inherit the original session or its pending replies.
+                    ADMIN.disconnect();
+                    TRIALS.disconnect();
+                    SESSION.leave();
                     joinWorld.accept(world);
                 }
                 return;
             }
+            if (change.has("scratchHidden")) {
+                visitBounds = null;
+                // Losing access to a view does not move the original work site.
+                previews.scratch(null);
+                return;
+            }
             if (change.has("scratchPlot")) {
                 visitOrigin = change.getAsJsonObject("visitOrigin");
+                visitBounds = Values.box(change.getAsJsonObject("draft"));
                 previews.scratch(change);
                 return;
             }
             if (change.has("hidden")) {
                 SESSION.masks(change);
+                selectionAdjustments(previews, Minecraft.getInstance().level);
                 return;
             }
 
-            SESSION.workspace().notices().progress().receive(change, System.nanoTime());
             var session = SESSION.conversations().recipient(change);
+            var progress = SESSION.workspace().notices().progress();
+            if (Values.flag(change, "redacted", false)) {
+                if (Values.flag(change, "personal", false) && "stopped".equals(Values.text(change, "phase", ""))) {
+                    String id = Values.required(change, "action");
+                    if (session != null) {
+                        session.results().actionRedacted(id, Values.text(change, "verify", ""),
+                                Values.flag(change, "interrupted", false));
+                        String cancelledReview = Values.text(change, "cancelledReview", "");
+                        if (!cancelledReview.isEmpty()) {
+                            session.design().cancelReview(cancelledReview);
+                        }
+                        session.design().receive(change);
+                        session.link().actionRedacted(id);
+                        session.actionRedacted(id);
+                    }
+                    progress.dismiss(id);
+                    var dismissal = new JsonObject();
+                    dismissal.addProperty("dismiss", id);
+                    previews.receive(dismissal);
+                }
+                return;
+            }
+
+            if (!SESSION.siteReadable()) {
+                return;
+            }
+
+            progress.receive(change, System.nanoTime());
             if (session == null) {
                 previews.receive(change);
                 return;
@@ -228,8 +330,15 @@ public final class AtelierClient implements ClientModInitializer {
             }
         });
         ClientWorldEvents.AFTER_CLIENT_WORLD_CHANGE.register((client, world) -> {
+            OUTLINES.enter(world);
+            annotations.clear();
             previews.scratch(null);
+            previews.selectionAdjustments(null);
             visitOrigin = null;
+            visitBounds = null;
+            if (world == null) {
+                return;
+            }
             if (ScratchSpace.isScratch(world.dimension())) {
                 SESSION.visiting();
                 return;
@@ -240,14 +349,17 @@ public final class AtelierClient implements ClientModInitializer {
             }
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            OUTLINES.leave();
+            annotations.clear();
             previews.scratch(null);
             previews.clear();
             returnedLevels.clear();
             visitOrigin = null;
+            visitBounds = null;
             ADMIN.disconnect();
             TRIALS.disconnect();
             SESSION.leave();
-            persistentUndo = false;
+            reportedCommercialLicense = false;
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -255,8 +367,12 @@ public final class AtelierClient implements ClientModInitializer {
             ADMIN.tick();
             TRIALS.tick();
             SESSION.conversations().tick();
+            PonderReader.tick();
+            annotations.tick(SESSION.anchors(), client.level != null && client.level == workLevel()
+                    && SESSION.siteReadable() && SESSION.selectionReady());
+            selectionAdjustments(previews, client.level);
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> SESSION.leave());
-        LOGGER.info("Atelier client initialized");
+        LOGGER.info("[Atelier] Atelier client initialized");
     }
 }

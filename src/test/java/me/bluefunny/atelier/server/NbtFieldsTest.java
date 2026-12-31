@@ -50,4 +50,19 @@ final class NbtFieldsTest {
         assertFalse(other.decoded());
         assertEquals("list<compound>", other.fields().get("rows").getAsString());
     }
+
+    @Test
+    void hintsReportOmissionsAndStillRefineRecordedTypesAtTheLimit() {
+        var probe = new NbtFields(new CompoundTag());
+        for (int i = 0; i < 128; i++) {
+            probe.get("field" + i);
+        }
+        assertFalse(probe.omitted());
+        probe.getInt("field0");
+        assertEquals("int", probe.fields().get("field0").getAsString());
+        assertFalse(probe.omitted());
+        probe.get("field128");
+        assertTrue(probe.omitted());
+        assertFalse(probe.fields().has("field128"));
+    }
 }

@@ -73,9 +73,6 @@ public final class BuildProgress {
         }
 
         String state = Values.text(event, "phase", "");
-        if (state.equals("preview") || state.equals("queued")) {
-            return;
-        }
         boolean terminal = switch (state) {
             case "complete", "conflict", "stopped" -> true;
             default -> false;
@@ -106,6 +103,11 @@ public final class BuildProgress {
                 finished.pollFirstEntry();
             }
         }
+    }
+
+    public void dismiss(String id) {
+        active.remove(id);
+        finished.remove(id);
     }
 
     public void clear() {

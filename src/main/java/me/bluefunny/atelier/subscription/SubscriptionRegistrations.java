@@ -9,22 +9,34 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.function.UnaryOperator;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
-/** Only the host ID and its verified registration mappings may reach disk. */
+import me.bluefunny.atelier.bridge.PrivateFile;
+
+/** The local host registration history and its one private ChatGPT login. */
 final class SubscriptionRegistrations {
     private static final int MAX_FILE_BYTES = 131_072;
     private static final String HOST_ID = "urn:uuid:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
 
+    private static final Object STORAGE = new Object();
+    private static final Map<RefreshKey, CompletableFuture<RefreshResult>> REFRESHES = new HashMap<>();
+    private static final Set<Path> SIGNING_OUT = new HashSet<>();
+
     private final Path directory;
     private final Path file;
+    private final Path loginFile;
     private final boolean posix;
 
     SubscriptionRegistrations(Path directory) {
@@ -33,6 +45,7 @@ final class SubscriptionRegistrations {
         }
         this.directory = directory.normalize();
         this.file = this.directory.resolve("chatgpt-registrations.json");
+        this.loginFile = this.directory.resolve("chatgpt-login.json");
         this.posix = directory.getFileSystem().supportedFileAttributeViews().contains("posix");
     }
 
@@ -45,30 +58,174 @@ final class SubscriptionRegistrations {
     }
 
     String hostId() {
-        return update(data -> data.hostId == null ? new Data("urn:uuid:" + UUID.randomUUID(), List.of()) : data).hostId;
+        return transact(data -> {
+            if (data.hostId != null) {
+                return data.hostId;
+            }
+            String id = "urn:uuid:" + UUID.randomUUID();
+            write(new Data(id, List.of()));
+            return id;
+        });
     }
 
-    Registration register(String hostId, String clientId, String subject) {
+    SubscriptionLogin save(String hostId, String clientId, String subject, String nonce, String label,
+            OpenAiOAuth.Credentials credentials) {
         String subjectHash = subjectHash(hostId, clientId, subject);
-        Data result = update(data -> {
+        return transact(data -> {
+            requireNotSigningOut();
             if (!hostId.equals(data.hostId)) {
                 throw new SignIn.Failure(SignIn.Reason.LOCAL_STORAGE);
             }
 
+            Registration registration = null;
             for (Registration entry : data.registrations) {
                 if (entry.clientId.equals(clientId)) {
                     if (!OpenAiIdentity.constantTimeEquals(entry.subjectHash, subjectHash)) {
                         throw new SignIn.Failure(SignIn.Reason.ACCOUNT_MISMATCH);
                     }
-
-                    return data;
+                    registration = entry;
+                    break;
                 }
             }
-            var registrations = new ArrayList<>(data.registrations);
-            registrations.add(new Registration(clientId, subjectHash, registrations.size() + 1));
-            return new Data(hostId, List.copyOf(registrations));
+            if (registration == null) {
+                var entries = new ArrayList<>(data.registrations);
+                registration = new Registration(clientId, subjectHash, entries.size() + 1);
+                entries.add(registration);
+                write(new Data(hostId, entries));
+            }
+
+            // Explicit authorization can replace unusable contents without bypassing private-file checks.
+            var login = new SubscriptionLogin(UUID.randomUUID().toString(), hostId, registration, nonce,
+                    label == null || label.isBlank() ? null : label, credentials);
+            PrivateFile.write(loginFile, login.format());
+            return login;
         });
-        return result.registrations.stream().filter(entry -> entry.clientId.equals(clientId)).findFirst().orElseThrow();
+    }
+
+    SubscriptionLogin restore(Instant now) {
+        if (Files.notExists(loginFile, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        return transact(data -> {
+            var login = readLogin(data);
+            if (login != null && login.credentials().refreshToken() == null
+                    && !login.credentials().expiresAt().isAfter(now)) {
+                Files.deleteIfExists(loginFile);
+                return null;
+            }
+            return login;
+        });
+    }
+
+    CompletableFuture<RefreshResult> refresh(SubscriptionLogin previous,
+            Function<SubscriptionLogin, CompletableFuture<OpenAiOAuth.Credentials>> start) {
+        var key = new RefreshKey(directory, previous.id());
+        CompletableFuture<RefreshResult> operation;
+        synchronized (STORAGE) {
+            var current = transact(this::readLogin);
+            if (current == null || !previous.id().equals(current.id())) {
+                return CompletableFuture.failedFuture(new SignIn.Failure(SignIn.Reason.SIGN_IN_REQUIRED));
+            }
+            if (!previous.equals(current)) {
+                return CompletableFuture.completedFuture(new RefreshResult(current, true));
+            }
+            operation = REFRESHES.get(key);
+            if (operation != null) {
+                return operation;
+            }
+
+            operation = new CompletableFuture<>();
+            REFRESHES.put(key, operation);
+        }
+
+        var completion = operation;
+        start.apply(previous).whenComplete((credentials, error) -> {
+            RefreshResult result = null;
+            var failure = error == null ? null : SignIn.safeFailure(error);
+            synchronized (STORAGE) {
+                try {
+                    result = finishRefresh(previous, credentials, failure);
+                    failure = null;
+                } catch (SignIn.Failure failed) {
+                    failure = failed;
+                } finally {
+                    REFRESHES.remove(key);
+                }
+            }
+            if (failure == null) {
+                completion.complete(result);
+            } else {
+                completion.completeExceptionally(failure);
+            }
+        });
+        return completion;
+    }
+
+    private RefreshResult finishRefresh(SubscriptionLogin previous, OpenAiOAuth.Credentials credentials,
+            SignIn.Failure failure) {
+        return transact(data -> {
+            var current = readLogin(data);
+            boolean sameLogin = current != null && previous.id().equals(current.id());
+            if (sameLogin && !previous.equals(current)) {
+                return new RefreshResult(current, true);
+            }
+            if (failure != null) {
+                if (sameLogin && terminal(failure.reason())) {
+                    Files.deleteIfExists(loginFile);
+                }
+
+                throw failure;
+            }
+            var updated = previous.withCredentials(credentials);
+            if (sameLogin) {
+                try {
+                    PrivateFile.write(loginFile, updated.format());
+                } catch (IOException failed) {
+                    Files.deleteIfExists(loginFile);
+                    throw failed;
+                }
+            }
+            return new RefreshResult(updated, sameLogin);
+        });
+    }
+
+    static boolean terminal(SignIn.Reason reason) {
+        return switch (reason) {
+            case SIGN_IN_REQUIRED, INVALID_CLIENT, INVALID_IDENTITY, ACCOUNT_MISMATCH -> true;
+            default -> false;
+        };
+    }
+
+    void requireNotSigningOut() {
+        synchronized (STORAGE) {
+            if (SIGNING_OUT.contains(directory)) {
+                throw new SignIn.Failure(SignIn.Reason.BUSY);
+            }
+        }
+    }
+
+    void finishSignOut() {
+        synchronized (STORAGE) {
+            SIGNING_OUT.remove(directory);
+        }
+    }
+
+    RemovedLogin removeLogin(SubscriptionLogin expected, boolean revoking) {
+        if (Files.notExists(loginFile, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        return transact(data -> {
+            var current = readLogin(data);
+            if (current == null || !expected.id().equals(current.id())) {
+                return null;
+            }
+            Files.deleteIfExists(loginFile);
+            if (!revoking) {
+                return null;
+            }
+            SIGNING_OUT.add(directory);
+            return new RemovedLogin(current, REFRESHES.get(new RefreshKey(directory, current.id())));
+        });
     }
 
     static boolean issuedClientId(String clientId) {
@@ -80,36 +237,36 @@ final class SubscriptionRegistrations {
         return OpenAiIdentity.base64(OpenAiIdentity.sha256(hostId + '\0' + clientId + '\0' + subject));
     }
 
-    private Data update(UnaryOperator<Data> change) {
-        try {
-            if (posix) {
-                Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(
-                        PosixFilePermissions.fromString("rwx------")));
-            } else {
-                Files.createDirectories(directory);
-            }
-
-            checkDirectory();
-            Path lockFile = directory.resolve("chatgpt-registrations.lock");
-            try (var channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                    LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
-                if (lock == null) {
-                    throw new IOException();
+    private <T> T transact(Transaction<T> operation) {
+        synchronized (STORAGE) {
+            try {
+                if (posix) {
+                    Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(
+                            PosixFilePermissions.fromString("rwx------")));
+                } else {
+                    Files.createDirectories(directory);
                 }
 
-                Data current = read();
-                Data updated = change.apply(current);
-                if (updated != current) {
-                    write(updated);
+                checkDirectory();
+                Path lockFile = directory.resolve("chatgpt-registrations.lock");
+                try (var channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                        LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
+                    if (lock == null) {
+                        throw new IOException();
+                    }
+                    return operation.apply(read());
                 }
-
-                return updated;
+            } catch (SignIn.Failure failure) {
+                throw failure;
+            } catch (IOException | RuntimeException invalid) {
+                throw new SignIn.Failure(SignIn.Reason.LOCAL_STORAGE);
             }
-        } catch (SignIn.Failure failure) {
-            throw failure;
-        } catch (IOException | RuntimeException invalid) {
-            throw new SignIn.Failure(SignIn.Reason.LOCAL_STORAGE);
         }
+    }
+
+    private SubscriptionLogin readLogin(Data data) throws IOException {
+        String content = PrivateFile.read(loginFile);
+        return content == null ? null : SubscriptionLogin.parse(content, data.hostId, data.registrations);
     }
 
     private void checkDirectory() throws IOException {
@@ -203,5 +360,19 @@ final class SubscriptionRegistrations {
     }
 
     private record Data(String hostId, List<Registration> registrations) {
+    }
+
+    @FunctionalInterface
+    private interface Transaction<T> {
+        T apply(Data data) throws IOException;
+    }
+
+    private record RefreshKey(Path directory, String loginId) {
+    }
+
+    record RefreshResult(SubscriptionLogin login, boolean current) {
+    }
+
+    record RemovedLogin(SubscriptionLogin login, CompletableFuture<RefreshResult> refresh) {
     }
 }

@@ -2,7 +2,6 @@ package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
 import java.util.BitSet;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -298,31 +297,17 @@ public final class Connections implements BlockGetter {
     }
 
     private BiConsumer<LevelChunk, BlockPos> observed;
+    private boolean requireLoaded;
 
     private Function<BlockPos, Edit> lookup;
 
-    /** Load a one-cell margin for rechecks. A hidden side is never added to the read set. */
-    public static void fringe(Set<BlockPos> positions, Collection<BuildAction> actions, Predicate<BlockPos> readable) {
-        for (var action : actions) {
-            if (action.hasShapes()) {
-                for (var edit : action.edits()) {
-                    if (shaped(edit)) {
-                        for (var side : Direction.values()) {
-                            var pos = edit.pos().relative(side);
-                            if (readable.test(pos)) {
-                                positions.add(pos);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     public static Set<BlockPos> changedIn(ServerLevel level, List<Edit> edits,
-            Function<BlockPos, Edit> snapshot, Predicate<BlockPos> readable) {
+            Function<BlockPos, Edit> snapshot, Predicate<BlockPos> readable,
+            BiConsumer<LevelChunk, BlockPos> observed) {
         var view = new Connections(level, readable);
         view.lookup = snapshot;
+        view.observed = observed;
+        view.requireLoaded = true;
         var changed = new LinkedHashSet<BlockPos>();
         for (var edit : edits) {
             if (shaped(edit) && view.resolveAt(edit) != edit.target().state()) {
@@ -333,51 +318,37 @@ public final class Connections implements BlockGetter {
         return changed;
     }
 
-    /** Check both the projected connections and the actual external supports of this design. */
-    public static Set<BlockPos> changed(ServerLevel level, Collection<BuildAction> actions,
-            Predicate<BlockPos> readable) {
-        if (actions.stream().noneMatch(BuildAction::hasShapes)) {
-            return Set.of();
-        }
-
-        var view = new Connections(level, readable);
-        var shapes = new ArrayList<Edit>();
-        var nearby = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-        for (var action : actions) {
-            if (action.hasShapes()) {
-                for (var edit : action.edits()) {
-                    if (shaped(edit)) {
-                        shapes.add(edit);
-                        view.cells.put(edit.pos(), edit);
-
-                        for (var side : Direction.values()) {
-                            nearby.add(edit.pos().relative(side).asLong());
-                        }
-                    }
-                }
-            }
-        }
-
-        for (var action : actions) {
-            for (var edit : action.edits()) {
-                if (nearby.contains(edit.pos().asLong())) {
-                    view.cells.put(edit.pos(), edit);
-                }
-            }
-        }
-
-        var changed = new LinkedHashSet<BlockPos>();
-        for (var edit : shapes) {
-            if (view.resolveAt(edit) != edit.target().state()) {
-                changed.add(edit.pos());
-            }
-        }
-
-        return changed;
-    }
-
     public static boolean shaped(Edit edit) {
         return edit.pinned() != null && PlacementRules.connected(edit.target().state().getBlock());
+    }
+
+    public static void inputs(Edit edit, Consumer<BlockPos> visit) {
+        if (!shaped(edit)) {
+            return;
+        }
+
+        var state = edit.target().state();
+        var pinned = edit.pinned();
+        var pos = edit.pos();
+        if (state.getBlock() instanceof FenceGateBlock) {
+            if (!pinned.contains(FenceGateBlock.IN_WALL.getName())) {
+                var side = state.getValue(FenceGateBlock.FACING).getClockWise();
+                visit.accept(pos.relative(side));
+                visit.accept(pos.relative(side.getOpposite()));
+            }
+            return;
+        }
+
+        boolean needsCap = !pinned.contains(WallBlock.UP.getName());
+        for (var side : SIDES) {
+            if (!pinned.contains(side.getName())) {
+                visit.accept(pos.relative(side));
+                needsCap = true;
+            }
+        }
+        if (needsCap && state.getBlock() instanceof WallBlock) {
+            visit.accept(pos.above());
+        }
     }
 
     private BlockState visible(BlockPos pos) {
@@ -399,6 +370,10 @@ public final class Connections implements BlockGetter {
         }
 
         var chunk = observe(pos);
+        if (chunk == null && requireLoaded) {
+            throw new IllegalStateException("Connection input unavailable");
+        }
+
         return chunk == null ? null : chunk.getBlockState(pos);
     }
 
@@ -443,26 +418,30 @@ public final class Connections implements BlockGetter {
 
         var wall = block instanceof WallBlock ? (WallShape) block : null;
         var sides = wall == null ? null : new boolean[4];
+        boolean needsCap = !pinned.contains(WallBlock.UP.getName());
         for (int i = 0; i < SIDES.length; i++) {
             var dir = SIDES[i];
-            var neighbor = pos.relative(dir);
-            var other = neighbors.apply(neighbor);
             var name = dir.getName();
             var property = block.getStateDefinition().getProperty(name);
             if (property == null) {
                 continue;
             }
-            if (other == null || pinned.contains(name)) {
+            if (pinned.contains(name)) {
                 if (wall != null) {
-                    if (other == null) {
-                        return initial;
-                    }
-
-                    sides[i] = state
-                            .getValue(property) != WallSide.NONE;
+                    sides[i] = state.getValue(property) != WallSide.NONE;
                 }
                 continue;
             }
+
+            var neighbor = pos.relative(dir);
+            var other = neighbors.apply(neighbor);
+            if (other == null) {
+                if (wall != null) {
+                    return initial;
+                }
+                continue;
+            }
+            needsCap = true;
 
             var face = dir.getOpposite();
             boolean solid = other.isFaceSturdy(access, neighbor, face);
@@ -479,7 +458,7 @@ public final class Connections implements BlockGetter {
             }
         }
 
-        if (wall != null) {
+        if (wall != null && needsCap) {
             var above = neighbors.apply(pos.above());
             if (above == null) {
                 return initial;
@@ -508,6 +487,10 @@ public final class Connections implements BlockGetter {
     @Override
     public BlockState getBlockState(BlockPos pos) {
         var state = visible(pos);
+        if (state == null && requireLoaded) {
+            throw new IllegalStateException("Connection input unavailable");
+        }
+
         return state == null ? Blocks.AIR.defaultBlockState() : state;
     }
 
@@ -518,6 +501,10 @@ public final class Connections implements BlockGetter {
 
     @Override
     public BlockEntity getBlockEntity(BlockPos pos) {
+        if (requireLoaded && getBlockState(pos).hasBlockEntity()) {
+            throw new IllegalStateException("Connection depends on unobserved block contents");
+        }
+
         return null;
     }
 

@@ -1,10 +1,12 @@
 package me.bluefunny.atelier.protocol;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.StringReader;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
 import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
@@ -18,16 +20,38 @@ public final class StrictJson {
     }
 
     public static JsonElement parse(String source) {
+        return parse(source, false);
+    }
+
+    public static JsonObject parseObject(String source) {
+        var value = parse(source, true);
+        if (value == null || value.isJsonNull()) {
+            return null;
+        }
+        if (value instanceof JsonObject object) {
+            return object;
+        }
+        throw new JsonSyntaxException("Expected an object");
+    }
+
+    private static JsonElement parse(String source, boolean allowEmpty) {
         validate(source);
         try (var reader = new JsonReader(new StringReader(source))) {
             reader.setLenient(false);
+            if (allowEmpty) {
+                try {
+                    reader.peek();
+                } catch (EOFException empty) {
+                    return null;
+                }
+            }
             JsonElement value = ELEMENT.read(reader);
             if (reader.peek() != JsonToken.END_DOCUMENT) {
                 throw new JsonSyntaxException("Trailing content");
             }
 
             return value;
-        } catch (IOException e) {
+        } catch (IOException | NumberFormatException e) {
             throw new JsonSyntaxException(e);
         }
     }

@@ -1,10 +1,12 @@
 package me.bluefunny.atelier.client.axiom;
 
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -17,6 +19,9 @@ import com.google.gson.JsonObject;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -25,23 +30,83 @@ import net.minecraft.world.level.material.FluidState;
 
 import me.bluefunny.atelier.axiom.CanvasPages;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.edit.BuildMaterials;
 import me.bluefunny.atelier.geometry.CanvasStroke;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
 
 /** Independent input snapshot and local output layer for one editor operation. No world writes. */
 final class Canvas implements BlockGetter {
+    private static final Direction[] FACES = Direction.values();
     static final BlockState AIR = Blocks.AIR.defaultBlockState();
+    static final int ENTITY_NONE = 0;
+    static final int ENTITY_PRESENT = 1;
+    static final int ENTITY_MISSING = 2;
+    static final int ENTITY_UNKNOWN = 3;
     final BlockBox area;
     private final BlockState[] source;
-    private final BlockState[] changes;
+    private boolean complete;
+    private BitSet received;
     private final int width;
     private final int depth;
     private final int quartWidth;
     private final int quartHeight;
+    private BlockState[] changes;
+    private byte[] entities;
     private String[] biomes;
     private Predicate<BlockPos> filter = p -> true;
     private int remaining = CanvasPages.OPERATIONS;
+    private BlockBox selection;
+    private boolean selectionKnown = true;
+    private boolean rectangular = true;
+    private JsonObject report;
+    private ScriptPaint.Meter scripts;
+
+    ScriptPaint.Meter scriptMeter() {
+        if (scripts == null) {
+            scripts = new ScriptPaint.Meter();
+        }
+        return scripts;
+    }
+
+    void report(String key, int value) {
+        if (report == null) {
+            report = new JsonObject();
+        }
+        report.addProperty(key, value);
+    }
+
+    void unmappedVariant() {
+        var count = report == null ? null : report.get("unmappedVariants");
+        report("unmappedVariants", count == null ? 1 : count.getAsInt() + 1);
+    }
+
+    JsonObject report() {
+        return report;
+    }
+
+    BlockBox selectionBounds() {
+        if (!selectionKnown) {
+            int count = 0;
+            cost(source.length);
+            BlockBox bounds = null;
+            for (var p : BlockPos.betweenClosed(area.min(), area.max())) {
+                if (selected(p)) {
+                    bounds = bounds == null ? BlockBox.of(p.immutable()) : bounds.include(p.immutable());
+                    count++;
+                }
+            }
+            selection = bounds;
+            rectangular = bounds != null && count == bounds.sizeX() * bounds.sizeY() * bounds.sizeZ();
+            selectionKnown = true;
+        }
+        return selection;
+    }
+
+    boolean rectangularSelection() {
+        selectionBounds();
+        return rectangular;
+    }
 
     Canvas(JsonObject scene) {
         this(Values.box(scene));
@@ -50,19 +115,16 @@ final class Canvas implements BlockGetter {
 
     Canvas(BlockBox area) {
         this.area = area;
-        width = area.max().getX() - area.min().getX() + 1;
-        depth = area.max().getZ() - area.min().getZ() + 1;
+        selection = area;
+        int cells = CanvasPages.workspaceCells(area);
+        width = area.sizeX();
+        depth = area.sizeZ();
         quartWidth = (area.max().getX() >> 2) - (area.min().getX() >> 2) + 1;
         quartHeight = (area.max().getY() >> 2) - (area.min().getY() >> 2) + 1;
-        int size = Math.multiplyExact(Math.multiplyExact(width, depth), getHeight());
-        if (size > remaining) {
-            throw new IllegalArgumentException("Axiom workspace exceeds the single-operation processing budget");
-        }
-        source = new BlockState[size];
-        changes = new BlockState[size];
+        source = new BlockState[cells];
     }
 
-    private int index(BlockPos p) {
+    int index(BlockPos p) {
         var min = area.min();
         return p.getX() - min.getX() + width * (p.getZ() - min.getZ() + depth * (p.getY() - min.getY()));
     }
@@ -85,7 +147,11 @@ final class Canvas implements BlockGetter {
         if (!Values.box(scene).equals(page) || Values.integer(scene, "unknown", 0, 0, Integer.MAX_VALUE) != 0) {
             throw new IllegalStateException("The Axiom workspace needs complete, ordered scene pages");
         }
-        SceneData.decode(scene).forEach((pos, state) -> source[index(pos)] = state);
+        SceneData.snapshotWithAirVariants(scene).blocks().forEach((pos, state) -> source[index(pos)] = state);
+        recordPage(page);
+        if (scene.has("entityPresence")) {
+            appendEntities(page, Values.text(scene, "entityPresence", ""));
+        }
         if (scene.has("biomes")) {
             if (biomes == null) {
                 int quartDepth = (area.max().getZ() >> 2) - (area.min().getZ() >> 2) + 1;
@@ -109,20 +175,63 @@ final class Canvas implements BlockGetter {
         }
     }
 
-    BlockPos firstSelectedBlock() {
-        BlockPos first = null;
-        for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
-            if (source[index(pos)] != null && selected(pos) && (first == null || first.compareTo(pos) > 0)) {
-                first = pos.immutable();
+    private void appendEntities(BlockBox page, String encoded) {
+        var flags = Base64.getDecoder().decode(encoded);
+        int cells = page.sizeX() * page.sizeY() * page.sizeZ();
+        if (flags.length > (cells + 3) / 4) {
+            throw new IllegalStateException("Unexpected block entity flags in the Axiom scene");
+        }
+        if (entities == null) {
+            entities = new byte[(source.length + 3) / 4];
+            Arrays.fill(entities, (byte) 0xff);
+        }
+
+        // Unencoded trailing entries within this page are verified absent; other pages stay unknown.
+        int offset = 0;
+        for (var pos : BlockPos.betweenClosed(page.min(), page.max())) {
+            int presence = offset / 4 < flags.length ? flags[offset / 4] >>> (offset % 4 * 2) & 3 : ENTITY_NONE;
+            int index = index(pos);
+            int shift = index % 4 * 2;
+            entities[index / 4] = (byte) ((entities[index / 4] & ~(3 << shift)) | (presence << shift));
+            offset++;
+        }
+    }
+
+    int entity(BlockPos pos) {
+        if (entities == null || !area.contains(pos)) {
+            return ENTITY_UNKNOWN;
+        }
+        int index = index(pos);
+        return entities[index / 4] >>> (index % 4 * 2) & 3;
+    }
+
+    boolean known(BlockPos pos) {
+        return area.contains(pos) && (complete || received != null && received.get(index(pos)));
+    }
+
+    private void recordPage(BlockBox page) {
+        if (page.equals(area)) {
+            complete = true;
+            received = null;
+            return;
+        }
+        if (!complete) {
+            if (received == null) {
+                received = new BitSet(source.length);
+            }
+            for (int z = page.min().getZ(); z <= page.max().getZ(); z++) {
+                for (int y = page.min().getY(); y <= page.max().getY(); y++) {
+                    int start = index(new BlockPos(page.min().getX(), y, z));
+                    received.set(start, start + page.sizeX());
+                }
             }
         }
-        if (first == null) {
-            throw new IllegalArgumentException("Empty playback");
-        }
-        return first;
     }
 
     Map<BlockPos, BlockState> changed(BlockBox page) {
+        if (changes == null) {
+            return Map.of();
+        }
         var result = new LinkedHashMap<BlockPos, BlockState>();
         for (var pos : BlockPos.betweenClosed(page.min(), page.max())) {
             var change = changes[index(pos)];
@@ -133,16 +242,23 @@ final class Canvas implements BlockGetter {
         return result;
     }
 
-    void cost(int operations) {
+    void requireCost(long operations) {
         if (operations < 0 || operations > remaining) {
-            throw new IllegalArgumentException("The Axiom operation exceeds 3000000 steps. Splitting it would "
-                    + "reset the stroke, selector or iteration state. Reduce the stroke size or iterations.");
+            throw new IllegalArgumentException("The Axiom operation has " + remaining + " of "
+                    + CanvasPages.OPERATIONS + " steps left; the next work needs " + operations
+                    + ". Traversal and write attempts are charged separately. Splitting a stroke, selector "
+                    + "or iterative operation can change its result.");
         }
+    }
+
+    void cost(int operations) {
+        requireCost(operations);
         remaining -= operations;
     }
 
     void filter(Predicate<BlockPos> mask) {
         filter = mask;
+        selectionKnown = false;
     }
 
     boolean selected(BlockPos pos) {
@@ -180,31 +296,59 @@ final class Canvas implements BlockGetter {
     }
 
     BlockState result(BlockPos pos) {
-        var state = area.contains(pos) ? changes[index(pos)] : null;
+        var state = changes != null && area.contains(pos) ? changes[index(pos)] : null;
         return state == null ? at(pos) : state;
     }
 
     void put(BlockPos pos, BlockState state) {
+        put(pos, state, true);
+    }
+
+    void put(BlockPos pos, BlockState state, boolean filterTarget) {
         cost(1);
         if (!area.contains(pos)) {
             throw new IllegalArgumentException("Include " + pos.toShortString() + " in from/to. No edit submitted.");
         }
-        if (!filter.test(pos)) {
+        if (filterTarget && !filter.test(pos)) {
             return;
         }
-        changes[index(pos)] = state == at(pos) ? null : Objects.requireNonNull(state);
+        var before = at(pos);
+        if (before.is(Blocks.VOID_AIR) || state.is(Blocks.VOID_AIR)) {
+            return;
+        }
+        var change = state == before ? null : state;
+        if (changes == null) {
+            if (change == null) {
+                return;
+            }
+            changes = new BlockState[source.length];
+        }
+        changes[index(pos)] = change;
+    }
+
+    boolean collision(BlockPos pos) {
+        return !at(pos).getCollisionShape(this, pos).isEmpty();
     }
 
     boolean surface(BlockPos pos) {
-        if (at(pos).isAir()) {
+        if (!collision(pos)) {
             return false;
         }
-        for (var d : Direction.values()) {
-            if (at(pos.relative(d)).isAir()) {
+        // One observed open face is conclusive, but a clipped snapshot cannot prove enclosure.
+        BlockPos missing = null;
+        for (var direction : FACES) {
+            cost(1);
+            var neighbor = pos.relative(direction);
+            if (!known(neighbor) || at(neighbor).is(Blocks.VOID_AIR)) {
+                missing = neighbor;
+            } else if (!collision(neighbor)) {
                 return true;
             }
         }
-
+        if (missing != null) {
+            throw new IllegalArgumentException("Unknown surface neighbor at " + missing.toShortString()
+                    + "; include the surrounding cells in from/to and keep the target selector");
+        }
         return false;
     }
 
@@ -214,8 +358,8 @@ final class Canvas implements BlockGetter {
 
     void each(BlockBox box, Consumer<BlockPos> sink) {
         inside(box);
+        cost(box.sizeX() * box.sizeY() * box.sizeZ());
         for (var pos : BlockPos.betweenClosed(box.min(), box.max())) {
-            cost(1);
             sink.accept(pos.immutable());
         }
     }
@@ -252,6 +396,25 @@ final class Canvas implements BlockGetter {
         return Values.state(AtelierClient.workLevel(), text);
     }
 
+    Predicate<BlockPos> source(JsonObject cfg) {
+        if (!cfg.has("sourceMatch")) {
+            return area::contains;
+        }
+        return CellCondition.compile(this, cfg.get("sourceMatch"));
+    }
+
+    static Predicate<BlockState> match(String spec) {
+        if (!spec.startsWith("#")) {
+            return BuildMaterials.blockMatch(AtelierClient.workLevel(), spec);
+        }
+        var id = ResourceLocation.tryParse(spec.substring(1));
+        if (id == null || id.getPath().isEmpty()) {
+            throw new IllegalArgumentException("Expected a block tag such as #minecraft:logs");
+        }
+        var tag = TagKey.create(Registries.BLOCK, id);
+        return state -> state.is(tag);
+    }
+
     static BlockState block(JsonObject cfg) {
         return state(Values.required(cfg, "block"));
     }
@@ -272,11 +435,16 @@ final class Canvas implements BlockGetter {
         return Values.integer(cfg, "radius", 1, 0, 32);
     }
 
-    Set<BlockPos> stroke(JsonObject cfg) {
-        int size = radius(cfg);
-        int height = Values.integer(cfg, "brushHeight", size, 0, 32);
-        return new CanvasStroke(area, path(cfg), Values.text(cfg, "brush", "sphere"), size, height,
-                CanvasPages.OPERATIONS);
+    record Stroke(List<BlockPos> path, String brush, int radius, int height, Set<BlockPos> cells) {
+    }
+
+    Stroke stroke(JsonObject cfg) {
+        int radius = radius(cfg);
+        int height = Values.integer(cfg, "brushHeight", radius, 0, 32);
+        var path = path(cfg);
+        var brush = Values.text(cfg, "brush", "sphere");
+        var cells = new CanvasStroke(area, path, brush, radius, height, CanvasPages.OPERATIONS);
+        return new Stroke(path, brush, radius, height, cells);
     }
 
     static String choice(JsonObject cfg, String key, String fallback, String... others) {
@@ -309,12 +477,14 @@ final class Canvas implements BlockGetter {
     }
 
     static double number(JsonElement raw, String key, double lo, double hi) {
-        if (!raw.isJsonPrimitive() || !raw.getAsJsonPrimitive().isNumber() || !Double.isFinite(raw.getAsDouble())
-                || raw.getAsDouble() < lo || raw.getAsDouble() > hi) {
-            throw new IllegalArgumentException(key + " must be " + lo + ".." + hi);
+        if (raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isNumber()) {
+            double value = raw.getAsDouble();
+            if (Double.isFinite(value) && value >= lo && value <= hi) {
+                return value;
+            }
         }
 
-        return raw.getAsDouble();
+        throw new IllegalArgumentException(key + " must be " + lo + ".." + hi);
     }
 
     static Random random(JsonObject cfg) {

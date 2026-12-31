@@ -31,23 +31,15 @@ final class WindowTips {
     static WindowTips forWindow(Window window, Workspace workspace) {
         return switch (window) {
             case ConnectionScreen settings -> new WindowTips(workspace, "settings",
-                    new Step("atelier.tab.ai", "connect"), new Step("atelier.selections", "access"),
-                    new Step("atelier.scratch.tab", "scratch"));
-            case SelectionScreen selections -> new WindowTips(workspace, "regions",
-                    new Step("atelier.search", "regions"), new Step("atelier.management.players", "owner"));
+                    new Step("atelier.tab.ai", "categories"), new Step("atelier.apply", "apply"));
+            case SelectionScreen selections ->
+                new WindowTips(workspace, "lists", new Step("atelier.search", "regions"));
+            case ConversationManager manager -> new WindowTips(workspace, "lists",
+                    new Step("atelier.search", manager.pending() ? "pending" : "sessions"));
             case SelectionDetails details -> new WindowTips(workspace, "access",
                     new Step("atelier.permission", "permission"), new Step("atelier.region.tree_open", "tree"),
                     new Step("atelier.region.tree", "graph"));
-            case ScratchScreen scratch -> new WindowTips(workspace, "drafts",
-                    new Step("atelier.search", "drafts"), new Step("atelier.jump", "visit"));
-            case ConversationManager manager -> manager.pending()
-                    ? new WindowTips(workspace, "pending", new Step("atelier.search", "pending"))
-                    : new WindowTips(workspace, "sessions", new Step("atelier.search", "sessions"),
-                            new Step("atelier.conversation.pending", "inbox"));
-            case ConversationSettings settings -> new WindowTips(workspace, "model",
-                    new Step("atelier.conversation.name", "model"));
-            case PlacementScreen placement -> new WindowTips(workspace, "rules",
-                    new Step("atelier.rules.add", "rules"));
+            case ScratchScreen scratch -> new WindowTips(workspace, "drafts", new Step("atelier.jump", "visit"));
             case AtelierScreen chat -> new WindowTips(workspace, "plan", new Step("atelier.task.title", "plan"));
             default -> new WindowTips(workspace, "");
         };
@@ -74,6 +66,11 @@ final class WindowTips {
         this.topic = topic;
         this.steps = List.of(steps);
         index = workspace.tipStep(topic);
+        // Prior versions tracked the same search gesture separately in each management window.
+        if (topic.equals("lists") && (workspace.tipStep("regions") > 0 || workspace.tipStep("sessions") > 0
+                || workspace.tipStep("pending") > 0)) {
+            index = steps.length;
+        }
         skip = Panel.action(Component.translatable("atelier.tips.skip"), button -> go(steps.length)).quiet();
         back = Panel.icon(0, 0, "atelier.previous", Panel.Icon.BACK, () -> go(previous));
         next = Panel.icon(0, 0, "atelier.next", Panel.Icon.NEXT, () -> go(following));
@@ -93,10 +90,7 @@ final class WindowTips {
         return showing;
     }
 
-    boolean key(int key) {
-        if (!showing) {
-            return false;
-        }
+    void key(int key) {
         switch (key) {
             case GLFW.GLFW_KEY_ESCAPE -> go(steps.size());
             case GLFW.GLFW_KEY_PAGE_UP, GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_UP -> go(previous);
@@ -106,27 +100,17 @@ final class WindowTips {
             default -> {
             }
         }
-
-        return true;
     }
 
-    boolean scroll(double dy) {
-        if (!showing) {
-            return false;
-        }
+    void scroll(double dy) {
         if (dy > 0) {
             go(previous);
         } else if (dy < 0 && following < steps.size()) {
             go(following);
         }
-
-        return true;
     }
 
-    boolean click(double mx, double my, int button) {
-        if (!showing) {
-            return false;
-        }
+    void click(double mx, double my, int button) {
         if (button == 0) {
             if (next.isMouseOver(mx, my)) {
                 next.onPress();
@@ -136,8 +120,6 @@ final class WindowTips {
                 back.onPress();
             }
         }
-
-        return true;
     }
 
     /** Prefer unoccupied space near the target. Never put the card on top of the highlight. */

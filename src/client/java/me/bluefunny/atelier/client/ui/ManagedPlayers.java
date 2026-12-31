@@ -14,10 +14,11 @@ import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.protocol.Values;
 
 final class ManagedPlayers extends Window {
+    private final ManagementPage parent;
     private final Consumer<ManagementPage.Owner> choose;
     private final String kind;
     private final ManagementSearch search = new ManagementSearch();
-    private List<ManagementPage.Owner> online = List.of();
+    private List<ManagementPage.Owner> players = List.of();
     private List<ManagementPage.Owner> visible = List.of();
     private int x;
     private int y;
@@ -32,8 +33,14 @@ final class ManagedPlayers extends Window {
 
     ManagedPlayers(ManagementPage parent, String kind, Consumer<ManagementPage.Owner> choose) {
         super(Component.translatable("atelier.management.players"), parent);
+        this.parent = parent;
         this.kind = kind;
         this.choose = choose;
+    }
+
+    @Override
+    protected Object windowTarget() {
+        return parent;
     }
 
     @Override
@@ -58,12 +65,13 @@ final class ManagedPlayers extends Window {
             if (!failed) {
                 for (var val : reply.getAsJsonArray("players")) {
                     var player = val.getAsJsonObject();
-                    next.add(new ManagementPage.Owner(Values.id(player, "id"), Values.required(player, "name")));
+                    next.add(new ManagementPage.Owner(Values.id(player, "id"), Values.required(player, "name"),
+                            !kind.equals("selection") || Values.flag(player, "online", true)));
                 }
             }
 
-            if (!next.equals(online)) {
-                online = next;
+            if (!next.equals(players)) {
+                players = next;
                 rebuildWidgets();
             }
         }));
@@ -83,7 +91,7 @@ final class ManagedPlayers extends Window {
     @Override
     protected void init() {
         w = Math.min(284, Panel.windowWidth(width));
-        var others = online.stream()
+        var others = players.stream()
                 .filter(owner -> minecraft.player != null && !owner.id().equals(minecraft.player.getUUID())).toList();
         h = Panel.listHeight(Panel.windowHeight(height), others.size(), Panel.ITEM_STEP);
         int rows = Math.max(1, (h - 68) / Panel.ITEM_STEP);
@@ -107,8 +115,9 @@ final class ManagedPlayers extends Window {
 
         for (int i = 0; i < visible.size(); i++) {
             var row = visible.get(i);
+            String key = row.online() ? "atelier.management.view" : "atelier.management.offline";
             addRenderableWidget(Panel.action(Component.literal(row.name()), b -> select(row))
-                    .aligned().inset(28).value(Component.translatable("atelier.management.view").getString()).arrow()
+                    .aligned().inset(28).value(Component.translatable(key).getString()).arrow()
                     .bounds(x + Panel.INSET, y + 35 + i * Panel.ITEM_STEP, w - 2 * Panel.INSET, Panel.ITEM));
         }
 
@@ -167,10 +176,9 @@ final class ManagedPlayers extends Window {
             var row = visible.get(i);
             int top = y + 35 + i * Panel.ITEM_STEP;
             var connection = minecraft.getConnection();
-            var info = connection == null ? null : connection.getPlayerInfo(row.id());
+            var info = !row.online() || connection == null ? null : connection.getPlayerInfo(row.id());
             if (info != null) {
                 g.setColor(1, 1, 1, (tint(0xffffffff) >>> 24) / 255f);
-
                 try {
                     PlayerFaceRenderer.draw(g, info.getSkin(), x + 15, top + 5, 16);
                 } finally {

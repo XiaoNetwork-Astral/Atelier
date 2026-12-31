@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import org.lwjgl.glfw.GLFW;
 
@@ -16,14 +17,39 @@ final class PermissionSlider extends Button {
     private static final Permission[] STOPS = Permission.values();
     private final Consumer<Permission> commit;
     private final int selected;
+    private final int allowed;
     private int candidate = -1;
 
-    PermissionSlider(int x, int y, int width, Permission value, Consumer<Permission> commit) {
+    PermissionSlider(int x, int y, int width, Permission value, Predicate<Permission> canChange,
+            Consumer<Permission> commit) {
         super(x, y, width, Panel.CONTROL,
                 Component.translatable("atelier.permission", Component.translatable(value.key)),
-                button -> commit.accept(STOPS[(value.ordinal() + 1) % STOPS.length]), DEFAULT_NARRATION);
+                button -> ((PermissionSlider) button).cycle(), DEFAULT_NARRATION);
         this.commit = commit;
         selected = value.ordinal();
+        int mask = 0;
+        for (int i = 0; i < STOPS.length; i++) {
+            if (i != selected && canChange.test(STOPS[i])) {
+                mask |= 1 << i;
+            }
+        }
+
+        allowed = mask;
+        active = allowed != 0;
+    }
+
+    private boolean enabled(int stop) {
+        return active && (allowed & (1 << stop)) != 0;
+    }
+
+    private void cycle() {
+        for (int i = 1; i < STOPS.length; i++) {
+            int next = (selected + i) % STOPS.length;
+            if (enabled(next)) {
+                commit.accept(STOPS[next]);
+                return;
+            }
+        }
     }
 
     private int index(double x) {
@@ -50,8 +76,9 @@ final class PermissionSlider extends Button {
         }
 
         candidate = -1;
-        if (isMouseOver(x, y) && index(x) != selected) {
-            commit.accept(STOPS[index(x)]);
+        int next = index(x);
+        if (isMouseOver(x, y) && enabled(next)) {
+            commit.accept(STOPS[next]);
         }
     }
 
@@ -61,9 +88,12 @@ final class PermissionSlider extends Button {
             return false;
         }
         if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
-            int next = selected + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
-            if (next >= 0 && next < STOPS.length) {
-                commit.accept(STOPS[next]);
+            int direction = key == GLFW.GLFW_KEY_LEFT ? -1 : 1;
+            for (int next = selected + direction; next >= 0 && next < STOPS.length; next += direction) {
+                if (enabled(next)) {
+                    commit.accept(STOPS[next]);
+                    break;
+                }
             }
 
             return true;
@@ -77,29 +107,35 @@ final class PermissionSlider extends Button {
         int y = getY();
         int width = getWidth();
         var font = Minecraft.getInstance().font;
-        int target = candidate < 0 ? selected : candidate;
+        int target = candidate >= 0 && enabled(candidate) ? candidate : selected;
 
         for (int i = 0; i < STOPS.length; i++) {
             int l = x + i * (width + Panel.GAP) / STOPS.length;
             int r = x + (i + 1) * (width + Panel.GAP) / STOPS.length - Panel.GAP;
             boolean on = target == i;
-            boolean hover = active && isHovered() && index(mx) == i;
-            int color = i == 2 ? Panel.RED : Panel.AQUA;
-            int tone = on ? (i == 2 ? 0xff552732 : Panel.SELECTED) : hover ? Panel.TONAL : Panel.FLOATING;
+            boolean editable = enabled(i);
+            boolean hover = editable && isHovered() && index(mx) == i;
+            boolean deny = STOPS[i] == Permission.DENY;
+            int color = deny ? Panel.RED : Panel.AQUA;
+            int tone = on ? (deny ? 0xff552732 : Panel.SELECTED) : hover ? Panel.TONAL : Panel.FLOATING;
             (on ? Panel.Shape.ROUND : Panel.Shape.MEDIUM).fill(g, l, y, r - l, getHeight(), Panel.alpha(tone, alpha));
-            var label = Component.translatable(STOPS[i].key);
+            var name = Component.translatable(STOPS[i].key);
+            String label = Panel.fit(font, name.getString(), r - l - 8);
             int textWidth = font.width(label);
             boolean check = on && r - l >= textWidth + 23;
             int start = (l + r - textWidth - (check ? 15 : 0)) / 2;
             if (check) {
                 Panel.Icon.CHECK.draw(g, start + 5, y + getHeight() / 2,
-                        Panel.alpha(active ? color : Panel.MUTED, alpha));
+                        Panel.alpha(color, alpha));
             } else if (on) {
                 g.fill(l + 6, y + getHeight() - 2, r - 6, y + getHeight(), Panel.alpha(color, alpha));
             }
 
             g.drawString(font, label, start + (check ? 15 : 0), y + (getHeight() - 8) / 2,
-                    Panel.alpha(!active ? Panel.MUTED : on ? color : Panel.INK, alpha), false);
+                    Panel.alpha(on ? color : editable ? Panel.INK : Panel.MUTED, alpha), false);
+            if (!label.equals(name.getString()) && isHovered() && index(mx) == i) {
+                Panel.tooltip(g, font, name, mx, my);
+            }
         }
         if (isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard()) {
             Panel.outline(g, x - 1, y - 1, width + 2, getHeight() + 2, Panel.alpha(Panel.FOCUS, alpha));
