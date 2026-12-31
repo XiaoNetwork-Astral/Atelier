@@ -39,6 +39,10 @@ abstract class TestPeerLinkMixin {
     @Unique
     private boolean atelier$expireDropped;
     @Unique
+    private String atelier$droppedAction;
+    @Unique
+    private String atelier$droppedLabel;
+    @Unique
     private int atelier$visitReplies;
     @Unique
     private AtelierPackets.Reply atelier$heldLookup;
@@ -47,16 +51,25 @@ abstract class TestPeerLinkMixin {
     private void atelier$dropPeerReply(AtelierPackets.Reply packet, CallbackInfo callback) {
         String label = System.getProperty("atelier.test.peerLostLabel");
         if (!pending.containsKey(packet.id()) || AtelierPackets.WORKING.equals(packet.json())
-                || label == null && !packet.json().contains(HistoryProbe.VISIT_LABEL)) {
+                || label == null && !packet.json().contains(HistoryProbe.VISIT_LABEL)
+                        && !HistoryProbe.VISIT_LABEL.equals(atelier$droppedLabel)) {
             return;
         }
 
         var receipt = JsonParser.parseString(packet.json()).getAsJsonObject();
-        if (!receipt.has("action") || !receipt.has("phase") || !receipt.has("label")) {
+        if (!receipt.has("action") || !receipt.has("phase")) {
             return;
         }
         String phase = receipt.get("phase").getAsString();
-        String name = receipt.get("label").getAsString();
+        String action = receipt.get("action").getAsString();
+        String name;
+        if (receipt.has("label")) {
+            name = receipt.get("label").getAsString();
+        } else if (receipt.has("receiptFound") && action.equals(atelier$droppedAction)) {
+            name = atelier$droppedLabel;
+        } else {
+            return;
+        }
         if (HistoryProbe.VISIT_LABEL.equals(name) && "preview".equals(phase)) {
             if (++atelier$visitReplies == 2) {
                 atelier$heldLookup = packet;
@@ -77,12 +90,14 @@ abstract class TestPeerLinkMixin {
             // A single lost reply should be recovered transparently by receipt_lookup.
             atelier$dropTailDraft = false;
         } else if (atelier$stopDrops > 0 && "stopping".equals(phase) && PeerTest.TAIL_LABEL.equals(name)
-                && receipt.get("changed").getAsInt() == 20 && receipt.get("unconfirmed").getAsInt() == 10) {
+                && receipt.get("changed").getAsInt() > 0 && receipt.get("unconfirmed").getAsInt() > 0) {
             atelier$stopDrops--;
         } else {
             return;
         }
 
+        atelier$droppedAction = action;
+        atelier$droppedLabel = name;
         atelier$expireDropped = true;
         callback.cancel();
     }

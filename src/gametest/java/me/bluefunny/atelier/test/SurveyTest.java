@@ -2,22 +2,32 @@ package me.bluefunny.atelier.test;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.moulberry.axiom.hooks.MinecraftServerExt;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 
-import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.fabricmc.fabric.api.util.TriState;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
+import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent;
+
+import me.bluefunny.atelier.axiom.AxiomTool;
+import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.ExactSurvey;
 import me.bluefunny.atelier.survey.Survey;
 import me.bluefunny.atelier.survey.SurveyMap;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -30,6 +40,21 @@ public final class SurveyTest {
     private static final int RIVER_MIN_Z = -3;
     private static final int RIVER_MAX_Z = 19;
 
+    private static volatile Denial denied;
+
+    static {
+        PermissionCheckEvent.EVENT.register((source, node) -> {
+            var active = denied;
+            return active != null && active.node().equals(node)
+                    && source instanceof CommandSourceStack stack && stack.getEntity() == active.player()
+                            ? TriState.FALSE
+                            : TriState.DEFAULT;
+        });
+    }
+
+    private record Denial(ServerPlayer player, String node) {
+    }
+
     private SurveyTest() {
     }
 
@@ -38,13 +63,10 @@ public final class SurveyTest {
         verifySummary(level);
         verifyRareMaterialPositions();
         verifyRiverHeightmap(level);
-        verifyMissingCell(level);
-        verifyHeightmapUnknownSemantics(level);
+        verifyMissingCell();
+        verifyHeightmapUnknownSemantics();
         verifyKnownAirHeightmap();
         verifySection(level);
-        verifyUnknownSectionRuns();
-        verifySectionRoundTrip();
-        verifySectionRunsLimit();
         verifyClearanceUnknownAndVolume();
         verifyLargeHeightmapPayload();
         verifyHeightBands();
@@ -52,7 +74,7 @@ public final class SurveyTest {
         verifyOverview(BlockBox.of(new BlockPos(-16, 56, -64), new BlockPos(47, 120, -1)), 5, 266_240, 196);
         verifyLimits(level);
         verifyColumnSurveySplits(level);
-        verifyOverviewAccess(level);
+        verifySurveyAccess(level);
         verifySpatialMeasurements();
         verifyWalking();
         maps();
@@ -76,11 +98,71 @@ public final class SurveyTest {
         var section = Survey.measure(BlockBox.of(low, new BlockPos(6, 4, 0)), "map", 1, hill);
         require(section.getAsJsonArray("rows").get(0).getAsString().equals("...?###"), "Vertical slice");
         require(section.get("airHeight").getAsInt() * section.get("airWidth").getAsInt() == 6, "Slice height");
-        require(Survey.measure(BlockBox.of(low, new BlockPos(99, 0, 99)), "map", 1, hill).has("error"), "Slice limits");
+        verifyMapTiles(BlockBox.of(new BlockPos(-14, 0, -29), new BlockPos(50, 0, 35)), "east,south");
+        verifyMapTiles(BlockBox.of(new BlockPos(4, 63, -160), new BlockPos(4, 79, 96)), "south,down");
 
         var huge = Survey.measure(BlockBox.of(low, new BlockPos(186, 73, 147)), "map", 1,
                 p -> Blocks.AIR.defaultBlockState());
         require(huge.get("step").getAsInt() > 1 && huge.toString().length() < 2500, "Bounded overview");
+        var axes = huge.getAsJsonObject("axes");
+        int xs = axes.getAsJsonArray("x").size();
+        int zs = axes.getAsJsonArray("z").size();
+        require(huge.getAsJsonArray("rows").size() == zs && huge.get("sampledColumns").getAsInt() == xs * zs
+                && axes.getAsJsonArray("x").get(xs - 1).getAsInt() == 186
+                && axes.getAsJsonArray("z").get(zs - 1).getAsInt() == 147,
+                "Overview rows cannot be placed at their sampled world coordinates: " + huge);
+    }
+
+    private static void verifyMapTiles(BlockBox bounds, String axes) {
+        var visited = new HashSet<BlockPos>();
+        var options = new JsonObject();
+        int total = bounds.sizeX() * bounds.sizeY() * bounds.sizeZ();
+        int offset = 0;
+        while (visited.size() < total) {
+            options.addProperty("offset", offset);
+            var tile = Survey.measure(bounds, "map", 1, pos -> {
+                require(bounds.contains(pos) && visited.add(pos), "Unexpected map read: " + pos);
+                return pos.equals(bounds.max())
+                        ? null
+                        : (evenCell(pos) ? Blocks.AIR : Blocks.STONE).defaultBlockState();
+            }, options);
+            var origin = Values.point(tile, "origin");
+            var rows = tile.getAsJsonArray("rows");
+            var scope = tile.getAsJsonObject("requestedBounds");
+            int width = rows.get(0).getAsString().length();
+            int height = rows.size();
+            require(tile.get("ok").getAsBoolean() && tile.get("offset").getAsInt() == offset
+                    && tile.get("step").getAsInt() == 1 && tile.get("totalCells").getAsInt() == total
+                    && tile.get("sampledCells").getAsInt() == width * height
+                    && tile.get("remainingCells").getAsInt() == total - visited.size()
+                    && tile.get("samplingRate").getAsDouble() == (double) (width * height) / total
+                    && Values.point(scope, "min").equals(bounds.min())
+                    && Values.point(scope, "max").equals(bounds.max())
+                    && tile.get("right,down").getAsString().equals(axes)
+                    && width <= 256 && height <= 256 && width * height <= 4096,
+                    "Map tile misstated limits, requested range or progress: " + tile);
+            for (int v = 0; v < height; v++) {
+                String row = rows.get(v).getAsString();
+                require(row.length() == width, "Nonrectangular map tile");
+                for (int u = 0; u < width; u++) {
+                    var pos = axes.equals("east,south") ? origin.offset(u, 0, v) : origin.offset(0, -v, u);
+                    char expected = pos.equals(bounds.max()) ? '?' : evenCell(pos) ? '.' : '#';
+                    require(visited.contains(pos) && row.charAt(u) == expected, "Incorrect map glyph at " + pos);
+                }
+            }
+
+            if (visited.size() == total) {
+                require(!tile.has("nextOffset"), "Complete map returned a continuation: " + tile);
+            } else {
+                offset++;
+                require(tile.has("nextOffset") && tile.get("nextOffset").getAsInt() == offset,
+                        "Map tile omitted its continuation: " + tile);
+            }
+        }
+    }
+
+    private static boolean evenCell(BlockPos pos) {
+        return ((pos.getX() + pos.getY() + pos.getZ()) & 1) == 0;
     }
 
     private static void verifyTunnel(ServerLevel level) {
@@ -152,14 +234,12 @@ public final class SurveyTest {
                 "Summary did not cap rare material samples while retaining the total: " + rare);
     }
 
-    private static void verifyMissingCell(ServerLevel level) {
+    private static void verifyMissingCell() {
         BlockPos missing = new BlockPos(15, 72, 8);
-        BlockBox oneCell = BlockBox.of(missing, missing);
-        JsonObject heightmap = Survey.measure(
-                oneCell,
-                "heightmap",
-                1,
-                pos -> pos.equals(missing) ? null : level.getBlockState(pos));
+        JsonObject heightmap = Survey.measure(BlockBox.of(missing), "heightmap", 1, pos -> {
+            require(pos.equals(missing), "Unexpected heightmap coordinate: " + pos);
+            return null;
+        });
         require(heightmap.get("ok").getAsBoolean(), "Missing-cell heightmap failed: " + heightmap);
         require(heightmap.get("volume").getAsJsonObject().get("unknown").getAsInt() == 1,
                 "Missing cell was counted as known: " + heightmap);
@@ -211,10 +291,19 @@ public final class SurveyTest {
                 "Heightmap omitted the unknown/known-absence legend: " + heightmap);
     }
 
+    private static JsonObject sectionArgs(BlockBox bounds) {
+        var args = Values.box(bounds);
+        args.addProperty("mode", "section");
+        args.addProperty("load", false);
+        return args;
+    }
+
     private static void verifySection(ServerLevel level) {
+        var player = level.players().getFirst();
         BlockPos waterPos = new BlockPos(15, 72, 8);
-        BlockBox slice = BlockBox.of(waterPos, waterPos);
-        JsonObject section = Survey.measure(slice, "section", 1, level::getBlockState);
+        var scan = ExactSurvey.begin(player, sectionArgs(BlockBox.of(waterPos)), Map.of());
+        require(!scan.advance(player, () -> false, null).join(), "Single-cell section needed another window");
+        JsonObject section = scan.finish();
         require(section.get("ok").getAsBoolean(), "Thin section request failed: " + section);
         JsonArray runs = section.getAsJsonArray("runs");
         require(runs.size() == 1, "Single-cell section should have one run: " + section);
@@ -224,9 +313,11 @@ public final class SurveyTest {
                 "Section lost its absolute start or length: " + run);
         require(run.get(4).getAsString().equals("minecraft:water[level=0]"),
                 "Section lost exact water state: " + run);
+        require(scan.observed().stream().anyMatch(cells -> cells.contains(waterPos)),
+                "The live water cell was not observed");
     }
 
-    private static void verifyHeightmapUnknownSemantics(ServerLevel level) {
+    private static void verifyHeightmapUnknownSemantics() {
         BlockBox column = BlockBox.of(new BlockPos(15, 71, 8), new BlockPos(15, 73, 8));
         BlockPos unknownAbove = new BlockPos(15, 73, 8);
         JsonObject result = Survey.measure(
@@ -258,131 +349,6 @@ public final class SurveyTest {
                 "Known-air column was reported missing: " + result);
     }
 
-    private static void verifyUnknownSectionRuns() {
-        BlockPos unknown = BlockPos.ZERO;
-        BlockPos knownAir = new BlockPos(1, 0, 0);
-        BlockBox pair = BlockBox.of(unknown, knownAir);
-        JsonObject section = Survey.measure(
-                pair,
-                "section",
-                1,
-                pos -> pos.equals(unknown) ? null : Blocks.AIR.defaultBlockState());
-        require(section.get("ok").getAsBoolean(), "Unknown section request failed: " + section);
-        JsonArray runs = section.getAsJsonArray("runs");
-        require(runs.size() == 2, "Unknown and known air must remain separate runs: " + section);
-        require(runs.get(0).getAsJsonArray().get(4).getAsString().equals("?"),
-                "Missing cell was not unknown: " + section);
-        require(runs.get(1).getAsJsonArray().get(4).getAsString().equals("minecraft:air"),
-                "Known air state was not preserved: " + section);
-    }
-
-    private static void verifySectionRoundTrip() {
-        var bounds = BlockBox.of(new BlockPos(-4, 60, 7), new BlockPos(3, 67, 14));
-        var stairs = Blocks.OAK_STAIRS.defaultBlockState();
-        String stairState = BlockStateParser.serialize(stairs);
-        require(stairState.contains("["), "Fixture must exercise block-state properties");
-        JsonObject full = Survey.measure(bounds, "section", 1, pos -> Blocks.AIR.defaultBlockState());
-        var oneRun = full.getAsJsonArray("runs");
-        require(oneRun.size() == 1 && oneRun.get(0).getAsJsonArray().get(3).getAsInt() == 512,
-                "A run must continue across rows and layers: " + full);
-        require(full.has("runFields") && full.get("traversal").getAsString().contains("x fastest"),
-                "Section must explain its row format and traversal: " + full);
-        var result = Survey.measure(bounds, "section", 1, pos -> {
-            int index = (pos.getY() - 60) * 64 + (pos.getZ() - 7) * 8 + pos.getX() + 4;
-            return index % 7 == 0 ? null : index % 3 == 0 ? stairs : Blocks.AIR.defaultBlockState();
-        });
-
-        int index = 0;
-        int unknown = 0;
-        for (var value : result.getAsJsonArray("runs")) {
-            var run = value.getAsJsonArray();
-            require(run.size() == 5 && run.get(0).getAsInt() == index % 8 - 4
-                    && run.get(1).getAsInt() == index / 64 + 60
-                    && run.get(2).getAsInt() == index / 8 % 8 + 7,
-                    "Section run start or shape does not match its traversal: " + run);
-            int length = run.get(3).getAsInt();
-            require(length > 0 && index + length <= 512, "Invalid section run length: " + run);
-
-            for (int i = 0; i < length; i++, index++) {
-                String expected = index % 7 == 0 ? "?" : index % 3 == 0 ? stairState : "minecraft:air";
-                require(expected.equals(run.get(4).getAsString()), "Section did not round-trip cell " + index);
-                if (expected.equals("?")) {
-                    unknown++;
-                }
-            }
-        }
-
-        var volume = result.getAsJsonObject("volume");
-        require(index == 512 && volume.get("requested").getAsInt() == 512
-                && volume.get("unknown").getAsInt() == unknown
-                && volume.get("known").getAsInt() == 512 - unknown && result.has("bounds"),
-                "Section lost bounds or volume counts: " + result);
-    }
-
-    private static void verifySectionRunsLimit() {
-        var line = BlockBox.of(new BlockPos(-256, 0, 0), new BlockPos(343, 0, 0));
-        Function<BlockPos, BlockState> alternating = pos -> Math.floorMod(pos.getX(), 2) == 0
-                ? Blocks.STONE.defaultBlockState()
-                : Blocks.AIR.defaultBlockState();
-        var boundary = BlockBox.of(line.min(), new BlockPos(255, 0, 0));
-        var exact = Survey.measure(boundary, "section", 1, alternating);
-        require(exact.get("ok").getAsBoolean() && exact.getAsJsonArray("runs").size() == 512,
-                "512 runs should succeed: " + exact);
-        var oneOver = Survey.measure(BlockBox.of(line.min(), new BlockPos(256, 0, 0)),
-                "section", 1, alternating);
-        require(oneOver.get("nextOffset").getAsInt() == 512 && oneOver.getAsJsonArray("runs").size() == 512,
-                "Missing cursor");
-        JsonObject page = new JsonObject();
-        page.addProperty("offset", 512);
-        var last = Survey.measure(BlockBox.of(line.min(), new BlockPos(256, 0, 0)), "section", 1, alternating, page);
-        require(!last.has("nextOffset") && last.getAsJsonArray("runs").size() == 1
-                && last.getAsJsonArray("runs").get(0).getAsJsonArray().get(0).getAsInt() == 256,
-                "Cursor skipped the boundary");
-        verifyLayeredSection(BlockBox.of(new BlockPos(12, 72, -3), new BlockPos(18, 80, 19)));
-        verifyLayeredSection(BlockBox.of(new BlockPos(5, 78, -10), new BlockPos(26, 91, -4)));
-    }
-
-    private static void verifyLayeredSection(BlockBox bounds) {
-        Function<BlockPos, BlockState> read = pos -> {
-            if (pos.getY() == bounds.min().getY() + 1 && pos.getZ() == bounds.min().getZ()) {
-                return null;
-            }
-
-            return pos.getY() < bounds.min().getY() + 3
-                    ? Blocks.STONE.defaultBlockState()
-                    : Blocks.AIR.defaultBlockState();
-        };
-        var result = Survey.measure(bounds, "section", 1, read);
-        require(result.get("ok").getAsBoolean() && result.getAsJsonArray("runs").size() == 4,
-                "Layered section was not compact: " + result);
-        int width = bounds.max().getX() - bounds.min().getX() + 1;
-        int depth = bounds.max().getZ() - bounds.min().getZ() + 1;
-        int height = bounds.max().getY() - bounds.min().getY() + 1;
-        int index = 0;
-
-        for (var item : result.getAsJsonArray("runs")) {
-            var run = item.getAsJsonArray();
-            require(run.get(0).getAsInt() == bounds.min().getX() + index % width
-                    && run.get(1).getAsInt() == bounds.min().getY() + index / width / depth
-                    && run.get(2).getAsInt() == bounds.min().getZ() + index / width % depth,
-                    "Incorrect run start: " + run);
-            int length = run.get(3).getAsInt();
-            require(length > 0 && index + length <= width * depth * height, "Invalid run: " + run);
-
-            for (int i = 0; i < length; i++, index++) {
-                var pos = new BlockPos(bounds.min().getX() + index % width,
-                        bounds.min().getY() + index / width / depth,
-                        bounds.min().getZ() + index / width % depth);
-                var state = read.apply(pos);
-                String expected = state == null ? "?" : BlockStateParser.serialize(state);
-                require(run.get(4).getAsString().equals(expected), "Section mismatch at " + pos);
-            }
-        }
-
-        require(index == width * depth * height && result.getAsJsonObject("volume").get("unknown").getAsInt() == width,
-                "Layered section lost cells or unknown count: " + result);
-    }
-
     private static void verifyClearanceUnknownAndVolume() {
         BlockPos first = BlockPos.ZERO;
         BlockPos last = new BlockPos(2, 0, 0);
@@ -408,8 +374,8 @@ public final class SurveyTest {
         JsonObject heightmap = Survey.measure(row, "heightmap", 1, pos -> Blocks.AIR.defaultBlockState(),
                 heightmapDetail());
         require(heightmap.get("ok").getAsBoolean(), "Maximum sampled heightmap row failed: " + heightmap);
-        require(heightmap.toString().length() < 48_000,
-                "Compact heightmap exceeded its response budget: " + heightmap.toString().length());
+        int characters = heightmap.toString().length();
+        require(characters < 48_000, "Compact heightmap exceeded its response budget: " + characters);
         require(heightmap.getAsJsonArray("topY").get(0).getAsJsonArray().size() == 1_024,
                 "Maximum heightmap row was truncated: " + heightmap);
     }
@@ -520,6 +486,8 @@ public final class SurveyTest {
                 return pos.getY() == min.getY() + 4 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
             }, heightmapDetail());
             require(report.get("ok").getAsBoolean() && report.get("step").getAsInt() == step
+                    && report.get("requestedStep").getAsInt() == 1
+                    && report.get("samplingRate").getAsDouble() == (double) sampled / requestedVolume
                     && report.get("sampledColumns").getAsInt() == sampledColumns
                     && report.get("requestedColumns").getAsInt() == requestedVolume / height
                     && report.get("unsampledColumns").getAsInt() == (requestedVolume - sampled) / height
@@ -559,6 +527,7 @@ public final class SurveyTest {
     }
 
     private static void verifyLimits(ServerLevel level) {
+        var player = level.players().getFirst();
         BlockBox oneCell = BlockBox.of(BlockPos.ZERO, BlockPos.ZERO);
         JsonObject invalidStep = Survey.measure(oneCell, "heightmap", 0, level::getBlockState);
         require(!invalidStep.get("ok").getAsBoolean(), "Zero step should be rejected: " + invalidStep);
@@ -572,6 +541,9 @@ public final class SurveyTest {
         require(overLimit.getAsJsonArray("requestedSize").toString().equals("[32769,1,1]")
                 && overLimit.get("maximumVolume").getAsInt() == 32_768,
                 "Volume limit did not report the inclusive size and capacity: " + overLimit);
+        var slice = Values.box(overLimit.getAsJsonObject("suggestedFirstPart"));
+        require(slice.min().equals(tooLarge.min()) && tooLarge.contains(slice.max()),
+                "Single-window split hint was outside the original bounds: " + overLimit);
 
         try {
             WorldSurvey.validateVolume(tooLarge, 512);
@@ -593,7 +565,7 @@ public final class SurveyTest {
                 "Oversized heightmap lost its exact dimensions or volume: " + wide);
         var request = Values.box(wideHeightmap);
         request.addProperty("mode", "heightmap");
-        var serverReply = WorldSurvey.measure(level.players().getFirst(), request, (view, cells) -> {
+        var serverReply = WorldSurvey.measure(player, request, (view, cells) -> {
             throw new AssertionError("Oversized survey registered new observations");
         }).join();
         require(wide.equals(serverReply), "Server preflight lost the detailed size error: " + serverReply);
@@ -614,16 +586,18 @@ public final class SurveyTest {
                 && huge.get("requestedVolume").getAsBigInteger().toString().equals("79228162514264337593543950336"),
                 "Volume diagnostics overflowed on extreme coordinates: " + huge);
 
-        BlockBox longSection = BlockBox.of(BlockPos.ZERO, new BlockPos(32_768, 0, 0));
-        JsonObject split = Survey.measure(longSection, "section", 1, pos -> {
-            throw new AssertionError("Over-volume section read a block");
-        });
-        require("volume_limit".equals(split.get("error").getAsString())
-                && split.get("requestedVolume").getAsLong() == 32_769,
-                "Over-volume section was not rejected before reading: " + split);
-        var slice = Values.box(split.getAsJsonObject("suggestedFirstPart"));
-        require(slice.min().equals(BlockPos.ZERO) && longSection.contains(slice.max()),
-                "Section split hint was outside the original bounds: " + split);
+        var exactArgs = sectionArgs(tooLarge);
+        exactArgs.addProperty("offset", 32_768);
+        var scan = ExactSurvey.begin(player, exactArgs, Map.of());
+        require(!scan.advance(player, () -> false, null).join(), "Final section cell needed another window");
+        var last = scan.finish();
+        require(last.get("ok").getAsBoolean() && last.get("totalCells").getAsLong() == 32_769
+                && last.get("offset").getAsLong() == 32_768 && !last.has("nextOffset"),
+                "Section did not retain the entire range beyond a single window: " + last);
+        var runs = last.getAsJsonArray("runs");
+        require(runs.size() == 1 && runs.get(0).getAsJsonArray().get(0).getAsInt() == tooLarge.max().getX()
+                && runs.get(0).getAsJsonArray().get(3).getAsInt() == 1,
+                "Section cursor missed the final cell: " + last);
 
         BlockBox longRow = BlockBox.of(BlockPos.ZERO, new BlockPos(1_024, 0, 0));
         var chunkLimit = Survey.measure(longRow, "clearance", 1, pos -> {
@@ -643,23 +617,83 @@ public final class SurveyTest {
                 && chunks.contains(0) && chunks.contains(64), "Adaptive heightmap lost the chunk budget: " + sampled);
     }
 
-    private static void verifyOverviewAccess(ServerLevel level) {
+    private static void verifySurveyAccess(ServerLevel level) {
         var player = level.players().getFirst();
-        var request = Values.box(BlockBox.of(new BlockPos(-32, 40, -96), new BlockPos(63, 120, 32)));
-        request.addProperty("load", false);
-        var activePlayers = ((MinecraftServerExt) level.getServer()).axiom$getAxiomServer().activeAxiomPlayers;
-        require(activePlayers.remove(player.getUUID()), "Missing Axiom survey test player");
-        try {
-            WorldSurvey.measure(player, request, (view, cells) -> {
-                throw new AssertionError("An unauthorized overview registered observations");
-            });
+        var at = new BlockPos(13, 65, -2);
+        var chunk = level.getChunkSource().getChunkNow(at.getX() >> 4, at.getZ() >> 4);
+        require(chunk != null && chunk.getBlockState(at).isAir(), "Missing loaded clearance fixture");
+        var local = BlockBox.of(at);
+        var analysis = new JsonObject();
+        analysis.addProperty("op", "analyze");
 
-            throw new AssertionError("An unauthorized overview was accepted");
-        } catch (IllegalArgumentException denied) {
-            require(denied.getMessage().contains("Axiom chunk access"), "Unexpected denial: " + denied.getMessage());
+        try {
+            TestAccess.deny(player, AxiomPermission.CHUNK_REQUEST);
+            var access = AxiomTool.catalog(player, analysis);
+            require(access.get("allowed").getAsBoolean() && !access.get("canRequestChunks").getAsBoolean(),
+                    "Catalog conflated loaded analysis with loading chunks: " + access);
+            var clearance = WorldSurvey.measure(player, local, "clearance", 1, false).getNow(null);
+            require(clearance != null && clearance.get("measurable").getAsBoolean()
+                    && clearance.get("clear").getAsLong() == 1, "Loaded read required chunk permission: " + clearance);
+            var page = WorldSurvey.readPage(player, local, () -> false).getNow(null);
+            require(page != null && page.state(at) == chunk.getBlockState(at),
+                    "Loaded scene page tried to request chunks");
         } finally {
-            activePlayers.add(player.getUUID());
+            TestAccess.restore();
         }
+
+        var bounds = BlockBox.of(new BlockPos(-32, 40, -96), new BlockPos(63, 120, 32));
+        var request = Values.box(bounds);
+        request.addProperty("load", false);
+        var map = Values.box(BlockBox.of(bounds.min(), bounds.min().offset(64, 0, 64)));
+        map.addProperty("mode", "map");
+        map.addProperty("load", false);
+        map.addProperty("offset", 1);
+        var section = ExactSurvey.begin(player, sectionArgs(bounds), Map.of());
+        require(section.advance(player, () -> false, null).join(), "Section fixture must cross read windows");
+        try {
+            denied = new Denial(player, "atelier.read");
+            rejectRead(() -> WorldSurvey.measure(player, request, (view, cells) -> {
+                throw new AssertionError("An unauthorized overview registered observations");
+            }).getNow(null));
+            rejectRead(() -> WorldSurvey.measure(player, map, (view, cells) -> {
+                throw new AssertionError("An unauthorized map continuation registered observations");
+            }).getNow(null));
+            rejectRead(() -> section.advance(player, () -> false, (observed, pos) -> {
+                throw new AssertionError("An unauthorized section observed " + pos);
+            }).getNow(null));
+
+            denied = new Denial(player, "atelier.build");
+            require(AxiomTool.catalog(player, analysis).get("allowed").getAsBoolean(),
+                    "Axiom analysis required Atelier build permission");
+            var fill = new JsonObject();
+            fill.addProperty("op", "fill");
+            var access = AxiomTool.catalog(player, fill);
+            require(!access.get("allowed").getAsBoolean()
+                    && access.get("reason").getAsString().contains("atelier.build"),
+                    "Catalog lost the actual missing write permission: " + access);
+            var clearance = WorldSurvey.measure(player, local, "clearance", 1, false).getNow(null);
+            require(clearance != null && clearance.get("clear").getAsLong() == 1,
+                    "Build denial blocked a loaded read: " + clearance);
+            var edit = new NativeBatch.Edit(at, ObservedBlock.read(chunk, at),
+                    BlockImage.of(Blocks.GOLD_BLOCK.defaultBlockState()));
+            var result = NativeBatch.submit(player, List.of(edit), () -> true).getNow(null);
+            require(result != null && result.failure() == NativeBatch.Failure.ACCESS_CHANGED
+                    && result.changes().isEmpty() && result.skipped().containsKey(at)
+                    && chunk.getBlockState(at).isAir(),
+                    "Build denial dispatched a real edit: " + result);
+        } finally {
+            denied = null;
+        }
+    }
+
+    private static void rejectRead(Runnable operation) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException rejected) {
+            require(rejected.getMessage().contains("atelier.read"), "Unexpected read denial: " + rejected.getMessage());
+            return;
+        }
+        throw new AssertionError("A read advanced after Atelier permission was revoked");
     }
 
     private static void verifyColumnSurveySplits(ServerLevel level) {

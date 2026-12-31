@@ -23,6 +23,7 @@ import com.moulberry.axiom.restrictions.AxiomPermission;
 import com.moulberry.axiom.screen.AxiomIntroductionScreen;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -50,12 +51,14 @@ final class PeerClient implements AutoCloseable {
     private static final BlockPos SELECTION_END = ANCHOR.east();
     private final ClientGameTestContext context;
     private final Process process;
+    private final Path directory;
     private final Path descriptor;
 
     private PeerClient(ClientGameTestContext context, Process process, Path directory) {
         this.context = context;
         this.process = process;
-        this.descriptor = directory.resolve("config/atelier/bridge.json");
+        this.directory = directory;
+        this.descriptor = directory.resolve("config/atelier/runtime/bridge.json");
     }
 
     static PeerClient launch(ClientGameTestContext context, int port) {
@@ -66,7 +69,8 @@ final class PeerClient implements AutoCloseable {
             Path game = FabricLoader.getInstance().getGameDir().toAbsolutePath();
             Path project = game.getParent().getParent().getParent();
             Path directory = Files.createTempDirectory(Files.createDirectories(game.resolve("peer")), "client-");
-            Files.writeString(directory.resolve("options.txt"), "version:4440\nlang:en_us\nsoundCategory_master:0.0\n");
+            Files.writeString(directory.resolve("options.txt"),
+                    "version:4440\nlang:en_us\npauseOnLostFocus:false\nsoundCategory_master:0.0\n");
             Path sourceConfig = project.resolve(".gradle/loom-cache/launch.cfg");
             List<String> source = Files.readAllLines(sourceConfig, StandardCharsets.UTF_8);
             List<String> args = new ArrayList<>();
@@ -141,7 +145,26 @@ final class PeerClient implements AutoCloseable {
         return process.isAlive();
     }
 
-    void approveProtectionRemoval() {
+    void checkOutlines(TestDedicatedServerContext server) {
+        PeerOutlineChecks.publish(context, server, this, directory);
+        context.waitFor(client -> Files.isRegularFile(directory.resolve("peer-selections-ready")), 200);
+    }
+
+    void resumeIfPaused(StdioClient peer) {
+        if (!peer.call("context", "{}").get("constructionPaused").getAsBoolean()) {
+            return;
+        }
+        signal('R');
+        for (int i = 0; i < 40; i++) {
+            context.waitTicks(2);
+            if (!peer.call("context", "{}").get("constructionPaused").getAsBoolean()) {
+                return;
+            }
+        }
+        throw new AssertionError("The peer player's fresh instruction did not release the pause");
+    }
+
+    void approveProtectionChange() {
         signal('P');
     }
 
@@ -150,10 +173,7 @@ final class PeerClient implements AutoCloseable {
         for (int i = 0; i < 40; i++) {
             var result = mcp.raw("action", "{\"op\":\"status\",\"action\":\"" + id + "\"}");
             var status = StdioClient.read(result, 0);
-            if (result.has("isError") && status.toString().contains("No action with that id")) {
-                return;
-            }
-            if ("stopped".equals(Values.text(status, "phase", ""))
+            if (!result.has("isError") && "stopped".equals(Values.text(status, "phase", ""))
                     && status.get("changed").getAsInt() == 0) {
                 return;
             }
@@ -181,11 +201,19 @@ final class PeerClient implements AutoCloseable {
         context.waitFor(c -> AxiomClient.serverConfig != null
                 && AxiomClient.hasPermission(AxiomPermission.BUILD_SECTION), 400);
         context.waitTicks(5);
+        Path folder = FabricLoader.getInstance().getGameDir();
         context.runOnClient(client -> {
             if (client.screen instanceof AxiomIntroductionScreen tutorial) {
                 tutorial.onClose();
             }
-
+            try {
+                AtelierClient.session().connectMcp();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        PeerOutlineChecks.observe(context, folder);
+        context.runOnClient(client -> {
             var session = AtelierClient.session();
             for (var bounds : AREAS) {
                 session.anchors().add(bounds.min());
@@ -195,19 +223,20 @@ final class PeerClient implements AutoCloseable {
             }
 
             Selection.setBufferWithHistory(new SelectionBuffer.AABB(ANCHOR, SELECTION_END));
-            try {
-                session.connectMcp();
-                session.design().automatic(true);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            session.design().automatic(true);
         });
+        try {
+            Files.createFile(folder.resolve("peer-selections-ready"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
         var commandPending = new AtomicInteger();
         var closed = CompletableFuture.runAsync(() -> {
             try {
-                // The parent authorizes a single prompt. EOF terminates this client.
+                // EOF terminates this client.
                 for (int command; (command = System.in.read()) != -1;) {
-                    if ((command != 'P' && command != 'D') || !commandPending.compareAndSet(0, command)) {
+                    if ((command != 'P' && command != 'D' && command != 'R')
+                            || !commandPending.compareAndSet(0, command)) {
                         throw new AssertionError("Unexpected peer command");
                     }
                 }
@@ -222,6 +251,12 @@ final class PeerClient implements AutoCloseable {
                 context.waitTick();
                 if (commandPending.get() != 0) {
                     context.runOnClient(c -> {
+                        if (commandPending.compareAndSet('R', 0)) {
+                            if (!AtelierClient.session().send("Continue the next peer action")) {
+                                throw new AssertionError("The peer could not send a new instruction");
+                            }
+                            return;
+                        }
                         if (commandPending.compareAndSet('D', 0)) {
                             AtelierClient.session().design().discard();
                             return;

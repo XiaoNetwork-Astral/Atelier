@@ -52,7 +52,7 @@ final class AxiomBaseline {
             ChunkedBlockRegion region = new ChunkedBlockRegion();
             region.addBlock(RiverFixture.WEST, RiverFixture.TARGET);
             region.addBlock(RiverFixture.EAST, RiverFixture.TARGET);
-            RegionHelper.pushBlockRegionChange(region, "Atelier A4 baseline");
+            RegionHelper.pushBlockRegionChange(region, "Atelier baseline");
         });
 
         awaitState(context, world, RiverFixture.TARGET, RiverFixture.TARGET, "native commit");
@@ -76,7 +76,7 @@ final class AxiomBaseline {
         }
 
         LOGGER.info(
-                "Axiom A4 native baseline completed; swapped={}, active selection history cleared by commit, world" +
+                "Axiom native baseline completed; swapped={}, active selection history cleared by commit, world" +
                         " state restored by undo.",
                 swapped);
     }

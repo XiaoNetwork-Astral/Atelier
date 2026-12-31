@@ -21,6 +21,7 @@ import me.bluefunny.atelier.client.SelectionPanelData.Node;
 final class SelectionTree extends Button {
     private static final int CARD_HEIGHT = 28;
     private static final int LEVEL = 46;
+    private static final int PAN_SLOP = 2;
 
     private static final class Branch {
         final Node node;
@@ -48,10 +49,11 @@ final class SelectionTree extends Button {
     private final IntConsumer select;
     private int panX;
     private int panY;
-    private int pressX;
-    private int pressY;
+    private double pressX;
+    private double pressY;
     private int startX;
     private int startY;
+    private boolean panning;
     private Branch pressed;
     private Branch cursor;
 
@@ -100,11 +102,12 @@ final class SelectionTree extends Button {
             }
         }
 
-        if (previous != null && previous.getWidth() == width && previous.getHeight() == height
-                && branches.keySet().equals(previous.branches.keySet())) {
+        if (previous != null && branches.keySet().equals(previous.branches.keySet())) {
             pan(previous.panX, previous.panY);
             if (previous.selected != selected) {
                 reveal(cursor);
+            } else if (previous.cursor != null) {
+                cursor = branches.get(previous.cursor.node.id());
             }
         } else {
             pan(cursor.cx - width / 2, cursor.cy - height / 2);
@@ -119,8 +122,13 @@ final class SelectionTree extends Button {
     private void reveal(Branch b) {
         int side = cardWidth / 2 + 4;
         int vertical = CARD_HEIGHT / 2 + 4;
-        pan(Math.clamp(panX, b.cx + side - getWidth(), b.cx - side),
-                Math.clamp(panY, b.cy + vertical - getHeight(), b.cy - vertical));
+        pan(revealAxis(panX, b.cx, side, getWidth()), revealAxis(panY, b.cy, vertical, getHeight()));
+    }
+
+    private static int revealAxis(int pan, int center, int halfSize, int viewport) {
+        return viewport < halfSize * 2
+                ? center - viewport / 2
+                : Math.clamp(pan, center + halfSize - viewport, center - halfSize);
     }
 
     private Branch hit(double x, double y) {
@@ -151,26 +159,29 @@ final class SelectionTree extends Button {
     @Override
     public void onClick(double x, double y) {
         pressed = hit(x, y);
-        pressX = (int) x;
-        pressY = (int) y;
+        pressX = x;
+        pressY = y;
         startX = panX;
         startY = panY;
+        panning = false;
     }
 
     @Override
     protected void onDrag(double x, double y, double dx, double dy) {
-        if (Math.abs(x - pressX) > 2 || Math.abs(y - pressY) > 2) {
+        if (panning || Math.abs(x - pressX) > PAN_SLOP || Math.abs(y - pressY) > PAN_SLOP) {
+            panning = true;
             pressed = null;
+            pan(startX + (int) Math.round(pressX - x), startY + (int) Math.round(pressY - y));
         }
-
-        pan(startX + pressX - (int) x, startY + pressY - (int) y);
     }
 
     @Override
     public void onRelease(double x, double y) {
         var item = pressed;
         pressed = null;
-        if (item != null && hit(x, y) == item) {
+        if (item != null && Math.abs(x - pressX) <= PAN_SLOP && Math.abs(y - pressY) <= PAN_SLOP
+                && hit(x, y) == item) {
+            cursor = item;
             select.accept(item.node.id());
         }
     }

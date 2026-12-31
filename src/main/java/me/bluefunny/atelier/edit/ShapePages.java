@@ -17,7 +17,7 @@ import net.minecraft.core.SectionPos;
 /** Preserve part order, including overlaps, without constructing a map of the whole volume. */
 final class ShapePages<T> {
     private final LinkedHashMap<Long, Map<T, BitSet>> pages = new LinkedHashMap<>();
-    // Bound the in-memory raster index, including intentionally fragmented shapes.
+    // This is the live raster index budget, not a volume, write, or transport page limit.
     private static final int MAX_MASKS = 65_536;
     private final LinkedHashMap<Long, ArrayDeque<Long>> columns;
     private final Map<Long, Object[]> mixed = new LinkedHashMap<>();
@@ -42,11 +42,20 @@ final class ShapePages<T> {
         return new LinkedHashMap<>();
     }
 
-    private BitSet newMask() {
-        if (++masks > MAX_MASKS) {
-            throw new IllegalArgumentException("This plan needs more than " + MAX_MASKS
-                    + " section masks in memory at once to preserve overlaps and a single approval.");
+    private static IllegalArgumentException rasterLimit() {
+        return new IllegalArgumentException("Staging exceeds the in-memory raster budget of " + MAX_MASKS
+                + " section masks before preview. Clip the recipe with a tile to reduce the staged index.");
+    }
+
+    private void reserveMask() {
+        if (masks == MAX_MASKS) {
+            throw rasterLimit();
         }
+        masks++;
+    }
+
+    private BitSet newMask() {
+        reserveMask();
         return new BitSet();
     }
 
@@ -54,8 +63,7 @@ final class ShapePages<T> {
         return pages.computeIfAbsent(id, this::page).computeIfAbsent(part, k -> newMask());
     }
 
-    // Only an overlap needs separate first-visit and final-material masks. A part which adds
-    // no new positions never needs a place in the first-visit order.
+    // Snapshot first visits before an overlap replaces their material masks.
     private void remember(long id, Map<T, BitSet> parts) {
         order.computeIfAbsent(id, key -> {
             var initial = new LinkedHashMap<T, BitSet>();
@@ -170,22 +178,32 @@ final class ShapePages<T> {
         var b = box.max();
         check(a);
         check(b);
+        int minX = a.getX() >> 4;
+        int minY = a.getY() >> 4;
+        int minZ = a.getZ() >> 4;
+        int maxX = b.getX() >> 4;
+        int maxY = b.getY() >> 4;
+        int maxZ = b.getZ() >> 4;
+        if ((long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1) > MAX_MASKS) {
+            throw rasterLimit();
+        }
+
         return new BooleanSupplier() {
-            private int x = a.getX() >> 4;
-            private int z = a.getZ() >> 4;
-            private int y = a.getY() >> 4;
+            private int x = minX;
+            private int z = minZ;
+            private int y = minY;
 
             @Override
             public boolean getAsBoolean() {
-                if (x > (b.getX() >> 4)) {
+                if (x > maxX) {
                     return false;
                 }
 
                 fill(part, SectionPos.of(x, y, z), a, b);
-                if (++y > (b.getY() >> 4)) {
-                    y = a.getY() >> 4;
-                    if (++z > (b.getZ() >> 4)) {
-                        z = a.getZ() >> 4;
+                if (++y > maxY) {
+                    y = minY;
+                    if (++z > maxZ) {
+                        z = minZ;
                         x++;
                     }
                 }
@@ -219,8 +237,9 @@ final class ShapePages<T> {
     private void cover(long id, T part, BitSet mask) {
         var parts = pages.get(id);
         if (parts == null) {
+            reserveMask();
+            pages.computeIfAbsent(id, this::page).put(part, mask);
             upperBound += mask.cardinality();
-            bits(id, part).or(mask);
             return;
         }
 
@@ -293,6 +312,7 @@ final class ShapePages<T> {
         mixed.remove(id);
         var parts = pages.remove(id);
         var visits = order.remove(id);
+        masks -= parts.size() + (visits == null ? 0 : visits.size());
         if (visits == null && parts.size() == 1) {
             parts.forEach((part, cells) -> SectionCells.each(id, cells, pos -> out.accept(pos, part)));
         } else {

@@ -1,8 +1,13 @@
 package me.bluefunny.atelier.mixin;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
@@ -11,7 +16,6 @@ import com.moulberry.axiom.AxiomServer;
 import com.moulberry.axiom.hooks.MinecraftServerExt;
 import com.moulberry.axiom.hooks.ServerLevelExt;
 import com.moulberry.axiom.packets.AxiomClientboundUpdateAvailableDispatchSends;
-import com.moulberry.axiom.restrictions.AxiomPermission;
 import com.moulberry.axiom.world_modification.ServerChunkLoadProvider;
 
 import org.spongepowered.asm.mixin.Final;
@@ -27,28 +31,42 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 
-import me.bluefunny.atelier.server.ScratchSpace;
+import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.server.WorkOrigin;
 
 @Mixin(value = AxiomServer.class, remap = false)
-abstract class AxiomActivationMixin {
+abstract class AxiomActivationMixin implements NativeBatch.DispatchBudget {
     @Shadow
     @Final
     private Object2IntOpenHashMap<UUID> availableDispatchSends;
 
-    // Changing the spectator camera must not mint a new allowance. Ordinary dimension
-    // changes and native packet authorization are still handled entirely by Axiom.
+    @Override
+    public boolean atelier$canDispatch(UUID owner, int sections) {
+        return availableDispatchSends.getOrDefault(owner, 20480) >= sections * 20;
+    }
+
+    @Unique
+    private static final Map<ServerGamePacketListenerImpl, List<WeakReference<ServerLevel>>> atelier$oldQueues = new WeakHashMap<>();
+
     @WrapOperation(method = "lambda$register$3", at = @At(value = "INVOKE", target = "Lit/unimi/dsi/fastutil/objects/Object2IntOpenHashMap;removeInt(Ljava/lang/Object;)I"))
     private static int atelier$keepDispatch(Object2IntOpenHashMap<UUID> credits, Object id, Operation<Integer> remove,
             ServerPlayer player, ServerLevel from, ServerLevel to) {
-        if (ScratchSpace.temporary(from) || ScratchSpace.temporary(to) || WorkOrigin.keepsBudget(player)) {
-            atelier$sync(player, credits);
-            return credits.getInt(id);
+        if (player.hasDisconnected()) {
+            return remove.call(credits, id);
         }
-        return remove.call(credits, id);
+        // The queue remains with its level; only its effect on dispatch refill follows the connection.
+        if (atelier$pendingIn(from, player.getUUID())) {
+            var queues = atelier$oldQueues.computeIfAbsent(player.connection, ignored -> new ArrayList<>());
+            if (queues.stream().noneMatch(ref -> ref.get() == from)) {
+                queues.add(new WeakReference<>(from));
+            }
+        }
+        atelier$sync(player, credits);
+        return credits.getInt(id);
     }
 
     @WrapOperation(method = "tickPlayer", at = @At(value = "INVOKE", target = "Lcom/moulberry/axiom/world_modification/ServerChunkLoadProvider;hasPendingTasks(Ljava/util/UUID;)Z"))
@@ -59,8 +77,31 @@ abstract class AxiomActivationMixin {
 
     @Unique
     private static boolean atelier$workPending(ServerPlayer player, UUID id) {
-        var site = WorkOrigin.level(player);
-        return site != player.level() && ((ServerLevelExt) site).axiom$getChunkLoadProvider().hasPendingTasks(id);
+        var site = WorkOrigin.budgetLevel(player);
+        boolean pending = site != player.level() && atelier$pendingIn(site, id);
+        var queues = atelier$oldQueues.get(player.connection);
+        if (queues == null) {
+            return pending;
+        }
+        var iter = queues.iterator();
+        while (iter.hasNext()) {
+            var previous = iter.next().get();
+            if (previous != null && player.level().getServer().getLevel(previous.dimension()) == previous
+                    && atelier$pendingIn(previous, id)) {
+                pending = true;
+            } else {
+                iter.remove();
+            }
+        }
+        if (queues.isEmpty()) {
+            atelier$oldQueues.remove(player.connection);
+        }
+        return pending;
+    }
+
+    @Unique
+    private static boolean atelier$pendingIn(ServerLevel level, UUID id) {
+        return ((ServerLevelExt) level).axiom$getChunkLoadProvider().hasPendingTasks(id);
     }
 
     @Unique
@@ -68,61 +109,44 @@ abstract class AxiomActivationMixin {
         // Dispatcher resets on a dimension change or a hello. Its packet adds, then clamps;
         // use the retained balance as the cap without crediting the server a second time.
         var id = player.getUUID();
-        if (credits.containsKey(id) && AxiomServer.canUseAxiom(player, AxiomPermission.USE)) {
-            int sends = Math.max(0, credits.getInt(id) / 20);
+        if (credits.containsKey(id) && AxiomServer.canUseAxiom(player)) {
+            int sends = credits.getInt(id) / 20;
             new AxiomClientboundUpdateAvailableDispatchSends(1024, sends).send(player);
         }
     }
 
-    // Extend just the two accounting retainAll calls. Never add a visitor to the active,
-    // tunnel or permission sets when the camera is denied native USE.
+    // Retain accounting for online players only. Native activation and tunnel state still use the active set.
     @ModifyArg(method = "lambda$register$0", at = @At(value = "INVOKE", target = "Lit/unimi/dsi/fastutil/objects/ObjectSet;retainAll(Ljava/util/Collection;)Z"), slice = @Slice(from = @At(value = "FIELD", target = "Lcom/moulberry/axiom/AxiomServer;"
             + "availableDispatchSends:Lit/unimi/dsi/fastutil/objects/Object2IntOpenHashMap;")))
-    private static Collection<UUID> atelier$dispatch(Collection<UUID> active,
+    private static Collection<UUID> atelier$dispatch(Collection<UUID> active, @Local(ordinal = 1) Set<UUID> online,
             @Local(argsOnly = true) MinecraftServer game) {
         var axiom = ((MinecraftServerExt) game).axiom$getAxiomServer();
-        return atelier$budgetOwners(active, game, ((AxiomActivationMixin) (Object) axiom).availableDispatchSends);
-    }
-
-    @ModifyArg(method = "lambda$register$0", at = @At(value = "INVOKE", target = "Ljava/util/Set;retainAll(Ljava/util/Collection;)Z"), slice = @Slice(from = @At(value = "FIELD", target = "Lcom/moulberry/axiom/AxiomServer;"
-            + "blockEntityDecompressionLimiters:Ljava/util/Map;")))
-    private static Collection<UUID> atelier$decompression(Collection<UUID> active,
-            @Local(argsOnly = true) MinecraftServer game) {
-        return atelier$budgetOwners(active, game, null);
-    }
-
-    @Unique
-    private static Collection<UUID> atelier$budgetOwners(Collection<UUID> active, MinecraftServer game,
-            Object2IntOpenHashMap<UUID> credits) {
-        Collection<UUID> retained = active;
+        var credits = ((AxiomActivationMixin) (Object) axiom).availableDispatchSends;
         for (var player : game.getPlayerList().getPlayers()) {
             var id = player.getUUID();
-            if (active.contains(id) || !WorkOrigin.keepsBudget(player)) {
-                continue;
-            }
-            if (retained == active) {
-                retained = new HashSet<>(active);
-            }
-            retained.add(id);
-            // Inactive visitors miss tickPlayer. Match Axiom's 1/20-send units and pending-load pause.
-            if (credits != null) {
+            if (!active.contains(id) && WorkOrigin.refillsVisitBudget(player)) {
                 WorkOrigin.cameraDenied(player);
-                if (credits.containsKey(id)
-                        && !((ServerLevelExt) player.level()).axiom$getChunkLoadProvider().hasPendingTasks(id)
+                // Inactive visitors miss tickPlayer; use its units, refill and pending-load pause.
+                if (credits.containsKey(id) && !atelier$pendingIn(player.level(), id)
                         && !atelier$workPending(player, id)) {
                     credits.put(id, Math.min(20480, credits.getInt(id) + 1024));
                 }
             }
         }
-        return retained;
+        return online;
+    }
+
+    @ModifyArg(method = "lambda$register$0", at = @At(value = "INVOKE", target = "Ljava/util/Set;retainAll(Ljava/util/Collection;)Z"), slice = @Slice(from = @At(value = "FIELD", target = "Lcom/moulberry/axiom/AxiomServer;"
+            + "blockEntityDecompressionLimiters:Ljava/util/Map;")))
+    private static Collection<UUID> atelier$decompression(Collection<UUID> active,
+            @Local(ordinal = 1) Set<UUID> online) {
+        return online;
     }
 
     @Inject(method = "onAxiomActive", at = @At("TAIL"))
     private static void atelier$activated(MinecraftServer server, ServerPlayer player, CallbackInfo ci) {
-        if (WorkOrigin.visitBudget(player)) {
-            var axiom = ((MinecraftServerExt) server).axiom$getAxiomServer();
-            atelier$sync(player, ((AxiomActivationMixin) (Object) axiom).availableDispatchSends);
-        }
+        var axiom = ((MinecraftServerExt) server).axiom$getAxiomServer();
+        atelier$sync(player, ((AxiomActivationMixin) (Object) axiom).availableDispatchSends);
         WorkOrigin.activated(player);
     }
 }

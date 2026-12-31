@@ -20,6 +20,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -173,7 +176,13 @@ public final class StampTest {
             croppedCapacity(player);
             prepareWithoutUnusedRevisions(player, second);
             level.setBlock(groundA, Blocks.WATER.defaultBlockState(), 2);
-            rejects(() -> completed(Stamp.plan(player, routed)));
+            var dryRoute = Stamp.plan(player, routed).join();
+            var skipped = dryRoute.feedback().getAsJsonArray("skippedPlacements");
+            var dryPositions = prepare(player, dryRoute).edits().stream().map(NativeBatch.Edit::pos).toList();
+            require(skipped.size() == 1
+                    && Values.point(skipped.get(0).getAsJsonObject().get("observedAt"), "observedAt").equals(groundA)
+                    && Set.copyOf(dryPositions).equals(Set.of(groundB.above(), groundB.above().south())),
+                    "An unsafe anchor must not stop the independent route placement");
             level.setBlock(groundA, Blocks.STONE.defaultBlockState(), 2);
             BlockPos wetTarget = new BlockPos(10, 121, 7);
             var oldWetTarget = level.getBlockState(wetTarget);
@@ -181,9 +190,24 @@ public final class StampTest {
 
             try {
                 level.setBlock(wetTarget, Blocks.WATER.defaultBlockState(), 2);
-                rejectsSensitive(() -> prepare(player, Stamp.plan(player, routed).join()), wetTarget);
+                var dryTargets = prepare(player, Stamp.plan(player, routed).join());
+                require(dryTargets.edits().size() == 3 && dryTargets.excluded().containsKey(wetTarget)
+                        && dryTargets.edits().stream().noneMatch(edit -> edit.pos().equals(wetTarget)),
+                        "A wet target must stay untouched without stopping the rest of the route");
             } finally {
                 level.setBlock(wetTarget, oldWetTarget, 2);
+            }
+
+            projectedGround(player, routed, groundA);
+            level.setBlock(groundA.above(), Blocks.SHORT_GRASS.defaultBlockState(), 2);
+            try {
+                var dryDecoration = prepare(player, Stamp.plan(player, routed).join());
+                require(dryDecoration.edits().size() == 3 && dryDecoration.excluded().containsKey(groundA.above())
+                        && dryDecoration.edits().stream().anyMatch(edit -> edit.pos().equals(groundA.above().south())
+                                && edit.support().pos().equals(groundA)),
+                        "Ground scan should find stone through dry decoration without replacing the decoration");
+            } finally {
+                level.setBlock(groundA.above(), Blocks.AIR.defaultBlockState(), 2);
             }
 
             JsonObject ambiguous = routed.deepCopy();
@@ -197,10 +221,29 @@ public final class StampTest {
             limit.getAsJsonObject("source").add("to", Values.point(first.offset(60_000_000, 0, 0)));
             rejects(() -> completed(Stamp.plan(player, limit)));
             excludedPathTargets(player, second);
-            level.setBlock(first, Blocks.CHEST.defaultBlockState(), 2);
-            rejects(() -> completed(Stamp.plan(player, args)));
+            entitySources(player, first, second);
         } finally {
             original.forEach((pos, state) -> level.setBlock(pos, state, 2));
+        }
+    }
+
+    private static void projectedGround(ServerPlayer player, JsonObject routed, BlockPos anchor) {
+        var level = player.level();
+        level.setBlock(anchor, Blocks.AIR.defaultBlockState(), 2);
+        try {
+            var request = routed.deepCopy();
+            request.add("select", positions(anchor.above()));
+            var projection = Map.of(anchor, Blocks.STONE.defaultBlockState());
+            var plan = Stamp.plan(player, request, projection).join();
+            var draft = plan.prepare(player, plan.survey(player).join().withProjection(projection));
+            require(draft.edits().size() == 1 && draft.edits().getFirst().pos().equals(anchor.above()),
+                    "A projected foundation must position the stamp without claiming a live write");
+            var support = draft.edits().getFirst().support();
+            require(support.pos().equals(anchor) && support.observed().image().state().isAir()
+                    && support.projectedState().is(Blocks.STONE),
+                    "The anchor must retain live air and the distinct foundation that execution must verify");
+        } finally {
+            level.setBlock(anchor, Blocks.STONE.defaultBlockState(), 2);
         }
     }
 
@@ -217,7 +260,10 @@ public final class StampTest {
                 level.setBlock(groundB, state, 2);
                 requireOnlyA(prepare(player, Stamp.plan(player, tile).join()), groundA.above(), Map.of());
                 requireOnlyA(prepare(player, Stamp.plan(player, select).join()), groundA.above(), Map.of());
-                rejects(() -> completed(Stamp.plan(player, routed)));
+                var mixedPlan = Stamp.plan(player, routed).join();
+                var missed = mixedPlan.feedback().getAsJsonArray("skippedPlacements");
+                require(missed.size() == 1 && prepare(player, mixedPlan).edits().size() == 2,
+                        "An unusable routed anchor must affect only that placement");
             }
         } finally {
             level.setBlock(groundB, oldB, 2);
@@ -578,6 +624,69 @@ public final class StampTest {
             rejectsSensitive(() -> plan.prepare(player, view), b);
         } finally {
             level.setBlock(b, oldB, 2);
+        }
+    }
+
+    private static void entitySources(ServerPlayer player, BlockPos chest, BlockPos stone) {
+        var level = player.level();
+        var west = new BlockPos(15, 122, 11);
+        var east = west.east();
+        var rotatedAnchor = east.north();
+        var outside = level.getBlockState(east);
+        var outsideNorth = level.getBlockState(rotatedAnchor);
+        require(!outside.hasBlockEntity() && !outsideNorth.hasBlockEntity() && level.getBlockState(west).isAir(),
+                "Cross-chunk stamp fixture needs clear destinations");
+        level.setBlock(east, Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(rotatedAnchor, Blocks.AIR.defaultBlockState(), 2);
+        level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
+        var container = (Container) level.getBlockEntity(chest);
+        container.setItem(0, new ItemStack(Items.DIAMOND, 3));
+
+        try {
+            var all = route(chest, stone, west);
+            var tile = all.deepCopy();
+            tile.add("tile", Values.box(BlockBox.of(east)));
+            requireOnlyA(prepare(player, Stamp.plan(player, tile).join()), east, Map.of());
+
+            var masked = all.deepCopy();
+            masked.add("select", positions(east, east.south(), east.south().east()));
+            requireOnlyA(prepare(player, Stamp.plan(player, masked).join()), east, Map.of());
+
+            var overlap = route(chest, stone, east, west);
+            overlap.add("select", positions(east, east.south()));
+            requireOnlyA(prepare(player, Stamp.plan(player, overlap).join()), east, Map.of());
+
+            var protectedCopy = all.deepCopy();
+            var protect = new JsonArray();
+            protect.add(Values.box(BlockBox.of(west)));
+            protectedCopy.add("protect", protect);
+            requireOnlyA(prepare(player, Stamp.plan(player, protectedCopy).join()), east, Map.of(west, "protected"));
+
+            var rotated = route(chest, stone, rotatedAnchor);
+            rotated.addProperty("mirror", "x");
+            rotated.addProperty("rotate", 90);
+            try {
+                prepare(player, Stamp.plan(player, rotated).join());
+                throw new AssertionError("A stamp cannot silently drop the contents of an effective source");
+            } catch (IllegalArgumentException expected) {
+                require(expected.getMessage().contains("block entity at " + chest.toShortString()),
+                        "The transformed source rejection must name the real chest");
+            }
+
+            require(level.getBlockEntity(chest) == container && container.getItem(0).is(Items.DIAMOND)
+                    && container.getItem(0).getCount() == 3 && level.getBlockState(west).isAir()
+                    && level.getBlockState(east).isAir() && level.getBlockState(rotatedAnchor).isAir(),
+                    "Stamp planning or rejection changed a source or destination");
+
+            var ontoChest = new JsonObject();
+            ontoChest.add("source", Values.box(BlockBox.of(stone)));
+            ontoChest.add("at", Values.point(chest));
+            rejectsSensitive(() -> prepare(player, Stamp.plan(player, ontoChest).join()), chest);
+            require(level.getBlockEntity(chest) == container && container.getItem(0).is(Items.DIAMOND)
+                    && container.getItem(0).getCount() == 3, "A fixed stamp discarded the target container");
+        } finally {
+            level.setBlock(east, outside, 2);
+            level.setBlock(rotatedAnchor, outsideNorth, 2);
         }
     }
 

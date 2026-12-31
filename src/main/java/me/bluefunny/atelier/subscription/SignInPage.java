@@ -30,14 +30,16 @@ final class SignInPage {
         FAILED_IDENTITY("账户身份验证失败", "请回到游戏中查看验证错误，再重新登录", "Account verification failed",
                 "Check the verification error in the game and sign in again"),
 
-        FAILED_ACCOUNT("登录账户与所选账户不符", "请回到游戏中选择对应的账户，再重新登录", "Different account selected",
-                "Return to the game and select the matching account before signing in again"),
+        FAILED_ACCOUNT("登录账户与登记账户不符", "请回到游戏中重试，并在浏览器中使用原账户登录",
+                "Sign-in account does not match the registered account",
+                "Retry from the game and sign in with the original account in your browser"),
 
         FAILED_EXPIRED("登录授权已失效", "请关闭此页，回到游戏中重新登录", "Sign-in authorization expired",
                 "Close this tab and start a new sign-in from the game"),
 
-        FAILED_STORAGE("无法保存本地登录信息", "请检查游戏目录的写入权限，再重新登录", "Could not save sign-in details",
-                "Check write access to the game folder and try signing in again"),
+        FAILED_STORAGE("无法读取或保存本机登录注册信息", "请检查用户主目录中本机登录注册信息的读写权限，再重新登录",
+                "Could not read or save local sign-in registration",
+                "Check read and write permissions for the registration in your home folder, then sign in again"),
 
         FAILED_CLIENT("客户端注册信息未获接受", "请回到游戏中重新授权，或选择其他连接方式", "Client registration rejected",
                 "Return to the game to authorize again or choose another connection"),

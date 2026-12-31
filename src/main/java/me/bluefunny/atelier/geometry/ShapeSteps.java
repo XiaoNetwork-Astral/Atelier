@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.geometry;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +36,11 @@ public final class ShapeSteps {
         String shape = Values.text(part, "shape", part.has("width") ? "line" : "box");
         int shell = Values.integer(part, "shell", 0, 0, Integer.MAX_VALUE);
         int width = Values.integer(part, "width", 1, 1, Integer.MAX_VALUE);
-        int height = Values.integer(part, "height", 1, shape.equals("brush") ? 0 : 1, Integer.MAX_VALUE);
+        if (shape.equals("brush")) {
+            return brush(part, bounds, sink);
+        }
+
+        int height = Values.integer(part, "height", 1, 1, Integer.MAX_VALUE);
         return switch (shape) {
             case "box" -> {
                 var box = Values.box(part);
@@ -78,7 +83,6 @@ public final class ShapeSteps {
                 yield sweep(centers, section::iterator, offset -> true, sink);
             }
 
-            case "brush" -> brush(part, bounds, sink);
             case "ellipsoid", "dome" -> ellipsoid(Values.point(part, "center"), Values.point(part, "radii"),
                     shell, shape.equals("dome"), bounds, sink);
             case "revolve" -> revolve(part, shell, bounds, sink, report);
@@ -130,29 +134,69 @@ public final class ShapeSteps {
         if (part.has("center") == part.has("points") || !part.has("radius")) {
             throw new IllegalArgumentException("Provide either center or points and a brush radius");
         }
-        var centers = part.has("center")
-                ? List.of(Values.point(part, "center")).iterator()
-                : Strokes.polyline(Values.points(part, "points"));
+        var points = part.has("center") ? List.of(Values.point(part, "center")) : Values.points(part, "points");
+        if (points.isEmpty()) {
+            throw new IllegalArgumentException("A brush path needs at least one point");
+        }
+        var centers = CanvasStroke.path(points);
         int size = bounds == null
-                ? NativeBrush.MAX_RADIUS
+                ? Integer.MAX_VALUE
                 : Math.max(bounds.sizeX(), Math.max(bounds.sizeY(), bounds.sizeZ()));
         int radius = Values.integer(part, "radius", 0, 0, size);
         int height = Values.integer(part, "height", radius, 0, size);
         var name = Values.required(part, "brush").toLowerCase(Locale.ROOT);
-        // Native membership tests use signed integer squared distances, even in the paged path.
-        if (NativeBrush.overflows(name, radius, height)) {
-            throw new IllegalArgumentException("These brush dimensions overflow Axiom's distance calculation. "
-                    + "Separate evaluations cannot preserve its boundary.");
-        }
-        var brush = NativeBrush.create(name, radius, height);
-        var box = brush.boundingBox();
-        if (box.pos1() == null || box.pos2() == null) {
-            throw new IllegalStateException("Axiom brush returned an unbounded shape");
-        }
+        var brush = NativeBrush.footprint(name, radius, height);
+        var min = brush.bounds().min();
+        var max = brush.bounds().max();
+        return new BooleanSupplier() {
+            private final HashSet<BlockPos> stamped = new HashSet<>();
+            private final HashSet<BlockPos> emitted = new HashSet<>();
+            private BlockPos center;
+            private int x;
+            private int y;
+            private int z;
 
-        var region = BlockBox.of(box.pos1(), box.pos2());
-        return sweep(centers, () -> Shapes.positions(region),
-                offset -> brush.isInsideShape(offset.getX(), offset.getY(), offset.getZ()), sink);
+            @Override
+            public boolean getAsBoolean() {
+                if (center == null) {
+                    if (!centers.hasNext()) {
+                        return false;
+                    }
+                    var next = centers.next();
+                    if (!stamped.add(next)) {
+                        return true;
+                    }
+                    center = next;
+                    x = min.getX();
+                    y = min.getY();
+                    z = min.getZ();
+                }
+
+                if (brush.contains(x, y, z)) {
+                    Shapes.ensureInt((long) center.getX() + x);
+                    Shapes.ensureInt((long) center.getY() + y);
+                    Shapes.ensureInt((long) center.getZ() + z);
+                    var pos = center.offset(x, y, z);
+                    if (emitted.add(pos)) {
+                        sink.accept(pos);
+                    }
+                }
+
+                if (x < max.getX()) {
+                    x++;
+                } else if (z < max.getZ()) {
+                    x = min.getX();
+                    z++;
+                } else if (y < max.getY()) {
+                    x = min.getX();
+                    z = min.getZ();
+                    y++;
+                } else {
+                    center = null;
+                }
+                return true;
+            }
+        };
     }
 
     private static BooleanSupplier ellipsoid(BlockPos center, BlockPos radii, int shell, boolean dome, BlockBox bounds,
@@ -223,6 +267,7 @@ public final class ShapeSteps {
         var center = Values.point(part, "center");
         var points = Values.points(part, "points");
         if (!part.has("axisDirection") && !part.has("tolerance")) {
+            // The vertical slice sampler does not certify a surface tolerance.
             var limits = bounds == null ? BlockBox.of(new BlockPos(0, -2048, 0), new BlockPos(0, 2047, 0)) : bounds;
             return Shapes.vertical(center, points, shell, limits, sink);
         }

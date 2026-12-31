@@ -21,6 +21,7 @@ import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.client.SelectionSyncChecks;
 
 final class DedicatedTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(DedicatedTest.class);
@@ -137,10 +138,10 @@ final class DedicatedTest {
 
                         session.disconnect();
                     });
-                    context.waitFor(client -> session.link().idle(), 60);
-                    if (descriptor != null && Files.exists(descriptor)) {
-                        throw new AssertionError("MCP descriptor remained after dedicated session disconnect");
-                    }
+                }
+                context.waitFor(client -> session.link().idle(), 60);
+                if (descriptor != null && Files.exists(descriptor)) {
+                    throw new AssertionError("MCP descriptor remained after dedicated session disconnect");
                 }
             }
 
@@ -153,12 +154,18 @@ final class DedicatedTest {
                 try (var reconnect = dedicated.connect()) {
                     context.waitTicks(10);
                     context.runOnClient(client -> {
-                        var restored = AtelierClient.session();
-                        require(!restored.connected() && restored.title().equals("Server chat")
+                        var root = AtelierClient.session();
+                        var restored = root.conversations().active();
+                        require(!root.connected() && !restored.connected() && restored.title().equals("Server chat")
                                 && restored.draft().equals("Server draft"), "Lost chat on server reconnect");
                     });
-
                     LOGGER.info("Dedicated server conversation restored offline");
+                    var managed = context.computeOnClient(c -> SelectionSyncChecks.rejoined()
+                            .thenCompose(ignored -> SelectionSyncChecks.manage(c.player.getUUID()))
+                            .thenCompose(ignored -> SelectionSyncChecks.removed()));
+                    context.waitFor(c -> managed.isDone(), 320);
+                    managed.join();
+                    LOGGER.info("Atelier peer verified unvisited selection management after reconnect");
                 }
             }
         }

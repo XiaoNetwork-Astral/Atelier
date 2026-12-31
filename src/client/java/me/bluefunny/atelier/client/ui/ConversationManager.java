@@ -13,27 +13,40 @@ final class ConversationManager extends Window {
     private record Row(AtelierSession session, String title, String detail, boolean removable) {
     }
 
+    private static final Component PENDING_TITLE = Component.translatable("atelier.conversation.pending");
+    private static final Component MANAGE_TITLE = Component.translatable("atelier.conversation.manage");
+
     private final AtelierScreen chat;
     private final Conversations book;
     private final ManagementSearch search = new ManagementSearch();
-    private final boolean pending;
+    private boolean pending;
     private int x;
     private int y;
     private int w;
     private int h;
     private int page;
+    private int otherPage;
     private int pages;
     private int rows;
     private List<Row> entries = List.of();
     private AtelierSession confirming;
-    private boolean selected;
     private boolean canCreate;
 
     ConversationManager(AtelierScreen chat, Conversations book, boolean pending) {
-        super(Component.translatable(pending ? "atelier.conversation.pending" : "atelier.conversation.manage"), chat);
+        super(MANAGE_TITLE, chat);
         this.chat = chat;
         this.book = book;
         this.pending = pending;
+    }
+
+    @Override
+    public Component getTitle() {
+        return pending ? PENDING_TITLE : MANAGE_TITLE;
+    }
+
+    @Override
+    protected void reuse(Window request) {
+        switchPage(((ConversationManager) request).pending);
     }
 
     @Override
@@ -52,8 +65,19 @@ final class ConversationManager extends Window {
     }
 
     void switchPage(boolean next) {
-        if (pending != next) {
-            replacePage(new ConversationManager(chat, book, next));
+        if (pending == next) {
+            return;
+        }
+
+        pending = next;
+        int old = page;
+        page = otherPage;
+        otherPage = old;
+        confirming = null;
+        var focused = getFocused();
+        rebuildWidgets();
+        if (focused instanceof ManagementSearch.Input && children().contains(focused)) {
+            setFocused(focused);
         }
     }
 
@@ -66,7 +90,7 @@ final class ConversationManager extends Window {
                             : s.design().ready()
                                     ? Component.translatable("atelier.design.ready").getString()
                                     : s.runState().label();
-                    return new Row(s, s.title(), detail, book.removable(s));
+                    return new Row(s, s.title(), detail, !pending && book.removable(s));
                 }).toList();
         return search.filter(rows, row -> pending ? row.title() + " " + row.detail() : row.title());
     }
@@ -79,7 +103,7 @@ final class ConversationManager extends Window {
         place(w, h, area.left(), area.top());
         addRenderableWidget(Panel.icon(x + 6, y + Panel.GAP, "gui.back", Panel.Icon.BACK, this::onClose));
         addRenderableWidget(search.field(this, font, x + w / 2, y + Panel.GAP, w - w / 2 - Panel.INSET, () -> {
-            page = 0;
+            page = otherPage = 0;
             confirming = null;
             rebuildWidgets();
         }));
@@ -131,18 +155,16 @@ final class ConversationManager extends Window {
         }
         if (!chat.hasSessionRail()) {
             if (!pending) {
-                selected = book.active().anchors().hasSelection();
-                canCreate = selected && !book.opening() && book.active().ready();
+                canCreate = book.canCreate();
                 addRenderableWidget(Panel.icon(x + w / 2 - Panel.STEP, y + Panel.GAP,
-                        selected ? "atelier.conversation.new" : "atelier.need_selection", Panel.Icon.ADD, () -> {
+                        "atelier.conversation.new", Panel.Icon.ADD, () -> {
                             book.create();
                             onClose();
                         })).active = canCreate;
             }
 
             addRenderableWidget(Panel.button(x + Panel.INSET, y + h - Panel.FOOTER_Y, Math.min(w / 2 - 20, 110),
-                    Component.translatable(pending ? "atelier.conversation.manage" : "atelier.conversation.pending"),
-                    () -> switchPage(!pending)).aligned());
+                    pending ? MANAGE_TITLE : PENDING_TITLE, () -> switchPage(!pending)).aligned());
         }
         if (pages > 1) {
             addRenderableWidget(Panel.icon(end - Panel.STEP - Panel.CONTROL, y + h - Panel.FOOTER_Y, "atelier.previous",
@@ -182,8 +204,8 @@ final class ConversationManager extends Window {
 
     private void remove(AtelierSession target) {
         if (confirming == target || Screen.hasShiftDown()) {
-            book.remove(target);
             confirming = null;
+            ConversationMenu.remove(this, target);
         } else if (book.removable(target)) {
             confirming = target;
         }
@@ -209,9 +231,7 @@ final class ConversationManager extends Window {
 
     @Override
     protected void update() {
-        if (!entries.equals(filtered()) || !pending && !chat.hasSessionRail() &&
-                (selected != book.active().anchors().hasSelection()
-                        || canCreate != (selected && !book.opening() && book.active().ready()))) {
+        if (!entries.equals(filtered()) || !pending && !chat.hasSessionRail() && canCreate != book.canCreate()) {
             rebuildWidgets();
         }
     }
@@ -219,7 +239,8 @@ final class ConversationManager extends Window {
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.page(g, x, y, w, h, opacity);
-        g.drawString(font, Panel.fit(font, title.getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
+        g.drawString(font,
+                Panel.fit(font, getTitle().getString(), w / 2 - (chat.hasSessionRail() || pending ? 35 : 58)),
                 x + 30,
                 y + 9,
                 Panel.alpha(Panel.AQUA, opacity), false);

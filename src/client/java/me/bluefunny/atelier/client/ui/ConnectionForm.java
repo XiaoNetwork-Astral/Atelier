@@ -34,10 +34,6 @@ abstract class ConnectionForm {
         return host.control(widget);
     }
 
-    final void setInitialFocus(AbstractWidget widget) {
-        host.focusField(widget);
-    }
-
     final void onClose() {
         if (host.form == this) {
             host.onClose();

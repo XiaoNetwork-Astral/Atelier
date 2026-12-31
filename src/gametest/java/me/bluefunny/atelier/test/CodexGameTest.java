@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -26,6 +28,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.ConversationTest;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
 import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
@@ -39,10 +42,16 @@ final class CodexGameTest {
     }
 
     static void run(ClientGameTestContext context) {
+        String executable = System.getProperty("atelier.test.codex");
+        if (executable == null) {
+            offlineRecovery(context);
+            return;
+        }
+
         var session = AtelierClient.session();
         var game = context.computeOnClient(client -> client.gameDirectory.toPath());
         var events = new CopyOnWriteArrayList<JsonObject>();
-        try (var fixture = CodexFixture.start(Path.of(System.getProperty("atelier.test.codex")), game)) {
+        try (var fixture = CodexFixture.start(Path.of(executable), game)) {
             try (var external = connect(context, fixture, events)) {
                 // The local API is synthetic. Verify the provider before sending either user's text.
                 var config = await(context, external.request("config/read", new JsonObject()))
@@ -62,6 +71,7 @@ final class CodexGameTest {
                 if ("codex-child".equals(System.getProperty("atelier.test.workflow"))) {
                     CodexChildTest.run(context, fixture);
                     context.runOnClient(c -> session.disconnect());
+                    offlineRecovery(context);
                     return;
                 }
 
@@ -181,9 +191,10 @@ final class CodexGameTest {
                         .anyMatch(line -> line.text().equals("Revert only this test turn") && session.canRewind(line)),
                         600);
 
-                var rewind = context.computeOnClient(client -> session.rewind(session.lines().stream()
-                        .filter(line -> line.text().equals("Revert only this test turn")).findFirst().orElseThrow(),
-                        true, true));
+                var rewindLine = context.computeOnClient(client -> session.lines().stream()
+                        .filter(turn -> turn.text().equals("Revert only this test turn")).findFirst().orElseThrow());
+                var checked = await(context, context.computeOnClient(client -> session.checkWorkRewind(rewindLine)));
+                var rewind = context.computeOnClient(client -> session.rewind(rewindLine, true, checked));
                 require(await(context, rewind) == 0, "Unexpected restore conflict");
                 context.runOnClient(client -> require(session.ready() && id.equals(session.connectedThread())
                         && session.lines().stream().noneMatch(line -> line.text().equals("Revert only this test turn")),
@@ -392,6 +403,262 @@ final class CodexGameTest {
                 context.runOnClient(client -> session.disconnect());
             }
         }
+        offlineRecovery(context);
+    }
+
+    private static void offlineRecovery(ClientGameTestContext context) {
+        var session = AtelierClient.session();
+        var game = context.computeOnClient(client -> client.gameDirectory.toPath());
+        try (var fixture = new CodexFixture.Offline(game)) {
+            context.runOnClient(c -> session.workspace().rememberProvider(AtelierSession.Mode.CODEX.name()));
+            String original = attach(context, fixture.endpoint(), "");
+            context.waitFor(c -> session.ready() && session.link().idle(), 120);
+
+            String instruction = "Inspect once before the short outage";
+            String recovered = "Inspection finished while the socket was away";
+            fixture.hold(instruction);
+            context.runOnClient(c -> require(session.send(instruction), "Could not start the offline turn"));
+            context.waitFor(c -> fixture.submissions(instruction) == 1 && session.busy()
+                    && session.lines().stream().anyMatch(line -> line.text().equals(instruction)), 120);
+            fixture.drop();
+            fixture.completeWhileAway(original, recovered);
+            context.waitFor(c -> session.ready() && original.equals(session.connectedThread()) && !session.busy()
+                    && session.lines().stream().anyMatch(line -> line.text().equals(recovered)), 240);
+            context.runOnClient(c -> {
+                require(session.lines().stream().filter(line -> line.text().equals(instruction)).count() == 1
+                        && session.lines().stream().filter(line -> line.text().equals(recovered)).count() == 1,
+                        "A transport loss lost or duplicated an accepted turn");
+                require(ConversationTest.paused(session), "Reconnection granted a new write lease");
+            });
+            require(fixture.starts.get() == 1 && fixture.resumes.contains(original)
+                    && fixture.submissions(instruction) == 1, "Short recovery replaced or replayed the thread");
+
+            context.runOnClient(c -> require(session.send("Inspect after the socket recovered"),
+                    "Could not renew after transport loss"));
+            context.waitFor(c -> !ConversationTest.paused(session) && !session.busy(), 120);
+            context.runOnClient(c -> ConversationTest.pendingCodexAccess(session));
+            context.waitFor(c -> session.ready() && session.link().idle(), 120);
+            context.runOnClient(c -> require(session.send("Inspect under the new access check"),
+                    "Could not renew by player input"));
+            context.waitFor(c -> !ConversationTest.paused(session) && !session.busy(), 120);
+            CodexChildTest.proofTimeout(context, fixture, original);
+            ResumeTest.verifyOfflineCompletion(context, fixture, original);
+            String late = "Stop before the start receipt";
+            fixture.hold(late);
+            context.runOnClient(c -> {
+                // The real socket can reply only after this client callback has paused the session.
+                require(session.send(late) && session.editQueued(true) == null,
+                        "The late-start scenario did not hand the input to Codex");
+                session.interrupt();
+            });
+            context.waitFor(c -> !session.busy() && session.link().idle() && session.queued().isEmpty()
+                    && session.lines().stream().anyMatch(line -> line.player() && line.delivered()
+                            && line.text().equals(late)),
+                    120);
+            context.runOnClient(c -> require(ConversationTest.paused(session)
+                    && session.runState() == AtelierSession.RunState.PAUSED && fixture.submissions(late) == 1,
+                    "Late acceptance restored work or replayed the stopped input: " + session.runState()));
+
+            String interrupted = "Pause this acknowledged turn";
+            String stoppedDraft = "Keep this unsent draft";
+            String withdrawn = "Queued before stopping the acknowledged turn";
+            String edited = "Keep this edit in the unsent transcript";
+            String pending = "Still queued behind the stopped turn";
+            fixture.hold(interrupted);
+            context.runOnClient(c -> require(session.send(interrupted), "Could not start the turn to stop"));
+            context.waitFor(c -> session.busy() && !ConversationTest.paused(session)
+                    && fixture.submissions(interrupted) == 1 && session.lines().stream()
+                            .anyMatch(line -> line.player() && line.delivered() && line.text().equals(interrupted)),
+                    120);
+            // A running turn alone can accept turn/steer immediately. Keep a real MCP call outstanding.
+            var question = fixture.tool(original, original, "team", """
+                    {"op":"ask","question":"Which wall?","choices":["North","West"]}
+                    """);
+            context.waitFor(c -> question.isDone() || session.team().question() != null, 120);
+            for (boolean keyboard : List.of(false, true)) {
+                String input = keyboard ? "Only use the top row" : "Keep the first wall";
+                context.runOnClient(c -> require(!question.isDone() && session.send(input) && session.canSendNow(),
+                        "The player could not send a correction while a tool was waiting"));
+                ConversationTest.sendNowFromCodexChat(context, session, keyboard);
+                context.waitFor(c -> session.queued().isEmpty() && fixture.submissions(input) == 1
+                        && session.lines().stream().anyMatch(line -> line.player() && line.delivered()
+                                && line.text().equals(input)),
+                        120);
+                context.runOnClient(c -> require(!session.sendNow() && !question.isDone() && session.busy(),
+                        "Steering repeated input, ended the active turn, or answered the pending question"));
+            }
+            context.runOnClient(c -> c.screen.onClose());
+            context.runOnClient(c -> {
+                require(!question.isDone() && session.team().question() != null, "No active tool barrier");
+                session.title("Keep the local Codex history");
+                session.draft(stoppedDraft);
+                require(session.send(withdrawn), "Could not queue input behind the acknowledged turn");
+                var edit = session.editQueued(true);
+                require(edit != null && edit.text().equals(withdrawn) && session.queued().isEmpty(),
+                        "The Codex queue edit did not withdraw the message");
+                edit.text(edited);
+                require(session.send(pending) && session.queued().size() == 1
+                        && session.queued().getFirst().text().equals(pending),
+                        "Could not retain independent pending input");
+                session.interrupt();
+                require(!edit.active() && !edit.finish(true) && session.draft().equals(stoppedDraft),
+                        "Stopping sent the edit or consumed independent player input");
+                require(session.queued().isEmpty() && unsentCount(session, edited, "atelier.undelivered") == 1
+                        && unsentCount(session, pending, "atelier.undelivered") == 1,
+                        "Stopping lost the edited text or the pending message");
+            });
+            context.waitFor(c -> !session.busy() && question.isDone() && session.team().question() == null, 120);
+            var retained = context.computeOnClient(c -> ConversationTest.stoppedCodexSnapshot(session));
+            int starts = fixture.starts.get();
+            fixture.missing = original;
+            fixture.drop();
+            context.waitFor(c -> session.ready() && !original.equals(session.connectedThread()), 240);
+            String replacement = context.computeOnClient(c -> {
+                retained.run();
+                return session.connectedThread();
+            });
+            require(fixture.starts.get() == starts + 1 && fixture.submittedTo(replacement).isEmpty()
+                    && fixture.submissions(instruction) == 1 && fixture.submissions(interrupted) == 1
+                    && fixture.submissions("Only use the top row") == 1
+                    && fixture.submissions("Keep the first wall") == 1
+                    && fixture.submissions(withdrawn) == 0 && fixture.submissions(edited) == 0
+                    && fixture.submissions(pending) == 0,
+                    "Confirmed missing recovery replayed input or created multiple replacements");
+            var replacementContext = await(context, fixture.tool(replacement, replacement, "context", "{}"));
+            require(replacementContext.has("content") && !replacementContext.has("isError"),
+                    "Replacement has no usable game bridge");
+
+            context.runOnClient(c -> session.disconnect());
+            fixture.wrongResumeId = "not-the-requested-thread";
+            try {
+                attach(context, fixture.endpoint(), replacement);
+                throw new AssertionError("A mismatched resume ID was accepted");
+            } catch (CompletionException ex) {
+                require(CodexThreads.failureKey(ex).equals("atelier.codex.failure.resume"),
+                        "A mismatched ID was classified as a missing rollout");
+            }
+            context.runOnClient(c -> {
+                retained.run();
+                require(!session.connected() && replacement.equals(session.lastThread()),
+                        "Wrong resume ID displaced the verified thread");
+            });
+            require(fixture.starts.get() == starts + 1, "Mismatched resume started a new thread");
+
+            fixture.wrongResumeId = "";
+            require(attach(context, fixture.endpoint(), replacement).equals(replacement),
+                    "Could not restore the verified replacement");
+            fixture.missing = replacement;
+            fixture.wrongProbe = true;
+            fixture.drop();
+            context.waitFor(c -> fixture.starts.get() > starts + 1 && session.connectionFailure() != null
+                    && !session.connecting(), 240);
+            context.runOnClient(c -> {
+                retained.run();
+                require(!session.ready() && replacement.equals(session.lastThread()),
+                        "A replacement with the wrong game binding took ownership");
+            });
+
+            fixture.missing = "";
+            fixture.wrongProbe = false;
+            require(attach(context, fixture.endpoint(), replacement).equals(replacement),
+                    "Could not return to the last verified thread");
+            String newInstruction = "Continue only after this new player message";
+            context.runOnClient(c -> {
+                retained.run();
+                require(session.send(newInstruction), "The original player could not resume");
+            });
+            context.waitFor(c -> !ConversationTest.paused(session) && !session.busy(), 120);
+            require(fixture.submittedTo(replacement).equals(List.of(newInstruction)),
+                    "A stopped or replaced thread resent an old instruction");
+            coldRecovery(context, fixture, attach(context, fixture.endpoint(), ""));
+            ResumeTest.selectedCodexHistory(context, fixture);
+            LOGGER.info("Atelier offline Codex resume, replacement and paused work passed");
+        } finally {
+            context.runOnClient(c -> session.disconnect());
+        }
+    }
+
+    private static void coldRecovery(ClientGameTestContext context, CodexFixture.Offline fixture, String thread) {
+        var session = AtelierClient.session();
+        context.waitFor(c -> session.ready() && session.link().idle(), 120);
+        String repeated = "Inspect this crossing";
+        String firstReply = "First inspection finished while offline";
+        String secondReply = "Second inspection finished while offline";
+        String draft = "Do not send this cold recovery note";
+        fixture.hold(repeated);
+        context.runOnClient(c -> require(session.send(repeated), "Could not start the first inspection"));
+        context.waitFor(c -> session.busy() && session.link().idle()
+                && session.lines().stream().anyMatch(line -> line.text().equals(repeated) && line.delivered()), 120);
+        context.runOnClient(c -> ConversationTest.rejoin(c.level));
+        fixture.completeWhileAway(thread, firstReply);
+        context.waitFor(c -> thread.equals(session.lastThread()) && !session.connected() && session.usageAllowed(),
+                120);
+        require(thread.equals(attach(context, fixture.endpoint(), thread)), "Could not restore the first inspection");
+        context.waitFor(c -> !session.codexModels().loading(), 120);
+        context.runOnClient(c -> {
+            var lines = session.lines();
+            require(lines.stream().filter(line -> line.text().equals(repeated)).count() == 1
+                    && lines.stream().filter(line -> line.text().equals(firstReply) && !line.turn().isEmpty())
+                            .count() == 1
+                    && ConversationTest.paused(session) && fixture.submissions(repeated) == 1,
+                    "Cold recovery without a terminal checkpoint repeated an accepted message or lost its answer");
+        });
+
+        context.runOnClient(c -> {
+            session.draft(draft);
+            require(session.send(repeated), "Could not repeat the same instruction");
+            // Let the fixture receive the request without allowing the client executor to handle the receipt.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (fixture.submissions(repeated) < 2 && System.nanoTime() - deadline < 0) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+            require(fixture.submissions(repeated) == 2, "The fixture did not receive the second inspection");
+            require(session.editQueued(true) == null, "The unacknowledged submission was editable");
+            require(session.send(repeated), "Could not leave an identical instruction queued");
+            ConversationTest.rejoin(c.level);
+        });
+        context.waitFor(c -> thread.equals(session.lastThread()) && !session.connected() && session.usageAllowed(),
+                120);
+        context.runOnClient(c -> require(unsentCount(session, repeated, "atelier.codex.unknown") == 1
+                && unsentCount(session, repeated, "atelier.undelivered") == 1 && session.queued().isEmpty()
+                && session.draft().equals(draft),
+                "Disconnect confused the unacknowledged receipt with unsent input or lost the draft"));
+        fixture.completeWhileAway(thread, secondReply);
+        require(thread.equals(attach(context, fixture.endpoint(), thread)), "Could not restore the second inspection");
+        context.runOnClient(c -> {
+            var lines = session.lines();
+            require(lines.stream().filter(line -> line.text().equals(repeated) && line.delivered()).count() == 2
+                    && unsentCount(session, repeated, "atelier.undelivered") == 1
+                    && unsentCount(session, repeated, "atelier.codex.unknown") == 0
+                    && lines.stream().filter(line -> line.text().equals(firstReply) && !line.turn().isEmpty())
+                            .count() == 1
+                    && lines.stream().filter(line -> line.text().equals(secondReply)).count() == 1
+                    && ConversationTest.paused(session) && session.queued().isEmpty() && session.draft().equals(draft)
+                    && fixture.submissions(repeated) == 2
+                    && fixture.submittedTo(thread).equals(List.of(repeated, repeated)),
+                    "Cold recovery did not reconcile just the matching receipt, or sent old input again");
+        });
+    }
+
+    static Runnable awaitServerReplacement(ClientGameTestContext context) {
+        var game = context.computeOnClient(client -> client.gameDirectory.toPath());
+        var fixture = new CodexFixture.Offline(game);
+        var probe = fixture.pauseProbe();
+        try {
+            var opening = open(context, fixture.endpoint(), "");
+            context.waitFor(c -> probe.arrived().isDone(), 120);
+            fixture.closeWhenDisconnected();
+            return () -> {
+                probe.release().complete(null);
+                context.waitFor(c -> opening.isDone(), 120);
+                require(opening.isCompletedExceptionally(), "An old server's pending verification attached");
+                context.runOnClient(c -> require(AtelierClient.session().connectedThread() == null,
+                        "An unverified Codex thread crossed the replaced game server"));
+            };
+        } catch (RuntimeException | Error failure) {
+            fixture.close();
+            throw failure;
+        }
     }
 
     private static void consecutiveSelections(ClientGameTestContext context, CodexSocket external, JsonObject tool) {
@@ -434,23 +701,35 @@ final class CodexGameTest {
         require(!independent.has("submitted"), "An external user message inherited an unrelated selection");
     }
 
+    private static long unsentCount(AtelierSession session, String text, String status) {
+        return session.lines().stream().filter(line -> line.player() && line.text().equals(text) && !line.delivered()
+                && line.statusText().equals(I18n.get(status))).count();
+    }
+
     private static void switchWithQueuedMessage(ClientGameTestContext context, CodexFixture fixture, String thread) {
         var session = AtelierClient.session();
+        String started = "First message for Codex";
+        String first = "Only for the attached Codex thread";
+        String second = "Also keep this in that thread";
+        String merged = first + "\n" + second;
+        String draft = "Unsubmitted note for this thread";
         context.runOnClient(client -> {
-            // Persist the thread before testing a disconnect in the same tick as two submissions.
+            // Persist the thread before testing a disconnect in the same tick as the pending inputs.
             require(session.send("Open the delivery test thread"), "Cannot initialize the delivery fixture");
         });
         context.waitFor(c -> session.lines().size() == 2 && !session.busy(), 600);
+        int requests = fixture.requests();
         context.runOnClient(client -> {
-            require(session.send("First message for Codex"),
+            session.draft(draft);
+            require(session.send(started),
                     "Could not start queued delivery on " + session.connectionKey());
-            require(session.send("Only for the attached Codex thread"),
-                    "Could not queue follow-up on " + session.connectionKey());
+            require(session.send(first) && session.send(second)
+                    && session.queued().stream().map(AtelierScreen.Line::text)
+                            .filter(text -> !text.equals(started)).toList().equals(List.of(merged)),
+                    "The two pending Codex inputs did not merge before disconnect");
             session.disconnect();
-            require(session.lines().stream().anyMatch(line -> line.text().equals("Only for the attached Codex thread")
-                    && line.status().equals(I18n.get("atelier.undelivered"))),
-                    "The queued message was not marked on disconnect "
-                            + session.lines().stream().map(ln -> ln.status()).toList());
+            require(session.queued().isEmpty() && unsentCount(session, merged, "atelier.undelivered") == 1
+                    && session.draft().equals(draft), "Disconnect lost the merged input or the independent draft");
 
             try {
                 session.connectMcp();
@@ -458,9 +737,8 @@ final class CodexGameTest {
                 throw new UncheckedIOException(e);
             }
 
-            require(session.lines().stream()
-                    .noneMatch(line -> line.text().equals("Only for the attached Codex thread")),
-                    "The next session displayed a cancelled Codex message");
+            require(session.lines().stream().noneMatch(line -> line.text().contains(first))
+                    && !session.draft().equals(draft), "The next session displayed input from the previous thread");
         });
         try (var successor = new StdioClient(context, session.descriptor())) {
             require(successor.raw("context", "{}").getAsJsonArray("content").size() == 1,
@@ -469,10 +747,13 @@ final class CodexGameTest {
 
         context.runOnClient(c -> session.disconnect());
         require(thread.equals(attach(context, fixture, thread)), "Could not reopen original Codex thread");
-        context.runOnClient(c -> require(
-                session.lines().stream().filter(line -> line.text().equals("Only for the attached Codex thread")
-                        && line.status().equals(I18n.get("atelier.undelivered"))).count() == 1,
-                "Lost the original undelivered message"));
+        context.waitFor(c -> !session.busy() && session.link().idle(), 120);
+        context.runOnClient(c -> require(unsentCount(session, merged, "atelier.undelivered") == 1
+                && session.draft().equals(draft) && session.queued().isEmpty(),
+                "Reattaching lost the merged undelivered message or the original draft"));
+        require(fixture.requests() <= requests + 1 && !fixture.lastUserText().contains(first)
+                && !fixture.lastUserText().contains(second),
+                "Reattaching replayed the undelivered Codex input");
     }
 
     private static void edit(ClientGameTestContext context, CodexSocket client, JsonObject tool) {
@@ -513,14 +794,22 @@ final class CodexGameTest {
     }
 
     private static String attach(ClientGameTestContext context, CodexFixture fixture, String thread) {
-        return await(context, context.computeOnClient(client -> {
+        return attach(context, fixture.endpoint(), thread);
+    }
+
+    static String attach(ClientGameTestContext context, URI endpoint, String thread) {
+        return await(context, open(context, endpoint, thread));
+    }
+
+    private static CompletableFuture<String> open(ClientGameTestContext context, URI endpoint, String thread) {
+        return context.computeOnClient(client -> {
             try {
-                return AtelierClient.session().connectCodex(fixture.endpoint(), thread,
-                        Path.of(System.getProperty("atelier.test.jar")));
+                var jar = Path.of(System.getProperty("atelier.test.jar", client.gameDirectory.getPath()));
+                return AtelierClient.session().connectCodex(endpoint, thread, jar);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-        }));
+        });
     }
 
     private static CodexSocket connect(ClientGameTestContext context, CodexFixture fixture, List<JsonObject> events) {

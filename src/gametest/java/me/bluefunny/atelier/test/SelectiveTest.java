@@ -3,12 +3,14 @@ package me.bluefunny.atelier.test;
 import java.util.List;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
@@ -17,7 +19,6 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
-import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.protocol.Values;
 
@@ -36,8 +37,7 @@ final class SelectiveTest {
             expectBlock(level, OLDER_BLOCK, Blocks.AIR.defaultBlockState(), "Before the older build");
             level.setBlock(DOOR.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
         });
-        DesignTest.claimArea(context, mcp, OLDER_BLOCK, MANUAL_BLOCK.above());
-        int region = context.computeOnClient(c -> AtelierClient.session().anchors().lastId());
+        int region = DesignTest.claimArea(context, mcp, OLDER_BLOCK, MANUAL_BLOCK.above());
         var older = mcp.call("build", """
                 {"parts":[{"from":[10,111,5],"block":"quartz_block"}]}
                 """);
@@ -84,7 +84,13 @@ final class SelectiveTest {
                 {"op":"redo","area":{"from":[13,111,5],"to":[14,111,5]}}
                 """, "Nothing to redo in this project");
         undo(context, mcp, id, "undo", "[13,111,5]", 1, 0);
-        undo(context, mcp, id, "undo", "[11,111,5]", 0, 1);
+        int beforeCrop = mcp.call("action", "{\"op\":\"list\"}").get("total").getAsInt();
+        requireError(context, """
+                {"op":"undo","action":"%s","area":{"from":[11,111,5]}}
+                """.formatted(id), "No recorded changes to restore in this area");
+        if (mcp.call("action", "{\"op\":\"list\"}").get("total").getAsInt() != beforeCrop) {
+            throw new AssertionError("An undo of half a door registered a history action");
+        }
         server.runOnServer(game -> {
             var level = game.overworld();
             expectDoor(level, "After area undo");
@@ -121,7 +127,120 @@ final class SelectiveTest {
             level.setBlock(MANUAL_BLOCK, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         });
 
+        DesignTest.release(context, mcp);
+        hiddenProtection(context, server, mcp);
+
         LOGGER.info("Atelier D selective history kept both door halves and reversed individual areas independently");
+    }
+
+    private static void hiddenProtection(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
+        var visible = DOOR.above(40);
+        var filtered = visible.east(2);
+        var tail = visible.east(4);
+        var hidden = visible.south(2);
+        var protectedArea = BlockBox.of(hidden, hidden.east());
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            for (var pos : List.of(visible, tail, filtered, hidden, hidden.east())) {
+                expectBlock(level, pos, Blocks.AIR.defaultBlockState(), "Before private protection fixture");
+            }
+            level.setBlock(filtered, Blocks.STONE.defaultBlockState(), Block.UPDATE_ALL);
+        });
+
+        try {
+            HistoryProbe.privateArea(context, protectedArea);
+            DesignTest.claimArea(context, mcp, visible, tail);
+            mcp.reread(visible, tail);
+            var draft = mcp.call("build", """
+                    {"options":{"pace":1,"interval":25},"protect":[%s],"parts":[
+                     {"from":%s,"block":"stone"},{"from":%s,"block":"stone"},
+                     {"from":%s,"block":"bricks","only":"air"},{"from":%s,"block":"gold_block"}]}
+                    """.formatted(Values.box(protectedArea), Values.point(visible), Values.point(tail),
+                    Values.point(filtered), Values.point(hidden)));
+            var id = Values.required(draft, "action");
+            var details = actionDetails(mcp, id);
+            if (draft.get("planned").getAsInt() != 2 || draft.get("excludedTotal").getAsInt() != 1
+                    || (draft.toString() + details).contains(Values.point(hidden).toString())) {
+                throw new AssertionError(
+                        "The private exclusion was exposed or the visible filter was lost: " + details);
+            }
+
+            DesignTest.approve(context, mcp);
+            context.waitFor(client -> client.level.getBlockState(visible).is(Blocks.STONE), 100);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                expectBlock(level, tail, Blocks.AIR.defaultBlockState(), "Before the delayed visible write");
+                level.setBlock(visible, Blocks.GLASS.defaultBlockState(), Block.UPDATE_ALL);
+            });
+            check(context, mcp, id, 2, 0);
+            var report = protectionReport(context, mcp);
+            var differences = report.getAsJsonArray("differences");
+            if (report.get("remaining").getAsInt() != 1 || differences.size() != 1
+                    || !visible.equals(Values.point(differences.get(0).getAsJsonObject(), "at"))) {
+                throw new AssertionError("Verification exposed a private or non-approved target: " + report);
+            }
+
+            HistoryProbe.privateArea(context, null);
+            DesignTest.claimArea(context, mcp, hidden, hidden.east());
+            mcp.reread(hidden, hidden.east());
+            mcp.reread(visible, tail);
+            var decision = mcp.call("action", """
+                    {"op":"repair_replan","ticket":"%s","positions":[%s],"reason":"Change the visible target"}
+                    """.formatted(Values.required(report, "ticket"), Values.point(visible)));
+            if (!Values.flag(decision, "replan", false)) {
+                throw new AssertionError("The visible target did not obtain a replan: " + decision);
+            }
+
+            for (var protectedPoint : List.of(hidden, hidden.east())) {
+                var denied = mcp.raw("build", """
+                        {"parts":[{"from":%s,"block":"quartz_block"},{"from":%s,"block":"gold_block"}]}
+                        """.formatted(Values.point(visible), Values.point(protectedPoint)));
+                if (!Values.flag(denied, "isError", false)
+                        || !denied.toString().contains("Repair cannot override original protections")) {
+                    throw new AssertionError("Restoring access removed an original protection: " + denied);
+                }
+            }
+
+            var correction = mcp.call("build", """
+                    {"parts":[{"from":%s,"block":"quartz_block"},{"from":%s,"block":"bricks"}]}
+                    """.formatted(Values.point(visible), Values.point(filtered)));
+            DesignTest.approve(context, mcp);
+            check(context, mcp, Values.required(correction, "action"), 2, 0);
+            HistoryProbe.awaitVerified(context);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                expectBlock(level, visible, Blocks.QUARTZ_BLOCK.defaultBlockState(), "After correction");
+                expectBlock(level, filtered, Blocks.BRICKS.defaultBlockState(), "The former only filter was temporary");
+                expectBlock(level, hidden, Blocks.AIR.defaultBlockState(),
+                        "The formerly private target stayed protected");
+                expectBlock(level, hidden.east(), Blocks.AIR.defaultBlockState(),
+                        "Original protected geometry was kept");
+            });
+            DesignTest.release(context, mcp);
+        } finally {
+            HistoryProbe.privateArea(context, null);
+            server.runOnServer(game -> {
+                for (var pos : List.of(visible, filtered, tail, hidden, hidden.east())) {
+                    game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                }
+            });
+        }
+    }
+
+    private static JsonObject protectionReport(ClientGameTestContext context, StdioClient mcp) {
+        for (int attempt = 0; attempt < 80; attempt++) {
+            var reply = mcp.raw("context", "{}");
+            if (reply.getAsJsonArray("content").size() > 1) {
+                for (var value : StdioClient.read(reply, 1).getAsJsonArray("playerMessages")) {
+                    String text = Values.required(value.getAsJsonObject(), "text");
+                    if (text.contains("自动验收")) {
+                        return JsonParser.parseString(text.substring(text.indexOf('{'))).getAsJsonObject();
+                    }
+                }
+            }
+            context.waitTick();
+        }
+        throw new AssertionError("No verification report for the private protection fixture");
     }
 
     private static void expectDoor(ServerLevel level, String stage) {

@@ -3,7 +3,6 @@ package me.bluefunny.atelier.edit;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -21,7 +20,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -39,19 +37,22 @@ import net.minecraft.world.level.block.state.BlockState;
 import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.edit.NativeBatch.Change;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
 
 /** Versioned, server-owned changes. World data holds only complete entries, split below the NBT string limit. */
 public final class UndoJournal implements AutoCloseable {
-    private static final int VERSION = 2;
+    private static final int VERSION = 4;
     private static final int PAGE = 24 * 1024;
+    private static final int ENCODED_PAGE = PAGE / 3 * 4;
     private static final int IMAGE_LIMIT = 16 * 1024 * 1024;
     private final Pages pages = new Pages();
     private final DataOutputStream out;
     private final Map<BlockImage, Integer> palette = new HashMap<>();
     private int written;
+    private boolean writable = true;
 
     public UndoJournal(UUID world, BuildAction action) throws IOException {
-        out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(pages)));
+        out = output(pages);
         out.writeInt(VERSION);
         out.writeUTF(world.toString());
         out.writeUTF(action.owner().toString());
@@ -59,6 +60,7 @@ public final class UndoJournal implements AutoCloseable {
     }
 
     public void append(BuildAction action) throws IOException {
+        beginWrite();
         var changes = action.changes();
         while (written < changes.size()) {
             var change = changes.get(written);
@@ -82,10 +84,12 @@ public final class UndoJournal implements AutoCloseable {
             }
             written++;
         }
+        writable = true;
     }
 
-    public void finish(Map<String, String> records, BuildAction action, BuildHistory.Inverse inverse)
-            throws IOException {
+    public void finish(Map<String, String> records, BuildAction action, BuildHistory.Inverse inverse,
+            BuildHistory.Approval approval) throws IOException {
+        beginWrite();
         if (!action.finished() || action.unconfirmed() != 0 || action.changes().size() != written) {
             throw new IllegalStateException("Incomplete undo receipt");
         }
@@ -95,6 +99,7 @@ public final class UndoJournal implements AutoCloseable {
         if (inverse != null) {
             out.writeUTF(inverse.original().toString());
             out.writeBoolean(inverse.undone());
+            ids(out, inverse.companions());
         }
 
         // A failed inverse can remember a conflict on one half of a linked pair.
@@ -117,20 +122,154 @@ public final class UndoJournal implements AutoCloseable {
             }
         }
         out.writeBoolean(false);
+        out.writeBoolean(approval != null);
+        if (approval != null) {
+            writeId(out, approval.id());
+        }
         out.close();
-        String key = "undo/" + action.id();
-        for (int i = 0; i < pages.complete.size(); i++) {
-            records.put(key + "/" + i, pages.complete.get(i));
+        if (approval != null) {
+            saveApproval(records, action.id(), approval);
         }
         if (inverse != null) {
             records.put("undoOf/" + action.id(), inverse.original().toString());
         }
+        publish(records, "undo/" + action.id(), pages);
+    }
+
+    private void beginWrite() throws IOException {
+        if (!writable) {
+            throw new IOException("Undo journal is no longer writable");
+        }
+        writable = false;
+    }
+
+    private static DataOutputStream output(Pages pages) throws IOException {
+        return new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(pages)));
+    }
+
+    private static void writeId(DataOutputStream out, UUID id) throws IOException {
+        out.writeLong(id.getMostSignificantBits());
+        out.writeLong(id.getLeastSignificantBits());
+    }
+
+    private static UUID readId(DataInputStream in) throws IOException {
+        return new UUID(in.readLong(), in.readLong());
+    }
+
+    private static void ids(DataOutputStream out, List<UUID> ids) throws IOException {
+        out.writeInt(ids.size());
+        for (var id : ids) {
+            writeId(out, id);
+        }
+    }
+
+    private static List<UUID> ids(DataInputStream in, int limit) throws IOException {
+        int size = in.readInt();
+        if (size < 0 || size > limit) {
+            throw new IOException("Invalid undo group size");
+        }
+        if (size == 0) {
+            return List.of();
+        }
+        var ids = new ArrayList<UUID>();
+        for (int i = 0; i < size; i++) {
+            ids.add(readId(in));
+        }
+        return ids;
+    }
+
+    private static void saveApproval(Map<String, String> records, UUID action, BuildHistory.Approval approval)
+            throws IOException {
+        String key = "undoGroup/" + approval.id();
+        if (!records.containsKey(key)) {
+            var pages = new Pages();
+            try (var out = output(pages)) {
+                out.writeUTF(approval.conversation());
+                ids(out, approval.members());
+            }
+            publish(records, key, pages);
+        }
+        records.put("undoApproval/" + action, approval.id().toString());
+    }
+
+    private static void publish(Map<String, String> records, String key, Pages pages) {
+        for (int i = 0; i < pages.complete.size(); i++) {
+            records.put(key + "/" + i, pages.complete.get(i));
+        }
         records.put(key, Integer.toString(pages.complete.size()));
+    }
+
+    public static boolean complete(Map<String, String> records, UUID action) {
+        String key = "undo/" + action;
+        try {
+            int count = pageCount(records, key);
+            for (int i = 0; i < count; i++) {
+                page(records, key, i);
+            }
+            return true;
+        } catch (IOException invalid) {
+            return false;
+        }
+    }
+
+    private static int pageCount(Map<String, String> records, String key) throws IOException {
+        String value = records.get(key);
+        if (value != null) {
+            try {
+                int count = Integer.parseInt(value);
+                if (count > 0 && count < records.size()) {
+                    return count;
+                }
+            } catch (NumberFormatException invalid) {
+                throw new IOException("Invalid undo page count", invalid);
+            }
+        }
+        throw new IOException("Invalid undo page count");
+    }
+
+    private static String page(Map<String, String> records, String key, int index) throws IOException {
+        String encoded = records.get(key + "/" + index);
+        if (encoded == null || encoded.isEmpty() || encoded.length() > ENCODED_PAGE) {
+            throw new IOException("Invalid undo page");
+        }
+        return encoded;
+    }
+
+    public static final class Approvals {
+        private final Map<String, String> records;
+        private final Map<UUID, BuildHistory.Approval> groups = new HashMap<>();
+
+        public Approvals(Map<String, String> records) {
+            this.records = records;
+        }
+
+        public BuildHistory.Approval action(UUID action) throws IOException {
+            String id = records.get("undoApproval/" + action);
+            if (id == null) {
+                return null;
+            }
+            var key = UUID.fromString(id);
+            var approval = groups.get(key);
+            if (approval != null) {
+                return approval;
+            }
+            try (var in = input(records, "undoGroup/" + key)) {
+                String conversation = in.readUTF();
+                var members = ids(in, records.size());
+                if (members.isEmpty() || in.read() != -1) {
+                    throw new IOException("Invalid undo approval");
+                }
+                approval = new BuildHistory.Approval(key, conversation, members);
+                groups.put(key, approval);
+                return approval;
+            }
+        }
     }
 
     private void requirements(BuildAction.Requirements requirements) throws IOException {
         out.writeBoolean(requirements.scratch());
         out.writeBoolean(requirements.nbt() != null);
+        out.writeBoolean(requirements.nbtRead());
         out.writeUTF(requirements.imported().name());
         out.writeInt(requirements.tools().size());
         for (var tool : requirements.tools()) {
@@ -140,6 +279,7 @@ public final class UndoJournal implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+        writable = false;
         out.close();
     }
 
@@ -149,6 +289,14 @@ public final class UndoJournal implements AutoCloseable {
     }
 
     private void image(BlockImage image) throws IOException {
+        try {
+            writeImage(image);
+        } catch (StackOverflowError invalid) {
+            throw new IOException("Undo block entity is nested too deeply", invalid);
+        }
+    }
+
+    private void writeImage(BlockImage image) throws IOException {
         var known = palette.putIfAbsent(image, palette.size());
         if (known != null) {
             out.writeInt(known);
@@ -160,13 +308,50 @@ public final class UndoJournal implements AutoCloseable {
         if (image.data() == null) {
             out.writeInt(0);
         } else {
-            var buffer = new ByteArrayOutputStream();
+            var buffer = new ImageBuffer();
             NbtIo.writeCompressed(image.data(), buffer);
-            if (buffer.size() > IMAGE_LIMIT) {
+            var decoded = readImage(new ByteArrayInputStream(buffer.bytes, 0, buffer.size));
+            if (!image.data().equals(decoded)) {
+                throw new IOException("Block entity cannot be encoded exactly for undo");
+            }
+            out.writeInt(buffer.size);
+            out.write(buffer.bytes, 0, buffer.size);
+        }
+    }
+
+    private static CompoundTag readImage(InputStream payload) throws IOException {
+        try {
+            return NbtIo.readCompressed(payload, NbtAccounter.create(IMAGE_LIMIT));
+        } catch (RuntimeException invalid) {
+            throw new IOException("Invalid or oversized undo block entity", invalid);
+        }
+    }
+
+    private static final class ImageBuffer extends OutputStream {
+        private byte[] bytes = new byte[1024];
+        private int size;
+
+        private void reserve(int amount) throws IOException {
+            if (amount > IMAGE_LIMIT - size) {
                 throw new IOException("Block entity exceeds the undo image budget");
             }
-            out.writeInt(buffer.size());
-            buffer.writeTo(out);
+            int length = size + amount;
+            if (length > bytes.length) {
+                bytes = Arrays.copyOf(bytes, Math.min(IMAGE_LIMIT, Math.max(length, bytes.length * 2)));
+            }
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            reserve(1);
+            bytes[size++] = (byte) value;
+        }
+
+        @Override
+        public void write(byte[] values, int offset, int length) throws IOException {
+            reserve(length);
+            System.arraycopy(values, offset, bytes, size, length);
+            size += length;
         }
     }
 
@@ -218,31 +403,36 @@ public final class UndoJournal implements AutoCloseable {
         private int index;
         private ByteArrayInputStream page = new ByteArrayInputStream(new byte[0]);
 
-        private PageInput(Map<String, String> records, UUID id) throws IOException {
+        private PageInput(Map<String, String> records, String key) throws IOException {
             this.records = records;
-            key = "undo/" + id;
-            pages = Integer.parseInt(records.get(key));
-            if (pages < 1 || pages > records.size()) {
-                throw new IOException("Invalid undo page count");
-            }
+            this.key = key;
+            pages = pageCount(records, key);
         }
 
-        private boolean availablePage() {
+        private boolean availablePage() throws IOException {
             if (page.available() == 0 && index < pages) {
-                page = new ByteArrayInputStream(Base64.getDecoder().decode(records.get(key + "/" + index++)));
+                try {
+                    page = new ByteArrayInputStream(Base64.getDecoder().decode(page(records, key, index++)));
+                } catch (IllegalArgumentException invalid) {
+                    throw new IOException("Invalid undo page encoding", invalid);
+                }
             }
             return page.available() > 0;
         }
 
         @Override
-        public int read() {
+        public int read() throws IOException {
             return availablePage() ? page.read() : -1;
         }
 
         @Override
-        public int read(byte[] data, int offset, int length) {
+        public int read(byte[] data, int offset, int length) throws IOException {
             return length == 0 ? 0 : availablePage() ? page.read(data, offset, length) : -1;
         }
+    }
+
+    private static DataInputStream input(Map<String, String> records, String key) throws IOException {
+        return new DataInputStream(new BufferedInputStream(new GZIPInputStream(new PageInput(records, key))));
     }
 
     public record Receipt(BuildAction action, BuildAction.Phase phase, String reason, int changes, long sequence) {
@@ -254,8 +444,10 @@ public final class UndoJournal implements AutoCloseable {
         private final int version;
         private final Reader reader;
         private final BuildHistory history;
+        private final Approvals approvals;
+        private final int recordsSize;
         private final Receipt receipt;
-        private final Predicate<ServerPlayer> canEditNbt;
+        private final Function<ServerPlayer, Decision> canEditNbt;
         private final Map<BlockPos, String> skipped = new LinkedHashMap<>();
         private final List<Edit> conflicts = new ArrayList<>();
         private BuildAction.Requirements requirements;
@@ -263,15 +455,19 @@ public final class UndoJournal implements AutoCloseable {
         private BuildHistory.Inverse inverse;
         private int index;
         private int rejected;
+        private int conflictCount;
 
-        public Recovery(Map<String, String> records, UUID world, long through, BuildHistory history, Receipt receipt,
-                Function<String, BlockState> states, Predicate<ServerPlayer> canEditNbt) throws IOException {
+        /** Without an approval index, validate the receipt but restore only its confirmed changes. */
+        public Recovery(Map<String, String> records, UUID world, long through, BuildHistory history,
+                Approvals approvals, Receipt receipt, Function<String, BlockState> states,
+                Function<ServerPlayer, Decision> canEditNbt) throws IOException {
             this.history = history;
+            this.approvals = approvals;
+            recordsSize = records.size();
             this.receipt = receipt;
             this.canEditNbt = canEditNbt;
             var action = receipt.action();
-            var stream = new GZIPInputStream(new PageInput(records, action.id()));
-            in = new DataInputStream(new BufferedInputStream(stream));
+            in = input(records, "undo/" + action.id());
             try {
                 version = in.readInt();
                 if (version < 1 || version > VERSION || !in.readUTF().equals(world.toString())
@@ -325,10 +521,15 @@ public final class UndoJournal implements AutoCloseable {
                 }
             }
             if (requirements == null) {
-                requirements = reader.requirements(canEditNbt);
-                reverse = reader.requirements(canEditNbt);
+                requirements = reader.requirements(canEditNbt, version);
+                reverse = reader.requirements(canEditNbt, version);
                 if (in.readBoolean()) {
-                    inverse = new BuildHistory.Inverse(UUID.fromString(in.readUTF()), in.readBoolean());
+                    var original = UUID.fromString(in.readUTF());
+                    boolean undone = in.readBoolean();
+                    var companions = version >= 3 ? ids(in, recordsSize) : List.<UUID>of();
+                    if (approvals != null) {
+                        inverse = new BuildHistory.Inverse(original, undone, companions);
+                    }
                 }
                 rejected = in.readInt();
                 reader.palette().clear();
@@ -343,17 +544,34 @@ public final class UndoJournal implements AutoCloseable {
                 }
             }
             while (in.readBoolean()) {
-                conflicts.add(new Edit(BlockPos.of(in.readLong()), reader.observation(), reader.image()));
+                var pos = BlockPos.of(in.readLong());
+                var before = reader.observation();
+                var image = reader.image();
+                if (approvals != null) {
+                    conflicts.add(new Edit(pos, before, image));
+                }
+                conflictCount++;
                 if (--remaining == 0 || System.nanoTime() >= end) {
                     return true;
                 }
             }
+            BuildHistory.Approval approval = null;
+            if (version >= 3 && in.readBoolean()) {
+                var id = readId(in);
+                if (approvals != null) {
+                    approval = approvals.action(action.id());
+                    if (approval == null || !approval.id().equals(id)) {
+                        throw new IOException("Missing undo approval");
+                    }
+                }
+            }
             // Reading through the trailer checks the checksum before publishing anything.
-            if (in.read() != -1 || skipped.size() != rejected || conflicts.size() > rejected) {
+            if (in.read() != -1 || skipped.size() != rejected || conflictCount > rejected) {
                 throw new IOException("Invalid undo receipt");
             }
-            action.restoreReceipt(receipt.phase(), receipt.reason(), requirements, reverse, conflicts, skipped);
-            history.restore(action, inverse, receipt.sequence());
+            action.restoreReceipt(receipt.phase(), receipt.reason(), requirements, reverse, conflicts,
+                    approvals == null ? Map.of() : skipped);
+            history.restore(action, inverse, receipt.sequence(), approval);
             return false;
         }
 
@@ -365,9 +583,11 @@ public final class UndoJournal implements AutoCloseable {
 
     private record Reader(DataInputStream in, long through, Function<String, BlockState> states,
             List<BlockImage> palette) {
-        BuildAction.Requirements requirements(Predicate<ServerPlayer> canEditNbt) throws IOException {
+        BuildAction.Requirements requirements(Function<ServerPlayer, Decision> canEditNbt, int version)
+                throws IOException {
             boolean scratch = in.readBoolean();
             boolean nbt = in.readBoolean();
+            boolean nbtRead = version >= 4 && in.readBoolean();
             var access = Structures.ImportAccess.valueOf(in.readUTF());
             var tools = EnumSet.noneOf(AxiomTool.class);
             int required = in.readInt();
@@ -377,7 +597,7 @@ public final class UndoJournal implements AutoCloseable {
             for (int i = 0; i < required; i++) {
                 tools.add(AxiomTool.valueOf(in.readUTF()));
             }
-            return new BuildAction.Requirements(scratch, nbt ? canEditNbt : null, access, Set.copyOf(tools));
+            return new BuildAction.Requirements(scratch, nbt ? canEditNbt : null, nbtRead, access, Set.copyOf(tools));
         }
 
         ObservedBlock observation() throws IOException {
@@ -404,7 +624,7 @@ public final class UndoJournal implements AutoCloseable {
             if (length > 0) {
                 var payload = new byte[length];
                 in.readFully(payload);
-                data = NbtIo.readCompressed(new ByteArrayInputStream(payload), NbtAccounter.create(IMAGE_LIMIT));
+                data = readImage(new ByteArrayInputStream(payload));
             }
             var value = new BlockImage(state, data, key);
             palette.add(value);

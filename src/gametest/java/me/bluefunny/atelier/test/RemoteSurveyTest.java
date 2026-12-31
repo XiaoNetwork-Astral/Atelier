@@ -1,12 +1,20 @@
 package me.bluefunny.atelier.test;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.moulberry.axiom.hooks.MinecraftServerExt;
+import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,16 +26,24 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
+import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.client.axiom.AxiomRunner;
+import me.bluefunny.atelier.client.axiom.EditorOverlays;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.survey.SceneData;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 final class RemoteSurveyTest {
@@ -51,7 +67,7 @@ final class RemoteSurveyTest {
 
     static void run(ClientGameTestContext context, TestSingleplayerContext world) {
         var position = context.computeOnClient(client -> {
-            assertRemoteNotCached(client.level);
+            assertRemoteNotCached(client.level, REMOTE);
             return client.player.position();
         });
         var result = world.getServer().computeOnServer(server -> {
@@ -71,10 +87,25 @@ final class RemoteSurveyTest {
                 activePlayers.add(player.getUUID());
             }
 
-            var missing = WorldSurvey.measure(player, region, "clearance", 1, false).join();
-            if (missing.get("measurable").getAsBoolean()
-                    || missing.getAsJsonObject("volume").get("unknown").getAsLong() != 1) {
-                throw new AssertionError("An unloaded position must be unknown: " + missing);
+            TestAccess.deny(player, AxiomPermission.CHUNK_REQUEST);
+            try {
+                assertUnloaded(server.overworld(), REMOTE);
+                var missing = WorldSurvey.measure(player, region, "clearance", 1, false).getNow(null);
+                if (missing == null || missing.get("measurable").getAsBoolean()
+                        || missing.getAsJsonObject("volume").get("unknown").getAsLong() != 1) {
+                    throw new AssertionError("An unloaded position must be unknown: " + missing);
+                }
+                try {
+                    WorldSurvey.read(player, region, true).getNow(null);
+                    throw new AssertionError("An unauthorized survey requested a missing chunk");
+                } catch (IllegalStateException rejected) {
+                    if (!rejected.getMessage().contains("CHUNK_REQUEST")) {
+                        throw rejected;
+                    }
+                }
+                assertUnloaded(server.overworld(), REMOTE);
+            } finally {
+                TestAccess.restore();
             }
 
             return WorldSurvey.read(player, region, true).thenApply(view -> {
@@ -89,17 +120,328 @@ final class RemoteSurveyTest {
         context.waitFor(client -> result.isDone(), 600);
         var state = result.join();
         context.runOnClient(client -> {
-            assertRemoteNotCached(client.level);
+            assertRemoteNotCached(client.level, REMOTE);
 
             if (!client.player.position().equals(position)) {
                 throw new AssertionError(
                         "Remote sampling moved the player from " + position + " to " + client.player.position());
             }
         });
-        LOGGER.info("Atelier A3 denied inactive session, reported missing data and remotely read {}", state);
+        LOGGER.info("Atelier denied inactive session, reported missing data and remotely read {}", state);
+        checkSampledRead(context, world);
+        checkFlatMap(context, world);
+        checkWalkAndMatch(context, world);
+        checkCanvasAccess(context, world);
+        checkLocalCanvasQueries(context, world);
         checkMixedRead(context, world);
-        checkUnloadedReference(context, world);
+        for (var reference : ReferenceState.values()) {
+            checkUnloadedReference(context, world, reference);
+        }
         checkExpiredBuildSurvey(context, world);
+    }
+
+    private static void checkSampledRead(ClientGameTestContext context, TestSingleplayerContext world) {
+        var first = REMOTE.south(256);
+        var last = first.east(64);
+        var skipped = first.east(32);
+        var request = Values.box(BlockBox.of(first, last));
+        request.addProperty("mode", "summary");
+        request.addProperty("step", 64);
+        var observed = new AtomicBoolean();
+        var result = world.getServer().computeOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var level = player.level();
+            assertUnloaded(level, first);
+            assertUnloaded(level, last);
+            assertUnloaded(level, skipped);
+            return WorldSurvey.measure(player, request, (view, cells) -> {
+                var left = cells.get(SectionPos.asLong(first));
+                var right = cells.get(SectionPos.asLong(last));
+                if (cells.size() != 2 || left == null || right == null
+                        || left.cardinality() != 1 || !left.get(SectionPos.sectionRelativePos(first))
+                        || right.cardinality() != 1 || !right.get(SectionPos.sectionRelativePos(last))
+                        || view.chunk(skipped) != null) {
+                    throw new AssertionError("Sampled read granted observations outside its two cells: " + cells);
+                }
+                assertUnloaded(level, skipped);
+                observed.set(true);
+            });
+        });
+        context.waitFor(client -> result.isDone(), 600);
+        var coverage = result.join().getAsJsonObject("volume");
+        if (!observed.get() || coverage.get("known").getAsLong() != 2
+                || coverage.get("unknown").getAsLong() != 0 || coverage.get("unsampled").getAsLong() != 63) {
+            throw new AssertionError("Sampled read did not cover both endpoints: " + result.join());
+        }
+    }
+
+    private static void checkFlatMap(ClientGameTestContext context, TestSingleplayerContext world) {
+        var server = world.getServer();
+        var first = REMOTE.south(512);
+        var last = first.offset(64, 0, 64);
+        var box = BlockBox.of(first, last);
+        var request = Values.box(box);
+        request.addProperty("mode", "map");
+        request.addProperty("load", false);
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var covered = new HashSet<BlockPos>();
+            long offset = 0;
+            do {
+                request.addProperty("offset", offset);
+                var page = WorldSurvey.measure(player, request).join();
+                var bounds = page.getAsJsonObject("bounds");
+                var tile = BlockBox.of(Values.point(bounds, "min"), Values.point(bounds, "max"));
+                long cells = (long) tile.sizeX() * tile.sizeZ();
+                if (tile.sizeY() != 1 || cells > 4096 || page.get("totalCells").getAsLong() != 4225
+                        || page.get("sampledCells").getAsLong() != cells
+                        || page.getAsJsonObject("volume").get("unknown").getAsLong() != cells) {
+                    throw new AssertionError("Flat map counted an unreturned or unreadable tile: " + page);
+                }
+                for (var pos : tile) {
+                    if (!box.contains(pos) || !covered.add(pos.immutable())) {
+                        throw new AssertionError("Map tile does not stitch at " + pos);
+                    }
+                }
+                if (!page.has("nextOffset")) {
+                    break;
+                }
+                long next = page.get("nextOffset").getAsLong();
+                if (next <= offset || covered.size() == 4225) {
+                    throw new AssertionError("Invalid flat map continuation: " + page);
+                }
+                offset = next;
+            } while (true);
+            if (covered.size() != 4225) {
+                throw new AssertionError("Map pages missed cells: " + covered.size());
+            }
+            assertUnloaded(player.level(), first);
+            assertUnloaded(player.level(), last);
+        });
+
+        try {
+            HistoryProbe.privateArea(context, BlockBox.of(last));
+            server.runOnServer(game -> {
+                var player = game.getPlayerList().getPlayers().getFirst();
+                request.addProperty("offset", 0);
+                request.addProperty("load", true);
+                assertPrivateSurvey(() -> WorldSurvey.measure(player, request).join());
+                assertUnloaded(player.level(), first);
+            });
+        } finally {
+            HistoryProbe.privateArea(context, null);
+        }
+    }
+
+    private static void checkWalkAndMatch(ClientGameTestContext context, TestSingleplayerContext world) {
+        var server = world.getServer();
+        var start = server.computeOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            return new BlockPos((player.getBlockX() & ~15) + 5, player.level().getMaxY() - 16,
+                    (player.getBlockZ() & ~15) + 5);
+        });
+        try {
+            HistoryProbe.privateArea(context, BlockBox.of(start.north()));
+            server.runOnServer(game -> {
+                var player = game.getPlayerList().getPlayers().getFirst();
+                var end = start.east(2);
+                var core = BlockBox.of(start, end.above(2));
+                var request = Values.box(BlockBox.of(start, end));
+                request.addProperty("mode", "walk");
+                request.addProperty("load", false);
+                var projection = new HashMap<BlockPos, BlockState>();
+                for (var pos : core) {
+                    var block = pos.getY() == start.getY() ? Blocks.STONE : Blocks.AIR;
+                    projection.put(pos.immutable(), block.defaultBlockState());
+                }
+
+                var result = WorldSurvey.measure(player, request, null, projection).join();
+                var bounds = result.getAsJsonObject("bounds");
+                if (!result.get("connected").getAsBoolean() || result.get("steps").getAsInt() != 2
+                        || !Values.point(bounds, "min").equals(start)
+                        || !Values.point(bounds, "max").equals(end.above(2))
+                        || result.getAsJsonObject("volume").get("known").getAsInt() != 9
+                        || !result.getAsJsonArray("searchLimits").contains(new JsonPrimitive("authorization"))) {
+                    throw new AssertionError("Private padding blocked or expanded a legal corridor: " + result);
+                }
+
+                projection.put(start.east(), Blocks.STONE_SLAB.defaultBlockState());
+                result = WorldSurvey.measure(player, request, null, projection).join();
+                if (result.get("connected").getAsBoolean()
+                        || !result.getAsJsonArray("searchLimits").contains(new JsonPrimitive("unsupported_collision"))
+                        || !result.get("conclusion").getAsString().contains("not proof of impassability")) {
+                    throw new AssertionError("A partial shape was treated as a physical path verdict: " + result);
+                }
+
+                request.add("area", Values.box(BlockBox.of(start.north(), end.above(2))));
+                assertPrivateSurvey(() -> WorldSurvey.measure(player, request, null, projection).join());
+            });
+        } finally {
+            HistoryProbe.privateArea(context, null);
+        }
+
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            var box = BlockBox.of(start, start.offset(6, 0, 5));
+            var request = Values.box(box);
+            request.addProperty("mode", "match");
+            request.addProperty("block", "stone");
+            request.addProperty("load", false);
+            var projection = new HashMap<BlockPos, BlockState>();
+            for (var pos : box) {
+                projection.put(pos.immutable(), Blocks.AIR.defaultBlockState());
+            }
+            projection.put(start, Blocks.STONE.defaultBlockState());
+            var result = WorldSurvey.measure(player, request, null, projection).join();
+            if (result.get("matched").getAsInt() != 1 || result.get("different").getAsInt() != 41
+                    || result.getAsJsonObject("volume").get("known").getAsInt() != 42
+                    || !result.get("differencesTruncated").getAsBoolean()
+                    || result.getAsJsonArray("differences").size() != 32) {
+                throw new AssertionError("Difference samples changed the exact totals: " + result);
+            }
+        });
+    }
+
+    private static void assertPrivateSurvey(Runnable operation) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException | CompletionException denied) {
+            var cause = denied instanceof CompletionException ? denied.getCause() : denied;
+            if (cause instanceof IllegalArgumentException && cause.getMessage().contains("Private selection")) {
+                return;
+            }
+            throw denied;
+        }
+        throw new AssertionError("Survey admitted a private selection");
+    }
+
+    private static void checkCanvasAccess(ClientGameTestContext context, TestSingleplayerContext world) {
+        var server = world.getServer();
+        var middle = REMOTE.south(128);
+        var area = BlockBox.of(middle.west(), middle.east());
+        var analysis = Values.box(area);
+        analysis.addProperty("op", "analyze");
+        analysis.addProperty("conversation", UUID.randomUUID().toString());
+
+        try {
+            HistoryProbe.privateArea(context, BlockBox.of(middle));
+            assertCanvasDenied(callCanvas(context, analysis), "Private selection");
+            server.runOnServer(game -> assertUnloaded(game.overworld(), middle));
+        } finally {
+            HistoryProbe.privateArea(context, null);
+        }
+
+        try {
+            server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
+                    AxiomPermission.CHUNK_REQUEST));
+            assertCanvasDenied(callCanvas(context, analysis), "CHUNK_REQUEST");
+            server.runOnServer(game -> assertUnloaded(game.overworld(), middle));
+        } finally {
+            server.runOnServer(game -> TestAccess.restore());
+        }
+
+        try {
+            server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
+                    AxiomPermission.BUILD_SECTION));
+            var reply = callCanvas(context, analysis);
+            if (reply.has("error") || !reply.get("lastPart").getAsBoolean()) {
+                throw new AssertionError("Read-only Axiom analysis could not obtain a complete page: " + reply);
+            }
+            var scene = SceneData.snapshot(reply);
+            for (var pos : area) {
+                if (!scene.knows(pos)) {
+                    throw new AssertionError("Axiom analysis exposed a partially loaded scene at " + pos);
+                }
+            }
+        } finally {
+            server.runOnServer(game -> TestAccess.restore());
+        }
+        context.runOnClient(client -> assertRemoteNotCached(client.level, middle));
+    }
+
+    private static void checkLocalCanvasQueries(ClientGameTestContext context, TestSingleplayerContext world) {
+        var server = world.getServer();
+        var local = server.computeOnServer(game -> game.getPlayerList().getPlayers().getFirst().blockPosition());
+        var owned = new EditorOverlays(url -> false);
+        var foreign = new EditorOverlays(url -> false);
+        var marker = Values.box(BlockBox.of(local));
+        marker.addProperty("op", "annotation");
+        marker.addProperty("conversation", UUID.randomUUID().toString());
+        var config = new JsonObject();
+        config.addProperty("mode", "text");
+        config.addProperty("text", "Session annotation");
+        var points = new JsonArray();
+        points.add(Values.point(local));
+        config.add("points", points);
+        marker.add("config", config);
+
+        var id = Values.required(callQuery(context, marker, owned), "id");
+        var from = REMOTE.south(768);
+        var to = from.offset(3000, 0, 4000);
+        var ruler = Values.box(BlockBox.of(from, to));
+        ruler.addProperty("op", "ruler");
+        ruler.add("conversation", marker.get("conversation"));
+        var geometry = new JsonObject();
+        var endpoints = new JsonArray();
+        endpoints.add(Values.point(from));
+        endpoints.add(Values.point(to));
+        geometry.add("points", endpoints);
+        ruler.add("config", geometry);
+
+        try {
+            HistoryProbe.privateArea(context, BlockBox.of(from));
+            server.runOnServer(game -> TestAccess.deny(game.getPlayerList().getPlayers().getFirst(),
+                    AxiomPermission.CHUNK_REQUEST));
+            var length = callQuery(context, ruler, owned);
+            if (length.has("error") || length.get("length").getAsDouble() != 5000
+                    || length.has("data") || length.has("canvas")) {
+                throw new AssertionError("Geometry depended on a canvas or revealed scene data: " + length);
+            }
+
+            var erase = new JsonObject();
+            erase.addProperty("op", "annotation");
+            erase.add("conversation", marker.get("conversation"));
+            var removal = new JsonObject();
+            removal.addProperty("mode", "erase");
+            removal.addProperty("id", id);
+            erase.add("config", removal);
+            if (callQuery(context, erase, foreign).get("removed").getAsBoolean()
+                    || !callQuery(context, erase, owned).get("removed").getAsBoolean()
+                    || callQuery(context, erase, owned).get("removed").getAsBoolean()) {
+                throw new AssertionError("An overlay erased another session's annotation");
+            }
+            server.runOnServer(game -> assertUnloaded(game.overworld(), from));
+        } finally {
+            HistoryProbe.privateArea(context, null);
+            server.runOnServer(game -> TestAccess.restore());
+            context.runOnClient(client -> owned.clear());
+        }
+    }
+
+    private static JsonObject callQuery(ClientGameTestContext context, JsonObject args, EditorOverlays overlays) {
+        var result = context.computeOnClient(
+                client -> AxiomRunner.query(AtelierClient.session().link(), args, overlays, () -> true));
+        context.waitFor(client -> result.isDone(), 600);
+        return result.join();
+    }
+
+    private static JsonObject callCanvas(ClientGameTestContext context, JsonObject args) {
+        var result = context.computeOnClient(client -> AtelierClient.session().link().call("axiom_scene", args));
+        context.waitFor(client -> result.isDone(), 600);
+        return result.join();
+    }
+
+    private static void assertCanvasDenied(JsonObject reply, String reason) {
+        if (!reply.has("error") || !reply.get("error").getAsString().contains(reason)
+                || reply.has("data") || reply.has("canvas")) {
+            throw new AssertionError("Expected Axiom scene denial for " + reason + ": " + reply);
+        }
+    }
+
+    private static void assertUnloaded(ServerLevel level, BlockPos at) {
+        if (level.getChunkSource().getChunkNow(at.getX() >> 4, at.getZ() >> 4) != null) {
+            throw new AssertionError("An unrequested test chunk was loaded at " + at);
+        }
     }
 
     private static void checkMixedRead(ClientGameTestContext context, TestSingleplayerContext world) {
@@ -161,7 +503,7 @@ final class RemoteSurveyTest {
                     var order = JsonParser.parseString("""
                             {"parts":[{"from":[%d,%d,%d],"block":"stone"}]}
                             """.formatted(TARGET.getX(), TARGET.getY(), TARGET.getZ())).getAsJsonObject();
-                    var plan = BuildPlan.parse(level, order);
+                    var plan = BuildPlan.request(level, order);
                     return plan.survey(player).thenApply(sample -> {
                         if (sample.state(TARGET) != Blocks.STONE.defaultBlockState()) {
                             throw new AssertionError("The original build survey missed the already-matching target");
@@ -263,7 +605,14 @@ final class RemoteSurveyTest {
                 + ", cache=" + cache.getChunkDebugData(pos);
     }
 
-    private static void checkUnloadedReference(ClientGameTestContext context, TestSingleplayerContext world) {
+    private enum ReferenceState {
+        DENIED,
+        UNCHANGED,
+        CHANGED
+    }
+
+    private static void checkUnloadedReference(ClientGameTestContext context, TestSingleplayerContext world,
+            ReferenceState state) {
         var server = world.getServer();
         var planned = server.computeOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
@@ -285,7 +634,7 @@ final class RemoteSurveyTest {
                 if (remote == null) {
                     throw new AssertionError("Remote reference was not measured");
                 }
-                // Leave enough time between batches for Axiom's temporary chunk ticket to expire normally.
+                SAMPLED_CHUNK.set(remote);
                 var action = new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "Remote reference", 1, 200,
                         edits, Map.of(REMOTE, ObservedBlock.read(remote, REMOTE)));
                 action.start(level.getGameTime());
@@ -300,36 +649,65 @@ final class RemoteSurveyTest {
         var fixture = planned.join();
         var action = fixture.action();
 
+        var sampled = SAMPLED_CHUNK.get();
         try {
-            for (int i = 0; i < 600; i++) {
-                if (server.computeOnServer(game -> {
-                    action.tick(game.overworld(), game.getPlayerList().getPlayers().getFirst());
-                    return action.finished();
-                })) {
-                    break;
-                }
-
-                context.waitTick();
-            }
+            advanceReference(context, server, action, true);
+            awaitRetirement(context, server, sampled);
             server.runOnServer(game -> {
                 var level = game.overworld();
-                if (level.getChunkSource().getChunkNow(REMOTE.getX() >> 4, REMOTE.getZ() >> 4) != null
-                        || action.phase() != BuildAction.Phase.STOPPED || action.unconfirmed() != 0
-                        || action.changes().size() != 1 || !action.changes().getFirst().pos().equals(fixture.first())
+                assertUnloaded(level, REMOTE);
+                if (action.finished() || action.unconfirmed() != 0 || action.changes().size() != 1
+                        || !action.changes().getFirst().pos().equals(fixture.first())
                         || !level.getBlockState(fixture.first()).is(Blocks.STONE)
-                        || !level.getBlockState(fixture.second()).isAir()
-                        || !action.reason().contains(REMOTE.toShortString())
-                        || !action.reason().contains("unknown because its chunk is unloaded")) {
-                    throw new AssertionError("Remote reference did not stop the remaining batch after unloading: "
-                            + action.phase() + ", " + action.changes().size() + " writes, " + action.unconfirmed()
-                            + " pending, first=" + level.getBlockState(fixture.first()) + ", second="
-                            + level.getBlockState(fixture.second()) + ", " + action.reason());
+                        || !level.getBlockState(fixture.second()).isAir()) {
+                    throw new AssertionError("Missing first batch before reference check: " + action.reason());
+                }
+                if (state == ReferenceState.DENIED) {
+                    TestAccess.deny(game.getPlayerList().getPlayers().getFirst(), AxiomPermission.CHUNK_REQUEST);
+                } else if (state == ReferenceState.CHANGED) {
+                    if (!level.setBlock(REMOTE, Blocks.GOLD_BLOCK.defaultBlockState(), 2)) {
+                        throw new AssertionError("Could not change the freshly loaded reference");
+                    }
                 }
             });
-
-            LOGGER.info("Atelier retained the first batch and stopped at an unloaded reference: {}", action.reason());
-        } finally {
+            advanceReference(context, server, action, false);
             server.runOnServer(game -> {
+                var level = game.overworld();
+                var issue = action.referenceIssue();
+                boolean denied = state == ReferenceState.DENIED;
+                if (denied) {
+                    assertUnloaded(level, REMOTE);
+                }
+                boolean complete = state == ReferenceState.UNCHANGED;
+                boolean expected = complete
+                        ? action.phase() == BuildAction.Phase.COMPLETE && action.changes().size() == 2
+                                && action.changes().getLast().pos().equals(fixture.second()) && issue == null
+                                && level.getBlockState(fixture.second()).is(Blocks.STONE)
+                        : action.phase() == BuildAction.Phase.STOPPED && action.changes().size() == 1
+                                && level.getBlockState(fixture.second()).isAir()
+                                && issue != null && issue.position().equals(REMOTE) && issue.unloaded() == denied
+                                && action.reason().contains(REMOTE.toShortString())
+                                && action.reason().contains(denied
+                                        ? "unknown because its chunk is unloaded"
+                                        : "reference point changed");
+                if (!expected || action.unconfirmed() != 0 || !level.getBlockState(fixture.first()).is(Blocks.STONE)
+                        || !action.changes().getFirst().pos().equals(fixture.first())) {
+                    throw new AssertionError("Unexpected result after reference " + state + ": " + action.phase()
+                            + ", " + action.changes().size() + " writes, " + action.unconfirmed() + " pending, first="
+                            + level.getBlockState(fixture.first()) + ", second=" + level.getBlockState(fixture.second())
+                            + ", " + action.reason());
+                }
+            });
+            LOGGER.info("Atelier remote reference {} after unload: {}", state, action.phase());
+        } finally {
+            SAMPLED_CHUNK.set(null);
+            RETIREMENT.set(null);
+            server.runOnServer(game -> {
+                if (state == ReferenceState.DENIED) {
+                    TestAccess.restore();
+                } else if (state == ReferenceState.CHANGED) {
+                    game.overworld().setBlock(REMOTE, sampled.getBlockState(REMOTE), 2);
+                }
                 action.stop("Remote reference fixture finished");
                 var air = Blocks.AIR.defaultBlockState();
                 game.overworld().setBlock(fixture.first(), air, 2);
@@ -338,10 +716,24 @@ final class RemoteSurveyTest {
         }
     }
 
-    private static void assertRemoteNotCached(ClientLevel level) {
+    private static void advanceReference(ClientGameTestContext context, TestServerContext server, BuildAction action,
+            boolean firstBatch) {
+        for (int tick = 0; tick < 600; tick++) {
+            if (server.computeOnServer(game -> {
+                action.tick(game.overworld(), game.getPlayerList().getPlayers().getFirst());
+                return action.finished() || firstBatch && !action.changes().isEmpty();
+            })) {
+                return;
+            }
+            context.waitTick();
+        }
+        throw new AssertionError("Reference check stalled: " + action.phase() + ", " + action.reason());
+    }
+
+    private static void assertRemoteNotCached(ClientLevel level, BlockPos at) {
         // ClientLevel.hasChunk always answers true. Ask for the real cached chunk without a fallback.
-        if (level.getChunkSource().getChunk(REMOTE.getX() >> 4, REMOTE.getZ() >> 4, ChunkStatus.FULL, false) != null) {
-            throw new AssertionError("Remote test chunk is in the player's view");
+        if (level.getChunkSource().getChunk(at.getX() >> 4, at.getZ() >> 4, ChunkStatus.FULL, false) != null) {
+            throw new AssertionError("Remote test chunk is in the player's view at " + at);
         }
     }
 

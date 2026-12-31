@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BlockLinks;
@@ -76,11 +77,11 @@ public final class LinksTest {
 
     private static void checkBlockEntityRevision(ServerPlayer player) {
         ServerLevel level = player.level();
-        BlockPos pos = findEmptyChestPosition(player, level);
-        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        var chunk = level.getChunkSource().getChunkNow(player.getBlockX() >> 4, player.getBlockZ() >> 4);
         if (chunk == null) {
-            throw new AssertionError("Player's chest test chunk is not loaded");
+            throw new AssertionError("Player's current chunk is not loaded");
         }
+        BlockPos pos = findEmptyChestPosition(chunk);
 
         try {
             if (!level.setBlock(pos, Blocks.CHEST.defaultBlockState(), 3)) {
@@ -116,17 +117,12 @@ public final class LinksTest {
         }
     }
 
-    private static BlockPos findEmptyChestPosition(ServerPlayer player, ServerLevel level) {
-        int chunkX = player.getBlockX() >> 4;
-        int chunkZ = player.getBlockZ() >> 4;
-        var chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
-        if (chunk == null) {
-            throw new AssertionError("Player's current chunk is not loaded");
-        }
-
+    private static BlockPos findEmptyChestPosition(LevelChunk chunk) {
+        int startX = chunk.getPos().getMinBlockX();
+        int startZ = chunk.getPos().getMinBlockZ();
         for (int z = 2; z < 14; z++) {
             for (int x = 2; x < 14; x++) {
-                BlockPos pos = new BlockPos((chunkX << 4) + x, 103, (chunkZ << 4) + z);
+                BlockPos pos = new BlockPos(startX + x, 103, startZ + z);
                 if (chunk.getBlockState(pos).isAir()
                         && chunk.getBlockState(pos.north()).isAir()
                         && chunk.getBlockState(pos.south()).isAir()

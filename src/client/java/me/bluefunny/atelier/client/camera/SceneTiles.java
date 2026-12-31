@@ -24,12 +24,11 @@ final class SceneTiles implements Framing.Terrain {
     final List<JsonObject> packets;
     final Map<BlockPos, BlockState> blocks;
     final List<BlockBox> unavailable;
-    private final List<SceneData.Snapshot> samples;
+    private final List<SceneData.Coverage> samples;
     private final JsonObject coverage;
 
     private SceneTiles(BlockBox bounds, List<JsonObject> packets, Map<BlockPos, BlockState> blocks,
-            List<BlockBox> unavailable,
-            List<SceneData.Snapshot> samples, JsonObject coverage) {
+            List<BlockBox> unavailable, List<SceneData.Coverage> samples, JsonObject coverage) {
         this.bounds = bounds;
         this.packets = List.copyOf(packets);
         this.blocks = blocks;
@@ -40,7 +39,7 @@ final class SceneTiles implements Framing.Terrain {
 
     static SceneTiles decode(BlockBox area, List<JsonObject> packets) {
         var blocks = new HashMap<BlockPos, BlockState>();
-        var samples = new ArrayList<SceneData.Snapshot>();
+        var samples = new ArrayList<SceneData.Coverage>();
         var tiles = new ArrayList<BlockBox>();
         var unavailable = new ArrayList<BlockBox>();
         var chunks = new LinkedHashSet<JsonElement>();
@@ -55,7 +54,7 @@ final class SceneTiles implements Framing.Terrain {
             var tile = Values.box(packet);
             tiles.add(tile);
             var snapshot = SceneData.snapshot(packet);
-            samples.add(snapshot);
+            samples.add(snapshot.coverage());
             blocks.putAll(snapshot.blocks());
             int unknown = packet.get("unknown").getAsInt();
             long volume = ScenePlan.volume(tile);

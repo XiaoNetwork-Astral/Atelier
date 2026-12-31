@@ -9,10 +9,8 @@ import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -29,34 +27,23 @@ import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.network.AtelierPackets;
-import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.SceneData;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Codec for a single transfer window. The server owns the full workspace and its revision history. */
 public final class AxiomCanvas {
     public static final int MAX_VOLUME = 65536;
+    public static final int CLASS_PAGE = 48;
 
     private AxiomCanvas() {
     }
 
-    public static Set<AxiomTool> tools(JsonObject args) {
-        var result = EnumSet.of(AxiomTool.find(Values.required(args, "op")));
-        if (args.has("selector")) {
-            var selector = args.getAsJsonObject("selector");
-            result.add(AxiomTool.find(Values.required(selector, "op")));
-            for (var extra : AxiomTool.steps(selector)) {
-                result.add(AxiomTool.find(Values.required(extra, "op")));
-            }
-        }
-
-        return result;
-    }
-
     public static JsonObject scene(BlockBox area, AxiomTool tool, WorldSurvey view) {
         var reply = SceneData.encode(area, view);
-        if (!reply.has("error") && tool == AxiomTool.ANALYZE) {
+        if (!reply.has("error") && (tool == AxiomTool.ANALYZE || tool == AxiomTool.SET_BIOME
+                || tool == AxiomTool.BIOME_PAINTER)) {
             var keys = new TreeMap<String, Integer>();
             var data = new JsonArray();
             for (var pos : BlockPos.betweenClosed(area.min(), area.max())) {
@@ -96,10 +83,10 @@ public final class AxiomCanvas {
     }
 
     // Also compare positions outside the output, e.g. the source of a copy and brush mask inputs.
-    public static String revision(BlockBox area, WorldSurvey view) {
+    public static String revision(BlockBox area, WorldSurvey view, boolean biomes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            ByteBuffer row = ByteBuffer.allocate(24);
+            ByteBuffer row = ByteBuffer.allocate(biomes ? 24 : 16);
             for (BlockPos pos : BlockPos.betweenClosed(area.min(), area.max())) {
                 var chunk = view.chunk(pos);
                 if (chunk == null) {
@@ -108,11 +95,13 @@ public final class AxiomCanvas {
 
                 row.clear();
                 row.putInt(Block.getId(view.state(pos))).putInt(Block.getId(chunk.getBlockState(pos)))
-                        .putLong(BlockRevisions.at(chunk, pos));
-                var biome = chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2);
-                var prior = view.planned(pos);
-                row.putInt(biome.hashCode()).putInt(
-                        prior != null && prior.target().biome() != null ? prior.target().biome().hashCode() : 0);
+                        .putLong(BlockRevisions.at(chunk, pos, biomes ? Fields.ALL : Fields.BLOCK));
+                if (biomes) {
+                    var biome = chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2);
+                    var prior = view.planned(pos);
+                    row.putInt(biome.hashCode()).putInt(
+                            prior != null && prior.target().biome() != null ? prior.target().biome().hashCode() : 0);
+                }
                 digest.update(row.array());
             }
 

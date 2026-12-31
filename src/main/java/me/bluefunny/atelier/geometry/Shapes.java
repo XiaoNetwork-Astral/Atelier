@@ -2,14 +2,12 @@ package me.bluefunny.atelier.geometry;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -19,12 +17,6 @@ import net.minecraft.core.BlockPos;
 public final class Shapes {
     private static final long MAX_GEOMETRY_CELLS = 2_000_000;
     private static final int MAX_PROFILE_SAMPLES = 100_000;
-    private static final int CHUNK_SHIFT = 4;
-    private static final int CHUNK_LAST_OFFSET = (1 << CHUNK_SHIFT) - 1;
-    private static final int SMALL_BUILD_BOX_CELLS = 32;
-
-    private record ChunkColumn(int x, int z) {
-    }
 
     private Shapes() {
     }
@@ -93,7 +85,7 @@ public final class Shapes {
 
         long minX = (long) center.getX() - rx;
         long maxX = (long) center.getX() + rx;
-        long minY = (long) center.getY() - ry;
+        long minY = dome ? center.getY() : (long) center.getY() - ry;
         long maxY = (long) center.getY() + ry;
         long minZ = (long) center.getZ() - rz;
         long maxZ = (long) center.getZ() + rz;
@@ -103,9 +95,6 @@ public final class Shapes {
         ensureInt(maxY);
         ensureInt(minZ);
         ensureInt(maxZ);
-        if (dome) {
-            minY = center.getY();
-        }
 
         boolean hasInterior = shell > 0 && rx > shell && ry > shell && rz > shell;
         int innerX = Math.max(0, rx - shell);
@@ -126,7 +115,8 @@ public final class Shapes {
                 long rowCells = innerSpan < 0 ? 2L * outerSpan + 1 : 2L * Math.max(0, outerSpan - innerSpan);
                 estimatedCells += rowCells;
                 if (estimatedCells > MAX_GEOMETRY_CELLS) {
-                    throw new IllegalArgumentException("Ellipsoid exceeds the geometry work limit");
+                    throw new IllegalArgumentException("Synchronous ellipsoid output exceeds "
+                            + MAX_GEOMETRY_CELLS + " cells; use a scheduled build");
                 }
             }
         }
@@ -166,187 +156,31 @@ public final class Shapes {
     }
 
     public static void box(BlockPos a, BlockPos b, int shell, Consumer<BlockPos> out) {
-        Objects.requireNonNull(a, "a");
-        Objects.requireNonNull(b, "b");
-        Objects.requireNonNull(out, "out");
-        if (shell < 0) {
-            throw new IllegalArgumentException("Shell thickness must be non-negative");
-        }
-
-        long minX = Math.min(a.getX(), b.getX());
-        long minY = Math.min(a.getY(), b.getY());
-        long minZ = Math.min(a.getZ(), b.getZ());
-        long maxX = Math.max(a.getX(), b.getX());
-        long maxY = Math.max(a.getY(), b.getY());
-        long maxZ = Math.max(a.getZ(), b.getZ());
-        long sizeX = maxX - minX + 1;
-        long sizeY = maxY - minY + 1;
-        long sizeZ = maxZ - minZ + 1;
-        if (shell == 0) {
-            if (cappedProduct(sizeX, sizeY, sizeZ) > MAX_GEOMETRY_CELLS) {
-                throw new IllegalArgumentException("Box exceeds the geometry work limit; use a smaller tile");
-            }
-        } else {
-            long innerX = Math.max(0, sizeX - 2L * shell);
-            long innerY = Math.max(0, sizeY - 2L * shell);
-            long innerZ = Math.max(0, sizeZ - 2L * shell);
-            long count = cappedProduct(sizeX - innerX, sizeY, sizeZ);
-            count = cappedAdd(count, cappedProduct(innerX, sizeY - innerY, sizeZ));
-            count = cappedAdd(count, cappedProduct(innerX, innerY, sizeZ - innerZ));
-            if (count > MAX_GEOMETRY_CELLS) {
-                throw new IllegalArgumentException("Box exceeds the geometry work limit; use a smaller tile");
-            }
-        }
-
-        for (long y = minY; y <= maxY; y++) {
-            boolean cap = shell == 0 || y - minY < shell || maxY - y < shell;
-            if (cap) {
-                for (long z = minZ; z <= maxZ; z++) {
-                    for (long x = minX; x <= maxX; x++) {
-                        out.accept(new BlockPos((int) x, (int) y, (int) z));
-                    }
-                }
-
-                continue;
-            }
-
-            long leftEnd = Math.min(maxX, minX + shell - 1L);
-            long rightStart = Math.max(minX, maxX - shell + 1L);
-            for (long z = minZ; z <= maxZ; z++) {
-                for (long x = minX; x <= leftEnd; x++) {
-                    out.accept(new BlockPos((int) x, (int) y, (int) z));
-                }
-
-                if (rightStart > leftEnd) {
-                    for (long x = rightStart; x <= maxX; x++) {
-                        out.accept(new BlockPos((int) x, (int) y, (int) z));
-                    }
-                }
-            }
-
-            long frontEnd = Math.min(maxZ, minZ + shell - 1L);
-            long backStart = Math.max(minZ, maxZ - shell + 1L);
-            long interiorMinX = Math.min(maxX + 1, minX + shell);
-            long interiorMaxX = Math.max(minX - 1, maxX - shell);
-            if (interiorMinX <= interiorMaxX) {
-                for (long x = interiorMinX; x <= interiorMaxX; x++) {
-                    for (long z = minZ; z <= frontEnd; z++) {
-                        out.accept(new BlockPos((int) x, (int) y, (int) z));
-                    }
-
-                    if (backStart > frontEnd) {
-                        for (long z = backStart; z <= maxZ; z++) {
-                            out.accept(new BlockPos((int) x, (int) y, (int) z));
-                        }
-                    }
-                }
-            }
-        }
+        emitBox(a, b, shell, null, out);
     }
 
     /** Emits the intersection of a solid box or its original shell with an inclusive tile. */
     public static void box(BlockPos a, BlockPos b, int shell, BlockBox tile, Consumer<BlockPos> out) {
-        Objects.requireNonNull(tile, "tile");
+        emitBox(a, b, shell, Objects.requireNonNull(tile, "tile"), out);
+    }
+
+    private static void emitBox(BlockPos a, BlockPos b, int shell, BlockBox tile, Consumer<BlockPos> out) {
         Objects.requireNonNull(out, "out");
         var regions = boxRegions(a, b, shell, tile);
-        boxCells(regions);
-        emitBoxRegions(regions, out);
-    }
-
-    /** Emits large boxes one chunk at a time and groups eligible solid boxes for fast batches. */
-    public static void boxForBuild(BlockPos from, BlockPos to, int shell, BlockBox tile, int directLimit,
-            boolean fastBatches, Consumer<BlockPos> out) {
-        var regions = boxRegions(from, to, shell, tile);
-        long cells = boxCells(regions);
-        boolean large = cells > directLimit;
-        // Chunk-sized batches help when successive raster rows or layers return to an earlier chunk.
-        boolean groupForPace = !large && fastBatches && shell == 0 && cells > SMALL_BUILD_BOX_CELLS
-                && revisitsChunks(regions.getFirst());
-        if (!large && !groupForPace) {
-            if (tile == null) {
-                box(from, to, shell, out);
-            } else {
-                emitBoxRegions(regions, out);
-            }
-
-            return;
-        }
-
-        // Boxes added to fast batching keep the original raster's ascending endpoints.
-        boolean reverseX = large && from.getX() > to.getX();
-        boolean reverseY = large && from.getY() > to.getY();
-        boolean reverseZ = large && from.getZ() > to.getZ();
-        var chunks = new TreeSet<>(Comparator.<ChunkColumn>comparingInt(chunk -> ordered(chunk.z, reverseZ))
-                .thenComparingInt(chunk -> ordered(chunk.x, reverseX)));
+        long cells = 0;
         for (var region : regions) {
-            int minX = region.min().getX() >> CHUNK_SHIFT;
-            int minZ = region.min().getZ() >> CHUNK_SHIFT;
-            int maxX = region.max().getX() >> CHUNK_SHIFT;
-            int maxZ = region.max().getZ() >> CHUNK_SHIFT;
-
-            for (int z = minZ; z <= maxZ; z++) {
-                for (int x = minX; x <= maxX; x++) {
-                    chunks.add(new ChunkColumn(x, z));
-                }
-            }
+            var low = region.min();
+            var high = region.max();
+            cells = cappedAdd(cells, cappedProduct((long) high.getX() - low.getX() + 1,
+                    (long) high.getY() - low.getY() + 1, (long) high.getZ() - low.getZ() + 1));
         }
 
-        var order = Comparator.<BlockBox>comparingInt(region -> ordered(
-                reverseY ? region.max().getY() : region.min().getY(), reverseY))
-                .thenComparingInt(region -> ordered(reverseZ ? region.max().getZ() : region.min().getZ(), reverseZ))
-                .thenComparingInt(region -> ordered(reverseX ? region.max().getX() : region.min().getX(), reverseX));
-        for (var chunk : chunks) {
-            int minX = chunk.x << CHUNK_SHIFT;
-            int minZ = chunk.z << CHUNK_SHIFT;
-            var chunkBounds = BlockBox.of(new BlockPos(minX, Integer.MIN_VALUE, minZ),
-                    new BlockPos(minX + CHUNK_LAST_OFFSET, Integer.MAX_VALUE, minZ + CHUNK_LAST_OFFSET));
-            var local = new ArrayList<BlockBox>(regions.size());
-
-            for (var region : regions) {
-                var clipped = intersect(region, chunkBounds);
-                if (clipped != null) {
-                    local.add(clipped);
-                }
-            }
-
-            local.sort(order);
-            for (var region : local) {
-                emitOrientedBox(region, reverseX, reverseY, reverseZ, out);
-            }
+        if (cells > MAX_GEOMETRY_CELLS) {
+            throw new IllegalArgumentException("Synchronous box output exceeds " + MAX_GEOMETRY_CELLS
+                    + " cells; use a scheduled build or a smaller tile");
         }
-    }
-
-    private static boolean revisitsChunks(BlockBox region) {
-        var min = region.min();
-        var max = region.max();
-        boolean crossesX = (min.getX() >> CHUNK_SHIFT) != (max.getX() >> CHUNK_SHIFT);
-        boolean crossesZ = (min.getZ() >> CHUNK_SHIFT) != (max.getZ() >> CHUNK_SHIFT);
-        boolean repeatsAcrossRows = crossesX && min.getZ() != max.getZ();
-        boolean repeatsAcrossLayers = (crossesX || crossesZ) && min.getY() != max.getY();
-        return repeatsAcrossRows || repeatsAcrossLayers;
-    }
-
-    private static int ordered(int coordinate, boolean reverse) {
-        return reverse ? ~coordinate : coordinate;
-    }
-
-    private static void emitOrientedBox(BlockBox region, boolean reverseX, boolean reverseY, boolean reverseZ,
-            Consumer<BlockPos> out) {
-        var min = region.min();
-        var max = region.max();
-        long startX = reverseX ? max.getX() : min.getX();
-        long startY = reverseY ? max.getY() : min.getY();
-        long startZ = reverseZ ? max.getZ() : min.getZ();
-        int stepX = reverseX ? -1 : 1;
-        int stepY = reverseY ? -1 : 1;
-        int stepZ = reverseZ ? -1 : 1;
-
-        for (long y = startY; y >= min.getY() && y <= max.getY(); y += stepY) {
-            for (long z = startZ; z >= min.getZ() && z <= max.getZ(); z += stepZ) {
-                for (long x = startX; x >= min.getX() && x <= max.getX(); x += stepX) {
-                    out.accept(new BlockPos((int) x, (int) y, (int) z));
-                }
-            }
+        for (var region : regions) {
+            positions(region).forEachRemaining(out);
         }
     }
 
@@ -429,27 +263,6 @@ public final class Shapes {
         return clipped;
     }
 
-    private static long boxCells(List<BlockBox> regions) {
-        long cells = 0;
-        for (var region : regions) {
-            var low = region.min();
-            var high = region.max();
-            cells = cappedAdd(cells, cappedProduct((long) high.getX() - low.getX() + 1,
-                    (long) high.getY() - low.getY() + 1, (long) high.getZ() - low.getZ() + 1));
-        }
-
-        if (cells > MAX_GEOMETRY_CELLS) {
-            throw new IllegalArgumentException("Box exceeds the geometry work limit; use a smaller tile");
-        }
-        return cells;
-    }
-
-    private static void emitBoxRegions(List<BlockBox> regions, Consumer<BlockPos> out) {
-        for (var region : regions) {
-            box(region.min(), region.max(), 0, out);
-        }
-    }
-
     private static BlockBox intersect(BlockBox first, BlockBox second) {
         var min = new BlockPos(Math.max(first.min().getX(), second.min().getX()),
                 Math.max(first.min().getY(), second.min().getY()), Math.max(first.min().getZ(), second.min().getZ()));
@@ -530,6 +343,9 @@ public final class Shapes {
         }
 
         long height = (long) maxY - minY + 1;
+        if (height > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Profile height exceeds the addressable slice index");
+        }
         boolean immediate = bounds == null;
         if (immediate && (height > MAX_PROFILE_SAMPLES || !Double.isFinite(polygonLength)
                 || polygonLength > (MAX_PROFILE_SAMPLES - 1.0) / 4.0)) {

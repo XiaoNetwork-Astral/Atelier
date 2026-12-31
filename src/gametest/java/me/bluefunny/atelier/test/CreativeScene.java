@@ -40,11 +40,15 @@ final class CreativeScene {
         return new BlockPos(trial == 1 ? 15 : 13, 80, trial == 1 ? 9 : 6);
     }
 
+    static boolean river(String scene) {
+        return scene.equals("bridge") || scene.equals("town");
+    }
+
     static void prepare(ServerLevel level, String scenario, int trial) {
-        var flat = scenario.equals("reference") || scenario.equals("steer");
+        boolean river = river(scenario);
         for (int x = AREA.min().getX(); x <= AREA.max().getX(); x++) {
             for (int z = AREA.min().getZ(); z <= AREA.max().getZ(); z++) {
-                boolean land = flat || z <= 0 || z >= 16 || x == AREA.min().getX() || x == AREA.max().getX();
+                boolean land = !river || z <= 0 || z >= 16 || x == AREA.min().getX() || x == AREA.max().getX();
                 for (int y = AREA.min().getY(); y <= level.getMaxY(); y++) {
                     var pos = new BlockPos(x, y, z);
                     Block block = land ? bank(y) : channel(y);
@@ -55,7 +59,7 @@ final class CreativeScene {
             }
         }
 
-        if (!flat) {
+        if (river) {
             fill(level, box(13, 65, -2, 17, 67, 18), Blocks.AIR);
             var marker = marker(trial);
             fill(level, BlockBox.of(new BlockPos(marker.getX(), 73, marker.getZ()), marker.below()),
@@ -211,8 +215,8 @@ final class CreativeScene {
         return raised;
     }
 
-    static long paletteMatches(Snapshot before, Snapshot after) {
-        return raised(before, after, EXTENSION).stream().map(pos -> after.state(pos).getBlock()).distinct()
+    static long paletteMatches(Snapshot after, Set<BlockPos> raised) {
+        return raised.stream().map(pos -> after.state(pos).getBlock()).distinct()
                 .filter(REFERENCE_MATERIALS::contains).count();
     }
 
@@ -238,6 +242,10 @@ final class CreativeScene {
                 if (normalized(rotation).equals(target)) {
                     return false;
                 }
+                if (turn == 3) {
+                    break;
+                }
+
                 Set<BlockPos> next = new HashSet<>();
                 for (var pos : rotation) {
                     next.add(new BlockPos(-pos.getZ(), pos.getY(), pos.getX()));

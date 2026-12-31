@@ -30,11 +30,11 @@ import net.minecraft.world.level.block.Blocks;
 import me.bluefunny.atelier.camera.ScenePlan;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.protocol.Values;
 
 final class LargeBuildTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(LargeBuildTest.class);
-    private static final int OLD_LIMIT = 32_768;
     private static final int WIDTH = 32;
     private static final int HEIGHT = 65;
     private static final int LENGTH = 16;
@@ -100,12 +100,19 @@ final class LargeBuildTest {
                          "block":"minecraft:blue_terracotta","from":%s,"to":%s}]}
                         """.formatted(PACE, Values.point(fixture.marker), Values.point(fixture.bounds.max()),
                         Values.point(fixture.bounds.min())));
-                require(CHANGED > OLD_LIMIT && start.get("planned").getAsInt() == CHANGED
+                require(CHANGED > BuildPlan.MAX_BLOCKS && start.get("planned").getAsInt() == CHANGED
                         && start.get("excludedTotal").getAsInt() == 1,
                         "Large build was not admitted as one action: " + start);
                 require(Values.box(start.getAsJsonObject("bounds")).equals(fixture.bounds),
                         "Large build bounds differ");
                 String id = start.get("action").getAsString();
+                world.getServer().runOnServer(server -> {
+                    var level = server.overworld();
+                    require(level.getBlockState(fixture.bounds.min()).isAir()
+                            && level.getBlockState(fixture.bounds.max()).isAir()
+                            && level.getBlockState(fixture.marker).is(Blocks.GOLD_BLOCK),
+                            "Generating multiple windows changed the world before approval");
+                });
                 DesignTest.approve(context, mcp);
                 await(context, mcp, id, true);
                 HistoryProbe.awaitVerified(context);
@@ -118,12 +125,12 @@ final class LargeBuildTest {
 
                 var details = mcp.call("action", """
                         {"op":"details","action":"%s","options":{"offset":%d,"limit":1}}
-                        """.formatted(id, OLD_LIMIT));
+                        """.formatted(id, BuildPlan.MAX_BLOCKS));
                 var changes = details.getAsJsonArray("changes");
                 require(changes.size() == 1
                         && fixture.bounds.contains(Values.point(changes.get(0).getAsJsonObject(), "at"))
-                        && details.get("nextOffset").getAsInt() == OLD_LIMIT + 1,
-                        "Public action details missed changes beyond the previous build limit: " + details);
+                        && details.get("nextOffset").getAsInt() == BuildPlan.MAX_BLOCKS + 1,
+                        "Public action details missed changes beyond the first batch: " + details);
 
                 var inverse = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
                 require(inverse.get("planned").getAsInt() == CHANGED,
@@ -134,7 +141,8 @@ final class LargeBuildTest {
                         "Atelier large MCP build placed and undid {} cells across a chunk seam after {} placement" +
                                 " batches",
                         CHANGED, fixture.trace.batches.size());
-                checkColdWideBuild(context, world, mcp);
+                checkColdWideBuild(context, world, mcp, false);
+                checkColdWideBuild(context, world, mcp, true);
             }
         } finally {
             ACTIVE_TRACE.set(null);
@@ -157,7 +165,7 @@ final class LargeBuildTest {
         try {
             var status = action(mcp, "status", id);
             require("preview".equals(status.get("phase").getAsString())
-                    && status.get("planned").getAsInt() == OLD_LIMIT + 1
+                    && status.get("planned").getAsInt() == BuildPlan.MAX_BLOCKS + 1
                     && !ScenePlan.fits(Values.box(status.getAsJsonObject("bounds"))),
                     "Large capture preconditions failed: " + status);
             String camera = "large-preview-" + UUID.randomUUID();
@@ -218,10 +226,10 @@ final class LargeBuildTest {
     }
 
     private static void checkColdWideBuild(ClientGameTestContext context, TestSingleplayerContext world,
-            StdioClient mcp) {
+            StdioClient mcp, boolean paced) {
         var targets = world.getServer().computeOnServer(game -> {
             var level = game.overworld();
-            var origin = new BlockPos(-1528, level.getMaxY() - 16, -1784);
+            var origin = new BlockPos(paced ? -3576 : -1528, level.getMaxY() - 16, -1784);
             var positions = new ArrayList<BlockPos>();
             for (int i = 0; i < COLD_TARGETS; i++) {
                 var pos = origin.offset(16 * (i % COLD_WIDTH), 0, 16 * (i / COLD_WIDTH));
@@ -247,6 +255,11 @@ final class LargeBuildTest {
         String id = UUID.randomUUID().toString();
         var options = new JsonObject();
         options.addProperty("request", id);
+        // Automatic scheduling can finish all nine native batches between two public status reads.
+        // Keep that cold start and require visible intermediate progress on a second, paced grid.
+        if (paced) {
+            options.addProperty("interval", 4);
+        }
         var build = new JsonObject();
         build.addProperty("label", "Remote 65-chunk grid");
         build.add("options", options);
@@ -268,11 +281,12 @@ final class LargeBuildTest {
                 && Values.box(accepted.getAsJsonObject("bounds")).equals(bounds),
                 "Cold grid did not plan one edit in all 65 requested chunks: " + accepted);
         DesignTest.approve(context, mcp);
-        awaitColdBuild(context, mcp, id, true);
+        awaitColdBuild(context, mcp, id, paced);
         HistoryProbe.awaitVerified(context);
         verifyColdChanges(mcp, id, targets, "minecraft:air", "minecraft:quartz_block");
         verifyColdSamples(mcp, targets, "quartz_block");
-        LOGGER.info("Atelier completed one action in {} initially unloaded chunks", COLD_TARGETS);
+        LOGGER.info("Atelier completed one action in {} initially unloaded chunks ({})", COLD_TARGETS,
+                paced ? "intermediate status verified" : "automatic");
 
         var inverse = HistoryProbe.playerAction(context, "{\"op\":\"undo\",\"action\":\"" + id + "\"}");
         String undo = inverse.get("action").getAsString();
@@ -293,7 +307,7 @@ final class LargeBuildTest {
             partial |= changed > 0 && changed < COLD_TARGETS;
 
             switch (status.get("phase").getAsString()) {
-                case "queued", "running" -> context.waitTicks(8);
+                case "queued", "running" -> context.waitTicks(requireProgress ? 2 : 8);
                 case "complete" -> {
                     require(changed == COLD_TARGETS && status.get("processed").getAsInt() == COLD_TARGETS
                             && status.get("unconfirmed").getAsInt() == 0 && status.get("skipped").getAsInt() == 0,

@@ -4,10 +4,13 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "TestPermissionMixin",
+    "TestScratchBudgetMixin",
+    "TestNbtLoadTrialMixin",
     "TestPeerNativeBatchMixin"
   ],
   "client": [
     "TestWindowMixin",
+    "WindowFrameMixin",
     "TestCursorMixin",
     "TestDispatch",
     "TestLocalizationMixin",
@@ -17,7 +20,8 @@
     "TestPreviewMixin",
     "TestPayloadMixin",
     "TestPeerLinkMixin",
-    "TestApiMixin"
+    "TestApiMixin",
+    "TestNotificationMixin"
   ],
   "injectors": {
     "defaultRequire": 1

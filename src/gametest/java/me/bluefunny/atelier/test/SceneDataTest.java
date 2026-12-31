@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Base64;
+import java.util.Map;
 import java.util.zip.DeflaterOutputStream;
 
 import com.google.gson.JsonArray;
@@ -59,7 +60,7 @@ public final class SceneDataTest {
     private static void distinguishesUnknownFromAirWithinOneChunk() {
         var scene = new JsonObject();
         scene.add("from", Values.point(new BlockPos(5, 80, 8)));
-        scene.add("to", Values.point(new BlockPos(6, 80, 8)));
+        scene.add("to", Values.point(new BlockPos(9, 80, 8)));
         scene.addProperty("encoding", "block-state-rle-deflate-v1");
         scene.addProperty("unknown", 1);
         var chunks = new JsonArray();
@@ -73,6 +74,10 @@ public final class SceneDataTest {
             out.writeInt(-1);
             out.writeInt(1);
             out.writeInt(Block.getId(Blocks.AIR.defaultBlockState()));
+            out.writeInt(2);
+            out.writeInt(Block.getId(Blocks.CAVE_AIR.defaultBlockState()));
+            out.writeInt(1);
+            out.writeInt(Block.getId(Blocks.VOID_AIR.defaultBlockState()));
             out.writeInt(1);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -82,8 +87,16 @@ public final class SceneDataTest {
         var view = SceneData.snapshot(scene);
         require(!view.knows(new BlockPos(5, 80, 8)), "Reported unknown cell must stay unknown");
         require(view.knows(new BlockPos(6, 80, 8)), "Known air in the same chunk must remain known");
-        require(!view.knows(new BlockPos(7, 80, 8)), "Out-of-bounds cell must stay unknown");
+        require(!view.knows(new BlockPos(10, 80, 8)), "Out-of-bounds cell must stay unknown");
         require(view.blocks().isEmpty(), "Air and unknown cells should not acquire block models");
+
+        var exact = SceneData.snapshotWithAirVariants(scene);
+        require(!exact.knows(new BlockPos(5, 80, 8)) && exact.knows(new BlockPos(6, 80, 8)),
+                "Exact air variants must not change the known cells");
+        require(exact.blocks().equals(Map.of(
+                new BlockPos(8, 80, 8), Blocks.CAVE_AIR.defaultBlockState(),
+                new BlockPos(9, 80, 8), Blocks.VOID_AIR.defaultBlockState())),
+                "Only distinct air blocks belong in the exact sparse snapshot");
     }
 
     private static void rejects(Runnable action) {

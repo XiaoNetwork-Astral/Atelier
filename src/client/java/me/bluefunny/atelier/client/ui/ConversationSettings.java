@@ -15,14 +15,22 @@ import me.bluefunny.atelier.subscription.PlanInference;
 
 final class ConversationSettings extends Window {
     private final AtelierSession session;
+    private final String initialName;
+    private final String initialModel;
+    private final String initialEffort;
+    private final String initialTier;
     private int x;
     private int y;
     private int w;
     private int h;
     private String name;
+    private String title;
     private String model = "";
+    private String modelText;
     private String effort = "";
     private String notice = "";
+    private String saveProblem = "";
+    private Panel.Action saveButton;
     private int catalog;
     private boolean refreshing;
     private String tier = "";
@@ -33,10 +41,10 @@ final class ConversationSettings extends Window {
     ConversationSettings(AtelierScreen parent, AtelierSession session) {
         super(Component.translatable("atelier.conversation.settings"), parent);
         this.session = session;
-        name = session.title();
+        initialName = name = title = session.title();
         if (session.chatApi() != null) {
             var options = session.chatApi().options();
-            model = options.model();
+            modelText = model = options.model();
             effort = options.effort();
         } else if (session.codexModels() != null) {
             tier = session.codexModels().tier();
@@ -46,12 +54,20 @@ final class ConversationSettings extends Window {
             model = session.planProvider().model();
             effort = session.planProvider().effort();
         }
+        initialModel = model;
+        initialEffort = effort;
+        initialTier = tier;
     }
 
     @Override
     protected void positioned(int left, int top) {
         x = left;
         y = top;
+    }
+
+    @Override
+    protected Object windowTarget() {
+        return session;
     }
 
     @Override
@@ -68,13 +84,19 @@ final class ConversationSettings extends Window {
         h = body.height();
         place(w, h, body.left(), body.top());
         addRenderableWidget(Panel.icon(x + 6, y + Panel.GAP, "gui.back", Panel.Icon.BACK, this::onClose));
-        edit(Panel.PAGE_FIRST, "atelier.conversation.name", name, 36, text -> name = text);
+        edit(Panel.PAGE_FIRST, "atelier.conversation.name", name, 36, text -> {
+            name = text;
+            title = text.strip();
+        });
         boolean remote = session.codexModels() != null || session.planProvider() != null;
         effortHint = speedHint = "";
         if (adjustable) {
             List<String> levels;
             if (session.chatApi() != null) {
-                edit(Panel.PAGE_FIRST + Panel.STEP, "atelier.model", model, 256, text -> model = text);
+                edit(Panel.PAGE_FIRST + Panel.STEP, "atelier.model", modelText, 256, text -> {
+                    modelText = text;
+                    model = text.strip();
+                });
                 levels = session.chatApi().options().levels();
             } else {
                 var codex = session.codexModels();
@@ -89,11 +111,11 @@ final class ConversationSettings extends Window {
                         b -> choices(b, labels, current == null ? -1 : options.indexOf(current), i -> {
                             var selected = options.get(i);
                             if (!model.equals(selected.id())) {
-                                tier = "";
+                                model = selected.id();
+                                boolean original = model.equals(initialModel);
+                                tier = original ? initialTier : "";
+                                effort = original ? initialEffort : selected.defaultEffort();
                             }
-
-                            model = selected.id();
-                            effort = selected.defaultEffort();
                         })).aligned().dropdown()
                         .value(current != null
                                 ? current.display()
@@ -127,9 +149,14 @@ final class ConversationSettings extends Window {
                                     Panel.CONTROL)).active = current != null;
                 }
 
-                levels = current == null ? List.of() : current.efforts();
-                if (current != null && !effort.isBlank() && !levels.contains(effort)) {
-                    effort = current.defaultEffort();
+                if (current == null) {
+                    levels = List.of();
+                } else if (model.equals(initialModel) && initialEffort.isEmpty() && !current.efforts().isEmpty()) {
+                    var available = new ArrayList<>(current.efforts());
+                    available.addFirst("");
+                    levels = available;
+                } else {
+                    levels = current.efforts();
                 }
             }
 
@@ -173,9 +200,9 @@ final class ConversationSettings extends Window {
                             this::refresh)).active = enabled;
         }
 
-        addRenderableWidget(
-                Panel.button(x + w - Panel.INSET - 52, y + Panel.GAP, 52, Component.translatable("gui.done"),
-                        this::save).primary());
+        saveButton = addRenderableWidget(Panel.button(x + w - Panel.INSET - 52, y + h - Panel.STEP, 52,
+                Component.translatable("atelier.settings.save_short"), this::save).primary());
+        refreshSave();
     }
 
     private void refresh() {
@@ -217,49 +244,122 @@ final class ConversationSettings extends Window {
         field.setResponder(text -> {
             changed.accept(text);
             notice = "";
+            refreshSave();
         });
     }
 
+    private void refreshSave() {
+        if (!menuOpen()) {
+            saveButton.active = changes(false);
+        }
+    }
+
     private void save() {
-        var chat = session.chatApi();
-        var plan = session.planProvider();
-        if (chat != null) {
-            var old = chat.options();
-            if (model.isBlank()) {
-                notice = "atelier.api.model_hint";
-                return;
-            }
-            if (!old.model().equals(model) || !old.effort().equals(effort)) {
-                if (session.busy()) {
-                    notice = "atelier.model.busy";
-                    return;
+        if (saveButton.active && session.connected() && session.conversations().all().contains(session)
+                && changes(true)) {
+            session.conversations().select(session);
+            onClose();
+        } else {
+            refreshSave();
+        }
+    }
+
+    // Validate the whole draft before applying any of it.
+    private boolean changes(boolean apply) {
+        saveProblem = "";
+        boolean rename = !title.equals(initialName)
+                && (title.isEmpty() ? !session.usesDefaultTitle() : !title.equals(session.title()));
+        boolean modelEdited = !model.equals(initialModel) || !effort.equals(initialEffort);
+        boolean tierEdited = !tier.equals(initialTier);
+        boolean configured = false;
+        if (modelEdited || tierEdited) {
+            var chat = session.chatApi();
+            var codex = session.codexModels();
+            var plan = session.planProvider();
+            if (chat != null) {
+                var old = chat.options();
+                configured = !model.equals(old.model()) || !effort.equals(old.effort());
+                if (model.isEmpty()) {
+                    return blocked("atelier.api.model_hint");
                 }
-
-                chat.configure(old.withModel(model, effort));
-            }
-        } else if (plan != null && (!plan.model().equals(model) || !plan.effort().equals(effort))) {
-            if (session.busy()) {
-                notice = "atelier.model.busy";
-                return;
-            }
-
-            plan.configure(model, effort, session.planImages(model));
-        } else if (session.codexModels() != null) {
-            var settings = session.codexModels();
-            var choice = settings.catalog().stream().filter(item -> item.id().equals(model)).findFirst().orElse(null);
-            if (choice != null && settings.catalog().contains(choice) && choice.id().equals(model)
-                    && (effort.isEmpty() || choice.efforts().contains(effort))
-                    && (!model.equals(settings.model()) || !effort.equals(settings.effort()))) {
-                settings.select(choice, effort);
-            }
-
-            if (choice != null && (tier.isEmpty() || choice.tiers().stream().anyMatch(t -> t.id().equals(tier)))) {
-                settings.tier(tier);
+                if (!old.levels().contains(effort)) {
+                    return blocked("atelier.conversation.options_unavailable");
+                }
+                if (configured && session.busy()) {
+                    return blocked("atelier.model.busy");
+                }
+                if (apply && configured) {
+                    chat.configure(old.withModel(model, effort));
+                }
+            } else if (codex != null) {
+                boolean select = modelEdited && (!model.equals(codex.model()) || !effort.equals(codex.effort()));
+                boolean setTier = (select || tierEdited) && !tier.equals(codex.tier());
+                configured = select || setTier;
+                if (configured) {
+                    var choice = choice(codex.catalog());
+                    if (choice == null || select && !supportsEffort(choice)
+                            || !select && !model.equals(codex.model()) || !supportsTier(choice)) {
+                        return blocked("atelier.conversation.options_unavailable");
+                    }
+                    if (apply) {
+                        if (select) {
+                            codex.select(choice, effort);
+                        }
+                        if (setTier) {
+                            codex.tier(tier);
+                        }
+                    }
+                }
+            } else if (plan != null) {
+                configured = !model.equals(plan.model()) || !effort.equals(plan.effort());
+                if (configured) {
+                    var choice = choice(session.planModels());
+                    if (choice == null || !supportsEffort(choice)) {
+                        return blocked("atelier.conversation.options_unavailable");
+                    }
+                    if (session.busy()) {
+                        return blocked("atelier.model.busy");
+                    }
+                    if (apply) {
+                        plan.configure(model, effort, session.planImages(model));
+                    }
+                }
             }
         }
-        session.title(name);
-        session.conversations().select(session);
-        onClose();
+        if (apply && rename) {
+            session.title(title);
+        }
+        return rename || configured;
+    }
+
+    private boolean blocked(String key) {
+        saveProblem = key;
+        return false;
+    }
+
+    private ModelChoice choice(List<ModelChoice> choices) {
+        for (var item : choices) {
+            if (item.id().equals(model)) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private boolean supportsEffort(ModelChoice choice) {
+        return effort.isEmpty() || choice.efforts().contains(effort);
+    }
+
+    private boolean supportsTier(ModelChoice choice) {
+        if (tier.isEmpty()) {
+            return true;
+        }
+        for (var item : choice.tiers()) {
+            if (item.id().equals(tier)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -268,6 +368,8 @@ final class ConversationSettings extends Window {
             onClose();
         } else if (session.codexModels() != null && catalog != session.codexModels().revision()) {
             rebuildWidgets();
+        } else {
+            refreshSave();
         }
     }
 
@@ -275,9 +377,9 @@ final class ConversationSettings extends Window {
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         Panel.page(g, x, y, w, h, opacity);
         String heading = getTitle().getString();
-        String clipped = Panel.fit(font, heading, w - 96);
+        String clipped = Panel.fit(font, heading, w - 30 - Panel.INSET);
         g.drawString(font, clipped, x + 30, y + 9, tint(Panel.AQUA), false);
-        if (!heading.equals(clipped) && mx >= x + 30 && mx < x + w - 66 && my >= y && my < y + 25) {
+        if (!heading.equals(clipped) && mx >= x + 30 && mx < x + w - Panel.INSET && my >= y && my < y + 25) {
             Panel.tooltip(g, font, getTitle(), mx, my);
         }
 
@@ -291,13 +393,16 @@ final class ConversationSettings extends Window {
 
         int hints = session.codexModels() != null ? SPEED_ROW : SPEED_ROW - Panel.STEP;
         int top = y + hints + Panel.STEP;
-        if (notice.isEmpty()) {
-            CodexScreen.warnings(g, font, effortHint, speedHint, x + 19, top, w - 38, opacity);
+        int textX = x + 19;
+        int textRight = top + 20 <= saveButton.getY() ? x + w - 19 : saveButton.getX() - Panel.GAP;
+        String problem = saveProblem.isEmpty() ? notice : saveProblem;
+        if (problem.isEmpty()) {
+            CodexScreen.warnings(g, font, effortHint, speedHint, textX, top, textRight - textX, opacity);
         } else {
-            var error = Component.translatable(notice);
-            String text = Panel.fit(font, error.getString(), w - 38);
-            g.drawString(font, text, x + 19, top, tint(Panel.RED), false);
-            if (!text.equals(error.getString()) && my >= top && my < top + 12 && mx >= x + 19 && mx < x + w - 19) {
+            var error = Component.translatable(problem);
+            String text = Panel.fit(font, error.getString(), textRight - textX);
+            g.drawString(font, text, textX, top, tint(Panel.RED), false);
+            if (!text.equals(error.getString()) && my >= top && my < top + 12 && mx >= textX && mx < textRight) {
                 Panel.tooltip(g, font, error, mx, my);
             }
         }

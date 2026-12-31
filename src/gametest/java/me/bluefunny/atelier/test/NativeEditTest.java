@@ -53,8 +53,9 @@ final class NativeEditTest {
             var applied = world.getServer().computeOnServer(server -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
                 var level = server.overworld();
-                var action = history.add(new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "A4", 2,
-                        List.of(placement(level, existing), placement(level, changed)), Map.of()));
+                var action = history
+                        .add(new BuildAction(UUID.randomUUID(), player.getUUID(), "test", "Native placement", 2,
+                                List.of(placement(level, existing), placement(level, changed)), Map.of()));
                 action.start(level.getGameTime());
                 return action;
             });
@@ -100,7 +101,7 @@ final class NativeEditTest {
                     throw new AssertionError("Axiom undo no longer restores the player's selection");
                 }
             });
-            LOGGER.info("Atelier A4 proved selection undo and independent server readback, swapped={}", swap);
+            LOGGER.info("Atelier proved selection undo and independent server readback, swapped={}", swap);
         }
 
         verifyConflicts(context, world);
@@ -133,7 +134,7 @@ final class NativeEditTest {
             }
         });
 
-        LOGGER.info("Atelier A5 preserved a manual edit restored to its initial state");
+        LOGGER.info("Atelier preserved a manual edit restored to its initial state");
     }
 
     static NativeBatch.Result await(ClientGameTestContext context, CompletableFuture<NativeBatch.Result> future) {

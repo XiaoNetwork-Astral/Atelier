@@ -21,6 +21,7 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 
 import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.BlockRevisions;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.protocol.Values;
 
 /** A draft must keep watching the first input window while the remaining windows wait for a tick. */
@@ -51,22 +52,87 @@ final class BiomeRevisionTest {
                 server.runOnServer(game -> pending.site().close());
             }
         }
-        server.runOnServer(game -> footprint(game.overworld()));
+        server.runOnServer(game -> {
+            footprint(game.overworld());
+            var player = game.getPlayerList().getPlayers().getFirst();
+            analysis(player);
+            rejectPartialCell(player);
+        });
     }
 
-    private static Submission begin(ServerPlayer player) {
-        var args = Values.box(AREA);
+    private static void rejectPartialCell(ServerPlayer player) {
+        var args = biomeRequest(BlockBox.of(ORIGIN, CORNER.west()));
+        var site = new Worksite(player);
+        try {
+            var scene = site.readCanvas(player, args).join();
+            require(scene.get("lastPart").getAsBoolean(), "Expected one input window for the partial biome cell");
+            args.add("canvas", scene.get("canvas"));
+            args.addProperty("partIndex", 0);
+            args.addProperty("window", 0);
+            args.addProperty("data", BiomePatch.encode(Set.of(ORIGIN)));
+            try {
+                site.receiveCanvas(player, args, true);
+                throw new AssertionError("Accepted a biome cell extending outside from/to");
+            } catch (IllegalArgumentException failure) {
+                require(failure.getMessage().contains(ORIGIN.toShortString())
+                        && failure.getMessage().contains("not fully inside the submitted window"), failure.toString());
+            }
+        } finally {
+            site.close();
+        }
+    }
+
+    private static void analysis(ServerPlayer player) {
+        var level = player.level();
+        var site = new Worksite(player);
+        var marks = SiteMarks.get(level);
+        var scope = new SiteMarks.Scope(player.getUUID(), ProjectBook.get(level, player.getUUID()).actionNamespace());
+        var chunk = level.getChunkAt(ORIGIN);
+        var section = chunk.getSection(chunk.getSectionIndex(ORIGIN.getY()));
+        var original = section.getNoiseBiome(1, 1, 2);
+        var reader = UUID.randomUUID().toString();
+        try {
+            marks.watch(scope, chunk, ORIGIN);
+            marks.watch(scope, chunk, CORNER);
+            fill(section, other(level, original));
+            var args = Values.box(BlockBox.of(ORIGIN));
+            args.addProperty("op", "analyze");
+            args.addProperty("conversation", reader);
+            args.add("config", new JsonObject());
+            args.addProperty("review", UUID.randomUUID().toString());
+            require(site.readCanvas(player, args).join().has("biomes")
+                    && marks.stale(scope, reader, ORIGIN, Fields.BIOME), "A design query cleared a world change");
+            args.remove("review");
+            args.addProperty("biomeOffset", 1);
+            require(site.readCanvas(player, args).join().has("biomes")
+                    && marks.stale(scope, reader, ORIGIN, Fields.BIOME), "Missing first page credited a biome read");
+            args.remove("biomeOffset");
+            require(site.readCanvas(player, args).join().has("biomes")
+                    && !marks.stale(scope, reader, ORIGIN, Fields.BIOME)
+                    && marks.stale(scope, reader, CORNER, Fields.BIOME), "Biome read crossed its exact bounds");
+        } finally {
+            fill(section, original);
+            site.close();
+        }
+    }
+
+    private static JsonObject biomeRequest(BlockBox area) {
+        var args = Values.box(area);
         var conversation = UUID.randomUUID().toString();
         var review = UUID.randomUUID().toString();
         args.addProperty("conversation", conversation);
         args.addProperty("agent", "MCP@" + conversation);
         args.addProperty("request", UUID.randomUUID().toString());
         args.addProperty("review", review);
-        args.addProperty("version", review);
         args.addProperty("op", "set_biome");
         var config = new JsonObject();
         config.addProperty("biome", "desert");
         args.add("config", config);
+        return args;
+    }
+
+    private static Submission begin(ServerPlayer player) {
+        var args = biomeRequest(AREA);
         var site = new Worksite(player);
         try {
             for (int page = 0; page < 2; page++) {
@@ -116,6 +182,7 @@ final class BiomeRevisionTest {
         var section = chunk.getSection(chunk.getSectionIndex(ORIGIN.getY()));
         var original = section.getNoiseBiome(1, 1, 2);
         long before = BlockRevisions.at(chunk, CORNER);
+        long block = BlockRevisions.at(chunk, CORNER, Fields.BLOCK);
         long neighbor = BlockRevisions.at(chunk, CORNER.east());
         try (var inspection = SiteMarks.get(level).new Inspection()) {
             for (var pos : BlockPos.betweenClosed(ORIGIN, CORNER.east())) {
@@ -128,6 +195,18 @@ final class BiomeRevisionTest {
             fill(section, original);
             long restored = BlockRevisions.at(chunk, CORNER);
             require(changed != before && restored != before && restored != changed, "Biome ABA reused a revision");
+            require(block == BlockRevisions.at(chunk, CORNER, Fields.BLOCK)
+                    && BlockRevisions.unchanged(chunk, CORNER, before, Fields.BLOCK)
+                    && !BlockRevisions.unchanged(chunk, CORNER, before, Fields.BIOME),
+                    "A biome edit invalidated block data or retained its biome approval");
+            BlockRevisions.contentsChanged(level, CORNER);
+            fill(section, other(level, original));
+            fill(section, original);
+            require(block != BlockRevisions.at(chunk, CORNER, Fields.BLOCK)
+                    && BlockRevisions.unchanged(chunk, CORNER, before, Fields.STATE)
+                    && !BlockRevisions.unchanged(chunk, CORNER, restored, Fields.BLOCK)
+                    && !BlockRevisions.unchanged(chunk, CORNER, before, Fields.CONTENTS),
+                    "A later biome edit hid a content change or invalidated a state-only read");
             require(inspection.changed.size() == 64 && inspection.changed.contains(ORIGIN)
                     && inspection.changed.contains(CORNER) && BlockRevisions.at(chunk, CORNER.east()) == neighbor,
                     "The notification did not cover exactly one biome cell");

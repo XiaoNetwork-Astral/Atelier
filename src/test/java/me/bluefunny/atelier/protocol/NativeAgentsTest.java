@@ -22,7 +22,8 @@ class NativeAgentsTest {
     private final McpServer.Peer other = () -> true;
     private final List<String> asks = new ArrayList<>();
     private final List<String> released = new ArrayList<>();
-    private final NativeAgents<String> gate = new NativeAgents<>((agent, ok) -> released.add(agent + ok));
+    private long now;
+    private final NativeAgents<String> gate = new NativeAgents<>((agent, ok) -> released.add(agent + ok), () -> now);
 
     private static JsonObject link(String id, String parent, int depth) {
         var spawn = new JsonObject();
@@ -62,8 +63,9 @@ class NativeAgentsTest {
         assertTrue(verify(pair, 2).isCompletedExceptionally());
     }
 
-    private boolean ask(String request, NativeAgents.Assignment<String> scope) {
-        return asks.add(request);
+    private CompletableFuture<Boolean> ask(String request, NativeAgents.Assignment<String> scope) {
+        asks.add(request);
+        return CompletableFuture.completedFuture(true);
     }
 
     @Test
@@ -83,7 +85,9 @@ class NativeAgentsTest {
             return "worker";
         }, 3);
         assertEquals("worker", child.join());
+        assertEquals("worker", gate.worker("child"));
         gate.end("agent0", true);
+        assertNull(gate.worker("child"));
         assertEquals(List.of("workerfalse", "parenttrue"), released);
     }
 
@@ -156,6 +160,49 @@ class NativeAgentsTest {
         gate.end("child", true);
         assertFalse(gate.busy());
         assertEquals(List.of("workertrue"), released);
+    }
+
+    @Test
+    void decisionWindowBeginsOnlyWhenLeadReceivesTheVerifiedRequest() {
+        var proof = new CompletableFuture<List<String>>();
+        var delivered = new CompletableFuture<Boolean>();
+        var call = gate.request(host, "child", 1, 1, () -> proof, (request, scope) -> {
+            asks.add(request);
+            return delivered;
+        }, now);
+        now = NativeAgents.TIMEOUT_NANOS + 1;
+        proof.complete(List.of());
+        String request = asks.getFirst();
+        assertThrows(IllegalArgumentException.class, () -> gate.decide(request, scope -> "worker", now));
+        assertNull(gate.worker("child"));
+        now += 2 * NativeAgents.TIMEOUT_NANOS;
+        gate.tick(now, a -> true);
+        assertFalse(call.isDone());
+        delivered.complete(true);
+        now += NativeAgents.TIMEOUT_NANOS - 1;
+        assertEquals("worker", gate.decide(request, scope -> "worker", now));
+        assertEquals("worker", call.join());
+    }
+
+    @Test
+    void latePreparationAndUnconfirmedDeliveryCannotGrantAccess() {
+        var proof = new CompletableFuture<List<String>>();
+        var call = gate.request(host, "child", 1, 1, () -> proof, this::ask, now);
+        now = NativeAgents.PREPARATION_TIMEOUT_NANOS;
+        proof.complete(List.of());
+        assertTrue(call.isCompletedExceptionally());
+        assertTrue(asks.isEmpty());
+
+        var delivery = new CompletableFuture<Boolean>();
+        var outstanding = gate.request(host, "next", 1, 1, () -> proof, (request, scope) -> {
+            asks.add(request);
+            return delivery;
+        }, now);
+        now += NativeAgents.PREPARATION_TIMEOUT_NANOS;
+        gate.tick(now, a -> true);
+        delivery.complete(true);
+        assertTrue(outstanding.isCompletedExceptionally());
+        assertThrows(IllegalArgumentException.class, () -> gate.decide(asks.getFirst(), scope -> "worker", now));
     }
 
     @Test

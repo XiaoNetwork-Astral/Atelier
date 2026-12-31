@@ -5,6 +5,7 @@
   "mixins": [
     "AxiomActivationMixin",
     "AxiomBatchMixin",
+    "AxiomBatchMixin$DirectWrite",
     "AxiomLoadTaskMixin",
     "AxiomPlayerEditMixin",
     "BlockItemPlacementMixin",
@@ -16,6 +17,7 @@
     "ScratchPlayerData",
     "ScratchGameMode",
     "ScratchVisitorSave",
+    "ScratchMovementMixin",
     "ScratchServerAccess",
     "ScratchChunkSave",
     "ScratchRegionStorage",

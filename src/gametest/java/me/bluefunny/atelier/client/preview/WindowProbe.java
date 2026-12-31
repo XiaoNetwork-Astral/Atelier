@@ -1,9 +1,12 @@
 package me.bluefunny.atelier.client.preview;
 
 import java.util.Map;
+import java.util.Properties;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+
+import me.bluefunny.atelier.client.ui.Workspace;
 
 public final class WindowProbe {
     private final Map<String, Preview> previews;
@@ -15,6 +18,18 @@ public final class WindowProbe {
             @SuppressWarnings("unchecked")
             var map = (Map<String, Preview>) access.get(renderer);
             previews = map;
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    // Change the live fixture without saving its preference file.
+    public static String selectionPreference(Workspace workspace, String key, String value) {
+        try {
+            var access = Workspace.class.getDeclaredField("settings");
+            access.setAccessible(true);
+            var settings = (Properties) access.get(workspace);
+            return (String) (value == null ? settings.remove(key) : settings.setProperty(key, value));
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }

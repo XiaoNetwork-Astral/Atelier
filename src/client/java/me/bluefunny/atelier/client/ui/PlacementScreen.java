@@ -39,7 +39,7 @@ final class PlacementScreen extends Window {
     private ListPosition blocks;
     private boolean adding;
     private boolean empty;
-    private String error = "";
+    private boolean saveFailed;
     private Block selected;
     private Block confirming;
     private JsonObject draft;
@@ -112,7 +112,7 @@ final class PlacementScreen extends Window {
         search = position.search();
         page = position.page();
         confirming = null;
-        error = "";
+        saveFailed = false;
         refreshContent();
         rebuildWidgets();
     }
@@ -265,7 +265,7 @@ final class PlacementScreen extends Window {
 
     private void save(Block b, JsonObject value, boolean close) {
         if (!presets.save(b, value)) {
-            error = "atelier.rules.failed";
+            saveFailed = true;
             rebuildWidgets();
             return;
         }
@@ -336,7 +336,7 @@ final class PlacementScreen extends Window {
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         frame(g, x, y, w, h, opacity);
         Panel.divisions(g, x, y, w, h, opacity);
-        boolean failed = !error.isBlank() || presets.unreadable();
+        boolean failed = saveFailed || presets.unreadable();
         boolean root = selected == null && !adding;
         if (root) {
             Panel.Icon.BUILD.draw(g, x + 16, y + 15, tint(Panel.AQUA));

@@ -102,10 +102,6 @@ public final class CameraProfile {
             }
         }
 
-        if (autoShot == null) {
-            throw new AssertionError("Automatic framing exceeded 168 sightline rays");
-        }
-
         var view = autoShot.camera();
         var fixedOptions = new Framing.Options("auto", QUALITY, view.eye(), autoShot.target(), null,
                 view.fov(), view.orthoWidth(), view.width(), view.height());
@@ -138,16 +134,19 @@ public final class CameraProfile {
 
         PngImage.encode(images[0]);
         long[] pngTimes = new long[IMAGES];
-        byte[][] pngs = new byte[IMAGES][];
+        byte[] firstImage = null;
         for (int i = 0; i < IMAGES; i++) {
             long start = System.nanoTime();
-            pngs[i] = PngImage.encode(images[i]);
+            var png = PngImage.encode(images[i]);
             pngTimes[i] = System.nanoTime() - start;
+            if (i == 0) {
+                firstImage = png;
+            }
         }
 
         Path output = Path.of("atelier-city.png").toAbsolutePath();
         try {
-            Files.write(output, pngs[0]);
+            Files.write(output, firstImage);
         } catch (IOException e) {
             throw new IllegalStateException("Could not write camera profile image to " + output, e);
         }
@@ -155,7 +154,7 @@ public final class CameraProfile {
         LOGGER.info("CameraProfile blocks={} quads={} sampledFaces={} autoRays={} fixedRays={}",
                 city.size(), mesh.quadCount(), faces.size(), autoShot.rays(), fixedShot.rays());
         LOGGER.info("CameraProfile view={}x{} paint={}x{} oversample={} imageBytes={}", view.width(), view.height(),
-                paint.width(), paint.height(), oversample, pngs[0].length);
+                paint.width(), paint.height(), oversample, firstImage.length);
         LOGGER.info("CameraProfile capture={} faces={} autoChoose={} fixedChoose={} render={} png={} output={}",
                 summary(captureTimes), summary(faceTimes), summary(autoTimes), summary(fixedTimes),
                 summary(renderTimes), summary(pngTimes), output);

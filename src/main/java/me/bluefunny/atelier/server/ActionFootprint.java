@@ -2,7 +2,6 @@ package me.bluefunny.atelier.server;
 
 import java.util.Base64;
 import java.util.BitSet;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -11,7 +10,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.minecraft.core.BlockBox;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 
 import me.bluefunny.atelier.edit.BuildAction;
@@ -26,33 +24,72 @@ final class ActionFootprint {
     }
 
     static void save(Map<String, String> records, BuildAction action) {
-        save(records, "footprint/" + action.id() + "/", action.targetsFrom(0));
+        var id = action.id();
+        var writes = new SectionCells();
+        action.addWrites(writes);
+        save(records, "writes/" + id + "/", writes);
+        clearPages(records, "footprint/" + id + "/", 0);
         if (action.sourceArea() != null) {
-            records.put("inputBounds/" + action.id(), Values.box(action.sourceArea()).toString());
+            records.put("inputBounds/" + id, Values.box(action.sourceArea()).toString());
         }
+
         var references = action.referenceCells();
-        save(records, "references/" + action.id() + "/", references);
-        records.put("referenceCount/" + action.id(), Integer.toString(references.size()));
+        var edits = action.edits();
+        var pages = action.pages();
+        if (action.plannedWrites() != edits.size()) {
+            if (pages != null) {
+                for (var guard : pages.guards()) {
+                    references.add(guard.pos());
+                }
+            }
+            for (int i = pages == null ? 0 : pages.size(); i < edits.size(); i++) {
+                var edit = edits.get(i);
+                if (edit.guard()) {
+                    references.add(edit.pos());
+                }
+            }
+        }
+        // Cross-action companions can be observed by this receipt without occupying one of its edit slots.
+        if (pages == null || pages.size() != edits.size() || action.linkedEdits().iterator().hasNext()) {
+            for (var change : action.changes()) {
+                if (change.companion() != null) {
+                    references.add(change.companionPos());
+                }
+            }
+        }
+        save(records, "references/" + id + "/", references);
+        records.put("referenceCount/" + id, Integer.toString(references.size()));
     }
 
     private static void save(Map<String, String> records, String prefix, SectionCells positions) {
-        var sections = new HashMap<Long, BitSet>();
-        positions.sections(sections::put);
-        var page = new StringBuilder();
-        int index = 0;
-        for (var entry : sections.entrySet()) {
-            page.append(entry.getKey()).append(':')
-                    .append(Base64.getEncoder().encodeToString(entry.getValue().toByteArray())).append('\n');
-            if (page.length() >= 48000) {
+        class Pages {
+            final StringBuilder page = new StringBuilder();
+            int index;
+
+            void append(long section, BitSet cells) {
+                page.append(section).append(':')
+                        .append(Base64.getEncoder().encodeToString(cells.toByteArray())).append('\n');
+                if (page.length() >= 48000) {
+                    flush();
+                }
+            }
+
+            void flush() {
                 records.put(prefix + index++, page.toString());
                 page.setLength(0);
             }
         }
 
-        if (!page.isEmpty() || index == 0) {
-            records.put(prefix + index++, page.toString());
+        var pages = new Pages();
+        positions.sections(pages::append);
+        if (!pages.page.isEmpty() || pages.index == 0) {
+            pages.flush();
         }
-        while (records.remove(prefix + index++) != null) {
+        clearPages(records, prefix, pages.index);
+    }
+
+    private static void clearPages(Map<String, String> records, String prefix, int first) {
+        for (int index = first; records.remove(prefix + index) != null; index++) {
         }
     }
 
@@ -61,6 +98,8 @@ final class ActionFootprint {
             return true;
         }
         try {
+            String writes = "writes/" + id + "/";
+            boolean separate = records.containsKey(writes + "0");
             for (String point : Set.of("referencePoint", "lastChanged", "cursor")) {
                 if (receipt.has(point) && access.hiddenCell(Values.point(receipt, point))) {
                     return false;
@@ -71,9 +110,11 @@ final class ActionFootprint {
                 if (planned != 0 || Values.integer(receipt, "excludedTotal", 0, 0, Integer.MAX_VALUE) == 0) {
                     return false;
                 }
-            } else if (access.privateArea(Values.box(receipt.getAsJsonObject("bounds")))
-                    && (planned < 0 || !clear(records, "footprint/" + id + "/", access, planned))) {
-                return false;
+            } else if (access.privateArea(Values.box(receipt.getAsJsonObject("bounds")))) {
+                // Legacy mixed pages still need the original completeness check before bypassing a hidden bound.
+                if (!clear(records, separate ? writes : "footprint/" + id + "/", access, planned)) {
+                    return false;
+                }
             }
 
             String raw = records.get("parameters/" + id);
@@ -96,7 +137,7 @@ final class ActionFootprint {
             }
 
             // Older stamps with ground snapping lack their actual support coordinates.
-            if (parameters == null || parameters.has("ground")
+            if (separate || parameters == null || parameters.has("ground")
                     || !HistoryAreas.readable(parameters, access::privateArea)) {
                 return false;
             }
@@ -133,25 +174,36 @@ final class ActionFootprint {
                 int split = record.indexOf(':');
                 long section = Long.parseLong(record.substring(0, split));
                 var cells = BitSet.valueOf(Base64.getDecoder().decode(record.substring(split + 1)));
-                if (!visited.add(section) || cells.length() > 4096 || cells.cardinality() > count
+                if (!visited.add(section) || cells.length() > 4096) {
+                    return false;
+                }
+                int size = cells.cardinality();
+                if (size > count
                         || access.hidden().stream().anyMatch(box -> SectionCells.overlaps(section, cells, box))) {
                     return false;
                 }
-                count -= cells.cardinality();
+                count -= size;
             }
         }
         return count == 0;
     }
 
-    static boolean matches(Map<String, String> records, UUID id, ProjectRegions.Group group, BlockBox bounds) {
-        if (!group.touches(bounds)) {
+    static boolean matches(Map<String, String> records, UUID id, ProjectRegions.Group group, JsonObject receipt) {
+        if (!group.touches(Values.box(receipt.getAsJsonObject("bounds")))) {
             return false;
         }
-        var prefix = "footprint/" + id + "/";
-        // Older receipts have just a bounding box.
-        if (!records.containsKey(prefix + "0")) {
-            return true;
+
+        String prefix = "writes/" + id + "/";
+        boolean legacy = !records.containsKey(prefix + "0");
+        if (legacy) {
+            prefix = "footprint/" + id + "/";
+            // The oldest receipts have only a bounding box.
+            if (!records.containsKey(prefix + "0")) {
+                return true;
+            }
         }
+        long total = 0;
+        long inside = 0;
         for (int page = 0; records.containsKey(prefix + page); page++) {
             for (var record : records.get(prefix + page).split("\n")) {
                 if (record.isEmpty()) {
@@ -159,22 +211,35 @@ final class ActionFootprint {
                 }
 
                 int split = record.indexOf(':');
-                var origin = SectionPos.of(Long.parseLong(record.substring(0, split))).origin();
-                if (!group.touches(BlockBox.of(origin, origin.offset(15, 15, 15)))) {
+                var section = SectionPos.of(Long.parseLong(record.substring(0, split)));
+                var origin = section.origin();
+                boolean touches = group.touches(BlockBox.of(origin, origin.offset(15, 15, 15)));
+                if (!touches && !legacy) {
                     continue;
                 }
 
                 BitSet cells = BitSet.valueOf(Base64.getDecoder().decode(record.substring(split + 1)));
-                for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
-                    BlockPos pos = origin.offset(SectionPos.sectionRelativeX((short) cell),
-                            SectionPos.sectionRelativeY((short) cell), SectionPos.sectionRelativeZ((short) cell));
-                    if (group.contains(pos)) {
-                        return true;
+                if (legacy) {
+                    total += cells.cardinality();
+                }
+                if (touches) {
+                    for (int cell = cells.nextSetBit(0); cell >= 0; cell = cells.nextSetBit(cell + 1)) {
+                        if (group.contains(section.relativeToBlockPos((short) cell))) {
+                            if (!legacy) {
+                                return true;
+                            }
+                            inside++;
+                        }
                     }
                 }
             }
         }
 
-        return false;
+        if (!legacy) {
+            return false;
+        }
+        // A legacy group must contain a write even if every ambiguous cell inside it was read-only.
+        int planned = Values.integer(receipt, "planned", -1, -1, Integer.MAX_VALUE);
+        return total >= planned && total - inside < planned;
     }
 }

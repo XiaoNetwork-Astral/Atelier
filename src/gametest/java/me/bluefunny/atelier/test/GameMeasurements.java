@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.LongAdder;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,12 +17,6 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 
 /** Shared, non-overlapping measurement windows for client game tests. */
 public final class GameMeasurements {
-    private static final LongAdder BYTES = new LongAdder();
-
-    public static void display(String payload) {
-        BYTES.add(payload.getBytes(StandardCharsets.UTF_8).length);
-    }
-
     private static final Logger LOGGER = LoggerFactory.getLogger(GameMeasurements.class);
     private static final int SAMPLE_LIMIT = 100000;
     private static final GameMeasurements INSTANCE = new GameMeasurements();
@@ -32,6 +25,7 @@ public final class GameMeasurements {
     private final List<Long> ticks = new ArrayList<>();
     private final MemoryMXBean memory = ManagementFactory.getMemoryMXBean();
     private String label;
+    private long displayBytes;
     private long lastFrame;
     private long tickStart;
     private long initialHeap;
@@ -42,6 +36,14 @@ public final class GameMeasurements {
         WorldRenderEvents.END.register(context -> frame());
         ServerTickEvents.START_SERVER_TICK.register(server -> tickStart());
         ServerTickEvents.END_SERVER_TICK.register(server -> tickEnd());
+    }
+
+    public static void display(String payload) {
+        synchronized (INSTANCE) {
+            if (INSTANCE.label != null) {
+                INSTANCE.displayBytes += payload.getBytes(StandardCharsets.UTF_8).length;
+            }
+        }
     }
 
     static void baseline(ClientGameTestContext context, String label) {
@@ -76,7 +78,7 @@ public final class GameMeasurements {
         initialHeap = memory.getHeapMemoryUsage().getUsed();
         peakHeap = initialHeap;
         heapSamples = 0;
-        BYTES.reset();
+        displayBytes = 0;
         label = nextLabel;
     }
 
@@ -89,7 +91,7 @@ public final class GameMeasurements {
         LOGGER.info(
                 "GameMeasurements [{}] frameIntervals={} ({}) serverTickWork={} ({}) heapStartMiB={} sampledHeapPeakMiB={} displayBytes={}",
                 finishedLabel, summary(frames), frames.size(), summary(ticks), ticks.size(), initialHeap >> 20,
-                heapSamples == 0 ? "unavailable" : Long.toString(peakHeap >> 20), BYTES.sum());
+                heapSamples == 0 ? "unavailable" : Long.toString(peakHeap >> 20), displayBytes);
     }
 
     private synchronized void frame() {

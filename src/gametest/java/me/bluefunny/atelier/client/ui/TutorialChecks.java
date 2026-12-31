@@ -50,13 +50,19 @@ final class TutorialChecks {
 
             var state = AtelierClient.session().workspace();
             state.resetTips();
+            state.set("tips.off", false);
             client.options.hideGui = true;
             client.player.connection.sendCommand("atelierconfig");
+            client.player.connection.sendCommand("atelierintro");
         });
         ctx.waitTicks(3);
         ctx.runOnClient(client -> {
-            require(client.screen == null, "Config opened while HUD was hidden");
+            require(client.screen == null, "A command opened a screen while HUD was hidden");
             client.options.hideGui = false;
+        });
+        ctx.waitTicks(4);
+        ctx.runOnClient(client -> {
+            require(client.screen == null, "A command queued under F1 opened a screen after restoring the HUD");
             client.player.connection.sendCommand("atelierconfig");
         });
 
@@ -72,7 +78,7 @@ final class TutorialChecks {
 
         ctx.waitTicks(4);
         ctx.runOnClient(client -> {
-            checkMask(client, "atelier.selections");
+            checkMask(client, "atelier.apply");
             require(client.screen.keyPressed(GLFW.GLFW_KEY_LEFT, 0, 0), "Arrow key was ignored");
             require(AtelierClient.session().workspace().tipStep("settings") == 0, "Arrow did not return");
         });
@@ -87,7 +93,7 @@ final class TutorialChecks {
         ctx.waitForScreen(ConnectionScreen.class);
         ctx.waitFor(c -> c.screen instanceof Window window && window.guiding(), 100);
         ctx.waitTicks(9);
-        ctx.takeScreenshot("atelier-help-access");
+        ctx.takeScreenshot("atelier-help-apply");
         ctx.runOnClient(client -> {
             click(client, "back");
             require(AtelierClient.session().workspace().tipStep("settings") == 0, "Guide did not resume");
@@ -99,7 +105,18 @@ final class TutorialChecks {
         ctx.runOnClient(client -> {
             checkMask(client, "atelier.tab.ai");
             click(client, "skip");
-            require(AtelierClient.session().workspace().tipStep("settings") == 3, "Guide did not skip");
+            require(AtelierClient.session().workspace().tipStep("settings") == 2, "Guide did not skip");
+            ConnectionScreenTest.press(client, "atelier.rules.tab");
+            ConnectionScreenTest.press(client, "atelier.rules.manage");
+        });
+        ctx.waitForScreen(PlacementScreen.class);
+        ctx.waitTicks(9);
+        ctx.runOnClient(client -> {
+            require(!((Window) client.screen).guiding(), "Rule editor duplicated the settings tutorial");
+            client.screen.onClose();
+        });
+        ctx.waitForScreen(ConnectionScreen.class);
+        ctx.runOnClient(client -> {
             client.screen.onClose();
             client.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
         });
@@ -109,18 +126,36 @@ final class TutorialChecks {
         ctx.takeScreenshot("atelier-help-selections");
         ctx.runOnClient(client -> {
             click(client, "next");
-            if (((Window) client.screen).guiding()) {
-                client.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
-            }
-
-            require(!((Window) client.screen).guiding(), "Guide failed to finish");
+            var session = AtelierClient.session();
+            require(!((Window) client.screen).guiding() && session.workspace().tipStep("lists") == 1,
+                    "The shared search hint did not finish");
+            client.screen.onClose();
+            var chat = new AtelierScreen(session, session.anchors());
+            client.setScreen(chat);
+            chat.open(new ConversationManager(chat, session.conversations(), false));
+        });
+        ctx.waitForScreen(ConversationManager.class);
+        ctx.waitTicks(9);
+        ctx.runOnClient(client -> {
+            require(!((Window) client.screen).guiding(), "Conversation search repeated the selection search hint");
+            client.setScreen(null);
+            var state = AtelierClient.session().workspace();
+            state.tipStep("lists", 0);
+            state.tipStep("sessions", 2);
+            client.setScreen(new SelectionScreen(null, AtelierClient.session().anchors(), null));
+        });
+        ctx.waitForScreen(SelectionScreen.class);
+        ctx.waitTicks(9);
+        ctx.runOnClient(client -> {
+            require(!((Window) client.screen).guiding(), "Existing users saw a previously completed search hint");
             client.screen.onClose();
             client.player.connection.sendCommand("atelierintro");
         });
         ctx.waitForScreen(GuideScreen.class);
         ctx.runOnClient(client -> {
             var state = AtelierClient.session().workspace();
-            require(state.tipStep("settings") == 0 && state.tipStep("regions") == 0, "Replay did not reset hints");
+            require(state.tipStep("settings") == 0 && state.tipStep("lists") == 0 && state.tipStep("sessions") == 0,
+                    "Replay did not reset current and legacy hints");
             state.set("tips.off", true);
             client.screen.onClose();
         });
@@ -134,17 +169,19 @@ final class TutorialChecks {
         int atelier = 0;
         for (Object item : lines) {
             var message = ((GuiMessage) item).content();
-            if (message.getString().contains("/axiomconfig")) {
+            String text = message.getString();
+            if (text.contains("/axiomconfig")) {
                 axiom++;
             }
 
-            if (message.getString().contains("/atelierconfig")) {
+            if (text.contains("/atelierconfig")) {
                 atelier++;
-                require(message.toFlatList().stream().allMatch(part -> {
+                var parts = message.toFlatList();
+                require(parts.stream().allMatch(part -> {
                     var color = part.getStyle().getColor();
                     return color != null && color.getValue() == (Panel.AQUA & 0xffffff);
                 }), "Atelier hint and command should use the same aqua as the UI");
-                require(message.toFlatList().stream()
+                require(parts.stream()
                         .anyMatch(part -> part.getStyle().getClickEvent() instanceof ClickEvent.RunCommand run
                                 && run.command().equals("/atelierconfig")),
                         "Missing clickable config command");

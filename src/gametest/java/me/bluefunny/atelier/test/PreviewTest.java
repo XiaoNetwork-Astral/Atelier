@@ -2,12 +2,15 @@ package me.bluefunny.atelier.test;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,17 +18,23 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.minecraft.client.gui.Font;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.WallSide;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.BlockNames;
 import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.preview.PreviewMotionChecks;
 import me.bluefunny.atelier.client.preview.PreviewRenderer;
@@ -42,6 +51,8 @@ final class PreviewTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(PreviewTest.class);
     private static final BlockBox AREA = BlockBox.of(new BlockPos(-12, 151, -12), new BlockPos(15, 175, 24));
     private static final BlockPos KEEP = new BlockPos(3, 157, 4);
+    private static final BlockPos REMOVAL_LOG = new BlockPos(2, 157, 4);
+    private static final BlockPos REMOVAL_WALL = new BlockPos(4, 158, 4);
     private static final List<Integer> LAMP_COLUMNS = List.of(-9, -5, -1, 3);
     private static final int CELLS_PER_LAMP = 6;
     private static final int LAMP_CELLS = LAMP_COLUMNS.size() * CELLS_PER_LAMP;
@@ -70,7 +81,7 @@ final class PreviewTest {
             var pos = new BlockPos(0, 157, 0);
             look(context, Vec3.atCenterOf(pos));
             context.waitTicks(10);
-            DesignTest.claimArea(context, mcp, new BlockPos(-6, 154, 0), new BlockPos(6, 160, 4));
+            int region = DesignTest.claimArea(context, mcp, new BlockPos(-6, 154, 0), new BlockPos(6, 160, 4));
 
             for (var state : List.of(Blocks.SPRUCE_PLANKS, Blocks.STONE_BRICKS, Blocks.AIR)) {
                 String block = BuiltInRegistries.BLOCK.getKey(state).getPath();
@@ -112,6 +123,7 @@ final class PreviewTest {
             HistoryProbe.awaitVerified(context);
             DesignTest.release(context, mcp);
             context.takeScreenshot("atelier-materialize-final");
+            context.runOnClient(c -> DesignTest.removeArea(session.anchors(), region));
         } finally {
             context.runOnClient(c -> session.disconnect());
         }
@@ -133,10 +145,12 @@ final class PreviewTest {
             return saved;
         });
 
-        DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
-        var anchors = context.computeOnClient(client -> List.copyOf(AtelierClient.session().anchors().all()));
-        var actions = new ArrayList<String>();
-        try {
+        var session = AtelierClient.session();
+        var selected = session.anchors();
+        try (var fixture = new PreviewCleanup(context, server, mcp, original, new ArrayList<>())) {
+            var actions = fixture.actions();
+            int region = DesignTest.claimArea(context, mcp, AREA.min(), AREA.max());
+            var anchors = context.computeOnClient(client -> selected.all());
             context.waitFor(client -> client.player.position().distanceToSqr(4.5, 156, -5.5) < 0.25, 100);
             context.runOnClient(client -> PreviewMotionChecks.run());
             server.runOnServer(game -> reviseOutline());
@@ -180,9 +194,16 @@ final class PreviewTest {
             removal(context, server, mcp, actions);
             lightsAndPaving(context, server, mcp, actions);
             largePreview(context, server, mcp, actions);
-            require(context.computeOnClient(client -> AtelierClient.session().anchors().all().equals(anchors)),
+            require(context.computeOnClient(client -> selected.all().equals(anchors)),
                     "Hover or preview changed the player's anchors");
-        } finally {
+            releaseSelection(context, mcp, region);
+        }
+    }
+
+    private record PreviewCleanup(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
+            PlayerState original, List<String> actions) implements AutoCloseable {
+        @Override
+        public void close() {
             for (String id : actions) {
                 var current = action(mcp, "status", id);
                 String phase = current.get("phase").getAsString();
@@ -222,20 +243,27 @@ final class PreviewTest {
         }
     }
 
+    private static void releaseSelection(ClientGameTestContext context, StdioClient mcp, int id) {
+        var session = AtelierClient.session();
+        context.runOnClient(client -> require(!session.design().hasDraft(), "Selection still has an unfinished draft"));
+        DesignTest.release(context, mcp);
+        context.runOnClient(client -> DesignTest.removeArea(session.anchors(), id));
+    }
+
     private static void reviseOutline() {
         var prior = new ObservedBlock(BlockImage.of(Blocks.STONE.defaultBlockState()), 0);
         var edit = new NativeBatch.Edit(BlockPos.ZERO, prior, BlockImage.of(Blocks.QUARTZ_BLOCK.defaultBlockState()));
         var id = UUID.randomUUID();
         var action = new BuildAction(id, id, "Test", "Outline", 32, List.of(edit), Map.of());
-        var initial = ActionReport.display(action, "Test", true);
+        var initial = ActionReport.display(action, true);
         require(initial.get("placement").getAsBoolean() && !initial.get("removal").getAsBoolean(),
                 "Placement was missing from the initial outline");
         initial.getAsJsonArray("regions").remove(0);
-        var repeated = ActionReport.display(action, "Test", true);
+        var repeated = ActionReport.display(action, true);
         require(repeated.getAsJsonArray("regions").size() == 1, "A sent outline shared its mutable geometry");
 
         action.replaceRemaining(BlockImage.of(Blocks.AIR.defaultBlockState()));
-        var revised = ActionReport.display(action, "Test", true);
+        var revised = ActionReport.display(action, true);
         require(!revised.get("placement").getAsBoolean() && revised.get("removal").getAsBoolean()
                 && revised.getAsJsonArray("regions").get(0).getAsJsonArray().get(6).getAsBoolean(),
                 "Changing placement to air left the old geometry classification in the outline");
@@ -246,15 +274,23 @@ final class PreviewTest {
         look(context, new Vec3(6.5, 156.8, 8.5));
         var selected = AtelierClient.session().anchors();
         int pavilion = context.computeOnClient(client -> {
-            selected.begin(new BlockPos(2, 153, 5));
-            require(selected.extend(new BlockPos(10, 161, 11)), "Cannot extend pavilion selection");
-            require(selected.rename(selected.size() - 1, "Pavilion"), "Cannot name pavilion selection");
-            return selected.lastId();
+            require(selected.add(new BlockPos(2, 153, 5)) && selected.extend(new BlockPos(10, 161, 11)),
+                    "Cannot select the pavilion");
+            int id = selected.lastId();
+            require(selected.rename(selected.managed().indexOf(selected.find(id)), "Pavilion"),
+                    "Cannot name pavilion selection");
+            return id;
         });
 
         context.waitTicks(10);
         context.takeScreenshot("atelier-hover");
         DesignTest.reclaim(context, mcp);
+        context.runOnClient(client -> {
+            var region = selected.find(pavilion);
+            require(selected.locked(region), "Pavilion selection was not claimed");
+            selected.remove(selected.managed().indexOf(region));
+            require(region.equals(selected.find(pavilion)), "Could remove a claimed pavilion selection");
+        });
         var plan = mcp.call("build", """
                 {"label":"Pavilion","options":{"pace":12,"interval":2},
                 "parts":[
@@ -291,13 +327,7 @@ final class PreviewTest {
         context.takeScreenshot("atelier-assembly-end");
         undo(context, mcp, actions, id, count);
         assertAir(server, BlockBox.of(new BlockPos(2, 153, 5), new BlockPos(10, 161, 11)));
-        // The final block receipt can precede release of the selection by the task.
-        context.waitFor(client -> !selected.locked(selected.find(pavilion)), 100);
-        context.runOnClient(client -> {
-            require(selected.undo(), "Cannot undo pavilion rename");
-            require(selected.undo(), "Cannot undo pavilion extension");
-            require(selected.undo() && selected.find(pavilion) == null, "Cannot undo pavilion selection");
-        });
+        releaseSelection(context, mcp, pavilion);
     }
 
     private static void defaultSpeed(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
@@ -339,8 +369,16 @@ final class PreviewTest {
             }
 
             game.overworld().setBlock(KEEP, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
+            game.overworld().setBlock(REMOVAL_LOG, Blocks.OAK_LOG.defaultBlockState()
+                    .setValue(BlockStateProperties.AXIS, Direction.Axis.X), 2);
+            game.overworld().setBlock(REMOVAL_WALL, Blocks.MOSSY_COBBLESTONE_WALL.defaultBlockState()
+                    .setValue(BlockStateProperties.NORTH_WALL, WallSide.TALL)
+                    .setValue(BlockStateProperties.EAST_WALL, WallSide.TALL)
+                    .setValue(BlockStateProperties.SOUTH_WALL, WallSide.TALL)
+                    .setValue(BlockStateProperties.WEST_WALL, WallSide.TALL)
+                    .setValue(BlockStateProperties.UP, false), 18);
         });
-        look(context, new Vec3(2.5, 157.5, 4.5));
+        look(context, Vec3.atCenterOf(REMOVAL_LOG));
         DesignTest.reclaim(context, mcp);
         var receipt = mcp.call("build", """
                 {"label":"Remove scaffold, keep gold",
@@ -351,8 +389,7 @@ final class PreviewTest {
         require(receipt.get("planned").getAsInt() == 20 && receipt.get("excludedTotal").getAsInt() == 1,
                 "Protected center not distinguished in removal preview: " + receipt);
         DesignTest.present(context, mcp);
-        context.waitTicks(10);
-        context.takeScreenshot("atelier-removal-hover");
+        checkRemovalHovers(context);
         DesignTest.approvePresented(context);
         await(context, mcp, id, 20);
         server.runOnServer(game -> {
@@ -373,9 +410,12 @@ final class PreviewTest {
             for (int y = 154; y <= 160; y++) {
                 for (int x = 2; x <= 4; x++) {
                     var pos = new BlockPos(x, y, 4);
-                    require(game.overworld().getBlockState(pos).is(pos.equals(KEEP)
+                    var block = pos.equals(KEEP)
                             ? Blocks.GOLD_BLOCK
-                            : Blocks.STONE_BRICKS), "Removal undo failed at " + pos);
+                            : pos.equals(REMOVAL_LOG)
+                                    ? Blocks.OAK_LOG
+                                    : pos.equals(REMOVAL_WALL) ? Blocks.MOSSY_COBBLESTONE_WALL : Blocks.STONE_BRICKS;
+                    require(game.overworld().getBlockState(pos).is(block), "Removal undo failed at " + pos);
                     game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
                 }
             }
@@ -388,7 +428,8 @@ final class PreviewTest {
         GameMeasurements.baseline(context, "preview lamp row baseline");
         measureLamps(context, server, mcp, actions, false);
         measureLamps(context, server, mcp, actions, true);
-        stopLamps(context, server, mcp, actions);
+        var conflict = leaveIndependentConflict(context, server, mcp, actions);
+        stopLamps(context, server, mcp, actions, conflict);
 
         DesignTest.reclaim(context, mcp);
         var paving = mcp.call("build", """
@@ -462,8 +503,49 @@ final class PreviewTest {
         requireLampCells(context, server, 0);
     }
 
+    private static BlockPos leaveIndependentConflict(ClientGameTestContext context, TestServerContext server,
+            StdioClient mcp, List<String> actions) {
+        var pos = new BlockPos(11, 152, 14);
+        DesignTest.reclaim(context, mcp);
+        track(actions, mcp.call("build", """
+                {"parts":[{"from":[11,152,14],"block":"stone_bricks"}]}
+                """));
+        DesignTest.approve(context, mcp);
+        context.waitFor(c -> c.level.getBlockState(pos).is(Blocks.STONE_BRICKS), 80);
+        server.runOnServer(game -> require(game.overworld().setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 2),
+                "Could not create an independent conflict"));
+
+        for (int i = 0; i < 40; i++) {
+            var contextReply = mcp.raw("context", "{}");
+            if (contextReply.getAsJsonArray("content").size() > 1) {
+                var messages = StdioClient.read(contextReply, 1).getAsJsonArray("playerMessages");
+                for (var entry : messages) {
+                    String text = Values.required(entry.getAsJsonObject(), "text");
+                    if (!text.contains("自动验收")) {
+                        continue;
+                    }
+
+                    var report = JsonParser.parseString(text.substring(text.indexOf('{'))).getAsJsonObject();
+                    require(report.get("remaining").getAsInt() == 1, "Unexpected conflict report: " + report);
+                    var difference = report.getAsJsonArray("differences").get(0).getAsJsonObject();
+                    require(Values.point(pos).equals(difference.get("at"))
+                            && "minecraft:gold_block".equals(Values.required(difference, "actual")),
+                            "Readback missed the independent conflict: " + report);
+                    mcp.call("action", """
+                            {"op":"repair_end","ticket":"%s","reason":"Do not overwrite the independent change"}
+                            """.formatted(Values.required(report, "ticket")));
+                    DesignTest.release(context, mcp);
+                    HistoryProbe.awaitResiduals(context, Set.of(pos));
+                    return pos;
+                }
+            }
+            context.waitTicks(5);
+        }
+        throw new AssertionError("No readback for the independent conflict");
+    }
+
     private static void stopLamps(ClientGameTestContext context, TestServerContext server, StdioClient mcp,
-            List<String> actions) {
+            List<String> actions, BlockPos conflict) {
         String label = "Street lights stop test";
         var design = AtelierClient.session().design();
         context.runOnClient(client -> require(!design.automatic(), "Unexpected automatic approval"));
@@ -502,8 +584,32 @@ final class PreviewTest {
             GameMeasurements.end();
         }
 
+        HistoryProbe.awaitVerified(context);
+        var outcome = mcp.call("context", "{}").getAsJsonObject("lastVerification");
+        require(outcome != null && !outcome.get("verified").getAsBoolean()
+                && outcome.get("remaining").getAsInt() == LAMP_CELLS - confirmed,
+                "Stopped lamps lost their pending targets: " + outcome);
+        requireLampCells(context, server, confirmed);
+        var beforeUndo = server.computeOnServer(game -> {
+            var points = new HashSet<BlockPos>();
+            for (int x : LAMP_COLUMNS) {
+                for (int y = 153; y <= 158; y++) {
+                    var pos = new BlockPos(x, y, 14);
+                    if (game.overworld().getBlockState(pos).isAir()) {
+                        points.add(pos);
+                    }
+                }
+            }
+            require(points.size() == LAMP_CELLS - confirmed, "Expected only unwritten lamp cells");
+            points.add(conflict);
+            return points;
+        });
+        HistoryProbe.awaitResiduals(context, beforeUndo);
         undo(context, mcp, actions, id, confirmed);
         requireLampCells(context, server, 0);
+        HistoryProbe.awaitResiduals(context, Set.of(conflict));
+        require(server.computeOnServer(game -> game.overworld().getBlockState(conflict).is(Blocks.GOLD_BLOCK)),
+                "Lamp undo rewrote the independent conflict");
     }
 
     private static String previewLamps(StdioClient mcp, List<String> actions, String label, List<Integer> columns,
@@ -576,18 +682,177 @@ final class PreviewTest {
         return count;
     }
 
+    private static void checkRemovalHovers(ClientGameTestContext context) {
+        try {
+            var card = context.computeOnClient(client -> projectionCard());
+            var title = field(card, "title");
+            var lines = field(card, "lines");
+            var color = field(card, "color");
+            var edge = field(card, "previousEdge");
+            var expectedTitle = Component.translatable("atelier.preview.remove",
+                    BlockNames.display(Blocks.OAK_LOG).getString());
+            var coords = Component.translatable("atelier.preview.coords").append(RegionCoordinates.point(REMOVAL_LOG));
+            context.waitFor(client -> expectedTitle.getString().equals(read(title, card))
+                    && (int) read(color, card) == 0xffff6569 && (int) read(edge, card) >= 0
+                    && List.of(coords, Component.translatable("atelier.preview.states"), stateLine("axis", "x"))
+                            .equals(read(lines, card)),
+                    30);
+            context.waitTicks(6);
+            context.takeScreenshot("atelier-removal-hover");
+
+            look(context, Vec3.atCenterOf(REMOVAL_WALL));
+            var wallTitle = Component.translatable("atelier.preview.remove",
+                    BlockNames.display(Blocks.MOSSY_COBBLESTONE_WALL).getString());
+            var wallCoords = Component.translatable("atelier.preview.coords")
+                    .append(RegionCoordinates.point(REMOVAL_WALL));
+            var wallStates = List.of(stateLine("north", "tall"), stateLine("east", "tall"),
+                    stateLine("south", "tall"), stateLine("west", "tall"));
+            context.waitFor(client -> {
+                if (!wallTitle.getString().equals(read(title, card))) {
+                    return false;
+                }
+                var details = (List<?>) read(lines, card);
+                return wallCoords.equals(details.getFirst()) && details.containsAll(wallStates);
+            }, 30);
+            context.runOnClient(client -> checkNarrowLayout(card, client.font, wallStates));
+            context.waitTicks(6);
+            context.takeScreenshot("atelier-removal-hover-states");
+
+            var updated = field(card, "updated");
+            var destination = field(card, "destination");
+            long beforeResize = context.computeOnClient(client -> (long) read(updated, card));
+            var savedScale = context.computeOnClient(client -> client.getWindow().getGuiScale());
+            try {
+                context.runOnClient(client -> {
+                    var window = client.getWindow();
+                    window.setGuiScale(Math.max(1, window.getHeight() / 98));
+                });
+                context.waitFor(client -> (long) read(updated, card) > beforeResize
+                        && wallTitle.getString().equals(read(title, card))
+                        && onScreen(read(destination, card), client.getWindow().getGuiScaledWidth(),
+                                client.getWindow().getGuiScaledHeight()),
+                        30);
+                context.waitTicks(3);
+                context.takeScreenshot("atelier-removal-hover-narrow");
+            } finally {
+                context.runOnClient(client -> client.getWindow().setGuiScale(savedScale));
+                look(context, Vec3.atCenterOf(REMOVAL_LOG));
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("Could not inspect the live removal hover", failure);
+        }
+    }
+
+    private static Component stateLine(String property, String value) {
+        return Component.translatable("atelier.preview.field", property)
+                .append(Component.literal(value).withColor(0x86edae));
+    }
+
+    private static void checkNarrowLayout(Object card, Font font, List<Component> expectedStates) {
+        try {
+            var width = card.getClass().getDeclaredMethod("projectionWidth", Font.class);
+            var fit = card.getClass().getDeclaredMethod("fitProjection", Font.class, int.class, int.class, int.class);
+            width.setAccessible(true);
+            fit.setAccessible(true);
+            int natural = (int) width.invoke(card, font);
+            var layout = fit.invoke(card, font, natural, 65, 66);
+            require(layout != null && (int) read(field(layout, "width"), layout) <= 65
+                    && (int) read(field(layout, "height"), layout) <= 66,
+                    "A narrow, short hover card did not fit the available screen");
+
+            var pages = layout.getClass().getDeclaredMethod("pages");
+            var page = layout.getClass().getDeclaredMethod("page", long.class);
+            pages.setAccessible(true);
+            page.setAccessible(true);
+            int count = (int) pages.invoke(layout);
+            int rows = (int) read(field(layout, "rows"), layout);
+            var detail = (List<?>) read(field(layout, "details"), layout);
+            long interval = (long) read(field(card, "PAGE_TIME"), null);
+            require(count > 1, "A card with too many visible states did not page");
+            var text = new StringBuilder();
+            for (int i = 0; i < count; i++) {
+                int index = (int) page.invoke(layout, i * interval);
+                require(index == i, "Waiting did not make the next page reachable");
+                for (int row = index * rows; row < Math.min((index + 1) * rows, detail.size()); row++) {
+                    var wrapped = (FormattedCharSequence) detail.get(row);
+                    require(font.width(wrapped) <= 49, "A styled hover line overflowed the card");
+                    wrapped.accept((offset, style, codePoint) -> {
+                        text.appendCodePoint(codePoint);
+                        return true;
+                    });
+                }
+            }
+            String contents = text.toString().replaceAll("\\s", "");
+            for (var expected : expectedStates) {
+                require(contents.contains(expected.getString().replaceAll("\\s", "")),
+                        "A source state was lost when wrapping or paging the card: " + expected.getString());
+            }
+            require((int) page.invoke(layout, count * interval) == 0, "Automatic paging never returned to the start");
+            checkObstructedLayout(card, font);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("Could not inspect constrained hover pages", failure);
+        }
+    }
+
+    private static void checkObstructedLayout(Object source, Font font) throws ReflectiveOperationException {
+        var type = source.getClass();
+        var ctor = type.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        var card = ctor.newInstance();
+        for (var name : List.of("title", "lines", "coordinates")) {
+            var member = field(source, name);
+            member.set(card, read(member, source));
+        }
+
+        var rect = Class.forName(type.getName() + "$Rect");
+        var makeRect = rect.getDeclaredConstructor(int.class, int.class, int.class, int.class);
+        makeRect.setAccessible(true);
+        var crosshair = makeRect.newInstance(70, 38, 40, 36);
+        var chat = makeRect.newInstance(6, 6, 62, 100);
+        var region = makeRect.newInstance(116, 74, 58, 31);
+        var place = type.getDeclaredMethod("placeProjection", Font.class, int.class, int.class, rect, List.class,
+                rect, rect, float[].class, long.class);
+        var overlaps = rect.getDeclaredMethod("overlaps", rect);
+        place.setAccessible(true);
+        overlaps.setAccessible(true);
+        var slot = place.invoke(card, font, 180, 112, crosshair, List.of(region), chat, null,
+                new float[]{.46f, .54f, .46f, .54f}, 1L);
+        require(onScreen(slot, 180, 112) && !(boolean) overlaps.invoke(slot, crosshair)
+                && !(boolean) overlaps.invoke(slot, chat) && !(boolean) overlaps.invoke(slot, region),
+                "A crowded hover ignored a usable slot clear of the chat, selection, and crosshair");
+    }
+
+    private static boolean onScreen(Object rect, int width, int height) {
+        if (rect == null) {
+            return false;
+        }
+        try {
+            int x = (int) read(field(rect, "x"), rect);
+            int y = (int) read(field(rect, "y"), rect);
+            return x >= 6 && y >= 6 && x + (int) read(field(rect, "w"), rect) <= width - 6
+                    && y + (int) read(field(rect, "h"), rect) <= height - 6;
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError("Could not inspect the hover card bounds", failure);
+        }
+    }
+
+    private static Object projectionCard() throws ReflectiveOperationException {
+        var renderer = liveRenderer();
+        return field(renderer, "projectionCard").get(renderer);
+    }
+
+    private static Field field(Object owner, String name) throws ReflectiveOperationException {
+        var field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
     private static void checkLampHovers(ClientGameTestContext context) {
         try {
-            var renderer = context.computeOnClient(client -> liveRenderer());
-            var field = PreviewRenderer.class.getDeclaredField("projectionCard");
-            field.setAccessible(true);
-            var card = field.get(renderer);
-            var title = card.getClass().getDeclaredField("title");
-            var lines = card.getClass().getDeclaredField("lines");
-            var edge = card.getClass().getDeclaredField("previousEdge");
-            edge.setAccessible(true);
-            title.setAccessible(true);
-            lines.setAccessible(true);
+            var card = context.computeOnClient(client -> projectionCard());
+            var title = field(card, "title");
+            var lines = field(card, "lines");
+            var edge = field(card, "previousEdge");
 
             for (int i = 0; i < LAMP_COLUMNS.size(); i++) {
                 int number = i + 1;
@@ -609,7 +874,7 @@ final class PreviewTest {
 
     static PreviewRenderer liveRenderer() throws ReflectiveOperationException {
         // Read the renderer that registered its instance method with the actual world render event.
-        var event = WorldRenderEvents.AFTER_ENTITIES;
+        var event = WorldRenderEvents.END;
         var handlers = event.getClass().getDeclaredField("handlers");
         handlers.setAccessible(true);
         for (var handler : (Object[]) handlers.get(event)) {
@@ -654,11 +919,14 @@ final class PreviewTest {
         look(context, new Vec3(0.5, 169.5, 8.5));
         context.takeScreenshot("atelier-large-estimated-range");
         assertAir(server, BlockBox.of(new BlockPos(-10, 160, 8), new BlockPos(10, 169, 21)));
-        context.runOnClient(c -> AtelierClient.session().design().discard());
-        context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 100);
+        var session = AtelierClient.session();
+        context.runOnClient(c -> session.design().discard());
+        context.waitFor(c -> !session.design().hasDraft() && session.link().idle(), 100);
 
         for (String id : List.of(largeId, parallelId)) {
-            require(action(mcp, "status", id).get("changed").getAsInt() == 0, "Discard wrote changes");
+            var status = action(mcp, "status", id);
+            require("stopped".equals(Values.required(status, "phase")) && status.get("changed").getAsInt() == 0,
+                    "Discard did not settle the preview without writes: " + status);
         }
     }
 

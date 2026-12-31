@@ -21,7 +21,7 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Compact client-computed Axiom shape. The server still authorizes each ordinary edit. */
 public final class ShapeMask {
-    private static final int MAX_VOLUME = 131072;
+    private static final int MAX_WINDOW_CELLS = 131_072;
 
     private ShapeMask() {
     }
@@ -35,7 +35,7 @@ public final class ShapeMask {
             bounds = bounds.include(pos);
         }
 
-        WorldSurvey.validateVolume(bounds, MAX_VOLUME);
+        windowVolume(bounds);
         var min = bounds.min();
         int width = bounds.max().getX() - min.getX() + 1;
         int depth = bounds.max().getZ() - min.getZ() + 1;
@@ -45,6 +45,18 @@ public final class ShapeMask {
             bits.set(row * width + pos.getX() - min.getX());
         }
 
+        return pack(bounds, bits);
+    }
+
+    /** Encode one window of X-fastest, then Z, then Y cell indices relative to its bounds. */
+    public static JsonObject encode(BlockBox bounds, BitSet bits) {
+        if (bits.length() > windowVolume(bounds)) {
+            throw new IllegalArgumentException("Shape mask cells exceed their window bounds");
+        }
+        return pack(bounds, bits);
+    }
+
+    private static JsonObject pack(BlockBox bounds, BitSet bits) {
         var bytes = new ByteArrayOutputStream();
         try (var output = new DeflaterOutputStream(bytes)) {
             output.write(bits.toByteArray());
@@ -66,11 +78,10 @@ public final class ShapeMask {
 
     static BooleanSupplier steps(JsonObject mask, Consumer<BlockPos> sink) {
         var bounds = Values.box(mask);
-        WorldSurvey.validateVolume(bounds, MAX_VOLUME);
+        int volume = windowVolume(bounds);
         var min = bounds.min();
         int width = bounds.max().getX() - min.getX() + 1;
         int depth = bounds.max().getZ() - min.getZ() + 1;
-        int volume = width * depth * (bounds.max().getY() - min.getY() + 1);
         var bytes = Base64.getDecoder().decode(Values.required(mask, "data"));
         try (var input = new InflaterInputStream(new ByteArrayInputStream(bytes))) {
             var bits = BitSet.valueOf(input.readNBytes((volume + 7) / 8));
@@ -91,5 +102,10 @@ public final class ShapeMask {
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid compressed shape");
         }
+    }
+
+    private static int windowVolume(BlockBox bounds) {
+        WorldSurvey.validateVolume(bounds, MAX_WINDOW_CELLS);
+        return bounds.sizeX() * bounds.sizeY() * bounds.sizeZ();
     }
 }

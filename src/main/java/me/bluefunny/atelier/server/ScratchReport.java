@@ -19,6 +19,8 @@ import me.bluefunny.atelier.protocol.Values;
 
 /** Page by the number of matching entries, so a caller can also narrow a read to a sub-box. */
 final class ScratchReport {
+    private static final int TRACE_LENGTH = 64;
+
     private record Change(int tick, BlockState state) {
     }
 
@@ -27,6 +29,7 @@ final class ScratchReport {
 
     private final List<Entry<Change>> trace = new ArrayList<>();
     private final ScratchCells<Change> changes;
+    private long coalesced;
 
     ScratchReport(BlockBox bounds) {
         changes = new ScratchCells<>(bounds);
@@ -35,15 +38,18 @@ final class ScratchReport {
     void clear() {
         trace.clear();
         changes.clear();
+        coalesced = 0;
     }
 
     void changed(BlockPos pos, int tick, BlockState state) {
-        // Preserve short pulses in the original 64-event trace. Beyond it a clock can run indefinitely,
-        // so keep only the most recent change per cell for the rest of this run.
+        // After the trace, keep only the most recent observation per cell even if the clock runs indefinitely.
         var change = new Change(tick, state);
-        if (trace.size() < 64) {
+        if (trace.size() < TRACE_LENGTH) {
             trace.add(new Entry<>(pos.immutable(), change));
         } else {
+            if (changes.get(pos) != null) {
+                coalesced++;
+            }
             changes.put(pos, change);
         }
     }
@@ -53,6 +59,12 @@ final class ScratchReport {
     }
 
     void updates(JsonObject result, BlockBox area, long offset) {
+        var history = new JsonObject();
+        history.addProperty("scope", "snapshot_refresh");
+        history.addProperty("retention", "first_" + TRACE_LENGTH + "_then_latest_per_cell");
+        // The offset filters the retained entries, not the observations omitted from the run.
+        history.addProperty("coalesced", coalesced);
+        result.add("updateHistory", history);
         page(result, "updates", "nextUpdateOffset", trace, changes, area, offset,
                 (pos, change) -> change.tick + " " + line(pos, change.state));
     }
@@ -69,6 +81,8 @@ final class ScratchReport {
             ScratchCells<T> cells, BlockBox area,
             long offset, BiFunction<BlockPos, T, String> format) {
         var page = new JsonArray();
+        result.add(field, page);
+        result.remove(next);
         int length = 0;
 
         long skip = offset;
@@ -84,7 +98,6 @@ final class ScratchReport {
             var line = format.apply(entry.pos(), entry.value());
             if (!page.isEmpty() && length + line.length() > 16_000) {
                 result.addProperty(next, offset + page.size());
-                result.add(field, page);
                 return;
             }
             length += line.length();
@@ -101,12 +114,11 @@ final class ScratchReport {
             length += line.length();
             page.add(line);
         }
-
-        result.add(field, page);
     }
 
     static void actors(JsonObject result, List<Entity> actors, BlockPos base, BlockBox area, long offset) {
         var entities = new JsonArray();
+        result.remove("nextEntityOffset");
 
         long skipped = 0;
         for (var actor : actors) {

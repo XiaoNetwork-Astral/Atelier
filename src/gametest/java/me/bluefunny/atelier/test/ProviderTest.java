@@ -73,9 +73,10 @@ final class ProviderTest {
             LOGGER.info("Atelier live API used {} requests, {} input tokens, {} output tokens",
                     provider.calls(), provider.inputTokens(), provider.outputTokens());
             var receipts = context.computeOnClient(client -> {
+                var lastMessage = session.lines().reversed().stream().filter(line -> !line.event()).findFirst();
                 if (session.stoppable() || session.design().hasDraft() || !session.link().idle()
-                        || session.lines().isEmpty() || session.lines().getLast().author().equals("You")
-                        || session.status().contains("failed")) {
+                        || lastMessage.filter(line -> !line.player() && !line.text().isBlank()).isEmpty()
+                        || !session.status().equals(provider.provider()) || provider.calls() == 0) {
                     throw new AssertionError("Incomplete provider turn: " + session.status());
                 }
 

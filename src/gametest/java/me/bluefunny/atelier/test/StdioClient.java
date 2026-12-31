@@ -10,12 +10,14 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 
 import me.bluefunny.atelier.client.AtelierClient;
@@ -130,17 +132,34 @@ final class StdioClient implements AutoCloseable {
             throw new AssertionError("Forbidden " + tool + " operation advertised to the model");
         }
 
+        return rejectedArguments(tool, action);
+    }
+
+    JsonObject rejectedArguments(String tool, JsonObject arguments) {
         var params = new JsonObject();
         params.addProperty("name", "atelier_" + tool);
-        params.add("arguments", action);
+        params.add("arguments", arguments);
         return request("tools/call", params);
     }
 
-    // Send the retired override without client validation to exercise the game-side check.
-    JsonObject retiredPreview(String args) {
+    JsonObject rejectedLookup(String id) {
+        if (schemas.get("context").getAsJsonObject("properties").has("message_id")) {
+            throw new AssertionError("Codex message lookup advertised to a local client");
+        }
+
+        var args = new JsonObject();
+        args.addProperty("message_id", id);
+        var params = new JsonObject();
+        params.addProperty("name", "atelier_context");
+        params.add("arguments", args);
+        return request("tools/call", params);
+    }
+
+    // Exercise game-side enforcement independently of the client schema.
+    JsonObject forceBuildWithoutPreview(String args) {
         var build = JsonParser.parseString(args).getAsJsonObject();
         if (schemas.get("build").getAsJsonObject("properties").has("preview")) {
-            throw new AssertionError("Retired preview override is advertised");
+            throw new AssertionError("The model can override preview policy");
         }
 
         validateArguments("build", build);
@@ -317,6 +336,20 @@ final class StdioClient implements AutoCloseable {
     }
 
     private boolean allowProtection;
+    private Predicate<Minecraft> playerDecision;
+
+    JsonObject withDecision(String tool, String request, Predicate<Minecraft> decision) {
+        playerDecision = decision;
+        try {
+            var receipt = raw(tool, request);
+            if (playerDecision != null) {
+                throw new AssertionError(tool + " did not wait for a player decision: " + receipt);
+            }
+            return receipt;
+        } finally {
+            playerDecision = null;
+        }
+    }
 
     JsonObject changeProtection(String request) {
         var input = JsonParser.parseString(request).getAsJsonObject();
@@ -330,9 +363,8 @@ final class StdioClient implements AutoCloseable {
         try {
             var receipt = call("project", request);
             if (allowProtection) {
-                throw new AssertionError("Protection reduced without player approval: " + receipt);
+                throw new AssertionError("Protection changed without player approval: " + receipt);
             }
-
             return receipt;
         } finally {
             allowProtection = false;
@@ -358,6 +390,9 @@ final class StdioClient implements AutoCloseable {
                     allowProtection = false;
                     prompt.answer(0);
                 }
+            }
+            if (!read.isDone() && playerDecision != null && playerDecision.test(client)) {
+                playerDecision = null;
             }
             return read.isDone();
         }, Boolean.getBoolean("atelier.test.mega") ? 4800 : 600);

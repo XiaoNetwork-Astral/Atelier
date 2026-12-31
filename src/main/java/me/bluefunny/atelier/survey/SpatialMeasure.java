@@ -48,6 +48,7 @@ final class SpatialMeasure {
         private final boolean detail;
         private final boolean terrain;
         private final int required;
+        private final long offset;
         private final boolean reference;
         private final int referenceY;
         private final JsonArray columns = new JsonArray();
@@ -56,11 +57,14 @@ final class SpatialMeasure {
         private long count;
         private long unknown;
         private long failed;
-        private int shown;
         private long cut;
         private long fill;
         private long groundCount;
+        private long unknownGroundCount;
         private long pairs;
+        private long rises;
+        private int columnChars;
+        private boolean columnsFull;
         private int maxDelta;
         private int west = MISSING;
 
@@ -69,6 +73,10 @@ final class SpatialMeasure {
             this.detail = detail;
             this.terrain = terrain;
             required = Values.integer(options, "requiredHeight", box.sizeY(), 1, box.sizeY());
+            offset = detail ? Values.whole(options, "offset", 0) : 0;
+            if (offset >= (long) box.sizeX() * box.sizeZ()) {
+                throw new IllegalArgumentException("Column offset must identify a column within the requested bounds");
+            }
             reference = options.has("referenceY");
             referenceY = reference ? Values.integer(options, "referenceY", 0, Integer.MIN_VALUE, Integer.MAX_VALUE) : 0;
         }
@@ -81,91 +89,122 @@ final class SpatialMeasure {
             }
         }
 
-        private void column(int xx, int zz, Function<BlockPos, BlockState> read, Consumer<BlockPos> observed) {
+        private void column(int x, int z, Function<BlockPos, BlockState> read, Consumer<BlockPos> observed) {
             count++;
-            var col = new JsonObject();
-            col.addProperty("x", xx);
-            col.addProperty("z", zz);
+            if (terrain) {
+                terrainColumn(x, z, read, observed);
+            } else {
+                corridorColumn(x, z, read);
+            }
+        }
+
+        private void corridorColumn(int x, int z, Function<BlockPos, BlockState> read) {
+            int clear = 0;
+            BlockState blocker = null;
+            int blockerY = 0;
             boolean uncertain = false;
-            boolean issue;
-            if (!terrain) {
-                int clear = 0;
-                BlockState blocker = null;
-                int blockerY = 0;
-
-                for (long y = box.min().getY(); y <= box.max().getY(); y++) {
-                    var state = read.apply(new BlockPos(xx, (int) y, zz));
-                    if (state == null) {
-                        uncertain = true;
-                        break;
-                    }
-                    if (!state.isAir()) {
-                        blocker = state;
-                        blockerY = (int) y;
-                        break;
-                    }
-
-                    clear++;
+            for (long y = box.min().getY(); y <= box.max().getY(); y++) {
+                var state = read.apply(new BlockPos(x, (int) y, z));
+                if (state == null) {
+                    uncertain = true;
+                    break;
                 }
+                if (!state.isAir()) {
+                    blocker = state;
+                    blockerY = (int) y;
+                    break;
+                }
+
+                clear++;
+            }
+
+            // Unknown above the required height cannot invalidate that requirement.
+            boolean pass = clear >= required;
+            if (!pass) {
+                if (uncertain) {
+                    unknown++;
+                } else {
+                    failed++;
+                }
+            }
+
+            if (showColumn(!pass)) {
+                var col = columnPosition(x, z);
                 col.addProperty("clearHeight", clear);
                 col.addProperty("heightIsLowerBound", uncertain || blocker == null);
                 if (blocker != null) {
-                    col.add("blocker", Values.point(new BlockPos(xx, blockerY, zz)));
+                    col.add("blocker", Values.point(new BlockPos(x, blockerY, z)));
                     col.addProperty("state", BlockStateParser.serialize(blocker));
                 }
-                // Unknown above the required height cannot invalidate that requirement.
-                String status = clear >= required ? "pass" : uncertain ? "unknown" : "fail";
-                col.addProperty("status", status);
-                issue = !status.equals("pass");
-                if (status.equals("unknown")) {
-                    unknown++;
-                }
-
-                if (status.equals("fail")) {
-                    failed++;
-                }
-            } else {
-                var profile = new ColumnProfile();
-                for (long y = box.max().getY(); y >= box.min().getY(); y--) {
-                    var pos = new BlockPos(xx, (int) y, zz);
-                    var state = read.apply(pos);
-                    if (state != null && observed != null && profile.visible()) {
-                        observed.accept(pos);
-                    }
-
-                    profile.visit((int) y, state);
-                }
-                Integer ground = profile.ground;
-                addHeight(col, "topY", profile.top, profile.unknown(profile.top));
-                addHeight(col, "canopyY", profile.canopy, profile.unknown(profile.canopy));
-                addHeight(col, "waterY", profile.water, profile.unknown(profile.water));
-                addHeight(col, "groundY", ground, profile.unknown(ground));
-                uncertain = profile.unknown(ground) || profile.unknown(profile.water)
-                        || profile.unknown(profile.canopy);
-                if (uncertain) {
-                    unknown++;
-                }
-
-                slope(xx, zz, ground);
-                if (ground != null) {
-                    groundCount++;
-                    if (reference) {
-                        long delta = (long) ground - referenceY;
-                        if (delta > 0) {
-                            cut += delta;
-                        } else {
-                            fill -= delta;
-                        }
-                    }
-                }
-
-                issue = uncertain;
+                col.addProperty("status", pass ? "pass" : uncertain ? "unknown" : "fail");
+                appendColumn(col);
             }
-            if (detail || issue) {
-                if (shown < (detail ? 1024 : LIMIT)) {
-                    columns.add(col);
-                    shown++;
+        }
+
+        private void terrainColumn(int x, int z, Function<BlockPos, BlockState> read, Consumer<BlockPos> observed) {
+            var profile = new ColumnProfile();
+            for (long y = box.max().getY(); y >= box.min().getY(); y--) {
+                var pos = new BlockPos(x, (int) y, z);
+                var state = read.apply(pos);
+                if (state != null && observed != null && profile.visible()) {
+                    observed.accept(pos);
                 }
+
+                profile.visit((int) y, state);
+            }
+            Integer ground = profile.ground;
+            boolean unknownGround = profile.unknown(ground);
+            boolean unknownWater = profile.unknown(profile.water);
+            boolean unknownCanopy = profile.unknown(profile.canopy);
+            boolean uncertain = unknownGround || unknownWater || unknownCanopy;
+            if (uncertain) {
+                unknown++;
+            }
+
+            slope(x, z, ground);
+            if (unknownGround) {
+                unknownGroundCount++;
+            }
+            if (ground != null) {
+                groundCount++;
+                if (reference) {
+                    long delta = (long) ground - referenceY;
+                    if (delta > 0) {
+                        cut += delta;
+                    } else {
+                        fill -= delta;
+                    }
+                }
+            }
+
+            if (showColumn(uncertain)) {
+                var col = columnPosition(x, z);
+                addHeight(col, "topY", profile.top, profile.unknown(profile.top));
+                addHeight(col, "canopyY", profile.canopy, unknownCanopy);
+                addHeight(col, "waterY", profile.water, unknownWater);
+                addHeight(col, "groundY", ground, unknownGround);
+                appendColumn(col);
+            }
+        }
+
+        private boolean showColumn(boolean issue) {
+            return !columnsFull && (detail ? count > offset : issue && columns.size() < LIMIT);
+        }
+
+        private static JsonObject columnPosition(int x, int z) {
+            var col = new JsonObject();
+            col.addProperty("x", x);
+            col.addProperty("z", z);
+            return col;
+        }
+
+        private void appendColumn(JsonObject col) {
+            int chars = col.toString().length() + (columns.isEmpty() ? 0 : 1);
+            if (columns.isEmpty() || chars <= Survey.MAX_RESPONSE_CHARS - columnChars) {
+                columns.add(col);
+                columnChars += chars;
+            } else {
+                columnsFull = true;
             }
         }
 
@@ -198,10 +237,14 @@ final class SpatialMeasure {
             int delta = b - a;
             pairs++;
             maxDelta = Math.max(maxDelta, Math.abs(delta));
-            // The original traversal tested east before south at every starting column.
+            if (delta == 0) {
+                return;
+            }
+            rises++;
+            // Sort by starting column in Z, X order, with east before south at each start.
             long order = (((long) z - box.min().getZ()) * box.sizeX() + x - box.min().getX()) * 2
                     + (x == nx ? 1 : 0);
-            if (delta == 0 || samples.size() == LIMIT && samples.lastKey() < order) {
+            if (samples.size() == LIMIT && samples.lastKey() < order) {
                 return;
             }
 
@@ -219,13 +262,20 @@ final class SpatialMeasure {
             var out = base(terrain ? "terrain" : "corridor");
             out.addProperty("columnsMeasured", count);
             out.addProperty("unknownColumns", unknown);
+            out.addProperty("step", 1);
+            out.addProperty("samplingRate", 1.0);
             out.addProperty("detail", detail);
             out.add("columns", columns);
+            out.addProperty("columnsTruncated",
+                    (detail ? count : terrain ? unknown : failed + unknown) > columns.size());
+            if (detail) {
+                out.addProperty("columnOffset", offset);
+                Survey.columnPage(out);
+            }
             if (!terrain) {
                 out.addProperty("requiredHeight", required);
                 out.addProperty("failedColumns", failed);
                 out.addProperty("allPass", failed == 0 && unknown == 0);
-                out.addProperty("columnsTruncated", detail ? count > shown : failed + unknown > shown);
                 out.addProperty("definition",
                         "Air cells upward from min.y; non-air blocks obstruct. All coordinates are block cells.");
             } else {
@@ -237,17 +287,20 @@ final class SpatialMeasure {
                                 * ((long) box.max().getX() - box.min().getX() + 1);
                 out.addProperty("groundColumnsMeasured", groundCount);
                 out.addProperty("groundColumnsUnmeasured", count - groundCount);
+                out.addProperty("unknownGroundColumns", unknownGroundCount);
+                out.addProperty("noGroundColumns", count - groundCount - unknownGroundCount);
                 out.addProperty("measuredAdjacentPairs", pairs);
                 out.addProperty("unmeasuredAdjacentPairs", possiblePairs - pairs);
+                out.addProperty("nonflatAdjacentPairs", rises);
                 out.addProperty("maxAbsoluteRise", maxDelta);
                 out.add("slopeSamples", slopes);
+                out.addProperty("slopeSamplesTruncated", rises > slopes.size());
                 if (reference) {
                     out.addProperty("referenceY", referenceY);
                     out.addProperty("cutCells", cut);
                     out.addProperty("fillCells", fill);
                 }
 
-                out.addProperty("columnsTruncated", detail ? count > shown : unknown > shown);
                 out.addProperty("definition",
                         ColumnProfile.DEFINITION
                                 + " Cut and fill count vertical height differences, not material volumes.");

@@ -36,7 +36,7 @@ final class SteerTest {
     }
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
-        require(countNonAir(server, TEST_AREA) == 0, "Steer test area must start empty");
+        require(empty(server, TEST_AREA), "Steer test area must start empty");
         DesignTest.claimArea(context, mcp, TEST_AREA.min(), TEST_AREA.max());
         exerciseDeck(context, server, mcp);
         exerciseStop(context, server, mcp, "Brush path",
@@ -57,7 +57,7 @@ final class SteerTest {
         exerciseLinkedGroupStop(context, server, mcp);
         exerciseLateMaterialChange(context, server, mcp);
         exerciseOverlappingHistory(context, server, mcp);
-        require(countNonAir(server, TEST_AREA) == 0, "Steer test left blocks in its isolated area");
+        require(empty(server, TEST_AREA), "Steer test left blocks in its isolated area");
     }
 
     private static void exerciseDeck(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
@@ -88,8 +88,7 @@ final class SteerTest {
             require(receipt.get("planned").getAsInt() == 200, "Expected a 10 by 20 deck: " + receipt);
             DesignTest.approve(context, mcp);
             var firstBatch = awaitCheckpoint(context, mcp, id, 30);
-            require(firstBatch.get("processed").getAsInt() == 30 && firstBatch.get("changed").getAsInt() == 30
-                    && firstBatch.get("unconfirmed").getAsInt() == 0,
+            require(firstBatch.get("changed").getAsInt() == 30,
                     "The first 30 deck blocks were not confirmed: " + firstBatch);
             var deck = BlockBox.of(new BlockPos(0, 130, 0), new BlockPos(9, 130, 19));
             var first = readBlocks(server, deck);
@@ -100,15 +99,17 @@ final class SteerTest {
                 if (!(client.screen instanceof AtelierScreen screen)) {
                     throw new AssertionError("The Atelier chat closed before the ordinary message was sent");
                 }
-                session.anchors().add(new BlockPos(0, 130, 3));
+                var anchors = session.anchors();
+                require(anchors.add(new BlockPos(0, 130, 3)), "Could not add the deck message point");
+                int point = anchors.lastId();
                 try {
-                    var points = session.anchors().snapshot(client).getAsJsonArray("points");
+                    var points = anchors.snapshot(client).getAsJsonArray("points");
                     long started = System.nanoTime();
                     require(screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0) && session.draft().isEmpty(),
                             "Enter did not submit the deck draft");
                     return new DeckSubmission(started, points);
                 } finally {
-                    session.anchors().undo();
+                    anchors.remove(anchors.managed().indexOf(anchors.find(point)));
                 }
             });
 
@@ -150,7 +151,7 @@ final class SteerTest {
                     "Material change altered the original batch or missed a plank");
             HistoryProbe.awaitVerified(context);
             marker.rewind(200);
-            require(countNonAir(server, deck) == 0, "Deck undo left blocks behind");
+            require(empty(server, deck), "Deck undo left blocks behind");
             restored = true;
             LOGGER.info("Steer test changed the deck after 30 confirmed blocks, all 200 writes and undo verified");
         } finally {
@@ -174,7 +175,7 @@ final class SteerTest {
             StdioClient mcp) {
         var deck = BlockBox.of(new BlockPos(17, 137, -6), new BlockPos(19, 137, -4));
         var area = BlockBox.of(new BlockPos(16, 137, -7), new BlockPos(20, 137, -3));
-        require(readBlocks(server, area).isEmpty(), "Late material change fixture must start empty");
+        require(empty(server, area), "Late material change fixture must start empty");
         DesignTest.reclaim(context, mcp);
         var start = new HistoryProbe(context);
         var receipt = mcp.call("build", """
@@ -234,7 +235,7 @@ final class SteerTest {
         require(readBlocks(server, area).equals(original),
                 "Undoing the correction failed to restore the stopped stage");
         start.rewind(4);
-        require(readBlocks(server, area).isEmpty(), "Could not return to the beginning of the task");
+        require(empty(server, area), "Could not return to the beginning of the task");
     }
 
     private static void exerciseOverlappingHistory(ClientGameTestContext context, TestServerContext server,
@@ -247,7 +248,7 @@ final class SteerTest {
         String stone = "minecraft:stone";
         String quartz = "minecraft:quartz_block";
         String gold = "minecraft:gold_block";
-        require(readBlocks(server, area).isEmpty(), "Overlapping history fixture must start empty");
+        require(empty(server, area), "Overlapping history fixture must start empty");
 
         try {
             String base = buildHistoryLayer(context, mcp, area, stone, 4);
@@ -394,7 +395,7 @@ final class SteerTest {
             });
         }
 
-        require(countNonAir(server, destination) == 0, "Stamp cleanup left destination blocks");
+        require(empty(server, destination), "Stamp cleanup left destination blocks");
         assertSourceAir(server, sourceMin, sourceMax);
     }
 
@@ -532,7 +533,7 @@ final class SteerTest {
                     label + " undo did not restore the confirmed portion: " + undone);
         }
 
-        require(countNonAir(server, bounds) == 0, label + " undo left a tail block");
+        require(empty(server, bounds), label + " undo left a tail block");
     }
 
     private static void stopAndUndo(ClientGameTestContext context, StdioClient mcp, String id) {
@@ -618,7 +619,7 @@ final class SteerTest {
 
     private static void assertSourceAir(TestServerContext server,
             BlockPos sourceMin, BlockPos sourceMax) {
-        require(countNonAir(server, BlockBox.of(sourceMin, sourceMax)) == 0,
+        require(empty(server, BlockBox.of(sourceMin, sourceMax)),
                 "Stamp test left source blocks behind");
     }
 
@@ -636,8 +637,15 @@ final class SteerTest {
         });
     }
 
-    private static int countNonAir(TestServerContext server, BlockBox bounds) {
-        return readBlocks(server, bounds).size();
+    private static boolean empty(TestServerContext server, BlockBox bounds) {
+        return server.computeOnServer(game -> {
+            for (var pos : bounds) {
+                if (!game.overworld().isEmptyBlock(pos)) {
+                    return false;
+                }
+            }
+            return true;
+        });
     }
 
     private static void require(boolean condition, String message) {

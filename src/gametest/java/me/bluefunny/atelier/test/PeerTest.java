@@ -5,8 +5,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,8 +20,10 @@ import com.moulberry.axiom.restrictions.AxiomPermission;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
@@ -32,8 +32,16 @@ import net.minecraft.world.level.block.Blocks;
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.client.SelectionSyncChecks;
+import me.bluefunny.atelier.client.ui.LayoutChecks;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.PeerBlueprintChecks;
+import me.bluefunny.atelier.server.PeerNoteChecks;
+import me.bluefunny.atelier.server.ScratchLeaseTest;
+import me.bluefunny.atelier.server.ScratchSpace;
+import me.bluefunny.atelier.server.SelectionRestrictionChecks;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 public final class PeerTest {
@@ -42,9 +50,33 @@ public final class PeerTest {
     private static final BlockBox TAIL_AREA = PeerClient.TAIL;
     private static final BlockPos TAIL_MARKER = new BlockPos(6, 112, 36);
     private static final Logger LOGGER = LoggerFactory.getLogger(PeerTest.class);
-    private static final Map<String, List<JsonObject>> DISPLAY_EVENTS = new ConcurrentHashMap<>();
+    private static final Set<String> DISPLAY_EVENTS = ConcurrentHashMap.newKeySet();
     private static final List<JsonObject> NEARBY = new CopyOnWriteArrayList<>();
     private static TailHold tailHold;
+    private static Promotion promotion;
+
+    static {
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            var decision = promotion;
+            if (decision == null) {
+                return;
+            }
+
+            var session = AtelierClient.session();
+            var prompt = session.team().question();
+            if (prompt != null) {
+                var target = session.anchors().find(decision.region());
+                require(prompt.approval() && !prompt.nativeRequest() && prompt.selectionPolicyChange()
+                        && prompt.region() == decision.region() && target != null && !session.anchors().adopted(target),
+                        "Expected a separate adoption decision for the unadopted selection");
+                promotion = null;
+                prompt.answer(decision.choice());
+            }
+        });
+    }
+
+    private record Promotion(int region, int choice) {
+    }
 
     private PeerTest() {
     }
@@ -57,20 +89,30 @@ public final class PeerTest {
 
             var id = event.has("dismiss") ? event.get("dismiss") : event.get("action");
             if (id != null) {
-                DISPLAY_EVENTS.computeIfAbsent(id.getAsString(), ignored -> new CopyOnWriteArrayList<>())
-                        .add(event.deepCopy());
+                DISPLAY_EVENTS.add(id.getAsString());
             }
         }
     }
 
     public static boolean holdNativeTail(UUID player, List<NativeBatch.Change> changes, Runnable confirm) {
         var hold = tailHold;
-        if (hold == null || !hold.player.equals(player)
-                || changes.stream().noneMatch(change -> change.pos().equals(TAIL_MARKER))) {
+        if (hold == null || !hold.player.equals(player)) {
             return false;
         }
-
         require(hold.confirm == null, "A second native callback reached the held tail batch");
+        // Native writes can cross rows and arrive out of order. Observe the actual callbacks
+        // independently of the action ledger, then compare every coordinate to the live world.
+        require(!changes.isEmpty() && changes.size() <= 10, "Native batch exceeded the requested pace");
+        for (var change : changes) {
+            require(TAIL_AREA.contains(change.pos()) && hold.cells.add(change.pos()),
+                    "Invalid or repeated native tail cell: " + change.pos());
+        }
+        if (!hold.cells.contains(TAIL_MARKER)) {
+            return false;
+        }
+        require(hold.cells.size() > changes.size() && hold.cells.size() < 100,
+                "Expected confirmed, pending and unscheduled cells at the stop");
+        hold.slice = new TailSlice(Set.copyOf(hold.cells), changes.size());
         hold.confirm = confirm;
         return true;
     }
@@ -106,6 +148,16 @@ public final class PeerTest {
             }
 
             LOGGER.info("Atelier peer joined with a separate local MCP bridge");
+            process.checkOutlines(server);
+            LOGGER.info(
+                    "Atelier peer outlines passed: live drawing, independent visibility, DENY privacy and deletion");
+            var administratorId = context.computeOnClient(client -> client.player.getUUID());
+            server.runOnServer(game -> {
+                var players = game.getPlayerList();
+                ScratchLeaseTest.administratorFreeze(players.getPlayerByName("AtelierPeer"),
+                        players.getPlayer(administratorId));
+            });
+            LOGGER.info("Remote freeze, access revocation, owner denial and administrator recovery passed");
             DISPLAY_EVENTS.clear();
             NEARBY.clear();
             var lamps = new JsonObject();
@@ -117,7 +169,8 @@ public final class PeerTest {
             int previousCount;
             String request;
             try (var peer = new StdioClient(context, process.descriptor())) {
-                sharedPermissions(context, owner, peer, process);
+                checkPickerTargets(context, server, owner, administratorId);
+                sharedPermissions(context, server, owner, peer, process);
                 sharedClaims(context, owner, peer);
                 previousCount = peer.call("action", "{\"op\":\"list\"}").get("total").getAsInt();
                 claim(peer, PeerClient.ANCHOR);
@@ -144,7 +197,7 @@ public final class PeerTest {
                 require(pending != null && pending.size() == 1
                         && request.equals(pending.get(0).getAsJsonObject().get("action").getAsString()),
                         "The client's context lost the unresolved request: " + pending);
-                require(!DISPLAY_EVENTS.containsKey(request), "Observer saw an unapproved draft");
+                require(!DISPLAY_EVENTS.contains(request), "Observer saw an unapproved draft");
                 lamps.getAsJsonObject("options").addProperty("request", request);
 
                 var retry = peer.call("build", lamps.toString());
@@ -165,8 +218,9 @@ public final class PeerTest {
             }
 
             try (var peer = new StdioClient(context, process.descriptor())) {
+                process.resumeIfPaused(peer);
+                ScratchTest.diskReview(context, server, peer);
                 checkRecoveredReceipt(context, server, owner, peer, request, lamps);
-                LOGGER.info("Atelier peer recovered the lost receipt by its client-generated action id");
                 require(peer.call("action", "{\"op\":\"list\"}").get("total").getAsInt() == previousCount + 1,
                         "The peer's action was counted twice");
                 String draft = """
@@ -207,11 +261,8 @@ public final class PeerTest {
                     }
                 });
                 selectiveUndo(context, server, owner, peer);
-                LOGGER.info("Atelier peer preserved three later edits through native and selective undo");
                 lateObserver(context, server, peer);
-                LOGGER.info("Atelier peer verified late observer effect privacy");
                 PeerPlayerScenario.run(context, server, owner, peer);
-                LOGGER.info("Atelier peer completed the stamp while the other client copied, pasted and captured");
                 namedProtectionOwnership(context, server, peer, process);
                 LOGGER.info("Atelier peer verified named protection and manual edits");
                 permissionRevoked(context, server, owner);
@@ -220,11 +271,60 @@ public final class PeerTest {
                         + " native undo, observer privacy, independent editing and permission revocation");
             }
 
-            stoppedTail(context, server, process.descriptor());
+            stoppedTail(context, server, process);
+            var saved = context.computeOnClient(c -> SelectionSyncChecks.prepare()
+                    .thenCompose(ignored -> SelectionSyncChecks.checkConflictingSnapshot(c.player.getUUID()))
+                    .thenCompose(ignored -> SelectionSyncChecks.queryUnconfirmed(c.player.getUUID())));
+            context.waitFor(c -> saved.isDone(), 240);
+            saved.join();
+            server.runOnServer(game -> SelectionRestrictionChecks.check(
+                    game.getPlayerList().getPlayerByName("AtelierPeer"), true));
+            LOGGER.info("Atelier peer verified reversed selection after a lost save acknowledgement");
         } finally {
             DISPLAY_EVENTS.clear();
             NEARBY.clear();
         }
+    }
+
+    private static void checkPickerTargets(ClientGameTestContext context, TestDedicatedServerContext server,
+            StdioClient owner, UUID visitorId) {
+        var home = context.computeOnClient(client -> client.level);
+        var connection = context.computeOnClient(client -> client.getConnection());
+        var session = AtelierClient.session();
+        var draft = owner.call("scratch", "{\"op\":\"allocate\",\"chunks\":[1,1]}");
+        String lease = Values.required(draft, "lease");
+        try {
+            require("ready".equals(Values.required(draft, "state")), "Picker draft was not ready: " + draft);
+            var visit = new JsonObject();
+            visit.addProperty("op", "visitDraft");
+            visit.addProperty("lease", lease);
+            context.runOnClient(client -> AtelierClient.scratch(visit));
+            context.waitFor(client -> client.level != null && ScratchSpace.isScratch(client.level.dimension())
+                    && client.player != null && client.player.isSpectator() && client.screen == null
+                    && client.getConnection() == connection && AtelierClient.workLevel() == home
+                    && session.connected(), 180);
+            String peerName = server.computeOnServer(game -> {
+                var players = game.getPlayerList();
+                var visitor = players.getPlayer(visitorId);
+                var peer = players.getPlayerByName("AtelierPeer");
+                require(visitor != null && visitor.isSpectator() && ScratchSpace.temporary(visitor.level())
+                        && AtelierPermission.SELECTION_MANAGE.allowed(visitor)
+                        && AtelierPermission.SCRATCH_MANAGE.allowed(visitor),
+                        "Expected a visitor with selection and draft management access");
+                require(peer != null && peer != visitor && !peer.hasDisconnected(), "Expected the live peer");
+                return peer.getGameProfile().getName();
+            });
+            LayoutChecks.checkPlayerPicker(context, peerName);
+        } finally {
+            var back = new JsonObject();
+            back.addProperty("op", "back");
+            context.runOnClient(client -> AtelierClient.scratch(back));
+            context.waitFor(client -> client.level != null && client.level.dimension().equals(home.dimension())
+                    && client.player != null && client.player.isCreative() && client.getConnection() == connection
+                    && AtelierClient.workLevel() == client.level && session.connected(), 180);
+            owner.call("scratch", "{\"op\":\"release\",\"lease\":\"" + lease + "\"}");
+        }
+        LOGGER.info("Atelier picker targets verified with online peer");
     }
 
     static int region(JsonArray points, BlockPos origin) {
@@ -289,8 +389,9 @@ public final class PeerTest {
         LOGGER.info("Atelier peer overlapping claims and release passed");
     }
 
-    private static void sharedPermissions(ClientGameTestContext context, StdioClient owner, StdioClient peer,
-            PeerClient process) {
+    private static void sharedPermissions(ClientGameTestContext context, TestDedicatedServerContext server,
+            StdioClient owner, StdioClient peer, PeerClient process) {
+        aiSelectionScope(context, server, owner, peer, process);
         var session = AtelierClient.session();
         var anchors = session.anchors();
         String region = "{\"from\":[18,108,1],\"to\":[18,108,1]}";
@@ -300,7 +401,7 @@ public final class PeerTest {
             anchors.permission(anchors.managed().getLast(), Anchors.Permission.READ);
         });
 
-        context.waitFor(c -> session.link().idle(), 80);
+        HistoryProbe.awaitSite(context, true);
         peer.call("survey", region);
         claim(peer, PeerClient.ANCHOR);
         var rejected = peer.call("build", plan);
@@ -316,7 +417,7 @@ public final class PeerTest {
         context.runOnClient(c -> require(c.level.isEmptyBlock(PeerClient.ANCHOR), "Read-only draft touched the world"));
         context.runOnClient(c -> anchors.permission(anchors.managed().getLast(),
                 Anchors.Permission.DENY));
-        context.waitFor(c -> session.link().idle(), 80);
+        HistoryProbe.awaitSite(context, true);
         context.waitTicks(8);
         require(peer.raw("survey", region).toString().contains("Private"), "Peer read private region");
 
@@ -328,11 +429,162 @@ public final class PeerTest {
         require(region(visible, PeerClient.ANCHOR) == 0 && visible.size() == PeerClient.AREAS.size() - 1,
                 "Unexpected private region visibility " + visible);
         context.runOnClient(c -> anchors.remove(anchors.managed().size() - 1));
-        context.waitFor(c -> session.link().idle(), 80);
+        HistoryProbe.awaitSite(context, true);
         context.waitTicks(8);
         require(region(peer.call("context", "{}").getAsJsonArray("points"), PeerClient.ANCHOR) > 0,
                 "Stale peer mask after removal");
         LOGGER.info("Atelier peer shared read-only and private region checks passed");
+    }
+
+    private static void aiSelectionScope(ClientGameTestContext context, TestDedicatedServerContext server,
+            StdioClient owner, StdioClient peer, PeerClient process) {
+        // The peer already has a selection here, but its later stamp uses only even Z coordinates.
+        var at = PeerClient.STAMP.south();
+        var bounds = BlockBox.of(at);
+        String area = Values.box(bounds).toString();
+        String plan = "{\"parts\":[{\"from\":" + Values.point(at) + ",\"block\":\"%s\"}]}";
+        var session = AtelierClient.session();
+        var anchors = session.anchors();
+        var mark = Values.box(bounds);
+        mark.addProperty("name", "AI permission boundary");
+        server.runOnServer(game -> require(game.overworld().isEmptyBlock(at), "AI selection fixture must be empty"));
+        var created = owner.call("mark", mark.toString());
+        int id = created.get("id").getAsInt();
+        try {
+            require("AI".equals(Values.text(created, "creator", "")) && Values.flag(created, "readOnly", false)
+                    && bounds.equals(Values.box(created)), "AI selection did not start read-only: " + created);
+            requireMaterial(owner, bounds, "air");
+            owner.call("action", claimArgs(id));
+            owner.call("build", plan.formatted("gold_block"));
+            var ownReadOnly = toolError(owner.raw("action", "{\"op\":\"present\"}"));
+            require(ownReadOnly.toString().contains("read-only"), "Author bypassed AI read-only: " + ownReadOnly);
+            context.runOnClient(c -> session.design().discard());
+            context.waitFor(c -> !anchors.locked(anchors.find(id)) && session.link().idle(), 100);
+
+            decidePromotion(context, owner, id, false);
+            require(region(peer.call("context", "{}").getAsJsonArray("points"), PeerClient.STAMP) > 0,
+                    "Peer lost its selection before adoption");
+            writePeerCell(context, peer, plan.formatted("gold_block"));
+
+            context.runOnClient(c -> anchors.permission(anchors.find(id), Anchors.Permission.DENY));
+            HistoryProbe.awaitSite(context, true);
+            requirePrivate(owner, "survey", area);
+            requireMaterial(peer, bounds, "gold_block");
+            writePeerCell(context, peer, plan.formatted("diamond_block"));
+
+            context.runOnClient(c -> anchors.permission(anchors.find(id), Anchors.Permission.READ));
+            HistoryProbe.awaitSite(context, true);
+            decidePromotion(context, owner, id, true);
+            requireMaterial(peer, bounds, "diamond_block");
+            int peerId = claim(peer, PeerClient.STAMP);
+            var draft = peer.call("build", plan.formatted("gold_block"));
+            var adoptedReadOnly = toolError(peer.raw("action", "{\"op\":\"present\"}"));
+            require(adoptedReadOnly.toString().contains("read-only"),
+                    "Peer bypassed adopted read-only: " + adoptedReadOnly);
+            process.discardRejected(peer, draft.get("action").getAsString());
+            peer.call("action", "{\"op\":\"finish\"}");
+            process.resumeIfPaused(peer);
+
+            context.runOnClient(c -> anchors.permission(anchors.find(id), Anchors.Permission.DENY));
+            HistoryProbe.awaitSite(context, true);
+            awaitPeerSelection(context, peer, 0);
+            requirePrivate(peer, "survey", area);
+            requirePrivate(peer, "capture", area);
+            requirePrivate(peer, "build", plan.formatted("gold_block"));
+            requireMaterial(peer, BlockBox.of(PeerClient.STAMP), "air");
+
+            context.runOnClient(c -> anchors.remove(anchors.managed().indexOf(anchors.find(id))));
+            HistoryProbe.awaitSite(context, true);
+            awaitPeerSelection(context, peer, peerId);
+            requireMaterial(peer, bounds, "diamond_block");
+            writePeerCell(context, peer, plan.formatted("air"));
+            requireMaterial(peer, bounds, "air");
+        } finally {
+            context.runOnClient(c -> {
+                var selection = anchors.find(id);
+                if (selection != null) {
+                    session.design().discard();
+                    anchors.remove(anchors.managed().indexOf(selection));
+                }
+            });
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                if (!level.isEmptyBlock(at)) {
+                    level.setBlock(at, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            });
+        }
+        LOGGER.info("Atelier peer AI selection scope, adoption and release passed");
+    }
+
+    private static void decidePromotion(ClientGameTestContext context, StdioClient owner, int id, boolean approve) {
+        var session = AtelierClient.session();
+        context.runOnClient(c -> {
+            require(promotion == null && session.team().question() == null, "Unexpected pending owner decision");
+            promotion = new Promotion(id, approve ? 0 : 1);
+        });
+        try {
+            var answer = owner.call("team", "{\"op\":\"promote\",\"region\":" + id + "}");
+            context.runOnClient(c -> require(promotion == null && answer.has("adopted")
+                    && answer.get("adopted").getAsBoolean() == approve
+                    && session.anchors().adopted(session.anchors().find(id)) == approve,
+                    "Adoption did not follow the owner's decision: " + answer));
+        } finally {
+            context.runOnClient(c -> promotion = null);
+        }
+    }
+
+    private static void requireMaterial(StdioClient client, BlockBox bounds, String block) {
+        var args = Values.box(bounds);
+        args.addProperty("mode", "match");
+        args.addProperty("block", block);
+        args.add("options", JsonParser.parseString("{\"source\":\"world\"}"));
+        var survey = client.call("survey", args.toString());
+        require(survey.get("matched").getAsInt() == 1, "Expected one readable " + block + " cell: " + survey);
+    }
+
+    private static void requirePrivate(StdioClient client, String tool, String args) {
+        var error = toolError(client.raw(tool, args));
+        require(error.toString().contains("Private"), tool + " did not enforce the private selection: " + error);
+    }
+
+    private static void writePeerCell(ClientGameTestContext context, StdioClient peer, String plan) {
+        claim(peer, PeerClient.STAMP);
+        writeClaimedCell(context, peer, plan);
+    }
+
+    private static String writeClaimedCell(ClientGameTestContext context, StdioClient peer, String plan) {
+        var previous = peer.call("context", "{}").getAsJsonObject("lastVerification");
+        String action = peer.call("build", plan).get("action").getAsString();
+        commitPeer(peer);
+        await(context, peer, action, 1, 0);
+        for (int tick = 0; tick < 120; tick += 2) {
+            var readback = peer.call("context", "{}").getAsJsonObject("lastVerification");
+            if (readback != null && !readback.equals(previous)) {
+                require(Values.flag(readback, "verified", false) && !Values.flag(readback, "interrupted", false)
+                        && readback.get("remaining").getAsInt() == 0, "Peer cell readback failed: " + readback);
+                peer.call("action", "{\"op\":\"finish\"}");
+                return action;
+            }
+            context.waitTicks(2);
+        }
+        throw new AssertionError("Peer cell readback did not finish: " + action);
+    }
+
+    private static void awaitPeerSelection(ClientGameTestContext context, StdioClient peer, int expected) {
+        for (int tick = 0; tick < 80; tick += 2) {
+            var raw = peer.raw("context", "{}");
+            var reply = StdioClient.read(raw, 0);
+            if (Values.flag(raw, "isError", false)) {
+                // A mask broadcast can invalidate an in-flight read. Never accept stale context or retry a write.
+                require(Values.text(reply, "error", "").startsWith("Selection access changed after dispatch.")
+                        && !reply.has("points"), "Unexpected peer visibility failure: " + reply);
+            } else if (region(reply.getAsJsonArray("points"), PeerClient.STAMP) == expected) {
+                return;
+            }
+            context.waitTicks(2);
+        }
+        throw new AssertionError("Peer's private selection visibility did not settle: " + expected);
     }
 
     private static void namedProtectionOwnership(ClientGameTestContext context, TestDedicatedServerContext server,
@@ -344,13 +596,14 @@ public final class PeerTest {
                 && game.overworld().getBlockState(neighbor).isAir(), "Named protection fixture must be empty"));
         String author = context.computeOnClient(client -> client.player.getUUID().toString());
         int region = claim(peer, handEdit);
+        process.approveProtectionChange();
         var protection = peer.call("project", """
                 {"op":"put","kind":"protect","name":"unsurveyed","area":%s}
                 """.formatted(area));
         require(area.equals(protection.get("area")),
                 "Peer did not register the intended protection: " + protection);
         SiteAuditTest.manualEdit(context, handEdit, Blocks.GOLD_BLOCK);
-        process.approveProtectionRemoval();
+        process.approveProtectionChange();
         var removed = peer.call("project", """
                 {"op":"remove","kind":"protect","name":"unsurveyed","region":%d}
                 """.formatted(region));
@@ -378,7 +631,9 @@ public final class PeerTest {
                 "Peer could not revise both targets after reading the hand edit"));
     }
 
-    private static void stoppedTail(ClientGameTestContext context, TestDedicatedServerContext server, Path descriptor) {
+    private static void stoppedTail(ClientGameTestContext context, TestDedicatedServerContext server,
+            PeerClient process) {
+        Path descriptor = process.descriptor();
         String id = UUID.randomUUID().toString();
         var order = new JsonObject();
         order.addProperty("label", TAIL_LABEL);
@@ -398,6 +653,7 @@ public final class PeerTest {
         order.add("parts", parts);
 
         int previousCount;
+        TailSlice slice;
         try {
             server.runOnServer(game -> {
                 var level = game.overworld();
@@ -411,16 +667,17 @@ public final class PeerTest {
             });
             try (var peer = new StdioClient(context, descriptor)) {
                 previousCount = peer.call("action", "{\"op\":\"list\"}").get("total").getAsInt();
+                process.resumeIfPaused(peer);
                 claim(peer, TAIL_AREA.min());
                 var accepted = peer.call("build", order.toString());
                 commitPeer(peer);
                 require(id.equals(accepted.get("action").getAsString()) && accepted.get("planned").getAsInt() == 100,
                         "The paced tail fixture did not plan 100 cells: " + accepted);
-                awaitNativeTailHold(context, server);
-                assertTailBlocks(server, null);
+                slice = awaitNativeTailHold(context, server);
+                assertTailBlocks(server, slice, null);
 
                 var running = peer.call("action", operation("status", id));
-                requireTailStatus(running, "running", 20, 10);
+                requireTailStatus(running, "running", slice.confirmed(), slice.pending());
 
                 var lost = toolError(peer.raw("action", operation("stop", id)));
                 var check = lost.getAsJsonObject("check");
@@ -435,17 +692,18 @@ public final class PeerTest {
             }
 
             try (var peer = new StdioClient(context, descriptor)) {
-                requireTailStatus(peer.call("action", operation("status", id)), "stopping", 20, 10);
-                awaitReportedTail(context, peer, id, "unconfirmed", "stopping", 20, 10);
-                assertTailBlocks(server, null);
+                requireTailStatus(peer.call("action", operation("status", id)), "stopping", slice.confirmed(),
+                        slice.pending());
+                awaitReportedTail(context, peer, id, "unconfirmed", "stopping", slice.confirmed(), slice.pending());
+                assertTailBlocks(server, slice, null);
                 releaseNativeTail(server);
-                var settled = awaitTailStop(context, peer, id);
-                awaitReportedTail(context, peer, id, "confirmed", "stopped", 30, 0);
+                var settled = awaitTailStop(context, peer, id, slice);
+                awaitReportedTail(context, peer, id, "confirmed", "stopped", slice.written(), 0);
                 var recorded = peer.call("action", operation("details", id));
-                assertTailHistory(settled, recorded);
-                assertTailBlocks(server, null);
+                assertTailHistory(settled, recorded, slice);
+                assertTailBlocks(server, slice, null);
 
-                var handEdit = TAIL_MARKER.east();
+                var handEdit = TAIL_MARKER;
                 SiteAuditTest.manualEdit(context, handEdit, Blocks.GOLD_BLOCK);
                 var report = peer.call("project", """
                         {"op":"resume","area":{"from":[6,112,34],"to":[15,112,43]}}
@@ -457,29 +715,42 @@ public final class PeerTest {
                         && author.equals(report.getAsJsonArray("changedBy").get(0).getAsString()),
                         "The later native edit was not listed separately from the action history: " + report);
 
+                process.resumeIfPaused(peer);
                 claim(peer, TAIL_AREA.min());
                 var retry = peer.call("build", order.toString());
                 require(id.equals(retry.get("action").getAsString()), "Retry returned a different action: " + retry);
-                requireTailStatus(retry, "stopped", 30, 0);
+                requireTailStatus(retry, "stopped", slice.written(), 0);
                 require(recorded.equals(peer.call("action", operation("details", id)))
                         && settled.equals(peer.call("action", operation("status", id)))
                         && peer.call("action", "{\"op\":\"list\"}").get("total").getAsInt() == previousCount + 1,
                         "Reconnecting or retrying rewrote the original action history");
                 context.waitTicks(15);
-                assertTailBlocks(server, handEdit);
+                assertTailBlocks(server, slice, handEdit);
             }
         } finally {
             releaseNativeTail(server);
         }
 
-        LOGGER.info("Atelier peer stopped a 100-cell job with 20 confirmed and 10 pending native results;"
-                + " a fresh MCP host recovered 30 edits and left the later manual change intact");
+        LOGGER.info("Atelier peer stopped a 100-cell job with {} confirmed and {} pending native results;"
+                + " a fresh MCP host recovered {} edits and left the later manual change intact",
+                slice.confirmed(), slice.pending(), slice.written());
     }
 
-    private static void awaitNativeTailHold(ClientGameTestContext context, TestDedicatedServerContext server) {
+    private record TailSlice(Set<BlockPos> cells, int pending) {
+        int confirmed() {
+            return written() - pending;
+        }
+
+        int written() {
+            return cells.size();
+        }
+    }
+
+    private static TailSlice awaitNativeTailHold(ClientGameTestContext context, TestDedicatedServerContext server) {
         for (int tries = 0; tries < 100; tries++) {
-            if (server.computeOnServer(game -> tailHold.confirm != null)) {
-                return;
+            var slice = server.computeOnServer(game -> tailHold.slice);
+            if (slice != null) {
+                return slice;
             }
 
             context.waitTicks(2);
@@ -516,15 +787,16 @@ public final class PeerTest {
         throw new AssertionError("The client did not report the real stopped tail: " + received);
     }
 
-    private static JsonObject awaitTailStop(ClientGameTestContext context, StdioClient peer, String id) {
+    private static JsonObject awaitTailStop(ClientGameTestContext context, StdioClient peer, String id,
+            TailSlice slice) {
         for (int tries = 0; tries < 80; tries++) {
             var status = peer.call("action", operation("status", id));
             if ("stopped".equals(status.get("phase").getAsString())) {
-                requireTailStatus(status, "stopped", 30, 0);
+                requireTailStatus(status, "stopped", slice.written(), 0);
                 return status;
             }
 
-            requireTailStatus(status, "stopping", 20, 10);
+            requireTailStatus(status, "stopping", slice.confirmed(), slice.pending());
             context.waitTicks(2);
         }
         throw new AssertionError("The stopped tail did not settle: " + id);
@@ -537,20 +809,20 @@ public final class PeerTest {
                 "The action did not distinguish confirmed, outstanding and unscheduled cells: " + report);
     }
 
-    private static void assertTailBlocks(TestDedicatedServerContext server, BlockPos handEdit) {
+    private static void assertTailBlocks(TestDedicatedServerContext server, TailSlice slice, BlockPos handEdit) {
         server.runOnServer(game -> {
             var level = game.overworld();
             for (var pos : TAIL_AREA) {
                 var expected = pos.equals(handEdit)
                         ? Blocks.GOLD_BLOCK
-                        : pos.getZ() <= TAIL_MARKER.getZ() ? Blocks.QUARTZ_BLOCK : Blocks.AIR;
+                        : slice.cells().contains(pos) ? Blocks.QUARTZ_BLOCK : Blocks.AIR;
                 require(level.getBlockState(pos).is(expected), "Unexpected stopped-tail block at " + pos);
             }
         });
     }
 
-    private static void assertTailHistory(JsonObject status, JsonObject details) {
-        requireTailStatus(details, "stopped", 30, 0);
+    private static void assertTailHistory(JsonObject status, JsonObject details, TailSlice slice) {
+        requireTailStatus(details, "stopped", slice.written(), 0);
         var history = details.getAsJsonArray("changes");
         var actual = new HashSet<BlockPos>();
         for (var cell : history) {
@@ -561,17 +833,16 @@ public final class PeerTest {
                     "Missing or repeated state transition in the native receipt: " + change);
         }
 
-        for (var pos : TAIL_AREA) {
-            require(actual.contains(pos) == (pos.getZ() <= TAIL_MARKER.getZ()),
-                    "Action history and world prefix disagree at " + pos);
-        }
-        require(actual.size() == 30 && !details.has("nextOffset")
-                && status.get("lastChanged").equals(history.get(29).getAsJsonObject().get("at")),
+        require(actual.equals(slice.cells()), "Action history differs from the native changes: " + actual);
+        require(actual.size() == slice.written() && !details.has("nextOffset")
+                && status.get("lastChanged").equals(history.get(slice.written() - 1).getAsJsonObject().get("at")),
                 "The summary did not match the last confirmed world edit: " + status);
     }
 
     private static final class TailHold {
         private final UUID player;
+        private final Set<BlockPos> cells = new HashSet<>();
+        private TailSlice slice;
         private Runnable confirm;
 
         private TailHold(UUID player) {
@@ -607,7 +878,6 @@ public final class PeerTest {
                 "A new request used an obsolete dependency: " + stale);
         toolError(peer.raw("action", operation("status", wrongId)));
 
-        lamps.getAsJsonObject("options").addProperty("request", request);
         require(confirmed.equals(peer.call("build", lamps.toString())),
                 "A same-id retry should return the original receipt even when the dependency changed");
         peer.call("action", "{\"op\":\"finish\"}");
@@ -630,11 +900,10 @@ public final class PeerTest {
         context.waitFor(c -> !AtelierClient.session().anchors().hasLocks(), 120);
         claim(peer, PeerClient.LATER_EDIT);
         peer.reread(PeerClient.LATER_EDIT, PeerClient.LATER_EDIT);
-        var other = peer.call("build", """
+        // Action completion precedes peer verification and release of the overlapping reservation.
+        var other = writeClaimedCell(context, peer, """
                 {"parts":[{"from":[8,108,10],"block":"diamond_block"}]}
-                """).get("action").getAsString();
-        commitPeer(peer);
-        await(context, peer, other, 1, 0);
+                """);
         SiteAuditTest.manualEdit(context, new BlockPos(8, 108, 9), Blocks.GOLD_BLOCK);
         SiteAuditTest.manualEdit(context, new BlockPos(8, 108, 11), Blocks.IRON_BLOCK);
         SiteAuditTest.manualUndo(context, new BlockPos(8, 108, 11), Blocks.STONE_BRICKS);
@@ -661,7 +930,9 @@ public final class PeerTest {
                     "Native undo did not restore its own cell while preserving both players' other edits");
         });
         require(peer.rejectedAction(operation("undo", build)).has("isError"), "Peer could undo owner edits");
-        String inverse = HistoryProbe.playerAction(context, operation("undo", build)).get("action").getAsString();
+        var response = HistoryProbe.playerAction(context, operation("undo", build));
+        require(response.has("action") && !response.has("error"), "Owner undo rejected: " + response);
+        String inverse = response.get("action").getAsString();
         await(context, owner, inverse, 1, 3);
         var details = owner.call("action", operation("details", inverse));
         Set<String> conflicts = new HashSet<>();
@@ -717,7 +988,7 @@ public final class PeerTest {
             commitPeer(peer);
             awaitProgress(context, peer, id, 5);
             context.waitTicks(3);
-            require(!DISPLAY_EVENTS.containsKey(id) && observedRow().isEmpty(), "Distant player saw a private phase");
+            require(!DISPLAY_EVENTS.contains(id) && observedRow().isEmpty(), "Distant player saw a private phase");
             // The snake order changes with section parity. Capture the actual boundary on the
             // server thread, not a presumed start or end coordinate.
             var expected = server.computeOnServer(game -> {
@@ -745,7 +1016,7 @@ public final class PeerTest {
             await(context, peer, id, 5, 0);
             context.waitTicks(3);
             var shown = observedRow();
-            require(shown.equals(expected) && !DISPLAY_EVENTS.containsKey(id),
+            require(shown.equals(expected) && !DISPLAY_EVENTS.contains(id),
                     "Late observer saw old geometry or missed a nearby placement: " + shown);
         } finally {
             moveObserver(server, 15.5);
@@ -764,7 +1035,7 @@ public final class PeerTest {
         commitPeer(peer);
         await(context, peer, id, 1, 0);
         context.waitTicks(6);
-        require(observedRow().contains(z) == visible && !DISPLAY_EVENTS.containsKey(id),
+        require(observedRow().contains(z) == visible && !DISPLAY_EVENTS.contains(id),
                 "Placement or private proposal sent to the wrong observer: " + z);
     }
 
@@ -775,31 +1046,39 @@ public final class PeerTest {
             NEARBY.clear();
             moveObserver(server, 15.5);
             context.waitFor(c -> c.player.getX() < 20, 100);
-            var departed = stageCell(peer, 25);
-            context.waitTicks(4);
-            require(!DISPLAY_EVENTS.containsKey(departed) && observedRow().isEmpty(), "An unconfirmed design leaked");
-            moveObserver(server, 272.5);
-            context.waitFor(c -> c.player.getX() > 260, 100);
-            finishCell(context, peer, departed, 25, false);
-            moveObserver(server, 15.5);
-            context.waitFor(c -> c.player.getX() < 20, 100);
-            finishCell(context, peer, stageCell(peer, 26), 26, true);
+            var blueprints = PeerBlueprintChecks.observe(context, server);
+            try (var notes = PeerNoteChecks.observe(context, server)) {
+                var departed = stageCell(peer, 25);
+                context.waitTicks(4);
+                require(!DISPLAY_EVENTS.contains(departed) && observedRow().isEmpty(), "An unconfirmed design leaked");
+                moveObserver(server, 272.5);
+                context.waitFor(c -> c.player.getX() > 260, 100);
+                finishCell(context, peer, departed, 25, false);
+                moveObserver(server, 15.5);
+                context.waitFor(c -> c.player.getX() < 20, 100);
+                finishCell(context, peer, stageCell(peer, 26), 26, true);
 
-            var revoked = stageCell(peer, 27);
-            server.runCommand("deop " + name);
-            try {
-                context.waitFor(client -> AxiomClient.serverConfig == null, 200);
-                require(server
-                        .computeOnServer(game -> !WorldSurvey.canRead(game.getPlayerList().getPlayerByName(name))),
-                        "The deopped observer retained Axiom chunk privileges");
-                finishCell(context, peer, revoked, 27, false);
-            } finally {
-                server.runCommand("op " + name);
+                var revoked = stageCell(peer, 27);
+                server.runCommand("deop " + name);
+                try {
+                    context.waitFor(client -> AxiomClient.serverConfig == null, 200);
+                    require(server
+                            .computeOnServer(game -> !WorldSurvey.canRead(game.getPlayerList().getPlayerByName(name))),
+                            "The deopped observer retained Axiom chunk privileges");
+                    finishCell(context, peer, revoked, 27, false);
+                    blueprints.checkRevoked(context);
+                    notes.checkRevoked(context);
+                } finally {
+                    server.runCommand("op " + name);
+                }
+
+                context.waitFor(client -> AxiomClient.serverConfig != null
+                        && AxiomClient.hasPermission(AxiomPermission.CHUNK_REQUEST)
+                        && AxiomClient.hasPermission(AxiomPermission.BUILD_SECTION), 200);
+                notes.finish(context, server);
             }
-
-            context.waitFor(client -> AxiomClient.serverConfig != null
-                    && AxiomClient.hasPermission(AxiomPermission.CHUNK_REQUEST)
-                    && AxiomClient.hasPermission(AxiomPermission.BUILD_SECTION), 200);
+            LOGGER.info("Atelier peer shared blueprints, stale revisions, read-only annotation access and same-tick"
+                    + " annotation read recovery passed");
         } finally {
             moveObserver(server, 15.5);
         }
@@ -863,7 +1142,8 @@ public final class PeerTest {
                     AtelierClient.session().connectMcp();
                     throw new AssertionError("A deopped player reconnected to Atelier");
                 } catch (IOException expected) {
-                    require(expected.getMessage().contains("access"), "Unexpected connection error");
+                    require(I18n.get("atelier.access.revoked").equals(expected.getMessage()),
+                            "Unexpected connection error: " + expected.getMessage());
                 }
             });
         } finally {
@@ -877,7 +1157,8 @@ public final class PeerTest {
             var status = restored.call("action", operation("status", id));
             require("stopped".equals(status.get("phase").getAsString())
                     && status.get("changed").getAsInt() == 2 && status.get("unconfirmed").getAsInt() == 0
-                    && status.get("reason").getAsString().toLowerCase(Locale.ROOT).contains("permission"),
+                    && Set.of("Atelier access revoked", "Owner left the world or lost permission")
+                            .contains(status.get("reason").getAsString()),
                     "Revocation did not retain only the confirmed batches: " + status);
             require(restored.raw("build", request).has("isError"), "Regaining permission resumed a stopped job");
         }

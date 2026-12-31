@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -17,6 +18,8 @@ import com.google.gson.JsonObject;
 
 /** Routes one App Server thread on the client executor. The socket never owns world state. */
 public final class CodexChat {
+    private static final int RECENT_TERMINAL_TURNS = 256;
+
     public enum Delivery {
         ACCEPTED,
         REJECTED,
@@ -48,9 +51,24 @@ public final class CodexChat {
     private String completion;
     private String failureKey;
     private String throughTurn = "";
+    private final LinkedHashMap<String, Boolean> terminalTurns = new LinkedHashMap<>();
 
     public String throughTurn() {
-        return busy() ? "" : throughTurn;
+        return busy() ? "" : checkpoint();
+    }
+
+    public String checkpoint() {
+        return throughTurn;
+    }
+
+    private void terminal(String id) {
+        if (!id.isBlank()) {
+            throughTurn = id;
+            terminalTurns.putIfAbsent(id, false);
+            if (terminalTurns.size() > RECENT_TERMINAL_TURNS) {
+                terminalTurns.pollFirstEntry();
+            }
+        }
     }
 
     public String failureKey() {
@@ -167,6 +185,16 @@ public final class CodexChat {
         return thread;
     }
 
+    private BiConsumer<Long, String> submitted = (id, clientId) -> {
+    };
+    private Predicate<CodexTranscript.Entry> merge = entry -> false;
+
+    /** Tracks display identities separately from the mailbox and the submitted selection. */
+    public void trackMessages(BiConsumer<Long, String> submitted, Predicate<CodexTranscript.Entry> merge) {
+        this.submitted = submitted;
+        this.merge = merge;
+    }
+
     public boolean busy() {
         return turn != null || sending != null;
     }
@@ -183,11 +211,11 @@ public final class CodexChat {
         transcript.addSelections(context, messageId, visible);
     }
 
-    private Consumer<String> answered = ignored -> {
+    private BiConsumer<String, String> answered = (turnId, itemId) -> {
     };
-    private String replyTurn;
+    private CodexTranscript.Reply reply;
 
-    public void answered(Consumer<String> listener) {
+    public void answered(BiConsumer<String, String> listener) {
         answered = listener;
     }
 
@@ -204,6 +232,10 @@ public final class CodexChat {
     }
 
     public void history(JsonObject history) {
+        String id = text(history, "id");
+        if (!id.isBlank() && !thread.equals(id)) {
+            throw new IllegalArgumentException("History belongs to a different Codex thread");
+        }
         models.attached(history);
         turnModel = models.model();
         var turns = history.getAsJsonArray("turns");
@@ -217,12 +249,14 @@ public final class CodexChat {
                         turnModel = model;
                     }
                 } else {
-                    throughTurn = text(previous, "id");
+                    terminal(text(previous, "id"));
                 }
             }
         }
 
-        transcript.history(history, entry -> show(entry, true), answered, compacted);
+        transcript.clearSelection();
+        var replied = transcript.history(history, entry -> show(entry, false), answered, compacted);
+        reply = replied != null && Objects.equals(replied.turn(), turn) ? replied : null;
     }
 
     public void event(JsonObject event) {
@@ -239,6 +273,9 @@ public final class CodexChat {
             case "thread/settings/updated" -> models.updated(params.getAsJsonObject("threadSettings"));
             case "turn/started" -> {
                 String nextTurn = text(params.getAsJsonObject("turn"), "id");
+                if (nextTurn.isBlank() || terminalTurns.containsKey(nextTurn)) {
+                    return;
+                }
                 if (turn != null && !turn.equals(nextTurn)) {
                     endTurn();
                 }
@@ -261,10 +298,10 @@ public final class CodexChat {
                 if (text(params.getAsJsonObject("turn"), "id").equals(turn)) {
                     publishName();
                     var completed = params.getAsJsonObject("turn");
-                    throughTurn = turn;
+                    terminal(turn);
                     completion = text(completed, "status");
-                    if ("completed".equals(completion) && turn.equals(replyTurn)) {
-                        answered.accept(turn);
+                    if ("completed".equals(completion) && reply != null && turn.equals(reply.turn())) {
+                        answered.accept(turn, reply.item());
                     }
 
                     failureKey = "failed".equals(completion) ? failedTurn(completed) : null;
@@ -293,9 +330,13 @@ public final class CodexChat {
                 }
             }
             case "item/completed" -> {
+                String eventTurn = text(params, "turnId");
+                if (Boolean.TRUE.equals(terminalTurns.get(eventTurn))) {
+                    return;
+                }
                 var item = params.getAsJsonObject("item");
                 if ("contextCompaction".equals(text(item, "type"))) {
-                    if (text(params, "turnId").equals(turn) && !turn.equals(interruptedTurn)) {
+                    if (eventTurn.equals(turn) && !turn.equals(interruptedTurn)) {
                         if (text(item, "id").equals(compacting)) {
                             compacting = null;
                         }
@@ -306,7 +347,7 @@ public final class CodexChat {
                     }
                     return;
                 }
-                if (inbox != null && text(params, "turnId").equals(turn)) {
+                if (inbox != null && eventTurn.equals(turn)) {
                     inbox.item(item, false);
                 }
 
@@ -315,13 +356,12 @@ public final class CodexChat {
                     mailbox.finishTool(tool);
                 }
                 transcript.accept(item).ifPresent(entry -> {
-                    String eventTurn = text(params, "turnId");
                     if (eventTurn.equals(turn)) {
-                        replyTurn = entry.user() ? null : turn;
+                        reply = entry.user() ? null : new CodexTranscript.Reply(turn, entry.id());
                     }
 
-                    if (show(entry, turn == null || eventTurn.equals(turn))
-                            && eventTurn.equals(turn) && !eventTurn.equals(interruptedTurn)) {
+                    boolean current = !terminalTurns.containsKey(eventTurn) && (turn == null || eventTurn.equals(turn));
+                    if (show(entry, current) && eventTurn.equals(turn) && !eventTurn.equals(interruptedTurn)) {
                         externalInput.run();
                     }
                 });
@@ -340,6 +380,7 @@ public final class CodexChat {
     }
 
     private boolean show(CodexTranscript.Entry entry, boolean current) {
+        boolean local = false;
         if (entry.user()) {
             var submission = transcript.associate(entry, current);
             if (submission != null) {
@@ -352,9 +393,11 @@ public final class CodexChat {
                 if (restored != null) {
                     receipt.accept(restored, Delivery.ACCEPTED);
                 }
-
-                return false;
+                local = true;
             }
+        }
+        if (merge.test(entry) || local) {
+            return false;
         }
         display.accept(entry);
         return entry.user();
@@ -367,7 +410,10 @@ public final class CodexChat {
         }
     }
 
-    private final Map<Long, String> boundaries = new HashMap<>();
+    private record Boundary(String turn, String checkpoint) {
+    }
+
+    private final Map<Long, Boundary> boundaries = new HashMap<>();
 
     public boolean canRewind(long id) {
         return !busy() && !closed && boundaries.containsKey(id);
@@ -377,18 +423,29 @@ public final class CodexChat {
         if (!canRewind(id)) {
             return CompletableFuture.failedFuture(new IllegalStateException("No complete turn"));
         }
+        var boundary = boundaries.get(id);
         var params = threadParams();
-        params.addProperty("beforeTurnId", boundaries.get(id));
+        params.addProperty("beforeTurnId", boundary.turn());
         return request.apply("thread/revert", params).thenAcceptAsync(result -> {
             boundaries.keySet().removeIf(key -> key >= id);
             transcript.rewind(id);
-            throughTurn = "";
+            throughTurn = boundary.checkpoint();
+            for (var terminal : terminalTurns.reversed().entrySet()) {
+                if (throughTurn.equals(terminal.getKey())) {
+                    break;
+                }
+                terminal.setValue(true);
+            }
             completion = null;
         }, main);
     }
 
+    public boolean canDeliver() {
+        return !closed && sending == null && interruptingTurn == null && !models.resolvingDefault();
+    }
+
     public void deliver() {
-        if (closed || sending != null || interruptingTurn != null || models.resolvingDefault()) {
+        if (!canDeliver()) {
             return;
         }
         sending = mailbox.pollReady();
@@ -398,6 +455,7 @@ public final class CodexChat {
 
         sendingId = UUID.randomUUID().toString();
         transcript.submit(sendingId, sending);
+        submitted.accept(sending.id(), sendingId);
         send(sendingId, true);
     }
 
@@ -411,6 +469,7 @@ public final class CodexChat {
         params.addProperty("clientUserMessageId", clientId);
         params.add("input", input);
         String expected = turn;
+        String checkpoint = throughTurn;
         long version = turnEvents;
         if (expected != null) {
             params.addProperty("expectedTurnId", expected);
@@ -424,26 +483,29 @@ public final class CodexChat {
                 return;
             }
             if (failure != null) {
-                if (transcript.observed(clientId)) {
-                    complete(Delivery.ACCEPTED);
-                } else if (failure instanceof CodexSocket.RpcException && expected != null && allowRetry) {
-                    reconcile(clientId, expected);
+                boolean rejected = failure instanceof CodexSocket.RpcException;
+                if (rejected && expected != null && allowRetry) {
+                    if (transcript.observed(clientId)) {
+                        complete(Delivery.ACCEPTED);
+                    } else {
+                        reconcile(clientId, expected);
+                    }
                 } else {
-                    complete(failure instanceof CodexSocket.RpcException ? Delivery.REJECTED : Delivery.UNKNOWN);
+                    complete(rejected ? Delivery.REJECTED : Delivery.UNKNOWN);
                 }
 
                 return;
             }
-            if (expected == null && result.has("turn")) {
-                var started = text(result.getAsJsonObject("turn"), "id");
-                if (started != null && !started.isBlank()) {
-                    boundaries.put(sending.id(), started);
+            if (expected == null) {
+                String started = text(result.getAsJsonObject("turn"), "id");
+                if (!started.isBlank()) {
+                    boundaries.put(sending.id(), new Boundary(started, checkpoint));
                 }
-            }
-            // A fast response may have completed its entire turn before the start acknowledgement.
-            if (expected == null && version == turnEvents) {
-                completion = null;
-                turn = text(result.getAsJsonObject("turn"), "id");
+                // A fast response may have completed its entire turn before the start acknowledgement.
+                if (version == turnEvents) {
+                    completion = null;
+                    turn = started;
+                }
             }
             complete(Delivery.ACCEPTED);
         }, main);
@@ -466,8 +528,12 @@ public final class CodexChat {
 
             var latest = result.getAsJsonArray("data").get(0).getAsJsonObject();
             if (version == turnEvents) {
-                String active = "inProgress".equals(text(latest, "status")) ? text(latest, "id") : null;
+                String latestId = text(latest, "id");
+                String active = "inProgress".equals(text(latest, "status")) ? latestId : null;
                 if (!previous.equals(active)) {
+                    if (active == null) {
+                        terminal(latestId);
+                    }
                     endTurn();
                     turn = active;
                     if (turn != null) {
@@ -485,7 +551,7 @@ public final class CodexChat {
     }
 
     private void complete(Delivery status) {
-        if (transcript.observed(sendingId)) {
+        if (status != Delivery.ACCEPTED && transcript.observed(sendingId)) {
             status = Delivery.ACCEPTED;
         }
         if (status == Delivery.ACCEPTED) {
@@ -520,7 +586,7 @@ public final class CodexChat {
 
         String interrupted = turn;
         if (inbox != null) {
-            inbox.expireExcept(null);
+            inbox.expireAll();
         }
         compacting = null;
         interruptedTurn = interrupted;
@@ -534,6 +600,7 @@ public final class CodexChat {
 
             interruptingTurn = null;
             if (failure == null && interrupted.equals(turn)) {
+                terminal(interrupted);
                 endTurn();
             }
             deliver();
@@ -542,9 +609,9 @@ public final class CodexChat {
 
     private void endTurn() {
         compacting = null;
-        replyTurn = null;
+        reply = null;
         if (inbox != null) {
-            inbox.expireExcept(null);
+            inbox.expireAll();
         }
 
         turnEvents++;

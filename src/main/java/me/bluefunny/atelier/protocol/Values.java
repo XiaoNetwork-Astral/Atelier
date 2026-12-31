@@ -63,6 +63,19 @@ public final class Values {
         return result;
     }
 
+    public static final int MAX_ONLY_MATCHES = 16;
+
+    public static String onlyMatch(JsonElement value, String field) {
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString() || value.getAsString().isBlank()) {
+            throw new IllegalArgumentException(field + " expects a block filter or an array of block filter strings");
+        }
+        String spec = value.getAsString();
+        if (spec.stripLeading().startsWith("[")) {
+            throw new IllegalArgumentException(field + " 需要实际数组，别包成字符串。");
+        }
+        return spec;
+    }
+
     public static String text(JsonObject object, String key, String fallback) {
         if (!object.has(key)) {
             return fallback;

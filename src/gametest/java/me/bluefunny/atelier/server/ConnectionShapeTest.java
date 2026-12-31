@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.server;
 
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -8,21 +11,38 @@ import java.util.concurrent.CompletionException;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.block.state.properties.WallSide;
 
 import me.bluefunny.atelier.edit.BiomePatch;
+import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.HistoryStorage;
+import me.bluefunny.atelier.edit.NativeBatch.Edit;
+import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
+import me.bluefunny.atelier.edit.PlayerEdit;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -54,6 +74,7 @@ public final class ConnectionShapeTest {
                 fixture.stackedWalls();
                 fixture.worldBorder();
                 fixture.paintedFence();
+                fixture.shapeReadback();
             });
             fixture.releaseCompleted(context, world);
             server.runOnServer(s -> fixture.filteredNeighbor());
@@ -86,8 +107,61 @@ public final class ConnectionShapeTest {
         }
     }
 
+    private void shapeReadback() {
+        var level = player.level();
+        var fence = new BlockPos(4, level.getMaxY() - 12, 4);
+        var neighbor = fence.east();
+        var tail = fence.south(5);
+        var original = level.getBlockState(neighbor);
+        var chunk = level.getChunkAt(fence);
+        var watched = SiteMarks.get(level);
+        var owner = UUID.randomUUID();
+        var scope = new SiteMarks.Scope(owner, "scan");
+        try {
+            for (var replacement : List.of(Blocks.DIRT, Blocks.AIR)) {
+                level.setBlock(neighbor, Blocks.STONE.defaultBlockState(), 2);
+                var shape = BlockImage.of(Blocks.OAK_FENCE.defaultBlockState()
+                        .setValue(CrossCollisionBlock.EAST, true));
+                var first = new BuildAction(UUID.randomUUID(), owner, "test", "fence", 1,
+                        List.of(new Edit(fence, ObservedBlock.read(chunk, fence), shape, null, Set.of())), Map.of());
+                var second = new BuildAction(UUID.randomUUID(), owner, "test", "tail", 1,
+                        List.of(new Edit(tail, ObservedBlock.read(chunk, tail), BlockImage.of(
+                                Blocks.STONE.defaultBlockState()))),
+                        Map.of());
+                var slices = new WorkSlices();
+                var scan = new EditScan(List.of(first, second), player, watched);
+                var result = scan.run(slices, () -> false, Set.of(),
+                        (action, edits, view, changed) -> require(changed.isEmpty(), "Initial shape did not match"),
+                        changed -> Set.copyOf(changed));
+                slices.advance();
+                level.setBlock(neighbor, replacement.defaultBlockState(), 2);
+                slices.tick(Long.MAX_VALUE);
+                require(result.join().equals(replacement == Blocks.AIR ? Set.of(fence) : Set.of()),
+                        "Shape validation reported a raw neighbor change instead of the changed output");
+                require(level.getBlockState(fence).isAir() && level.getBlockState(tail).isAir()
+                        && level.getBlockState(neighbor).is(replacement), "Preflight wrote to the world");
+            }
+
+            var temporary = watched.new Inspection();
+            temporary.stateSource(chunk, fence);
+            temporary.close();
+            watched.maintain();
+            var air = level.getBlockState(fence);
+            try {
+                PlayerEdit.by(owner, Set.of(fence),
+                        () -> level.setBlock(fence, Blocks.DIRT.defaultBlockState(), 2));
+                require(temporary.changed.isEmpty() && !watched.stale(scope, "other", fence, Fields.STATE),
+                        "A closed inspection or unsuccessful preflight remained an ownership watch");
+            } finally {
+                level.setBlock(fence, air, 2);
+            }
+        } finally {
+            level.setBlock(neighbor, original, 2);
+        }
+    }
+
     private void discard() {
-        site.design(player, "design_discard", args());
+        AccessTest.await(site, site.prepareDesign(player, "design_discard", args()));
         ids.clear();
         id = UUID.randomUUID();
     }
@@ -129,7 +203,8 @@ public final class ConnectionShapeTest {
                     "A fence exposed a block beyond the world border");
             var review = args();
             review.add("actions", AtelierPackets.designActions(ids));
-            require(site.design(player, "design_present", review).has("presented"), "Border recheck read beyond edge");
+            require(AccessTest.await(site, site.prepareDesign(player, "design_present", review)).has("presented"),
+                    "Border recheck read beyond edge");
             discard();
         } finally {
             border.setSize(size);
@@ -184,7 +259,7 @@ public final class ConnectionShapeTest {
         add(fence.east(), "stone");
         require(site.projection(args()).get(fence).getValue(CrossCollisionBlock.EAST),
                 "The biome overlay discarded an earlier fence's automatic connections");
-        rejectPaintConflict(fence, Blocks.GOLD_BLOCK.defaultBlockState(), false);
+        rejectPaintConflict(fence, Blocks.GOLD_BLOCK.defaultBlockState());
 
         var earlier = claimForPaint(196);
         var occupied = earlier.east(3);
@@ -218,26 +293,22 @@ public final class ConnectionShapeTest {
         } finally {
             level.setBlock(existing, Blocks.AIR.defaultBlockState(), 2);
         }
-        for (boolean streamed : new boolean[]{false, true}) {
-            var painted = claimForPaint(streamed ? 192 : 188);
-            var neighbor = painted.east(3);
-            add(neighbor.east(), "oak_fence");
-            paint(painted);
-            rejectPaintConflict(neighbor, Blocks.STONE.defaultBlockState(), streamed);
-        }
+        var painted = claimForPaint(192);
+        var neighbor = painted.east(3);
+        add(neighbor.east(), "oak_fence");
+        paint(painted);
+        rejectPaintConflict(neighbor, Blocks.STONE.defaultBlockState());
     }
 
-    private void rejectPaintConflict(BlockPos pos, BlockState replacement,
-            boolean streamed) {
+    private void rejectPaintConflict(BlockPos pos, BlockState replacement) {
         var review = args();
         review.add("actions", AtelierPackets.designActions(ids));
-        require(site.design(player, "design_present", review).has("presented"), "Paint review failed");
+        require(AccessTest.await(site, site.prepareDesign(player, "design_present", review)).has("presented"),
+                "Paint review failed");
         var level = player.level();
         level.setBlock(pos, replacement, 2);
         try {
-            var result = streamed
-                    ? AccessTest.await(site, site.prepareDesign(player, "design_approve", review))
-                    : site.design(player, "design_approve", review);
+            var result = AccessTest.await(site, site.prepareDesign(player, "design_approve", review));
             require("world_changed".equals(Values.text(result, "code", "")) && !result.has("confirm")
                     && !result.has("started") && level.getBlockState(pos) == replacement,
                     "Protected or stale shape conflict could be confirmed: " + result);
@@ -293,7 +364,7 @@ public final class ConnectionShapeTest {
                 require(received.has("action"), "Peer could not use a released cell: " + received);
                 require(!site.action(player, status).get("phase").getAsString().equals("stopped"),
                         "Handing off a completed cell stopped the remaining work");
-                site.design(player, "design_discard", next);
+                AccessTest.await(site, site.prepareDesign(player, "design_discard", next));
                 AccessTest.claim(site, player, peer, peerTask);
                 AccessTest.claim(site, player, conversation, task);
                 id = UUID.randomUUID();
@@ -394,7 +465,7 @@ public final class ConnectionShapeTest {
 
         // A separate read can acknowledge the current state, but cannot repair a mixed proposal.
         var marks = SiteMarks.get(level);
-        var scope = new SiteMarks.Scope(player.getUUID(), ProjectBook.get(level, player.getUUID()).selected());
+        var scope = new SiteMarks.Scope(player.getUUID(), ProjectBook.get(level, player.getUUID()).actionNamespace());
         var reader = conversation.toString();
         require(marks.stale(scope, reader, PRIOR), "Expected a changed old target");
         var match = Values.box(BlockBox.of(PRIOR));
@@ -453,7 +524,7 @@ public final class ConnectionShapeTest {
         var regions = new JsonArray();
         regions.add(area);
         selection.add("regions", regions);
-        site.selection(player, "selection_claim", selection);
+        site.claimSelection(player, selection);
         var original = AccessTest.await(site, submit(layer(0)));
         require(original.has("action") && site.projection(args()).size() == 1024, original.toString());
         var pending = submit(layer(1));
@@ -469,7 +540,7 @@ public final class ConnectionShapeTest {
         var projection = site.projection(args());
         require(projection.size() == 1024 && !projection.get(LAYER).getValue(CrossCollisionBlock.SOUTH),
                 "A released selection changed the old layer");
-        site.design(player, "design_discard", args());
+        AccessTest.await(site, site.prepareDesign(player, "design_discard", args()));
         id = UUID.randomUUID();
     }
 
@@ -547,9 +618,11 @@ public final class ConnectionShapeTest {
 
         var review = args();
         review.add("actions", AtelierPackets.designActions(ids));
-        require(site.design(player, "design_present", review).has("presented"), "Private edge blocked submission");
+        require(AccessTest.await(site, site.prepareDesign(player, "design_present", review)).has("presented"),
+                "Private edge blocked submission");
         level.setBlock(B.east(), Blocks.AIR.defaultBlockState(), 2);
-        require(!site.design(player, "design_approve", review).has("started"), "Approved changed connection");
+        require(!AccessTest.await(site, site.prepareDesign(player, "design_approve", review)).has("started"),
+                "Approved changed connection");
     }
 
     private JsonObject args() {
@@ -574,7 +647,7 @@ public final class ConnectionShapeTest {
 
     private CompletableFuture<JsonObject> submit(JsonObject args) {
         return site.submit(player, args,
-                () -> CompletableFuture.completedFuture(BuildPlan.parse(player.level(), args)));
+                () -> CompletableFuture.completedFuture(BuildPlan.request(player.level(), args)));
     }
 
     private void add(BlockPos pos, String state) {
@@ -586,8 +659,10 @@ public final class ConnectionShapeTest {
     private void commit() {
         var review = args();
         review.add("actions", AtelierPackets.designActions(ids));
-        require(site.design(player, "design_present", review).has("presented"), "Presentation rejected");
-        require(site.design(player, "design_approve", review).has("started"), "Design approval rejected");
+        require(AccessTest.await(site, site.prepareDesign(player, "design_present", review)).has("presented"),
+                "Presentation rejected");
+        require(AccessTest.await(site, site.prepareDesign(player, "design_approve", review)).has("started"),
+                "Design approval rejected");
     }
 
     private void waitForCommit(ClientGameTestContext context, TestSingleplayerContext world) {
@@ -613,6 +688,308 @@ public final class ConnectionShapeTest {
             context.waitTick();
         }
         throw new AssertionError("Shape commit timed out");
+    }
+
+    public static void linkedRepairs(ClientGameTestContext context, TestServerContext server) {
+        var fixture = server.computeOnServer(s -> new LinkedRepairs(s.getPlayerList().getPlayers().getFirst()));
+        try {
+            fixture.run(context, server);
+        } finally {
+            server.runOnServer(s -> fixture.close());
+        }
+    }
+
+    private static final class LinkedRepairs {
+        private static final BlockPos WEST = new BlockPos(15, 183, 5);
+        private static final BlockPos EAST = WEST.east();
+        private static final BlockPos ORDINARY = EAST.south(2);
+        private static final int FLAGS = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
+
+        private final ServerPlayer player;
+        private final UUID conversation = UUID.randomUUID();
+        private final HistoryStorage storage = new HistoryStorage();
+        private final ScratchSpace scratch = new ScratchSpace();
+        private final Worksite site;
+        private final List<BlockPos> cells = List.of(WEST, EAST, ORDINARY);
+
+        LinkedRepairs(ServerPlayer player) {
+            this.player = player;
+            require(scratch.canEditNbt(player), "Linked repairs need the enabled NBT test policy");
+            site = new Worksite(player, new HashMap<>(), storage, scratch);
+
+            var level = player.level();
+            require(cells.stream().allMatch(level::isEmptyBlock), "Linked repair fixture is occupied");
+            var chest = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.NORTH);
+            level.setBlock(WEST, chest.setValue(ChestBlock.TYPE, ChestType.LEFT), FLAGS);
+            level.setBlock(EAST, chest.setValue(ChestBlock.TYPE, ChestType.RIGHT), FLAGS);
+            inventory(WEST, Items.DIAMOND, 2);
+            inventory(EAST, Items.GOLD_INGOT, 7);
+            AccessTest.claim(site, player, conversation, UUID.randomUUID(), WEST, EAST, ORDINARY);
+        }
+
+        private void run(ClientGameTestContext context, TestServerContext server) {
+            var earlier = UUID.randomUUID();
+            var right = plan(context, server, earlier, EAST, "iron_ingot", null);
+            server.runOnServer(s -> commit(earlier, right));
+            awaitWrites(context, server, "complete", right);
+
+            var later = UUID.randomUUID();
+            var left = plan(context, server, later, WEST, "stone", null);
+            var ordinary = server.computeOnServer(s -> AccessTest.await(site, ordinary(later, "bricks")));
+            server.runOnServer(s -> commit(later, left, ordinary));
+            awaitWrites(context, server, "complete", left, ordinary);
+
+            var repair = UUID.randomUUID();
+            var ordinaryRetry = server.computeOnServer(s -> {
+                checkInventory(WEST, Items.STONE, 3);
+                checkInventory(EAST, Items.IRON_INGOT, 3);
+                PlayerEdit.by(player.getUUID(), Set.of(WEST, EAST, ORDINARY), () -> {
+                    inventory(WEST, Items.DIAMOND, 4);
+                    inventory(EAST, Items.GOLD_INGOT, 8);
+                    return player.level().setBlock(ORDINARY, Blocks.DIRT.defaultBlockState(), FLAGS);
+                });
+
+                var report = verify(later);
+                var differences = differences(report, WEST, ORDINARY);
+                require(Values.flag(differences.get(WEST), "requiresReplan", false)
+                        && !Values.flag(differences.get(ORDINARY), "requiresReplan", false), report.toString());
+                var choose = decision(later, repair, report, ORDINARY);
+                var receipt = AccessTest.await(site, site.repair(player, choose));
+                require(receipt.get("planned").getAsInt() == 1, receipt.toString());
+                commit(repair, receipt);
+                return receipt;
+            });
+            awaitWrites(context, server, "complete", ordinaryRetry);
+
+            var revision = UUID.randomUUID();
+            server.runOnServer(s -> {
+                checkInventory(WEST, Items.DIAMOND, 4);
+                checkInventory(EAST, Items.GOLD_INGOT, 8);
+                require(player.level().getBlockState(ORDINARY).is(Blocks.BRICKS),
+                        "Independent repair did not restore its target");
+                var report = verify(later);
+                differences(report, WEST);
+                var choose = decision(later, revision, report, WEST);
+                require(Values.flag(site.repairReport(player, "repair_replan", choose), "replan", false),
+                        "Failed to select just the left inventory difference");
+                var read = args(revision);
+                read.remove("review");
+                read.addProperty("op", "read");
+                read.add("at", Values.point(WEST));
+                var visible = AccessTest.await(site, NbtTools.call(player, site, scratch, read, 0L));
+                require(Values.required(visible, "snbt").contains("diamond"), visible.toString());
+            });
+
+            var corrected = plan(context, server, revision, WEST, "stone", null);
+            server.runOnServer(s -> commit(revision, corrected));
+            awaitWrites(context, server, "complete", corrected);
+            server.runOnServer(s -> {
+                checkInventory(WEST, Items.STONE, 3);
+                checkInventory(EAST, Items.GOLD_INGOT, 8);
+                require(player.level().getBlockState(ORDINARY).is(Blocks.BRICKS),
+                        "Replanning the left half disturbed the earlier repair");
+                differences(verify(later));
+                differences(verify(earlier), EAST);
+            });
+
+            var failedDesign = UUID.randomUUID();
+            var rejected = plan(context, server, failedDesign, WEST, "copper_ingot", "stone");
+            server.runOnServer(s -> {
+                commit(failedDesign, rejected);
+                inventory(EAST, Items.GOLD_INGOT, 9);
+                player.level().setBlock(ORDINARY, Blocks.DIRT.defaultBlockState(), FLAGS);
+            });
+            awaitWrites(context, server, "conflict", rejected);
+            server.runOnServer(s -> {
+                checkInventory(WEST, Items.STONE, 3);
+                checkInventory(EAST, Items.GOLD_INGOT, 9);
+                require(player.level().getBlockState(ORDINARY).is(Blocks.DIRT), "Rejected write changed the world");
+                checkConflictPages(Values.id(rejected, "action"));
+            });
+        }
+
+        private JsonObject args(UUID version) {
+            var args = new JsonObject();
+            args.addProperty("conversation", conversation.toString());
+            args.addProperty("agent", "Codex@" + conversation);
+            args.addProperty("review", version.toString());
+            args.addProperty("version", version.toString());
+            return args;
+        }
+
+        private JsonObject plan(ClientGameTestContext context, TestServerContext server, UUID version, BlockPos pos,
+                String item, String second) {
+            var request = server.computeOnServer(s -> {
+                var input = args(version);
+                input.addProperty("request", UUID.randomUUID().toString());
+                var nbt = JsonParser.parseString("""
+                        {"set":[{"path":["Items"],"value":"[{Slot:0b,id:'minecraft:%s',count:3}]"}]}
+                        """.formatted(item));
+                if (second == null) {
+                    input.addProperty("op", "patch");
+                    input.add("at", Values.point(pos));
+                    input.add("nbt", nbt);
+                    return NbtTools.call(player, site, scratch, input, 0L);
+                }
+
+                var parts = new JsonArray();
+                var chest = part(pos, "chest[facing=north,type=left]");
+                chest.add("nbt", nbt);
+                parts.add(chest);
+                parts.add(part(ORDINARY, second));
+                input.add("parts", parts);
+                return site.build(player, input);
+            });
+            for (int i = 0; i < 320; i++) {
+                if (server.computeOnServer(s -> {
+                    scratch.maintain(s);
+                    site.tick();
+                    return request.isDone();
+                })) {
+                    var receipt = request.join();
+                    require("preview".equals(Values.text(receipt, "phase", ""))
+                            && receipt.get("planned").getAsInt() == (second == null ? 1 : 2), receipt.toString());
+                    return receipt;
+                }
+                context.waitTick();
+            }
+            throw new AssertionError("Linked NBT proposal timed out");
+        }
+
+        private static JsonObject part(BlockPos pos, String state) {
+            var part = Values.box(BlockBox.of(pos));
+            part.addProperty("block", state);
+            return part;
+        }
+
+        private CompletableFuture<JsonObject> ordinary(UUID version, String state) {
+            var input = args(version);
+            var parts = new JsonArray();
+            parts.add(part(ORDINARY, state));
+            input.add("parts", parts);
+            return site.build(player, input);
+        }
+
+        private void commit(UUID version, JsonObject... receipts) {
+            var review = args(version);
+            var ids = new LinkedHashSet<String>();
+            for (var receipt : receipts) {
+                ids.add(Values.required(receipt, "action"));
+            }
+            review.add("actions", AtelierPackets.designActions(ids));
+            var presented = AccessTest.await(site, site.prepareDesign(player, "design_present", review));
+            require(Values.flag(presented, "presented", false), presented.toString());
+            var approved = AccessTest.await(site, site.prepareDesign(player, "design_approve", review));
+            require(Values.flag(approved, "started", false), approved.toString());
+        }
+
+        private void awaitWrites(ClientGameTestContext context, TestServerContext server, String phase,
+                JsonObject... receipts) {
+            for (int i = 0; i < 120; i++) {
+                if (server.computeOnServer(s -> {
+                    site.tick();
+                    for (var receipt : receipts) {
+                        var args = new JsonObject();
+                        args.addProperty("conversation", conversation.toString());
+                        args.add("action", receipt.get("action"));
+                        var status = site.action(player, args);
+                        var observed = Values.required(status, "phase");
+                        if (!observed.equals(phase)) {
+                            require(Set.of("queued", "running").contains(observed), status.toString());
+                            return false;
+                        }
+                    }
+                    return true;
+                })) {
+                    return;
+                }
+                context.waitTick();
+            }
+            throw new AssertionError("Linked repair action did not reach " + phase);
+        }
+
+        private JsonObject verify(UUID version) {
+            var input = args(version);
+            input.addProperty("design", version.toString());
+            return AccessTest.await(site, site.verify(player, input));
+        }
+
+        private JsonObject decision(UUID source, UUID review, JsonObject report, BlockPos pos) {
+            var input = args(review);
+            input.addProperty("design", source.toString());
+            input.addProperty("reason", "Restore the verified target at this cell");
+            input.add("ticket", report.get("ticket"));
+            var positions = new JsonArray();
+            positions.add(Values.point(pos));
+            input.add("positions", positions);
+            return input;
+        }
+
+        private static Map<BlockPos, JsonObject> differences(JsonObject report, BlockPos... expected) {
+            var differences = new HashMap<BlockPos, JsonObject>();
+            for (var row : report.getAsJsonArray("differences")) {
+                var difference = row.getAsJsonObject();
+                differences.put(Values.point(difference, "at"), difference);
+            }
+            require(report.get("remaining").getAsInt() == expected.length
+                    && differences.keySet().equals(Set.of(expected)), report.toString());
+            return differences;
+        }
+
+        private void checkConflictPages(UUID action) {
+            var query = new JsonObject();
+            query.addProperty("conversation", conversation.toString());
+            query.addProperty("op", "details");
+            query.addProperty("action", action.toString());
+            query.addProperty("limit", 1);
+            var archived = new Worksite(player, new HashMap<>(), storage);
+            for (boolean archive : List.of(false, true)) {
+                var points = new LinkedHashSet<BlockPos>();
+                for (int offset = 0; offset < 2; offset++) {
+                    query.addProperty("offset", offset);
+                    var details = (archive ? archived : site).action(player, query);
+                    require(Values.flag(details, "archived", false) == archive
+                            && (!archive || Values.flag(details, "conflictsAvailable", false))
+                            && details.get("planned").getAsInt() == 2 && details.get("processed").getAsInt() == 2
+                            && details.get("skipped").getAsInt() == 2 && details.get("changed").getAsInt() == 0
+                            && details.get("conflictsTotal").getAsInt() == 2, details.toString());
+                    var conflicts = details.getAsJsonArray("conflicts");
+                    require(conflicts.size() == 1
+                            && points.add(Values.point(conflicts.get(0).getAsJsonObject(), "at"))
+                            && (offset == 0
+                                    ? details.get("conflictsNextOffset").getAsInt() == 1
+                                    : !details.has("conflictsNextOffset")),
+                            details.toString());
+                }
+                require(points.equals(Set.of(WEST, ORDINARY)), "Companion leaked into conflict pages: " + points);
+            }
+        }
+
+        private void inventory(BlockPos pos, Item item, int count) {
+            var chest = (Container) player.level().getBlockEntity(pos);
+            chest.setItem(0, new ItemStack(item, count));
+        }
+
+        private void checkInventory(BlockPos pos, Item item, int count) {
+            var stack = ((Container) player.level().getBlockEntity(pos)).getItem(0);
+            require(stack.is(item) && stack.getCount() == count, "Unexpected inventory at " + pos + ": " + stack);
+        }
+
+        private void close() {
+            try {
+                site.stop("End linked repairs test");
+            } finally {
+                scratch.leave(null);
+                storage.close();
+                var level = player.level();
+                for (var pos : cells) {
+                    if (level.getBlockEntity(pos) instanceof Container container) {
+                        container.clearContent();
+                    }
+                    level.setBlock(pos, Blocks.AIR.defaultBlockState(), FLAGS);
+                }
+            }
+        }
     }
 
     private static void require(boolean check, String why) {

@@ -68,8 +68,9 @@ class RasterCameraTest {
         RasterCamera camera = new RasterCamera(new View(0, 2, 0, 0, 0, 0, 90, 4, 64, 64));
         camera.quad(v(-1, 0, -1, 0xffff0000), v(1, 0, -1, 0xffff0000),
                 v(1, 0, -0.2, 0xffff0000), v(-1, 0, -0.2, 0xffff0000), WHITE);
-        assertEquals(0xffff0000, camera.image().getRGB(32, 24));
-        assertNotEquals(0xffff0000, camera.image().getRGB(32, 40));
+        BufferedImage image = camera.image();
+        assertEquals(0xffff0000, image.getRGB(32, 24));
+        assertNotEquals(0xffff0000, image.getRGB(32, 40));
     }
 
     @Test
@@ -114,8 +115,9 @@ class RasterCameraTest {
         camera.quad(new Vertex(-1, -1, -2, 0, 1, 0xff80ffff),
                 new Vertex(1, -1, -2, 1, 1, 0xff80ffff), new Vertex(1, 1, -2, 1, 0, 0xff80ffff),
                 new Vertex(-1, 1, -2, 0, 0, 0xff80ffff), texture);
-        assertEquals(0xff800000, camera.image().getRGB(24, 32));
-        assertEquals(0xff00ff00, camera.image().getRGB(40, 32));
+        BufferedImage image = camera.image();
+        assertEquals(0xff800000, image.getRGB(24, 32));
+        assertEquals(0xff00ff00, image.getRGB(40, 32));
     }
 
     @Test

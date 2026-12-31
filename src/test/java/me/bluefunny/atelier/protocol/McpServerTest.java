@@ -27,19 +27,35 @@ final class McpServerTest {
     @Test
     void callerComesOnlyFromTransportMetadata() {
         var seen = new ArrayList<McpServer.Caller>();
-        var server = new McpServer(() -> ToolCatalog.managedTools(true), (name, args, caller) -> {
+        var server = new McpServer(() -> ToolCatalog.managedTools(true, true), (name, args, caller) -> {
             seen.add(caller);
             return CompletableFuture.completedFuture(toolResult());
         }, false);
         server.handle(request("1", "tools/call", """
                 {"name":"atelier_context","arguments":{"threadId":"forged","_meta":{"threadId":"other"}}}
                 """)).join();
-        server.handle(request("2", "tools/call",
-                """
-                        {"name":"atelier_context","arguments":{"threadId":"forged"},"_meta":{"threadId":"lead","sessionId":"run","itemId":"1"}}
-                        """))
-                .join();
-        assertEquals(List.of(new McpServer.Caller("", "", ""), new McpServer.Caller("lead", "run", "1")), seen);
+        server.handle(request("2", "tools/call", """
+                {"name":"atelier_context","arguments":{"threadId":"forged"},
+                 "_meta":{"threadId":"lead","sessionId":"run"}}
+                """)).join();
+        assertEquals(List.of(new McpServer.Caller("", ""), new McpServer.Caller("lead", "run")), seen);
+    }
+
+    @Test
+    void invalidAndUnknownToolCallsCannotBecomeBindingCandidates() {
+        var checks = new AtomicInteger();
+        var server = server((name, args) -> CompletableFuture.completedFuture(toolResult()));
+        for (String params : List.of("{\"name\":\"unknown\"}", "{\"name\":\"survey\",\"arguments\":[]}", """
+                {"name":"survey","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}
+                """)) {
+            var request = response(request("1", "tools/call", params));
+            var rejected = response(server.dispatch(request, new McpServer.Caller("lead", "host"), () -> {
+                checks.incrementAndGet();
+                return McpServer.unavailableTool("waiting_for_binding", "Wait for the player.");
+            }).join());
+            assertEquals(-32602, rejected.getAsJsonObject("error").get("code").getAsInt());
+        }
+        assertEquals(0, checks.get());
     }
 
     @Test
@@ -53,16 +69,113 @@ final class McpServerTest {
     }
 
     @Test
-    void onlyCodexAttachableCatalogAdvertisesHistoricalSelectionLookup() throws Exception {
-        var server = new McpServer(ToolCatalog.tools(true),
-                (name, arguments) -> CompletableFuture.completedFuture(toolResult()));
-        var published = result(server.handle(request("1", "tools/list", "{}")).get()).getAsJsonArray("tools");
-        assertEquals(ToolCatalog.tools().size(), published.size());
-        assertFalse(contextSchema(ToolCatalog.tools()).getAsJsonObject("properties").has("message_id"));
-        var schema = contextSchema(published);
-        assertTrue(schema.getAsJsonObject("properties").getAsJsonObject("message_id")
-                .get("description").getAsString().contains("仅增强 Codex"));
-        assertFalse(schema.has("required"));
+    void onlyCodexAppServerCompatibleCatalogAdvertisesHistoricalSelectionLookup() throws Exception {
+        for (boolean codexSnapshots : new boolean[]{false, true}) {
+            var catalog = codexSnapshots ? ToolCatalog.managedTools(true, true) : ToolCatalog.tools();
+            var server = new McpServer(catalog, (name, arguments) -> CompletableFuture.completedFuture(toolResult()));
+            var published = result(server.handle(request("1", "tools/list", "{}")).get()).getAsJsonArray("tools");
+            var schema = contextSchema(published);
+            var properties = schema.getAsJsonObject("properties");
+            assertEquals(codexSnapshots, properties.has("message_id"));
+            var discover = result(server.handle(request("2", "server/discover", modernParams())).get());
+            String instructions = discover.get("instructions").getAsString();
+            for (String detail : List.of("Codex App Server", "submittedMessages", "clientUserMessageId",
+                    "顶层 message_id")) {
+                assertEquals(codexSnapshots, instructions.contains(detail), detail);
+            }
+            assertTrue(instructions.contains("atelier_context"));
+            assertEquals(!codexSnapshots, instructions.contains("atelier_message"));
+            assertEquals(!codexSnapshots, instructions.contains("playerMessages"));
+            assertEquals(!codexSnapshots, instructions.contains("op=report"));
+            assertEquals(codexSnapshots, instructions.contains("正文回复"));
+            assertEquals(codexSnapshots, instructions.contains("atelier_agent_reply"));
+            if (codexSnapshots) {
+                assertEquals("string", properties.getAsJsonObject("message_id").get("type").getAsString());
+                assertFalse(schema.has("required")
+                        && schema.getAsJsonArray("required").contains(new JsonPrimitive("message_id")));
+            }
+        }
+    }
+
+    @Test
+    void mcpDiscoveryAdvertisesExplicitLiveUpdatesOnlyToTheLead() throws Exception {
+        for (var role : ToolRole.values()) {
+            var catalog = role.scope(ToolCatalog.managedTools(false, true));
+            var server = new McpServer(catalog, (name, args) -> CompletableFuture.completedFuture(toolResult()));
+            var published = result(server.handle(request("1", "tools/list", "{}")).get()).getAsJsonArray("tools");
+            var team = published.asList().stream().map(element -> element.getAsJsonObject())
+                    .filter(tool -> tool.get("name").getAsString().equals("atelier_team")).findFirst().orElseThrow();
+            var fields = team.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            var operations = fields.getAsJsonObject("op").getAsJsonArray("enum");
+            boolean lead = role == ToolRole.LEAD;
+            assertEquals(lead, operations.contains(new JsonPrimitive("update")));
+            assertFalse(operations.contains(new JsonPrimitive("outline")));
+            assertTrue(operations.contains(new JsonPrimitive("delegate")));
+            assertTrue(fields.has("area"));
+            assertTrue(fields.has("selection"));
+            for (String field : List.of("at", "radius", "from", "to")) {
+                assertEquals(lead, fields.has(field), field);
+            }
+
+            var discover = result(server.handle(request("2", "server/discover", modernParams())).get());
+            String instructions = discover.get("instructions").getAsString();
+            assertEquals(lead, instructions.contains("team update"));
+            assertFalse(instructions.contains("team outline"));
+        }
+    }
+
+    @Test
+    void workerCatalogDoesNotDispatchLeadToolsButRetainsTheSessionOwnedReplyPath() throws Exception {
+        var calls = new ArrayList<String>();
+        var workerTools = ToolRole.BUILDER.scope(ToolCatalog.managedTools(true, true));
+        var server = new McpServer(() -> workerTools, (name, args, caller) -> {
+            calls.add(name);
+            var denied = toolResult();
+            denied.addProperty("isError", true);
+            return CompletableFuture.completedFuture(denied);
+        }, false, "atelier_message");
+        var initialized = result(server.handle(request("1", "initialize",
+                "{\"protocolVersion\":\"2025-11-25\"}")).get());
+        String instructions = initialized.get("instructions").getAsString();
+        assertFalse(instructions.contains("atelier_message"));
+        assertFalse(instructions.contains("atelier_agent_reply"));
+        assertFalse(instructions.contains("message_id"));
+        assertFalse(instructions.contains("project resume"));
+
+        var project = response(server.handle(request("2", "tools/call", """
+                {"name":"atelier_project","arguments":{"op":"history","region":1}}
+                """)).get());
+        assertEquals(-32602, project.getAsJsonObject("error").get("code").getAsInt());
+        assertTrue(calls.isEmpty());
+
+        var reply = result(server.handle(request("3", "tools/call", """
+                {"name":"atelier_message","arguments":{"text":"reply"}}
+                """)).get());
+        assertTrue(reply.get("isError").getAsBoolean());
+        assertEquals(List.of("atelier_message"), calls);
+    }
+
+    @Test
+    void managedHelpMatchesImageAvailabilityWithoutLosingTextSurveyHelp() {
+        for (var role : ToolRole.values()) {
+            var capture = new JsonPrimitive("capture");
+            var textTopics = ToolCatalog.help("context", false, true, role).getAsJsonArray("topics");
+            assertFalse(textTopics.contains(capture));
+            assertTrue(textTopics.contains(new JsonPrimitive("survey")));
+            var error = Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.help("capture", false, true, role));
+            assertTrue(error.getMessage().contains("Images disabled"));
+
+            String textSurvey = ToolCatalog.help("survey", false, true, role).get("usage").getAsString();
+            String imageSurvey = ToolCatalog.help("survey", true, true, role).get("usage").getAsString();
+            assertFalse(textSurvey.contains("options.image"));
+            assertTrue(textSurvey.contains("options.interval"));
+            assertTrue(imageSurvey.contains("options.image=true"));
+            assertTrue(ToolCatalog.help("context", true, true, role).getAsJsonArray("topics").contains(capture));
+            var example = ToolCatalog.help("capture", true, true, role).getAsJsonArray("examples")
+                    .get(0).getAsJsonObject();
+            assertEquals(role != ToolRole.OBSERVER, example.has("save"));
+        }
     }
 
     private static JsonObject contextSchema(JsonArray tools) {
@@ -97,7 +210,6 @@ final class McpServerTest {
                 .getAsJsonObject("io.modelcontextprotocol/serverInfo").get("name").getAsString());
         assertEquals(System.getProperty("atelier.test.version", "0.1.0-dev"), discover.getAsJsonObject("_meta")
                 .getAsJsonObject("io.modelcontextprotocol/serverInfo").get("version").getAsString());
-
         JsonObject supported = result(server.handle(request("4", "tools/list", modernParams())).get());
         for (var response : List.of(discover, supported)) {
             assertEquals("complete", response.get("resultType").getAsString());
@@ -156,11 +268,16 @@ final class McpServerTest {
         assertEquals(-32603, synchronousError.get("code").getAsInt());
         assertEquals("Tool invocation failed", synchronousError.get("message").getAsString());
         assertFalse(synchronousError.get("message").getAsString().contains("failure"));
+        assertEquals("outcome_unknown", synchronousError.getAsJsonObject("data").get("state").getAsString());
+        assertFalse(synchronousError.getAsJsonObject("data").get("retryable").getAsBoolean());
 
         McpServer asynchronousFailure = new McpServer(tools,
                 (name, arguments) -> CompletableFuture.failedFuture(new IllegalStateException("failure")));
-        assertEquals(-32603, response(asynchronousFailure.handle(request("2", "tools/call",
-                "{\"name\":\"survey\"}")).get()).getAsJsonObject("error").get("code").getAsInt());
+        var asynchronousError = response(asynchronousFailure.handle(request("2", "tools/call",
+                "{\"name\":\"survey\"}")).get()).getAsJsonObject("error");
+        assertEquals(-32603, asynchronousError.get("code").getAsInt());
+        assertEquals("outcome_unknown", asynchronousError.getAsJsonObject("data").get("state").getAsString());
+        assertFalse(asynchronousError.getAsJsonObject("data").get("retryable").getAsBoolean());
     }
 
     @Test
@@ -202,28 +319,26 @@ final class McpServerTest {
 
     @Test
     void channelIsOptInAndEventPreservesMessageAndSelection() throws Exception {
-        JsonArray tools = new JsonArray();
+        JsonArray tools = ToolCatalog.tools();
         McpServer regular = new McpServer(tools, (name, args) -> CompletableFuture.completedFuture(toolResult()));
         McpServer channel = new McpServer(tools, (name, args) -> CompletableFuture.completedFuture(toolResult()), true);
         JsonObject normal = result(
                 regular.handle(request("1", "initialize", "{\"protocolVersion\":\"2025-11-25\"}")).get());
         assertFalse(normal.getAsJsonObject("capabilities").has("experimental"));
         String instructions = normal.get("instructions").getAsString();
-        assertTrue(instructions.contains(BuildingGuidance.INSTRUCTIONS));
-        assertTrue(instructions.contains("游戏对话只显示纯文本"));
-        assertTrue(instructions.contains("submittedMessages"));
-        assertFalse(instructions.contains("切换到增强 Codex"));
-        assertTrue(instructions.contains("atelier_message"));
-        assertTrue(instructions.contains("玩家停工后仅本会话"));
-        assertFalse(BuildingGuidance.INSTRUCTIONS.contains("submittedMessages"));
-        assertFalse(BuildingGuidance.INSTRUCTIONS.contains("atelier_message"));
-        assertTrue(BuildingGuidance.INSTRUCTIONS.contains("输入已有 selection 时直接使用"));
+        for (String detail : List.of("用玩家的语言和纯文本回复", "输入已有 selection 时使用提交时的选点", "playerMessages",
+                "atelier_message")) {
+            assertTrue(instructions.contains(detail), detail);
+        }
         JsonObject enabled = result(
                 channel.handle(request("1", "initialize", "{\"protocolVersion\":\"2025-11-25\"}")).get());
         assertEquals(0, enabled.getAsJsonObject("capabilities").getAsJsonObject("experimental")
                 .getAsJsonObject("claude/channel").size());
-        assertTrue(enabled.get("instructions").getAsString().contains("atelier_message"));
-        assertFalse(enabled.get("instructions").getAsString().contains("message_id"));
+        String channelInstructions = enabled.get("instructions").getAsString();
+        assertTrue(channelInstructions.contains("atelier_message"));
+        assertTrue(channelInstructions.contains("Channel 事件自带提交时的 selection"));
+        assertFalse(channelInstructions.contains("playerMessages"));
+        assertFalse(channelInstructions.contains("message_id"));
         JsonObject selection = JsonParser.parseString("{\"point\":[1,2,3]}").getAsJsonObject();
         Mailbox.Message message = new Mailbox.Message(42, "原话\n\"quoted\"", selection);
         selection.addProperty("later", true);
@@ -250,8 +365,6 @@ final class McpServerTest {
                 .getAsJsonArray("tools").size());
         assertEquals(-32602, response(server.handle(request("3", "tools/call", "{\"name\":\"survey\"}"))
                 .get()).getAsJsonObject("error").get("code").getAsInt());
-        assertTrue(result(server.handle(request("4", "server/discover", "{}"))
-                .get()).get("instructions").getAsString().contains("submittedMessages"));
     }
 
     @Test
@@ -262,7 +375,10 @@ final class McpServerTest {
         }
 
         String action = ToolCatalog.help("action").get("usage").getAsString();
-        assertTrue(action.contains("unconfirmedActions"));
+        for (String field : List.of("excludedNextOffset", "conflictsNextOffset", "nextNbtCursor",
+                "options.nbtCursor")) {
+            assertTrue(action.contains(field), field);
+        }
         String project = ToolCatalog.help("project").get("usage").getAsString();
         for (String field : List.of("openTasks", "review", "changedStates", "unknown", "conflictsAvailable=false")) {
             assertTrue(project.contains(field), field);
@@ -285,7 +401,7 @@ final class McpServerTest {
 
     @Test
     void publishedExamplesMatchTheirOwnToolAndOperation() {
-        for (var name : List.of("axiom", "axiom_query", "axiom_edit", "structure")) {
+        for (var name : List.of("axiom", "axiom_query", "axiom_edit", "structure", "scratch")) {
             var help = ToolCatalog.help(name);
             var examples = help.getAsJsonArray("examples");
             assertFalse(examples.isEmpty());
@@ -297,16 +413,318 @@ final class McpServerTest {
         var query = ToolCatalog.help("axiom_query");
         assertFalse(query.toString().contains("pace"));
         var example = query.getAsJsonArray("examples").get(0).getAsJsonObject();
-        example.add("options", new JsonObject());
-        Assertions.assertThrows(IllegalArgumentException.class,
+        example.add("options", JsonParser.parseString("{'source':'world'}"));
+        var queryError = Assertions.assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.expandOptions("atelier_axiom_query", example));
+        assertTrue(queryError.getMessage().contains("options"));
         var structure = ToolCatalog.help("structure").getAsJsonArray("examples");
 
         for (var entry : structure) {
             var args = entry.getAsJsonObject();
-            args.getAsJsonObject("options").addProperty(args.has("at") ? "preview" : "air", true);
-            Assertions.assertThrows(IllegalArgumentException.class,
+            if ("inspect".equals(args.get("op").getAsString())) {
+                continue;
+            }
+            String key = args.has("at") ? "preview" : "air";
+            args.getAsJsonObject("options").addProperty(key, true);
+            var error = Assertions.assertThrows(IllegalArgumentException.class,
                     () -> ToolCatalog.expandOptions("atelier_structure", args));
+            assertTrue(error.getMessage().contains("options." + key));
+        }
+    }
+
+    @Test
+    void nativeShapeUsesItsEntrypointSpecificFilterAndAlignmentFields() {
+        var shape = JsonParser.parseString("""
+                {"type":"cuboid","center":[3,64,5],"size":[2,1,4],"block":"stone",
+                 "options":{"only":["oak_stairs[facing=east]","air"],"centerEvenDiameters":false}}
+                """).getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_shape", shape);
+        assertEquals(JsonParser.parseString("""
+                {"type":"cuboid","center":[3,64,5],"size":[2,1,4],"block":"stone",
+                 "only":["oak_stairs[facing=east]","air"],"centerEvenDiameters":false}
+                """), shape);
+
+        var axiom = JsonParser.parseString("""
+                {"op":"shape","from":[0,64,0],"to":[6,64,8],
+                 "config":{"type":"cuboid","center":[3,64,5],"size":[2,1,4],"block":"stone",
+                           "only":["oak_stairs[facing=east]","air"],"centerEvenDiameters":false}}
+                """).getAsJsonObject();
+        var expected = axiom.deepCopy();
+        ToolCatalog.expandOptions("atelier_axiom_edit", axiom);
+        assertEquals(expected, axiom);
+
+        for (var field : List.of("only", "centerEvenDiameters")) {
+            var invalid = axiom.deepCopy();
+            var options = new JsonObject();
+            options.add(field, invalid.getAsJsonObject("config").remove(field));
+            invalid.add("options", options);
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_axiom_edit", invalid));
+        }
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_shape", shape));
+
+        var wrongType = axiom.deepCopy();
+        wrongType.getAsJsonObject("config").addProperty("centerEvenDiameters", "false");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_edit", wrongType));
+    }
+
+    @Test
+    void rejectsMalformedOnlyBeforeFlatteningOptions() {
+        for (String only : List.of("[]", "[\"stone\",42]", "\"[\\\"stone\\\"]\"", "null",
+                "[" + "\"stone\",".repeat(16) + "\"air\"]")) {
+            var args = JsonParser.parseString("""
+                    {"type":"cuboid","center":[3,64,5],"size":[2,1,4],"block":"stone","options":{"only":%s}}
+                    """.formatted(only)).getAsJsonObject();
+            var request = args.deepCopy();
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_shape", args), only);
+            assertEquals(request, args);
+        }
+    }
+
+    @Test
+    void buildRetainsBothTheBatchAndPartFilters() {
+        var args = JsonParser.parseString("""
+                {"parts":[{"from":[4,65,7],"block":"stone","only":"oak_stairs[facing=east]"}],
+                 "options":{"only":["oak_stairs[half=bottom]","air"]}}
+                """).getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_build", args);
+        ToolCatalog.checkBuildParts(args);
+        assertEquals(JsonParser.parseString("""
+                {"parts":[{"from":[4,65,7],"block":"stone","only":"oak_stairs[facing=east]"}],
+                 "only":["oak_stairs[half=bottom]","air"]}
+                """), args);
+    }
+
+    @Test
+    void scratchReadRejectsEitherMissingEndpointButCanReadBlockDataAlongsidePages() {
+        var read = JsonParser.parseString("""
+                {"op":"read","lease":"trial","from":[1,0,2],"to":[7,5,8],"at":[2,1,3],
+                 "source":"design","offset":16}
+                """).getAsJsonObject();
+        var expected = read.deepCopy();
+        ToolCatalog.expandOptions("atelier_scratch", read);
+        assertEquals(expected, read);
+
+        for (var key : List.of("from", "to")) {
+            var oneSided = read.deepCopy();
+            oneSided.remove(key);
+            var request = oneSided.deepCopy();
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_scratch", oneSided));
+            assertEquals(request, oneSided);
+        }
+    }
+
+    @Test
+    void scratchRequestLookupOnlyAcceptsAnAllocationKeyForStatus() {
+        String request = "3d344750-85a3-4554-9af9-fa2dd52b9e50";
+        var allocate = new JsonObject();
+        allocate.addProperty("op", "allocate");
+        allocate.addProperty("preset", "small");
+        allocate.addProperty("request", request);
+        ToolCatalog.expandOptions("atelier_scratch", allocate);
+
+        var lookup = new JsonObject();
+        lookup.addProperty("op", "read");
+        lookup.addProperty("request", allocate.get("request").getAsString());
+        ToolCatalog.expandOptions("atelier_scratch", lookup);
+
+        for (var extra : List.of(
+                "{\"lease\":\"c8d927d3-4278-4750-b66a-dc4bc2d17ce2\"}",
+                "{\"from\":[0,0,0],\"to\":[1,1,1]}",
+                "{\"at\":[0,0,0]}",
+                "{\"source\":\"result\"}",
+                "{\"offset\":16}")) {
+            var withSelector = JsonParser.parseString(extra).getAsJsonObject();
+            withSelector.addProperty("op", "read");
+            withSelector.addProperty("request", request);
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_scratch", withSelector));
+        }
+
+        for (var args : List.of(allocate, lookup)) {
+            args.addProperty("request", "not-an-allocation-id");
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_scratch", args));
+        }
+
+        lookup.remove("request");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_scratch", lookup));
+    }
+
+    @Test
+    void scratchCopyKeepsAirPolicyExplicitAndLimitsBaselineRefreshToWorldImports() {
+        var copy = JsonParser.parseString("""
+                {"op":"import","lease":"trial","from":[2,64,7],"target":[0,0,0],"includeAir":false}
+                """).getAsJsonObject();
+        var expected = copy.deepCopy();
+        ToolCatalog.expandOptions("atelier_scratch", copy);
+        assertEquals(expected, copy);
+
+        copy.addProperty("refresh", true);
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_scratch", copy));
+        copy.addProperty("source", "world");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_scratch", copy));
+
+        copy.remove("includeAir");
+        expected = copy.deepCopy();
+        ToolCatalog.expandOptions("atelier_scratch", copy);
+        assertEquals(expected, copy);
+        copy.addProperty("op", "export");
+        copy.addProperty("source", "design");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_scratch", copy));
+    }
+
+    @Test
+    void axiomQueryPagingRetainsTheOriginalCompositeSelection() {
+        var query = JsonParser.parseString("""
+                {"op":"mask","from":[1,64,3],"to":[30,66,9],"source":"world",
+                 "config":{"match":"oak_stairs[facing=east]"},
+                 "selector":{"op":"box_select","config":{"box":{"from":[1,64,3],"to":[20,66,9]}},
+                             "steps":[{"combine":"subtract","op":"mask","config":{"match":"oak_stairs[half=top]"}}]},
+                 "sampleOffset":16,"stateOffset":48,"biomeOffset":0}
+                """).getAsJsonObject();
+        var original = query.deepCopy();
+        ToolCatalog.expandOptions("atelier_axiom_query", query);
+        assertEquals(original, query);
+
+        query.addProperty("sampleOffset", -1);
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", query));
+
+        var ruler = JsonParser.parseString("""
+                {"op":"ruler","from":[1,64,3],"to":[2,64,3],"config":{"points":[[1,64,3],[2,64,3]]},"sampleOffset":16}
+                """).getAsJsonObject();
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", ruler));
+    }
+
+    @Test
+    void sharedNotesAreLeadOnlyVersionedAndNeverImplicitlyClearOtherPlayers() {
+        var request = JsonParser.parseString("""
+                {"op":"annotation","config":{"scope":"shared","mode":"move",
+                 "id":"01234567-89ab-cdef-0123-456789abcdef","revision":37,"offset":[1,2,3]}}
+                """).getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_axiom_query", request);
+        var move = SharedAnnotation.parse(request);
+        assertEquals(37, move.revision());
+        assertEquals(JsonParser.parseString("""
+                {"mode":"move","offset":[1,2,3]}
+                """), move.body());
+        for (var worker : List.of(ToolRole.BUILDER, ToolRole.OBSERVER)) {
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> worker.check("atelier_axiom_query", request));
+        }
+        var config = request.getAsJsonObject("config");
+        config.remove("revision");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", request));
+        config.remove("offset");
+        config.addProperty("mode", "get");
+        ToolCatalog.expandOptions("atelier_axiom_query", request);
+        assertTrue(SharedAnnotation.readOnly(request));
+        config.remove("id");
+        config.addProperty("mode", "clear");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", request));
+        config.addProperty("mode", "list");
+        request.add("from", JsonParser.parseString("[0,64,0]"));
+        request.add("to", JsonParser.parseString("[1,66,2]"));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ToolCatalog.expandOptions("atelier_axiom_query", request));
+    }
+
+    @Test
+    void geometryAndLocalMarkerRemovalMayOmitTheCanvasButLocalDrawingNeedsIt() {
+        for (String args : List.of(
+                """
+                        {"op":"ruler","config":{"points":[[1,64,3],[2,64,3]]}}
+                        """,
+                """
+                        {"op":"annotation","config":{"mode":"erase","id":"marker"}}
+                        """,
+                """
+                        {"op":"annotation","config":{"mode":"clear"}}
+                        """)) {
+            var request = JsonParser.parseString(args).getAsJsonObject();
+            var expected = request.deepCopy();
+            ToolCatalog.expandOptions("atelier_axiom_query", request);
+            assertEquals(expected, request);
+
+            request.add("from", JsonParser.parseString("[1,64,3]"));
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_axiom_query", request));
+        }
+        for (String args : List.of(
+                """
+                        {"op":"annotation","config":{"mode":"draw","points":[[1,64,3],[2,64,3]]}}
+                        """,
+                """
+                        {"op":"mask","config":{"match":"stone"}}
+                        """)) {
+            var request = JsonParser.parseString(args).getAsJsonObject();
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_axiom_query", request));
+        }
+    }
+
+    @Test
+    void exactSurveyContinuationKeepsTheOriginalScopeAndLongOffset() {
+        for (String mode : List.of("map", "corridor", "terrain")) {
+            var request = JsonParser.parseString("""
+                    {"mode":"%s","from":[-128,64,-128],"to":[128,64,128],"load":false,
+                     "options":{"source":"world","detail":true,"offset":2147483648}}
+                    """.formatted(mode)).getAsJsonObject();
+            var expected = request.deepCopy();
+            var options = expected.remove("options").getAsJsonObject();
+            options.entrySet().forEach(field -> expected.add(field.getKey(), field.getValue()));
+            ToolCatalog.expandOptions("atelier_survey", request);
+            assertEquals(expected, request);
+        }
+        for (String args : List.of(
+                """
+                        {"mode":"map","options":{"offset":-1}}
+                        """,
+                """
+                        {"mode":"heightmap","options":{"offset":4}}
+                        """,
+                """
+                        {"mode":"terrain","options":{"offset":4}}
+                        """)) {
+            var request = JsonParser.parseString(args).getAsJsonObject();
+            var expected = request.deepCopy();
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_survey", request));
+            assertEquals(expected, request);
+        }
+    }
+
+    @Test
+    void changePageRequiresTheIssuedTicketAndAValidPageOffset() {
+        var args = JsonParser.parseString("""
+                {"op":"change_page","ticket":"3d344750-85a3-4554-9af9-fa2dd52b9e50","options":{"offset":48}}
+                """).getAsJsonObject();
+        ToolCatalog.expandOptions("atelier_action", args);
+        assertEquals(JsonParser.parseString("""
+                {"op":"change_page","ticket":"3d344750-85a3-4554-9af9-fa2dd52b9e50","offset":48}
+                """), args);
+
+        for (var invalid : List.of(
+                "{\"op\":\"change_page\",\"options\":{\"offset\":48}}",
+                "{\"op\":\"change_page\",\"ticket\":\"not-a-ticket\"}",
+                """
+                        {"op":"change_page","ticket":"3d344750-85a3-4554-9af9-fa2dd52b9e50","options":{"offset":-1}}
+                        """)) {
+            var request = JsonParser.parseString(invalid).getAsJsonObject();
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> ToolCatalog.expandOptions("atelier_action", request));
         }
     }
 

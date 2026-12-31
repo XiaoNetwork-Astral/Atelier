@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -14,6 +13,8 @@ import com.google.gson.JsonObject;
 
 /** Holds submitted messages until the tools that were already running at submission have finished. */
 public final class Mailbox {
+    public static final int INPUT_LIMIT = 8192;
+
     private final Set<Long> inFlight = new HashSet<>();
     private final List<QueuedMessage> messages = new ArrayList<>();
     private long nextToolId = 1;
@@ -34,32 +35,30 @@ public final class Mailbox {
             filter.accept(context);
         }
 
-        Message revised(Map<Long, String> edits) {
-            String value = edits.get(id);
-            return value == null || value.isBlank() || text.equals(value) ? this : new Message(id, value, context);
+        Message append(String suffix, JsonObject snapshot) {
+            if (suffix.length() >= INPUT_LIMIT - text.length()
+                    || !(snapshot == null ? context.isEmpty() : context.equals(snapshot))) {
+                return null;
+            }
+            return new Message(id, text + "\n" + suffix, context);
         }
     }
 
-    // Hold only the player's unsent entries. A child may still need to ask the lead a question.
-    public synchronized Set<Long> hold(Set<Long> ids) {
-        var held = new HashSet<Long>();
-        for (var entry : messages) {
-            if (ids.contains(entry.message.id())) {
-                entry.held = true;
-                held.add(entry.message.id());
-            }
+    public synchronized String appendQueued(long id, String text, JsonObject context, String destination) {
+        if (messages.isEmpty()) {
+            return null;
         }
-
-        return held;
-    }
-
-    public synchronized void release(Map<Long, String> edits) {
-        for (var entry : messages) {
-            if (entry.held) {
-                entry.message = entry.message.revised(edits);
-                entry.held = false;
-            }
+        var tail = messages.getLast();
+        if (tail.message.id() != id || tail.agentRequest || !Objects.equals(destination, tail.destination)
+                || !inFlight.equals(tail.waitingFor)) {
+            return null;
         }
+        var merged = tail.message.append(text, context);
+        if (merged == null) {
+            return null;
+        }
+        tail.message = merged;
+        return merged.text();
     }
 
     public synchronized long beginTool() {
@@ -83,25 +82,25 @@ public final class Mailbox {
 
     public synchronized Message submit(String text, JsonObject context, String destination) {
         Message message = new Message(nextMessageId(), text, context);
-        messages.add(new QueuedMessage(message, new HashSet<>(inFlight), destination));
+        messages.add(new QueuedMessage(message, new HashSet<>(inFlight), destination, false));
         return message;
     }
 
     // A lead can be waiting for exactly this child. Preserve all barriers on the player's queue.
     public synchronized Message submitAgentRequest(String text, JsonObject context, String destination) {
         Message message = new Message(nextMessageId(), text, context);
-        messages.addFirst(new QueuedMessage(message, new HashSet<>(), destination));
+        messages.addFirst(new QueuedMessage(message, new HashSet<>(), destination, true));
         return message;
     }
 
-    /** Binds offline or provisional submissions and reports messages addressed to a different connection. */
-    public synchronized List<Message> select(String destination, String provisional) {
+    /** Binds offline submissions and reports messages addressed to a different connection. */
+    public synchronized List<Message> select(String destination) {
         Objects.requireNonNull(destination, "destination");
         var discarded = new ArrayList<Message>();
         var iterator = messages.iterator();
         while (iterator.hasNext()) {
             var queued = iterator.next();
-            if (queued.destination == null || queued.destination.equals(provisional)) {
+            if (queued.destination == null) {
                 queued.destination = destination;
             } else if (!queued.destination.equals(destination)) {
                 discarded.add(queued.message);
@@ -128,41 +127,77 @@ public final class Mailbox {
 
     public synchronized void finishTools() {
         inFlight.clear();
-        expedite();
-    }
-
-    public synchronized void expedite() {
-        for (QueuedMessage queued : messages) {
+        for (var queued : messages) {
             queued.waitingFor.clear();
         }
+    }
+
+    public synchronized boolean canExpedite(String destination, Set<Long> playerMessages) {
+        return !messages.isEmpty() && messages.getFirst().addressedTo(destination, playerMessages);
+    }
+
+    public synchronized void expedite(String destination, Set<Long> playerMessages) {
+        for (var queued : messages) {
+            if (!queued.addressedTo(destination, playerMessages)) {
+                break;
+            }
+            queued.waitingFor.clear();
+        }
+    }
+
+    /** Tries the addressed prefix without releasing tool barriers on any rejected input. */
+    public synchronized boolean pushExpedited(String destination, Set<Long> playerMessages,
+            Predicate<Message> accept) {
+        boolean accepted = false;
+        var iterator = messages.iterator();
+        while (iterator.hasNext()) {
+            var queued = iterator.next();
+            if (!queued.addressedTo(destination, playerMessages) || !accept.test(queued.message)) {
+                break;
+            }
+            iterator.remove();
+            accepted = true;
+        }
+        return accepted;
     }
 
     public List<Message> takeReady() {
         return takeReadyIf(message -> true);
     }
 
-    public synchronized List<Message> takeReadyIf(Predicate<Message> accept) {
+    public List<Message> takeReadyIf(Predicate<Message> accept) {
         List<Message> ready = new ArrayList<>();
+        pushReady(message -> {
+            if (!accept.test(message)) {
+                return false;
+            }
+            ready.add(message);
+            return true;
+        });
+        return List.copyOf(ready);
+    }
+
+    public synchronized void pushReady(Predicate<Message> accept) {
         Iterator<QueuedMessage> iterator = messages.iterator();
         while (iterator.hasNext()) {
             QueuedMessage queued = iterator.next();
-            if (queued.held) {
-                break;
-            }
             if (queued.waitingFor.isEmpty()) {
                 if (!accept.test(queued.message)) {
                     break;
                 }
-
-                ready.add(queued.message);
                 iterator.remove();
             }
         }
-        return List.copyOf(ready);
     }
 
     public synchronized boolean withdraw(long id) {
-        return messages.removeIf(entry -> entry.message.id() == id);
+        for (int i = 0; i < messages.size(); i++) {
+            if (messages.get(i).message.id() == id) {
+                messages.remove(i);
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Redact unpublished snapshots when the player hides a region. */
@@ -181,7 +216,7 @@ public final class Mailbox {
     }
 
     public synchronized Message pollReady() {
-        if (messages.isEmpty() || messages.getFirst().held || !messages.getFirst().waitingFor.isEmpty()) {
+        if (messages.isEmpty() || !messages.getFirst().waitingFor.isEmpty()) {
             return null;
         }
         return messages.removeFirst().message;
@@ -208,14 +243,19 @@ public final class Mailbox {
 
     private static final class QueuedMessage {
         private Message message;
-        private boolean held;
         private final Set<Long> waitingFor;
         private String destination;
+        private final boolean agentRequest;
 
-        private QueuedMessage(Message message, Set<Long> waitingFor, String destination) {
+        private boolean addressedTo(String target, Set<Long> playerMessages) {
+            return !agentRequest && Objects.equals(destination, target) && playerMessages.contains(message.id());
+        }
+
+        private QueuedMessage(Message message, Set<Long> waitingFor, String destination, boolean agentRequest) {
             this.message = message;
             this.waitingFor = waitingFor;
             this.destination = destination;
+            this.agentRequest = agentRequest;
         }
     }
 }

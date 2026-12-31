@@ -2,173 +2,353 @@ package me.bluefunny.atelier.server;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.ticks.LevelChunkTicks;
 import net.minecraft.world.ticks.ScheduledTick;
 
 import me.bluefunny.atelier.edit.NbtBatch.Sample;
 import me.bluefunny.atelier.edit.NbtPatch;
 
-/** Validate a bounded set of actual placements in one private chunk. Never return evolved data for construction. */
-final class NbtTrial {
+/** Validate actual placements without applying evolved data to the proposed edit. */
+public final class NbtTrial {
     static final int MIN_TICKS = 100;
     private static final int SILENT = Block.UPDATE_SKIP_ALL_SIDEEFFECTS | Block.UPDATE_KNOWN_SHAPE
             | Block.UPDATE_SUPPRESS_DROPS;
-    private static final ChunkPos CHUNK = new ChunkPos(0, 0);
+    private static final int CHUNK_RADIUS = 1;
+    private static final int CHUNK_WAIT_TICKS = 200;
+    private static final int MAX_SAMPLE_ACTIONS = 4096;
     private static final ThreadLocal<NbtTrial> CURRENT = new ThreadLocal<>();
+
+    private record Event(BlockPos pos, int kind, int data) {
+    }
+
+    private static final class Run {
+        final Sample sample;
+        final ChunkPos chunk;
+        final BlockPos pos;
+        final BlockPos companion;
+        final BlockState companionState;
+        final LevelChunkTicks<Block> scheduled = new LevelChunkTicks<>();
+        final ArrayDeque<ScheduledTick<Block>> due = new ArrayDeque<>(2);
+        final LinkedHashSet<Event> events = new LinkedHashSet<>();
+        CompoundTag companionData;
+        long gameTime;
+        int requestedAt;
+        int clockTick;
+        int ticks;
+        int slowTicks;
+        boolean started;
+        boolean primaryTicked;
+        boolean companionTicked;
+        boolean primaryEvent;
+        boolean companionEvent;
+        boolean held;
+        boolean mounted;
+        boolean companionMounted;
+        boolean done;
+
+        Run(Sample sample, int index, int y) {
+            this.sample = sample;
+            int stride = 2 * CHUNK_RADIUS + 1;
+            chunk = new ChunkPos(index % 4 * stride, index / 4 * stride);
+            pos = new BlockPos(chunk.getMinBlockX() + 2, y, chunk.getMinBlockZ() + 2);
+            var state = sample.image().state();
+            if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                var type = state.getValue(ChestBlock.TYPE);
+                companion = pos.relative(ChestBlock.getConnectedDirection(state));
+                companionState = state.setValue(ChestBlock.TYPE,
+                        type == ChestType.LEFT ? ChestType.RIGHT : ChestType.LEFT);
+            } else {
+                companion = null;
+                companionState = null;
+            }
+        }
+
+        boolean containsChunk(int x, int z) {
+            return x >= chunk.x - CHUNK_RADIUS && x <= chunk.x + CHUNK_RADIUS
+                    && z >= chunk.z - CHUNK_RADIUS && z <= chunk.z + CHUNK_RADIUS;
+        }
+
+        boolean matches(BlockPos target, Object type) {
+            return (pos.equals(target) || target.equals(companion)) && sample.image().state().getBlock() == type;
+        }
+    }
+
     private final TicketType ticket = new TicketType(0, false, TicketType.TicketUse.LOADING);
-    private final ScratchBudget budget = new ScratchBudget();
-    private final List<Sample> samples;
-    private final ArrayList<BlockPos> installed = new ArrayList<>();
+    private final ScratchBudget.Trial budget;
+    private final List<Run> runs;
     private final int requested;
     private final Runnable guard;
     private final ServerPlayer player;
     private final ScratchLevel level;
     private final boolean diagnostic;
     private final JsonObject report = new JsonObject();
-    private int elapsed;
+    private int frame;
+    private int next;
+    private int completed;
     private int chunkWaitTicks;
-    private int index;
-    private boolean held;
-    private String phase = "initialize";
+    private int budgetYields;
+    private int executed;
+    private int tickerCalls;
+    private int actions;
+    private Run active;
+    private String phase = "load chunks";
+    private String category;
+    private String blocked;
+    private String cancellation;
     private BlockPos writing;
     private BlockState placing;
+    private boolean ticking;
+    private boolean cleaning;
     final CompletableFuture<JsonObject> receipt = new CompletableFuture<>();
 
     NbtTrial(ScratchLevel level, ServerPlayer player, List<Sample> samples, int ticks, boolean diagnostic,
-            Runnable guard) {
+            Runnable guard, ScratchLimits limits) {
         if (ticks < MIN_TICKS || ticks > 600 || samples.isEmpty() || samples.size() > 16) {
             throw new IllegalArgumentException("Use 1 to 16 NBT samples and 100 to 600 ticks");
         }
 
         this.level = level;
         this.player = player;
-        this.samples = samples;
         this.guard = guard;
-        this.requested = ticks;
+        requested = ticks;
         this.diagnostic = diagnostic;
+        budget = new ScratchBudget.Trial(limits.cpuMillis());
+        runs = new ArrayList<>(samples.size());
+        int y = Math.clamp(64, level.getMinY() + 1, level.getMaxY() - 1);
+        for (int i = 0; i < samples.size(); i++) {
+            runs.add(new Run(samples.get(i), i, y));
+        }
     }
 
-    // The one authorized placement is consumed at the first setBlock call, before any mod callbacks run.
+    // Consume the authorized write before block callbacks can re-enter setBlock.
     static boolean permit(Level world, BlockPos pos, BlockState state) {
         var job = CURRENT.get();
-        if (job == null || job.level != world) {
+        if (job == null) {
             return false;
         }
-        if (pos.equals(job.writing) && state == job.placing) {
+        if (job.level == world && pos.equals(job.writing) && state == job.placing) {
             job.writing = null;
             return true;
         }
-        if (job.cleaning) {
+        if (job.cleaning || job.blocked != null) {
             return false;
         }
-
-        job.countUpdate();
-        if (job.phase.equals("tick") && job.sameSample(pos, state.getBlock())) {
-            return true;
+        if (job.level == world && job.ticking && job.active.matches(pos, state.getBlock())) {
+            return job.supports(pos, state) && job.countAction();
         }
-        throw new NbtCodec.Invalid("Trial attempted to change another block or replace its own block type");
+        job.block("environment", "block write at " + pos.toShortString()
+                + " outside the fixture or changing its block type");
+        return false;
     }
 
-    private record Event(int sample, int kind, int data) {
+    static long gameTime(ScratchLevel level, long actual) {
+        var job = CURRENT.get();
+        return job != null && job.level == level && job.active.started
+                ? job.active.gameTime + job.active.clockTick
+                : actual;
     }
-
-    private final ArrayDeque<Event> events = new ArrayDeque<>();
-    private final Map<Integer, Long> scheduled = new HashMap<>();
-    private int updates;
-    private int executed;
-    private int tickerCalls;
-    private boolean cleaning;
-    private boolean cancelled;
 
     static void checkChunk(ScratchLevel level, int x, int z) {
         var job = CURRENT.get();
-        if (job != null && job.level == level && (x < -1 || x > 1 || z < -1 || z > 1)) {
-            throw new NbtCodec.Invalid("Trial requested chunks outside its test area");
+        if (job != null && (job.level != level || !job.active.containsChunk(x, z))) {
+            job.block("environment", "chunk access outside the fixture: " + x + ", " + z);
+            throw new NbtCodec.Invalid(job.blocked);
         }
     }
 
-    private boolean sameSample(BlockPos pos, Block block) {
-        return index >= 0 && index < installed.size() && pos.equals(installed.get(index))
-                && samples.get(index).image().state().is(block);
-    }
-
-    private void countUpdate() {
-        if (++updates > 256) {
-            throw new NbtCodec.Invalid("Trial update limit exceeded");
+    private void block(String type, String reason) {
+        if (blocked == null && !cleaning) {
+            category = type;
+            blocked = reason;
         }
     }
 
-    // Do not register work in the live level scheduler. Run self-updates inside this job's guard instead.
+    private boolean supports(BlockPos pos, BlockState state) {
+        if (!state.getFluidState().isEmpty()) {
+            block("environment", "fluid state at " + pos.toShortString());
+        } else if (state.isRandomlyTicking()) {
+            block("environment", "random ticks at " + pos.toShortString());
+        }
+        return blocked == null;
+    }
+
+    private void checkBlocked() {
+        if (blocked != null) {
+            throw new NbtCodec.Invalid(blocked);
+        }
+    }
+
+    private boolean countAction() {
+        if (blocked != null) {
+            return false;
+        }
+        if (++actions > MAX_SAMPLE_ACTIONS) {
+            block("sampleBudget", "single sample exceeded the operation safety ceiling");
+        } else if (actions % 32 == 0 && budget.sampleSpike(budget.sampleNanos())) {
+            block("sampleBudget", "single sample exceeded the CPU allowance");
+        }
+        return blocked == null;
+    }
+
+    // A trial owns all scheduling on its call stack, including attempts through a foreign level's scheduler.
     static boolean schedule(Object scheduler, ScheduledTick<?> tick) {
         var job = CURRENT.get();
-        if (job == null || scheduler != job.level.getBlockTicks() && scheduler != job.level.getFluidTicks()) {
+        if (job == null) {
             return false;
         }
-        if (job.cleaning) {
+        if (job.cleaning || job.blocked != null) {
             return true;
         }
-
-        job.countUpdate();
-        if (!(tick.type() instanceof Block block) || !job.sameSample(tick.pos(), block)) {
-            throw new NbtCodec.Invalid("Trial requires a fluid or another block's scheduled update");
+        var run = job.active;
+        if (scheduler == job.level.getFluidTicks()) {
+            job.block("environment", "fluid tick at " + tick.pos().toShortString());
+        } else if (scheduler != job.level.getBlockTicks()) {
+            job.block("environment", "scheduled tick through another level's scheduler");
+        } else if (!(tick.type() instanceof Block block) || !run.matches(tick.pos(), block)) {
+            job.block("environment", "scheduled tick outside the fixture at " + tick.pos().toShortString());
+        } else if (!run.scheduled.hasScheduledTick(tick.pos(), block) && job.countAction()) {
+            long now = job.level.getGameTime();
+            long delay = tick.triggerTick() <= now ? 1 : tick.triggerTick() - now;
+            // Retain far-future ticks as pending, without overflow or running them early.
+            long due = delay < 0 || delay > Long.MAX_VALUE - run.clockTick ? Long.MAX_VALUE : run.clockTick + delay;
+            run.scheduled.schedule(new ScheduledTick<>(block, tick.pos().immutable(), due,
+                    tick.priority(), tick.subTickOrder()));
         }
-        long due = job.elapsed + Math.clamp(tick.triggerTick() - job.level.getGameTime(), 1L, 601L);
-        job.scheduled.putIfAbsent(job.index, due);
         return true;
     }
 
-    static boolean event(Level level, BlockPos pos, Block block, int kind, int data) {
+    public static Boolean scheduled(Object scheduler, BlockPos pos, Object type, boolean thisTick) {
         var job = CURRENT.get();
-        if (job == null || level != job.level) {
+        if (job == null) {
+            return null;
+        }
+        var run = job.active;
+        if (job.cleaning || scheduler != job.level.getBlockTicks() || !(type instanceof Block block)
+                || !run.matches(pos, block)) {
             return false;
         }
-        if (job.cleaning) {
-            return true;
+        if (!thisTick) {
+            return run.scheduled.hasScheduledTick(pos, block);
         }
+        for (var tick : run.due) {
+            if (tick.type() == block && tick.pos().equals(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        job.countUpdate();
-        if (!job.sameSample(pos, block) || job.events.size() >= 64) {
-            throw new NbtCodec.Invalid("Trial requires unsupported block events");
+    public static Integer scheduledCount(Object scheduler) {
+        var job = CURRENT.get();
+        if (job == null) {
+            return null;
         }
-        var event = new Event(job.index, kind, data);
-        if (!job.events.contains(event)) {
-            job.events.addLast(event);
-        }
+        return !job.cleaning && scheduler == job.level.getBlockTicks() ? job.active.scheduled.count() : 0;
+    }
 
+    public static boolean rejectSchedulerEdit() {
+        var job = CURRENT.get();
+        if (job == null) {
+            return false;
+        }
+        job.block("environment", "bulk scheduler modification");
         return true;
     }
 
-    private void advanceEvents() {
-        for (int i = events.size(); i > 0; i--) {
-            var event = events.removeFirst();
-            index = event.sample;
-            var pos = installed.get(index);
-            var state = level.getBlockState(pos);
-            if (!sameSample(pos, state.getBlock())) {
-                throw new NbtCodec.Invalid("Event target changed");
-            }
-
-            state.triggerEvent(level, pos, event.kind, event.data);
-            executed++;
+    public static boolean event(Level level, BlockPos pos, Block block, int kind, int data) {
+        var job = CURRENT.get();
+        if (job == null) {
+            return false;
         }
+        if (!job.cleaning && job.blocked == null) {
+            if (level != job.level || !job.active.matches(pos, block)) {
+                job.block("environment", "block event outside the fixture at " + pos.toShortString());
+            } else {
+                var event = new Event(pos.immutable(), kind, data);
+                if (!job.active.events.contains(event) && job.countAction()) {
+                    job.active.events.add(event);
+                }
+            }
+        }
+        return true;
+    }
+
+    public static boolean suppressSpawn(Entity entity) {
+        var job = CURRENT.get();
+        if (job == null) {
+            return false;
+        }
+        job.block("environment", "entity spawn at " + entity.blockPosition().toShortString());
+        return true;
+    }
+
+    public static Boolean neighbor(Level level, BlockPos pos, BlockState state) {
+        var job = CURRENT.get();
+        if (job == null) {
+            return null;
+        }
+        if (job.cleaning || job.blocked != null) {
+            return false;
+        }
+        var run = job.active;
+        if (level == job.level && !level.isOutsideBuildHeight(pos)
+                && run.containsChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
+            if (state == null) {
+                state = level.getBlockState(pos);
+            }
+            if (state.isAir() || run.matches(pos, state.getBlock())) {
+                return job.countAction();
+            }
+        }
+        job.block("environment", "neighbor update outside the fixture at " + pos.toShortString());
+        return false;
+    }
+
+    private boolean ready(Run run) {
+        var chunks = level.getChunkSource();
+        if (!run.held) {
+            run.held = true;
+            run.requestedAt = frame;
+            chunks.addTicketWithRadius(ticket, run.chunk, CHUNK_RADIUS);
+        }
+        for (int x = run.chunk.x - CHUNK_RADIUS; x <= run.chunk.x + CHUNK_RADIUS; x++) {
+            for (int z = run.chunk.z - CHUNK_RADIUS; z <= run.chunk.z + CHUNK_RADIUS; z++) {
+                if (chunks.getChunkNow(x, z) == null) {
+                    int waiting = frame - run.requestedAt + 1;
+                    chunkWaitTicks = Math.max(chunkWaitTicks, waiting);
+                    if (waiting >= CHUNK_WAIT_TICKS) {
+                        block("environment", "timed out loading fixture chunk " + x + ", " + z);
+                        checkBlocked();
+                    }
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private void put(BlockPos pos, BlockState state) {
@@ -185,7 +365,7 @@ final class NbtTrial {
         }
     }
 
-    private BlockEntity sample(BlockPos pos, BlockState state) {
+    private BlockEntity entity(BlockPos pos, BlockState state) {
         if (level.getBlockState(pos) != state) {
             throw new NbtCodec.Invalid("Scratch state changed");
         }
@@ -194,80 +374,178 @@ final class NbtTrial {
         return entity;
     }
 
-    private BlockEntity reload(BlockPos pos, BlockState state, CompoundTag data) {
-        var previous = sample(pos, state);
-        put(pos, Blocks.AIR.defaultBlockState());
-        put(pos, state);
-        var fresh = sample(pos, state);
+    private CompoundTag save(BlockPos pos, BlockState state) {
+        return NbtCodec.save(entity(pos, state), level.registryAccess());
+    }
+
+    private CompoundTag reload(Run run, BlockState state, CompoundTag data) {
+        var previous = entity(run.pos, state);
+        put(run.pos, Blocks.AIR.defaultBlockState());
+        put(run.pos, state);
+        var fresh = entity(run.pos, state);
         if (fresh == previous || fresh.getType() != previous.getType()) {
             throw new NbtCodec.Invalid("Block entity was not recreated");
         }
-
         NbtCodec.load(fresh, data, level.registryAccess());
-        return fresh;
+        var saved = NbtCodec.save(fresh, level.registryAccess());
+        checkBlocked();
+        return saved;
     }
 
-    // Loading a cold chunk synchronously can stall the main level, especially with tall terrain packs.
-    private boolean ready() {
-        var chunks = level.getChunkSource();
-        if (!held) {
-            held = true;
-            chunks.addTicketWithRadius(ticket, CHUNK, 0);
+    private void install(Run run) {
+        phase = "decode";
+        var state = run.sample.image().state();
+        NbtCodec.check(player, state);
+        supports(run.pos, state);
+        checkBlocked();
+        if (!level.getBlockState(run.pos).isAir()
+                || run.companion != null && !level.getBlockState(run.companion).isAir()) {
+            throw new IllegalStateException("Dirty trial fixture");
+        }
+        if (run.companion != null) {
+            // Connect the shape without borrowing real contents from an unvalidated neighboring block.
+            run.companionMounted = true;
+            put(run.companion, run.companionState);
+            run.companionData = save(run.companion, run.companionState);
+        }
+        run.mounted = true;
+        put(run.pos, state);
+        var data = run.sample.image().data();
+        NbtCodec.load(entity(run.pos, state), data, level.registryAccess());
+        var first = save(run.pos, state);
+        var second = reload(run, state, first);
+        boolean stable = first.equals(second);
+        boolean retained = NbtPatch.retained(data, first);
+        if (diagnostic) {
+            snapshot(report, "input", data);
+            snapshot(report, "decoded", first);
+            snapshot(report, "reloaded", second);
+            report.addProperty("stable", stable);
+            report.addProperty("retained", retained);
+            if (!retained) {
+                report.addProperty("decodedIsCandidate", stable && preservesFields(data, first));
+                if (!stable) {
+                    describe("decodeChanges", data, first);
+                }
+            }
+        }
+        if (!stable) {
+            difference("unstableFields", "Decoded block entity did not round-trip", first, second);
+        }
+        if (!retained) {
+            difference("decodeChanges", "Input fields were lost, normalized or defaulted on decode", data, first);
+        }
+        phase = "activate fixture";
+        ticking = true;
+        level.updateNeighborsAt(run.pos, state.getBlock());
+        level.neighborChanged(run.pos, state.getBlock(), null);
+        supports(run.pos, currentState(run, run.pos));
+        ticking = false;
+        checkBlocked();
+    }
+
+    static void snapshot(JsonObject report, String name, CompoundTag tag) {
+        // Keep five snapshots plus six 16 KiB path summaries below 200,000 JSON characters.
+        int limit = 12 * 1024;
+        String snbt = tag.toString();
+        if (snbt.length() <= limit) {
+            var value = new JsonPrimitive(snbt);
+            if (value.toString().length() <= limit) {
+                report.add(name, value);
+                return;
+            }
         }
 
-        if (chunks.getChunkNow(CHUNK.x, CHUNK.z) != null) {
+        int end = Math.min(snbt.length(), 2000);
+        if (Character.isHighSurrogate(snbt.charAt(end - 1))) {
+            end--;
+        }
+        report.addProperty(name + "Preview", snbt.substring(0, end));
+        report.addProperty(name + "Characters", snbt.length());
+    }
+
+    private static boolean preservesFields(Tag expected, Tag actual) {
+        if (expected.equals(actual)) {
             return true;
         }
-        if (chunkWaitTicks >= 200) {
-            throw new NbtCodec.Invalid("Timed out loading the trial chunk");
+        if (expected instanceof CompoundTag a && actual instanceof CompoundTag b) {
+            for (var field : a.entrySet()) {
+                if (!preservesFields(field.getValue(), b.get(field.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
         }
-
-        chunkWaitTicks++;
+        if (expected instanceof ListTag a && actual instanceof ListTag b && a.size() == b.size()) {
+            for (int i = 0; i < a.size(); i++) {
+                if (!preservesFields(a.get(i), b.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
         return false;
     }
 
-    private void install() {
-        phase = "decode";
-        for (index = 0; index < samples.size(); index++) {
-            var entry = samples.get(index);
-            var pos = new BlockPos(2 + (index % 4) * 4, 64, 2 + (index / 4) * 4);
-            var state = entry.image().state();
-            NbtCodec.check(player, state);
-            if (!level.getBlockState(pos).isAir()) {
-                throw new IllegalStateException("Dirty trial");
+    private JsonArray describe(String name, CompoundTag expected, CompoundTag actual) {
+        var page = NbtDifferences.paths(expected, actual, List.of(), NbtDifferences.Cursor.START, 32);
+        if (diagnostic) {
+            var fields = new JsonObject();
+            var lost = new JsonArray();
+            var added = new JsonArray();
+            var changed = new JsonArray();
+            for (var path : page.fields()) {
+                var keys = new ArrayList<String>(path.getAsJsonArray().size());
+                for (var key : path.getAsJsonArray()) {
+                    keys.add(key.getAsString());
+                }
+                if (NbtDifferences.select(actual, keys) == null) {
+                    lost.add(path);
+                } else if (NbtDifferences.select(expected, keys) == null) {
+                    added.add(path);
+                } else {
+                    changed.add(path);
+                }
             }
-
-            installed.add(pos);
-            put(pos, state);
-            var entity = sample(pos, state);
-            var data = entry.image().data();
-            NbtCodec.load(entity, data, level.registryAccess());
-            var first = NbtCodec.save(entity, level.registryAccess());
-            entity = reload(pos, state, first);
-            var second = NbtCodec.save(entity, level.registryAccess());
-            boolean stable = first.equals(second);
-            boolean retained = NbtPatch.retained(data, first);
-            if (diagnostic) {
-                report.addProperty("input", data.toString());
-                report.addProperty("decoded", first.toString());
-                report.addProperty("reloaded", second.toString());
-                report.addProperty("stable", stable);
-                report.addProperty("retained", retained);
-            }
-
-            if (!stable || !retained) {
-                throw new NbtCodec.Invalid(stable
-                        ? "Block data changed on decode. Simulate and compare input with decoded, including nested defaults"
-                        : "Block entity did not round-trip consistently");
-            }
+            fields.add("lost", lost);
+            fields.add("added", added);
+            fields.add("changed", changed);
+            fields.addProperty("pathLimitReached", page.next() != null || page.omitted() > 0);
+            report.add(name, fields);
         }
+        return page.fields();
     }
 
-    private <T extends BlockEntity> void tick(BlockEntityType<T> type, BlockEntity entity, BlockPos pos,
+    private void difference(String name, String message, CompoundTag expected, CompoundTag actual) {
+        category = "integrity";
+        var paths = describe(name, expected, actual);
+        var text = new StringBuilder(message);
+        if (!paths.isEmpty()) {
+            text.append(": ");
+            for (int i = 0; i < paths.size() && i < 6; i++) {
+                if (i > 0) {
+                    text.append(", ");
+                }
+                var path = paths.get(i).toString();
+                text.append(path, 0, Math.min(path.length(), 120));
+            }
+        }
+        throw new NbtCodec.Invalid(text.toString());
+    }
+
+    private BlockState currentState(Run run, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        if (!run.matches(pos, state.getBlock())) {
+            throw new NbtCodec.Invalid("Fixture block type changed at " + pos.toShortString());
+        }
+        return state;
+    }
+
+    private <T extends BlockEntity> void tickEntity(BlockEntityType<T> type, BlockEntity entity, BlockPos pos,
             BlockState state) {
-        var ticker = ((EntityBlock) state.getBlock()).getTicker(level, state, type);
+        var ticker = state.getTicker(level, type);
         if (ticker != null) {
-            // The type comes directly from this entity.
+            // The type comes from the verified entity at this position.
             @SuppressWarnings("unchecked")
             T target = (T) entity;
             ticker.tick(level, pos, state, target);
@@ -275,66 +553,127 @@ final class NbtTrial {
         }
     }
 
-    private void step() {
+    private void step(Run run) {
         phase = "tick";
-        budget.begin(false);
-        updates = 0;
-        advanceEvents();
-        for (index = 0; index < samples.size(); index++) {
-            var pos = installed.get(index);
-            var state = level.getBlockState(pos);
-            if (!sameSample(pos, state.getBlock())) {
-                throw new NbtCodec.Invalid("Sample block type changed");
-            }
-            if (scheduled.getOrDefault(index, Long.MAX_VALUE) <= elapsed + 1) {
-                scheduled.remove(index);
-                state.tick(level, pos, level.random);
-                executed++;
-                state = level.getBlockState(pos);
-            }
-
-            var entity = sample(pos, state);
-            tick(entity.getType(), entity, pos, state);
-            var actual = level.getBlockState(pos);
-            if (!sameSample(pos, actual.getBlock())) {
-                throw new NbtCodec.Invalid("Sample block type changed");
-            }
-
-            sample(pos, actual);
+        run.clockTick = run.ticks + 1;
+        ticking = true;
+        for (var tick = run.scheduled.peek(); tick != null
+                && tick.triggerTick() <= run.clockTick; tick = run.scheduled.peek()) {
+            run.due.addLast(run.scheduled.poll());
         }
-        if (budget.overTime()) {
-            throw new NbtCodec.Invalid("Trial CPU budget exceeded");
+        while (!run.due.isEmpty() && countAction()) {
+            var tick = run.due.removeFirst();
+            currentState(run, tick.pos()).tick(level, tick.pos(), level.random);
+            if (tick.pos().equals(run.pos)) {
+                run.primaryTicked = true;
+            } else {
+                run.companionTicked = true;
+            }
+            executed++;
         }
+        while (!run.events.isEmpty() && countAction()) {
+            var event = run.events.removeFirst();
+            currentState(run, event.pos()).triggerEvent(level, event.pos(), event.kind(), event.data());
+            if (event.pos().equals(run.pos)) {
+                run.primaryEvent = true;
+            } else {
+                run.companionEvent = true;
+            }
+            executed++;
+        }
+        checkBlocked();
+        var state = currentState(run, run.pos);
+        var entity = entity(run.pos, state);
+        tickEntity(entity.getType(), entity, run.pos, state);
+        ticking = false;
+        checkBlocked();
+        entity(run.pos, currentState(run, run.pos));
+        run.ticks++;
+    }
 
-        elapsed++;
-        if (elapsed == requested - 20 || elapsed == requested) {
-            phase = elapsed == requested ? "final save" : "reload";
-            for (index = 0; index < samples.size(); index++) {
-                var pos = installed.get(index);
-                var state = level.getBlockState(pos);
-                var saved = NbtCodec.save(sample(pos, state), level.registryAccess());
-                if (elapsed != requested) {
-                    var loaded = reload(pos, state, saved);
-                    var restored = NbtCodec.save(loaded, level.registryAccess());
-                    if (!saved.equals(restored)) {
-                        if (diagnostic && saved.sizeInBytes() + restored.sizeInBytes() <= 8192) {
-                            report.addProperty("beforeReload", saved.toString());
-                            report.addProperty("afterReload", restored.toString());
-                        }
-
-                        var initial = samples.get(index).image().data();
-                        if (!NbtPatch.preservesRunningData(initial, saved, restored)) {
-                            throw new NbtCodec.Invalid("Running block entity lost or altered data on reload");
-                        }
-                        // Allow only a reproducible addition of original fields. Never copy runtime data back.
-                        var again = reload(pos, state, restored);
-                        if (!restored.equals(NbtCodec.save(again, level.registryAccess()))) {
-                            throw new NbtCodec.Invalid("Running block entity did not stabilize on reload");
-                        }
-                    }
-                }
+    private void verifyReload(Run run) {
+        phase = "reload after running";
+        var state = currentState(run, run.pos);
+        var initial = run.sample.image().data();
+        var running = save(run.pos, state);
+        var restored = reload(run, state, running);
+        if (diagnostic) {
+            describe("runtimeChanges", initial, running);
+        }
+        if (!running.equals(restored)) {
+            if (diagnostic) {
+                snapshot(report, "beforeReload", running);
+                snapshot(report, "afterReload", restored);
+            }
+            if (!NbtPatch.preservesRunningData(initial, running, restored)) {
+                difference("reloadChanges", "Running data was lost or altered on reload", running, restored);
+            }
+            var again = reload(run, state, restored);
+            if (!restored.equals(again)) {
+                difference("unstableFields", "Running block entity did not stabilize on reload", restored, again);
+            }
+            if (diagnostic) {
+                describe("startupFields", running, restored);
             }
         }
+        if (run.companion != null) {
+            var companion = save(run.companion, run.companionState);
+            if (!run.companionData.equals(companion)) {
+                difference("companionChanges", "Linked sample changed the synthetic companion contents",
+                        run.companionData, companion);
+            }
+        }
+        checkBlocked();
+    }
+
+    private void advance(Run run) {
+        if (!run.started) {
+            phase = "load chunks";
+            if (ready(run)) {
+                run.gameTime = level.getGameTime();
+                run.started = true;
+                install(run);
+            }
+            return;
+        }
+        if (run.ticks < requested) {
+            step(run);
+            long cpu = budget.sampleNanos();
+            run.slowTicks = budget.sampleOverTime(cpu) ? run.slowTicks + 1 : 0;
+            if (budget.sampleSpike(cpu) || run.slowTicks >= 3) {
+                block("sampleBudget", "single sample exceeded the CPU allowance");
+                checkBlocked();
+            }
+            if (run.ticks == requested - 20 && run.ticks >= MIN_TICKS) {
+                verifyReload(run);
+            }
+        } else {
+            verifyReload(run);
+            checkCoverage(run);
+            phase = "cleanup";
+            release(run);
+            run.done = true;
+            completed++;
+        }
+    }
+
+    private void checkCoverage(Run run) {
+        var block = run.sample.image().state().getBlock();
+        if (!run.primaryTicked && run.scheduled.hasScheduledTick(run.pos, block)) {
+            block("environment", "scheduled block update at " + run.pos.toShortString()
+                    + " was not reached in the requested trial ticks");
+        } else if (run.companion != null && !run.companionTicked
+                && run.scheduled.hasScheduledTick(run.companion, block)) {
+            block("environment", "scheduled companion update at " + run.companion.toShortString()
+                    + " was not reached in the requested trial ticks");
+        }
+        for (var event : run.events) {
+            if (event.pos().equals(run.pos) ? !run.primaryEvent : !run.companionEvent) {
+                block("environment", "block event was not reached in the requested trial ticks");
+                break;
+            }
+        }
+        checkBlocked();
     }
 
     void advance() {
@@ -345,7 +684,6 @@ final class NbtTrial {
             cancel("Scratch level reset after " + level.failure());
             return;
         }
-
         try {
             guard.run();
         } catch (RuntimeException denied) {
@@ -353,80 +691,164 @@ final class NbtTrial {
             return;
         }
 
+        frame++;
+        budget.beginFrame();
         String error = null;
+        var previous = CURRENT.get();
         CURRENT.set(this);
         try {
-            if (installed.isEmpty()) {
-                if (ready()) {
-                    install();
+            boolean worked = false;
+            for (int i = 0; i < runs.size(); i++) {
+                var run = runs.get(next);
+                if (!run.done && worked && budget.frameSpent()) {
+                    budgetYields++;
+                    break;
                 }
-            } else {
-                step();
+                next = (next + 1) % runs.size();
+                if (run.done) {
+                    continue;
+                }
+                worked = true;
+                active = run;
+                actions = 0;
+                budget.beginSample();
+                advance(run);
+                checkBlocked();
+                if (budget.sampleSpike(budget.sampleNanos())) {
+                    block("sampleBudget", "single sample exceeded the CPU allowance");
+                    checkBlocked();
+                }
+                if (cancellation != null || level.failed()) {
+                    break;
+                }
             }
         } catch (NbtCodec.Invalid rejected) {
-            error = where() + rejected.getMessage();
+            error = where() + (blocked == null ? rejected.getMessage() : blocked);
         } catch (RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
-            level.fault(where(), ex);
-            error = "Scratch level reset after " + level.failure();
+            if (ex instanceof RuntimeException && blocked != null) {
+                error = where() + blocked;
+            } else {
+                level.fault(where(), ex);
+                error = "Scratch level reset after " + level.failure();
+            }
         } finally {
-            CURRENT.remove();
+            ticking = false;
+            restoreScope(previous);
         }
+        if (cancellation != null) {
+            finish(cancellation, true);
+        } else if (level.failed()) {
+            finish("Scratch level reset after " + level.failure(), true);
+        } else if (error != null || completed == runs.size()) {
+            finish(error, false);
+        }
+    }
 
-        if (error != null || elapsed >= requested) {
-            finish(error);
+    private static void restoreScope(NbtTrial previous) {
+        if (previous == null) {
+            CURRENT.remove();
+        } else {
+            CURRENT.set(previous);
         }
     }
 
     private String where() {
-        return "NBT sample " + (Math.min(index, samples.size() - 1) + 1) + " at "
-                + samples.get(Math.min(index, samples.size() - 1)).reference().toShortString()
-                + " during " + phase + " after " + elapsed + " ticks: ";
+        return "NBT sample " + (runs.indexOf(active) + 1) + " at " + active.sample.reference().toShortString()
+                + " during " + phase + " after " + active.ticks + " ticks: ";
     }
 
-    void cancel(String reason) {
-        cancelled = true;
-        if (!receipt.isDone()) {
-            finish(reason);
+    private void release(Run run) {
+        cleaning = true;
+        try {
+            if (!level.failed()) {
+                if (run.mounted) {
+                    put(run.pos, Blocks.AIR.defaultBlockState());
+                    run.mounted = false;
+                }
+                if (run.companionMounted) {
+                    put(run.companion, Blocks.AIR.defaultBlockState());
+                    run.companionMounted = false;
+                }
+            }
+        } finally {
+            if (run.held) {
+                level.getChunkSource().removeTicketWithRadius(ticket, run.chunk, CHUNK_RADIUS);
+                run.held = false;
+            }
+            cleaning = false;
         }
     }
 
-    private void finish(String error) {
-        cleaning = true;
+    void cancel(String reason) {
+        if (CURRENT.get() == this) {
+            cancellation = reason;
+        } else if (!receipt.isDone()) {
+            finish(reason, true);
+        }
+    }
+
+    private void finish(String error, boolean cancelled) {
+        var last = active;
+        var previous = CURRENT.get();
         CURRENT.set(this);
         try {
-            if (!level.failed()) {
-                for (var pos : installed) {
-                    put(pos, Blocks.AIR.defaultBlockState());
-                }
-            }
-
-            if (held) {
-                level.getChunkSource().removeTicketWithRadius(ticket, CHUNK, 0);
+            for (var run : runs) {
+                active = run;
+                release(run);
             }
         } catch (RuntimeException | StackOverflowError | LinkageError | AssertionError ex) {
             level.fault("trial cleanup", ex);
             error = "Scratch level reset after " + level.failure();
         } finally {
-            CURRENT.remove();
+            active = last;
+            restoreScope(previous);
         }
-
-        if (error != null && (cancelled || !diagnostic || level.failed())) {
+        if (cancellation != null) {
+            error = cancellation;
+            cancelled = true;
+        } else if (!cancelled && !level.failed()) {
+            try {
+                guard.run();
+            } catch (RuntimeException denied) {
+                error = "NBT trial cancelled because the proposal or access changed";
+                cancelled = true;
+            }
+        }
+        if (level.failed() || error != null && (cancelled || !diagnostic)) {
             receipt.completeExceptionally(
                     level.failed() ? new ScratchLevel.Reset(level) : new IllegalStateException(error));
             return;
         }
 
-        report.addProperty("updates", executed);
-        report.addProperty("pendingUpdates", scheduled.size() + events.size());
-        report.addProperty("tickerCalls", tickerCalls);
-        report.addProperty("samples", samples.size());
-        report.addProperty("chunkWaitTicks", chunkWaitTicks);
-        report.addProperty("ticks", elapsed);
-        report.addProperty("accepted", error == null);
-        if (error != null) {
-            report.addProperty("reason", error);
+        int ticks = requested;
+        int pending = 0;
+        for (var run : runs) {
+            ticks = Math.min(ticks, run.ticks);
+            pending += run.scheduled.count() + run.due.size() + run.events.size();
         }
-
+        report.addProperty("updates", executed);
+        report.addProperty("pendingUpdates", pending);
+        report.addProperty("tickerCalls", tickerCalls);
+        report.addProperty("samples", runs.size());
+        report.addProperty("chunkWaitTicks", chunkWaitTicks);
+        report.addProperty("budgetYields", budgetYields);
+        report.addProperty("ticks", ticks);
+        report.addProperty("accepted", error == null);
+        if (diagnostic) {
+            report.addProperty("fixture", runs.getFirst().companion == null
+                    ? "isolated block in air"
+                    : "isolated chest pair with an empty synthetic companion");
+        }
+        if (error == null) {
+            report.addProperty("reloadedAfterTicks", ticks);
+            if (diagnostic) {
+                report.addProperty("phase", "complete");
+            }
+        } else {
+            report.addProperty("reason", error);
+            report.addProperty("phase", phase);
+            report.addProperty("category", category == null ? "data" : category);
+        }
         receipt.complete(report);
     }
 }

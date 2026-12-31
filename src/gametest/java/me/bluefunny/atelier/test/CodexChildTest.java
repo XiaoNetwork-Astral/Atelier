@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.test;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -45,6 +46,22 @@ final class CodexChildTest {
         var allow = new CodexChildTest(region, deny.answeredRequest);
         allow.exercise(ctx, fixture);
         ctx.waitFor(c -> session.team().agent(1) != null && !session.team().agent(1).active(), 100);
+    }
+
+    static void proofTimeout(ClientGameTestContext ctx, CodexFixture.Offline fixture, String lead) {
+        var session = AtelierClient.session();
+        var denied = fixture.tool(lead, "fixture-child", "context", "{}");
+        ctx.waitFor(c -> denied.isDone(), 120);
+        var reply = denied.join();
+        if (!fixture.proofReads.equals(List.of("fixture-child", "fixture-parent"))
+                || !reply.toString().contains("Child access denied or expired")) {
+            throw new AssertionError("Timed-out ancestry did not reject the original child request");
+        }
+        ctx.runOnClient(c -> {
+            if (session.team().question() != null || session.team().agent(1) != null || session.busy()) {
+                throw new AssertionError("Failed ancestry proof reached the lead or received a grant");
+            }
+        });
     }
 
     private void exercise(ClientGameTestContext ctx, CodexFixture fixture) {

@@ -8,36 +8,85 @@ import org.joml.Vector4f;
 
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.BlockNames;
 import me.bluefunny.atelier.client.ui.Panel;
+import me.bluefunny.atelier.client.ui.RegionCoordinates;
 
 /** A card is kept on its side while the projected silhouette moves underneath it. */
 final class RegionCallout {
     private static final int GAP = 6;
+    private static final long PAGE_TIME = 4_000_000_000L;
     String conversation = "";
     private List<Component> lines;
+    private Component coordinates;
     private Preview.Cell selected;
+    private ProjectionLayout projectionLayout;
+    private long pageSince;
 
     void projection(WorldRenderContext context, Preview.Cell cell, long now) {
+        boolean removal = !cell.biomeOnly() && cell.removal();
         if (selected != cell) {
             selected = cell;
-            lines = PreviewRenderer.projectionLines(cell);
+            coordinates = RegionCoordinates.point(cell.pos);
+            lines = projectionLines(cell, removal, coordinates);
+            projectionLayout = null;
         }
-
-        var material = cell.removal() ? cell.before : cell.state;
+        var material = removal ? cell.before : cell.state;
         String name = cell.biomeOnly()
                 ? I18n.get("atelier.preview.biome")
                 : BlockNames.display(material.getBlock()).getString();
-        update(context, cell.box, cell.removal() ? I18n.get("atelier.preview.remove", name) : name,
-                "", "", "", cell.removal() ? 0xffff6569 : 0xffffd449, true, now);
+        title = removal ? I18n.get("atelier.preview.remove", name) : name;
+        update(context, cell.box, removal ? 0xffff6569 : 0xffffd449, true, now);
+    }
+
+    private static List<Component> projectionLines(Preview.Cell cell, boolean removal, Component coordinates) {
+        var lines = new ArrayList<Component>();
+        lines.add(Component.translatable("atelier.preview.coords").append(coordinates));
+        if (cell.biome != null) {
+            var key = ResourceLocation.parse(cell.biome).toLanguageKey("biome");
+            lines.add(Component.translatableWithFallback(key, cell.biome).withColor(0x86edae));
+        }
+
+        var state = removal ? cell.before : cell.state;
+        if (cell.biomeOnly() || state.isAir()) {
+            return lines;
+        }
+        var baseline = !removal && cell.before.is(state.getBlock())
+                ? cell.before
+                : state.getBlock().defaultBlockState();
+        boolean heading = false;
+        for (var property : state.getProperties()) {
+            if (state.getValue(property).equals(baseline.getValue(property))) {
+                continue;
+            }
+
+            if (!heading) {
+                lines.add(Component.translatable("atelier.preview.states"));
+                heading = true;
+            }
+            var line = Component.translatable("atelier.preview.field", property.getName());
+            line.append(Component.literal(serialized(property, state)).withColor(0x86edae));
+            lines.add(line);
+        }
+
+        return lines;
+    }
+
+    private static <T extends Comparable<T>> String serialized(Property<T> property, BlockState state) {
+        return property.getName(state.getValue(property));
     }
 
     private final Vector4f[] corners = new Vector4f[8];
@@ -61,6 +110,7 @@ final class RegionCallout {
     private Rect destination;
     private float visibility = 1;
     private boolean through;
+    private boolean inside;
 
     record Rect(int x, int y, int w, int h) {
         boolean crosses(float x1, float y1, float x2, float y2) {
@@ -71,6 +121,60 @@ final class RegionCallout {
             return x < other.x + other.w + GAP && other.x < x + w + GAP && y < other.y + other.h + GAP
                     && other.y < y + h + GAP;
         }
+    }
+
+    record Dimension(float u, float v, long blocks, float opacity) {
+        void draw(GuiGraphics g, List<Rect> placed) {
+            var font = Minecraft.getInstance().font;
+            var amount = blocks > 0 ? "+" + blocks : "−" + -blocks;
+            var label = Component.translatable("atelier.team.resize.blocks", amount);
+            int width = font.width(label) + 12;
+            int w = g.guiWidth();
+            int h = g.guiHeight();
+            if (width > w - 8 || h < 24) {
+                return;
+            }
+
+            int x = Math.clamp(Math.round(u * w) - width / 2, 4, w - 4 - width);
+            for (int offset : DIMENSION_OFFSETS) {
+                int y = Math.clamp(Math.round(v * h) + offset, 4, h - 20);
+                var rect = new Rect(x, y, width, 16);
+                if (!collides(rect, placed)) {
+                    int ink = Panel.alpha(Panel.AQUA, opacity);
+                    Panel.callout(g, x, y, width, 16, ink, false, opacity);
+                    g.drawString(font, label, x + 6, y + 4, ink, false);
+                    placed.add(rect);
+                    return;
+                }
+            }
+        }
+    }
+
+    private static final int[] DIMENSION_OFFSETS = {-22, 6, -42, 26};
+
+    static Dimension dimension(WorldRenderContext context, PreviewGeometry.Guide guide, boolean through) {
+        var a = project(context, guide.from(), new Vector4f());
+        var b = project(context, guide.to(), new Vector4f());
+        var visible = clip(0, 1, a, b);
+        if (visible == null) {
+            return null;
+        }
+
+        if (!through) {
+            var camera = context.camera().getPosition();
+            double t = visible.lo + (visible.hi - visible.lo) * visible.a.w / (visible.a.w + visible.b.w);
+            if (occluded(camera, guide.from().lerp(guide.to(), t).add(camera))) {
+                return null;
+            }
+        }
+
+        return new Dimension((visible.a.x + visible.b.x) * .5f, (visible.a.y + visible.b.y) * .5f,
+                guide.blocks(), guide.opacity());
+    }
+
+    private static Vector4f project(WorldRenderContext context, Vec3 local, Vector4f out) {
+        return out.set((float) local.x, (float) local.y, (float) local.z, 1)
+                .mul(context.positionMatrix()).mul(context.projectionMatrix());
     }
 
     RegionCallout() {
@@ -84,26 +188,45 @@ final class RegionCallout {
                 (i & 4) == 0 ? box.minZ : box.maxZ);
     }
 
+    void scratch(String title, String owner, String status, String conversation, long now) {
+        this.title = title;
+        this.owner = owner;
+        this.status = status;
+        this.permission = "";
+        this.conversation = conversation;
+        this.color = 0xff80beff;
+        this.lastSeen = now;
+        // The visit card has no world-space leader, even above or below the buildable height.
+        this.inside = true;
+        edges.clear();
+    }
+
     void update(WorldRenderContext context, AABB bounds, String title, String owner, String permission, String status,
-            int color,
-            boolean through, long now) {
-        this.box = bounds;
-        this.camera = context.camera().getPosition();
+            int color, boolean through, long now) {
         this.title = title;
         this.owner = owner;
         this.permission = permission;
         this.status = status;
+        update(context, bounds, color, through, now);
+    }
+
+    private void update(WorldRenderContext context, AABB bounds, int color, boolean through, long now) {
+        this.box = bounds;
+        this.camera = context.camera().getPosition();
         this.color = color;
         this.through = through;
         this.lastSeen = now;
-
-        for (int i = 0; i < 8; i++) {
-            var p = vertex(i).subtract(camera);
-            var v = corners[i].set((float) p.x, (float) p.y, (float) p.z, 1);
-            v.mul(context.positionMatrix()).mul(context.projectionMatrix());
-        }
+        this.inside = bounds.contains(camera);
 
         edges.clear();
+        if (inside) {
+            return;
+        }
+
+        for (int i = 0; i < 8; i++) {
+            project(context, vertex(i).subtract(camera), corners[i]);
+        }
+
         // Only one of the two incident faces is front-facing at an exterior edge.
         for (int i = 0; i < 8; i++) {
             for (int bit = 1; bit <= 4; bit *= 2) {
@@ -168,11 +291,14 @@ final class RegionCallout {
             return null;
         }
 
-        for (var v : new Vector4f[]{from, to}) {
-            v.x = .5f + .5f * v.x / v.w;
-            v.y = .5f - .5f * v.y / v.w;
-        }
+        normalizeScreen(from);
+        normalizeScreen(to);
         return new Edge(index * 8 + bit, from, to, lo, hi);
+    }
+
+    private static void normalizeScreen(Vector4f v) {
+        v.x = .5f + .5f * v.x / v.w;
+        v.y = .5f - .5f * v.y / v.w;
     }
 
     boolean expired(long now) {
@@ -194,39 +320,52 @@ final class RegionCallout {
         }
     }
 
-    void draw(GuiGraphics g, List<Rect> placed, Rect passive, float[] bounds, long now) {
-        if (expired(now) || (edges.isEmpty() && destination == null)) {
-            return;
+    Rect draw(GuiGraphics g, List<Rect> placed, Rect passive, Rect notices, Rect focus, float[] bounds, long now) {
+        if (expired(now) || (!inside && edges.isEmpty() && destination == null)) {
+            return null;
         }
         var font = Minecraft.getInstance().font;
-        String label = I18n.get("atelier.state");
-        int height = conversation.isBlank() ? 54 : 65;
         int w = g.guiWidth();
         int h = g.guiHeight();
+        boolean live = now == lastSeen && (inside || !edges.isEmpty());
         // Reserve the crosshair for aiming, but let the leader reach small targets inside it.
         var crosshair = new Rect(w / 2 - 20, h / 2 - 18, 40, 36);
-        int width = Math.min(Math.min(226, w - 12),
-                Math.max(Math.max(font.width(title), font.width(conversation)),
-                        Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
-                        + 16);
-        if (lines != null) {
-            height = 22 + lines.size() * 11;
-            width = font.width(title);
-
-            for (var line : lines) {
-                width = Math.max(width, font.width(line));
+        boolean projected = lines != null;
+        int width;
+        int height;
+        boolean showPermission = !projected && !permission.isEmpty();
+        boolean showConversation = !projected && !conversation.isBlank();
+        String label = null;
+        Rect best;
+        if (projected) {
+            if (live) {
+                best = placeProjection(font, w, h, crosshair, placed, passive, notices, bounds, now);
+            } else {
+                best = projectionLayout == null
+                        ? null
+                        : retained(w, h, projectionLayout.width, projectionLayout.height);
             }
-            width = Math.min(w - 12, width + 16);
-        }
-
-        if (width < 35 || h < height + 12) {
-            return;
-        }
-        var best = now == lastSeen && !edges.isEmpty()
-                ? place(w, h, width, height, crosshair, placed, passive, bounds, now)
-                : destination;
-        if (best == null) {
-            return;
+            if (best == null) {
+                return null;
+            }
+            width = best.w;
+            height = best.h;
+        } else {
+            label = I18n.get("atelier.state");
+            height = 43 + (showPermission ? 11 : 0) + (showConversation ? 11 : 0);
+            width = Math.min(Math.min(226, w - 12),
+                    Math.max(Math.max(font.width(title), font.width(conversation)),
+                            Math.max(font.width(owner), Math.max(font.width(permission), font.width(label + status))))
+                            + 16);
+            if (width < 35 || h < height + 12) {
+                return null;
+            }
+            best = live
+                    ? place(w, h, width, height, crosshair, placed, passive, bounds, now)
+                    : retained(w, h, width, height);
+            if (best == null) {
+                return null;
+            }
         }
 
         float dt = updated == 0 ? .016f : Math.clamp((now - updated) * 1e-9f, 0f, .12f);
@@ -252,11 +391,23 @@ final class RegionCallout {
         int left = Math.clamp(Math.round(x), 6, w - width - 6);
         int top = Math.clamp(Math.round(y), 6, h - height - 6);
         var rect = new Rect(left, top, width, height);
-        float targetVisibility = rect.overlaps(crosshair) || collides(rect, placed) ? .45f : 1f;
+        if (!projected && (overlaps(best, notices) || overlaps(best, focus))) {
+            return null;
+        }
+        // Do not slide through a panel when the destination can keep the content clear.
+        if (avoided(best, rect, notices) || avoided(best, rect, focus)
+                || projected && (avoided(best, rect, passive) || avoided(best, rect, crosshair))) {
+            rect = best;
+            left = best.x;
+            top = best.y;
+            x = left;
+            y = top;
+        }
+        float targetVisibility = !projected && (rect.overlaps(crosshair) || collides(rect, placed)) ? .45f : 1f;
         visibility += (targetVisibility - visibility) * (1 - (float) Math.exp(-14 * dt));
         float opacity = alpha * (1 - age) * visibility;
         if (opacity < .02f) {
-            return;
+            return null;
         }
 
         int ink = Panel.alpha(color, opacity);
@@ -271,29 +422,253 @@ final class RegionCallout {
         Panel.callout(g, left, top, width, height, ink, side == 1, opacity);
         int start = left + 8;
         int muted = Panel.alpha(Panel.MUTED, opacity);
+        if (projected) {
+            drawProjection(g, font, start, top, muted, Panel.alpha(Panel.AQUA, opacity), now);
+            return rect;
+        }
         g.drawString(font, Panel.fit(font, title, width - 16), start, top + 6, Panel.alpha(Panel.AQUA, opacity), false);
-        if (lines != null) {
-            g.enableScissor(start, top, left + width - 6, top + height);
 
-            for (int i = 0; i < lines.size(); i++) {
-                g.drawString(font, lines.get(i), start, top + 19 + i * 11, muted, false);
+        g.drawString(font, Panel.fit(font, owner, width - 16), start, top + 19, muted, false);
+        int statusY = top + 30;
+        if (showPermission) {
+            g.drawString(font, Panel.fit(font, permission, width - 16), start, statusY, muted, false);
+            statusY += 11;
+        }
+        g.drawString(font, label, start, statusY, muted, false);
+        g.drawString(font, Panel.fit(font, status, width - 16 - font.width(label)),
+                start + font.width(label), statusY, ink, false);
+        if (showConversation) {
+            g.drawString(font, Panel.fit(font, conversation, width - 16), start, statusY + 11, muted, false);
+        }
+        return rect;
+    }
+
+    private record ProjectionLayout(int width, int height, List<FormattedCharSequence> details, int rows) {
+        int pages() {
+            return details == null || rows == 0 ? 1 : Math.ceilDiv(details.size(), rows);
+        }
+
+        int page(long elapsed) {
+            return (int) (elapsed / PAGE_TIME % pages());
+        }
+    }
+
+    private int projectionWidth(Font font) {
+        int width = font.width(title);
+        for (var line : lines) {
+            width = Math.max(width, font.width(line));
+        }
+        return Math.max(35, width + 16);
+    }
+
+    private ProjectionLayout fitProjection(Font font, int natural, int widthLimit, int heightLimit) {
+        int width = Math.min(natural, widthLimit);
+        int compactHeight = 22 + 11 * lines.size();
+        if (width < 35 || heightLimit < 33) {
+            return null;
+        }
+        if (width == natural && compactHeight <= heightLimit) {
+            return new ProjectionLayout(width, compactHeight, null, 0);
+        }
+
+        int textWidth = width - 16;
+        var details = new ArrayList<FormattedCharSequence>();
+        if (font.width(coordinates) > textWidth * 4 / 3) {
+            details.addAll(font.split(coordinates, textWidth));
+        }
+        for (int i = 1; i < lines.size(); i++) {
+            details.addAll(font.split(lines.get(i), textWidth));
+        }
+        if (font.width(title) > textWidth) {
+            details.addAll(font.split(Component.literal(title).withColor(Panel.AQUA & 0xffffff), textWidth));
+        }
+
+        int available = (heightLimit - 33) / 11;
+        if (details.size() <= available) {
+            return new ProjectionLayout(width, 33 + 11 * details.size(), details, details.size());
+        }
+        // One row is reserved for the automatic page indicator whenever details cannot all fit.
+        if (available < 2) {
+            return null;
+        }
+        return new ProjectionLayout(width, 33 + 11 * available, details, available - 1);
+    }
+
+    private Rect placeProjection(Font font, int w, int h, Rect crosshair, List<Rect> placed, Rect passive,
+            Rect notices, float[] bounds, long now) {
+        int natural = projectionWidth(font);
+        int height = 22 + 11 * lines.size();
+        if (natural <= w - 12 && height <= h - 12) {
+            var best = place(w, h, natural, height, crosshair, placed, passive, bounds, now, true);
+            if (best != null) {
+                if (projectionLayout == null || projectionLayout.details != null
+                        || projectionLayout.width != natural || projectionLayout.height != height) {
+                    useProjectionLayout(new ProjectionLayout(natural, height, null, 0), now);
+                }
+                return best;
             }
-            g.disableScissor();
+        }
+        if (w < 47 || h < 45) {
+            return null;
+        }
+
+        var screen = new Rect(6, 6, w - 12, h - 12);
+        var clear = without(List.of(screen), crosshair);
+        var quiet = without(clear, notices);
+        var noChat = without(quiet, passive);
+        var full = noChat;
+        for (var obstacle : placed) {
+            if (obstacle != notices) {
+                full = without(full, obstacle);
+            }
+        }
+
+        // Only relax a reservation if no usable card fits; the target still belongs to the crosshair.
+        for (var areas : List.of(full, noChat, quiet, clear, List.of(screen))) {
+            Rect best = null;
+            ProjectionLayout layout = null;
+            double bestRank = Double.MAX_VALUE;
+            int bestSide = -1;
+            for (var area : areas) {
+                var fit = fitProjection(font, natural, area.w, area.h);
+                if (fit == null) {
+                    continue;
+                }
+                boolean left = area.x + area.w <= w / 2 || area.x < w / 2
+                        && side == 1 && area.x + fit.width <= w / 2;
+                int px = Math.clamp(left ? Math.round(bounds[0] * w) - fit.width - 25 : Math.round(bounds[1] * w) + 25,
+                        area.x, area.x + area.w - fit.width);
+                int py = Math.clamp(h / 2 - fit.height - 14, area.y, area.y + area.h - fit.height);
+                int dir = px + fit.width <= w / 2 ? 1 : px >= w / 2 ? 0 : py < h / 2 ? 2 : 3;
+                double distance = Math.hypot(px + fit.width * .5 - w * .5, py + fit.height * .5 - h * .5);
+                double rank = (fit.pages() - 1) * 45.0 + (natural - fit.width) * .75
+                        + distance * .36 + (side == dir ? 0 : 35);
+                if (rank < bestRank) {
+                    best = new Rect(px, py, fit.width, fit.height);
+                    layout = fit;
+                    bestSide = dir;
+                    bestRank = rank;
+                }
+            }
+            if (best != null) {
+                destination = best;
+                slot = bestSide;
+                useProjectionLayout(layout, now);
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private void useProjectionLayout(ProjectionLayout layout, long now) {
+        if (projectionLayout == null || projectionLayout.width != layout.width
+                || projectionLayout.rows != layout.rows || projectionLayout.pages() != layout.pages()) {
+            pageSince = now;
+        }
+        projectionLayout = layout;
+    }
+
+    private static List<Rect> without(List<Rect> areas, Rect obstacle) {
+        if (obstacle == null || areas.isEmpty()) {
+            return areas;
+        }
+        var free = new ArrayList<Rect>();
+        for (var area : areas) {
+            if (!area.overlaps(obstacle)) {
+                addArea(free, area);
+                continue;
+            }
+            int right = area.x + area.w;
+            int bottom = area.y + area.h;
+            int x = Math.min(right, obstacle.x - GAP);
+            int y = Math.min(bottom, obstacle.y - GAP);
+            addArea(free, new Rect(area.x, area.y, x - area.x, area.h));
+            addArea(free, new Rect(area.x, area.y, area.w, y - area.y));
+            x = Math.max(area.x, obstacle.x + obstacle.w + GAP);
+            y = Math.max(area.y, obstacle.y + obstacle.h + GAP);
+            addArea(free, new Rect(x, area.y, right - x, area.h));
+            addArea(free, new Rect(area.x, y, area.w, bottom - y));
+        }
+        return free;
+    }
+
+    private static void addArea(List<Rect> areas, Rect area) {
+        if (area.w < 35 || area.h < 33) {
+            return;
+        }
+        for (var other : areas) {
+            if (contains(other, area)) {
+                return;
+            }
+        }
+        areas.removeIf(other -> contains(area, other));
+        areas.add(area);
+    }
+
+    private static boolean contains(Rect outer, Rect inner) {
+        return outer.x <= inner.x && outer.y <= inner.y && outer.x + outer.w >= inner.x + inner.w
+                && outer.y + outer.h >= inner.y + inner.h;
+    }
+
+    private void drawProjection(GuiGraphics g, Font font, int x, int y, int muted, int heading, long now) {
+        var layout = projectionLayout;
+        int width = layout.width - 16;
+        String fitted = font.width(title) <= width
+                ? title
+                : font.plainSubstrByWidth(title, width - font.width("…")) + "…";
+        g.drawString(font, fitted, x, y + 6, heading, false);
+        if (layout.details == null) {
+            for (int i = 0; i < lines.size(); i++) {
+                g.drawString(font, lines.get(i), x, y + 19 + i * 11, muted, false);
+            }
             return;
         }
 
-        g.drawString(font, Panel.fit(font, owner, width - 16), start, top + 19, muted, false);
-        g.drawString(font, Panel.fit(font, permission, width - 16), start, top + 30, muted, false);
-        g.drawString(font, label, start, top + 41, muted, false);
-        g.drawString(font, Panel.fit(font, status, width - 16 - font.width(label)),
-                start + font.width(label), top + 41, ink, false);
-        if (!conversation.isBlank()) {
-            g.drawString(font, Panel.fit(font, conversation, width - 16), start, top + 52, muted, false);
+        var position = lines.getFirst();
+        if (font.width(position) > width) {
+            position = coordinates;
         }
+        drawFitted(g, font, position, x, y + 19, width, muted);
+        int page = layout.page(now - pageSince);
+        int start = page * layout.rows;
+        int end = Math.min(start + layout.rows, layout.details.size());
+        for (int i = start; i < end; i++) {
+            g.drawString(font, layout.details.get(i), x, y + 30 + (i - start) * 11, muted, false);
+        }
+        if (layout.pages() > 1) {
+            var indicator = Component.translatable("atelier.preview.pages", page + 1, layout.pages());
+            drawFitted(g, font, indicator, x, y + layout.height - 14, width, heading);
+        }
+    }
+
+    private static void drawFitted(GuiGraphics g, Font font, Component text, int x, int y, int width, int tint) {
+        int measured = font.width(text);
+        if (measured <= width) {
+            g.drawString(font, text, x, y, tint, false);
+            return;
+        }
+        float scale = (float) width / measured;
+        g.pose().pushMatrix();
+        g.pose().translate(x, y + (1 - scale) * 4).scale(scale);
+        g.drawString(font, text, 0, 0, tint, false);
+        g.pose().popMatrix();
+    }
+
+    private static boolean avoided(Rect destination, Rect current, Rect obstacle) {
+        return overlaps(current, obstacle) && !overlaps(destination, obstacle);
+    }
+
+    private static boolean overlaps(Rect rect, Rect obstacle) {
+        return obstacle != null && rect.overlaps(obstacle);
     }
 
     Rect place(int w, int h, int width, int height, Rect crosshair, List<Rect> placed, Rect passive, float[] bounds,
             long now) {
+        return place(w, h, width, height, crosshair, placed, passive, bounds, now, false);
+    }
+
+    private Rect place(int w, int h, int width, int height, Rect crosshair, List<Rect> placed, Rect passive,
+            float[] bounds, long now, boolean projection) {
         float minX = bounds[0] * w;
         float maxX = bounds[1] * w;
         float minY = bounds[2] * h;
@@ -326,7 +701,7 @@ final class RegionCallout {
                 int px = Math.clamp(left + (direction < 2 ? 0 : n * (width + GAP)), 6, w - width - 6);
                 int py = Math.clamp(top + (direction < 2 ? n * (height + GAP) : 0), 6, h - height - 6);
                 var rect = new Rect(px, py, width, height);
-                if (rect.overlaps(crosshair) || collides(rect, placed)) {
+                if (rect.overlaps(crosshair) || collides(rect, placed) || projection && overlaps(rect, passive)) {
                     continue;
                 }
 
@@ -357,9 +732,13 @@ final class RegionCallout {
             candidate = chosen;
             candidateSince = now;
         }
-        if (destination != null && (best == null
-                || chosen != slot && now - candidateSince < 150_000_000L)) {
-            best = current != null ? current : destination;
+        var previous = retained(w, h, width, height);
+        if (projection && previous != null
+                && (previous.overlaps(crosshair) || collides(previous, placed) || overlaps(previous, passive))) {
+            previous = null;
+        }
+        if (previous != null && (best == null || chosen != slot && now - candidateSince < 150_000_000L)) {
+            best = current != null ? current : previous;
             chosen = slot;
         }
 
@@ -369,6 +748,12 @@ final class RegionCallout {
         destination = best;
         slot = chosen;
         return best;
+    }
+
+    private Rect retained(int w, int h, int width, int height) {
+        // A renamed card or a resized viewport can invalidate the last collision check.
+        return destination != null && destination.w == width && destination.h == height
+                && destination.x + width <= w - 6 && destination.y + height <= h - 6 ? destination : null;
     }
 
     private static int direction(int dir) {
@@ -428,10 +813,7 @@ final class RegionCallout {
                     double k = e.lo + (e.hi - e.lo) * t * a.w / ((1 - t) * b.w + t * a.w);
                     int i = e.index / 8;
                     Vec3 end = vertex(i).lerp(vertex(i | (e.index % 8)), k);
-                    var client = Minecraft.getInstance();
-                    var hit = client.level.clip(new ClipContext(camera, end, ClipContext.Block.COLLIDER,
-                            ClipContext.Fluid.NONE, client.player));
-                    if (hit.getType() == HitResult.Type.BLOCK && hit.getLocation().distanceToSqr(end) > .0025) {
+                    if (occluded(camera, end)) {
                         continue;
                     }
                 }
@@ -441,6 +823,13 @@ final class RegionCallout {
             }
         }
         return target;
+    }
+
+    private static boolean occluded(Vec3 camera, Vec3 point) {
+        var client = Minecraft.getInstance();
+        var hit = client.level.clip(new ClipContext(camera, point, ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE, client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getLocation().distanceToSqr(point) > .0025;
     }
 
     private void drawLeader(GuiGraphics g, Rect rect, Target target, int ink, List<Rect> placed) {

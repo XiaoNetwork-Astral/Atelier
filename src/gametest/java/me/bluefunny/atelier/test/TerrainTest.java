@@ -1,8 +1,11 @@
 package me.bluefunny.atelier.test;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -11,6 +14,9 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -19,13 +25,17 @@ import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildPlan;
+import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.ObservedBlock;
 import me.bluefunny.atelier.edit.Terrain;
 import me.bluefunny.atelier.protocol.Values;
-import me.bluefunny.atelier.survey.WorldSurvey;
 
 public final class TerrainTest {
-    private static final BlockBox REGION = BlockBox.of(new BlockPos(10, 120, 24), new BlockPos(12, 127, 26));
+    private static final BlockBox REGION = BlockBox.of(new BlockPos(14, 120, 24), new BlockPos(16, 127, 26));
+
+    record Prepared(List<NativeBatch.Edit> edits, Map<BlockPos, ObservedBlock> dependencies,
+            Map<BlockPos, String> excluded) {
+    }
 
     private TerrainTest() {
     }
@@ -42,8 +52,8 @@ public final class TerrainTest {
 
         try {
             for (int z = 24; z <= 26; z++) {
-                for (int x = 10; x <= 12; x++) {
-                    int height = x == 11 && z == 25 ? 126 : 121;
+                for (int x = 14; x <= 16; x++) {
+                    int height = x == 15 && z == 25 ? 126 : 121;
                     for (int y = 120; y < height; y++) {
                         level.setBlock(new BlockPos(x, y, z), Blocks.STONE.defaultBlockState(), 2);
                     }
@@ -54,18 +64,17 @@ public final class TerrainTest {
 
             JsonObject smoothArgs = args("smooth", null);
             JsonObject protectedCell = new JsonObject();
-            protectedCell.add("from", Values.point(new BlockPos(10, 122, 24)));
-            protectedCell.add("to", Values.point(new BlockPos(10, 122, 24)));
+            protectedCell.add("from", Values.point(new BlockPos(14, 122, 24)));
+            protectedCell.add("to", Values.point(new BlockPos(14, 122, 24)));
             var protections = new JsonArray();
             protections.add(protectedCell);
             smoothArgs.add("protect", protections);
-            BuildPlan smooth = completed(Terrain.plan(player, smoothArgs));
-            var smoothDraft = draft(player, smooth);
+            var smoothDraft = terrain(player, smoothArgs);
 
             for (int z = 24; z <= 26; z++) {
-                for (int x = 10; x <= 12; x++) {
+                for (int x = 14; x <= 16; x++) {
                     BlockPos top = new BlockPos(x, 122, z);
-                    if (top.equals(new BlockPos(10, 122, 24))) {
+                    if (top.equals(new BlockPos(14, 122, 24))) {
                         require(smoothDraft.excluded().containsKey(top), "Protected surface was not excluded");
                     } else {
                         require(smoothDraft.edits().stream().anyMatch(edit -> edit.pos().equals(top)
@@ -77,13 +86,12 @@ public final class TerrainTest {
 
             require(smoothDraft.edits().stream().allMatch(edit -> REGION.contains(edit.pos())),
                     "Terrain plan escaped the requested region");
-            require(smoothDraft.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(11, 126, 25))
+            require(smoothDraft.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(15, 126, 25))
                     && edit.target().state().isAir()), "Smooth operation did not remove the central peak");
 
-            BuildPlan levelPlan = completed(Terrain.plan(player, args("level", 123)));
-            var levelDraft = draft(player, levelPlan);
+            var levelDraft = terrain(player, args("level", 123));
             for (int z = 24; z <= 26; z++) {
-                for (int x = 10; x <= 12; x++) {
+                for (int x = 14; x <= 16; x++) {
                     BlockPos top = new BlockPos(x, 123, z);
                     require(levelDraft.edits().stream().anyMatch(edit -> edit.pos().equals(top)
                             && edit.target().state().is(Blocks.GRASS_BLOCK)),
@@ -95,33 +103,63 @@ public final class TerrainTest {
             noiseArgs.addProperty("amplitude", 3);
             noiseArgs.addProperty("frequency", 0.25);
             noiseArgs.addProperty("seed", 42L);
-            BuildPlan noiseFirst = completed(Terrain.plan(player, noiseArgs));
-            BuildPlan noiseSecond = completed(Terrain.plan(player, noiseArgs));
-            require(draft(player, noiseFirst).edits().equals(draft(player, noiseSecond).edits()),
+            require(terrain(player, noiseArgs).edits().equals(terrain(player, noiseArgs).edits()),
                     "Noise operation was not deterministic for a fixed seed");
 
             JsonObject slopeArgs = args("slope", null);
-            slopeArgs.add("start", Values.point(new BlockPos(10, 121, 24)));
-            slopeArgs.add("end", Values.point(new BlockPos(12, 123, 24)));
-            var slope = draft(player, completed(Terrain.plan(player, slopeArgs)));
-            require(slope.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(11, 122, 24))
+            slopeArgs.add("start", Values.point(new BlockPos(14, 121, 24)));
+            slopeArgs.add("end", Values.point(new BlockPos(16, 123, 24)));
+            var slope = terrain(player, slopeArgs);
+            require(slope.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(15, 122, 24))
                     && edit.target().state().is(Blocks.GRASS_BLOCK)), "Slope did not interpolate midpoint");
-            require(slope.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(12, 123, 24))
+            require(slope.edits().stream().anyMatch(edit -> edit.pos().equals(new BlockPos(16, 123, 24))
                     && edit.target().state().is(Blocks.GRASS_BLOCK)), "Slope did not reach endpoint");
 
-            BlockPos chest = new BlockPos(11, 122, 25);
-            BlockPos water = new BlockPos(10, 122, 24);
-            BlockPos flower = new BlockPos(12, 122, 24);
+            BlockPos chest = new BlockPos(15, 123, 25);
+            BlockPos water = new BlockPos(14, 122, 24);
+            BlockPos flower = new BlockPos(16, 122, 24);
+            BlockPos buried = new BlockPos(16, 120, 25);
             level.setBlock(chest, Blocks.CHEST.defaultBlockState(), 2);
+            var chestItems = (Container) level.getBlockEntity(chest);
+            chestItems.setItem(0, new ItemStack(Items.DIAMOND, 3));
             level.setBlock(water, Blocks.WATER.defaultBlockState(), 2);
             level.setBlock(flower, Blocks.DANDELION.defaultBlockState(), 2);
-            var shore = draft(player, completed(Terrain.plan(player, args("level", 123))));
+            level.setBlock(buried, Blocks.BARREL.defaultBlockState(), 2);
+            var barrelItems = (Container) level.getBlockEntity(buried);
+            barrelItems.setItem(0, new ItemStack(Items.EMERALD, 2));
+            var shore = terrain(player, args("level", 123));
             require(shore.excluded().containsKey(chest) && shore.excluded().containsKey(water)
                     && shore.excluded().containsKey(flower), "Sensitive column positions were not reported");
-            require(shore.edits().stream().noneMatch(edit -> (edit.pos().getX() == 11 && edit.pos().getZ() == 25)
-                    || (edit.pos().getX() == 10 && edit.pos().getZ() == 24)
-                    || (edit.pos().getX() == 12 && edit.pos().getZ() == 24)), "Sensitive column was modified");
+            require(shore.edits().stream().noneMatch(edit -> (edit.pos().getX() == 15 && edit.pos().getZ() == 25)
+                    || (edit.pos().getX() == 14 && edit.pos().getZ() == 24)
+                    || (edit.pos().getX() == 16 && edit.pos().getZ() == 24)), "Sensitive column was modified");
             require(!shore.edits().isEmpty(), "Safe columns should still proceed");
+            require(!shore.excluded().containsKey(buried)
+                    && shore.edits().stream().noneMatch(edit -> edit.pos().equals(buried))
+                    && shore.edits().stream().anyMatch(edit -> edit.pos().equals(buried.above(3))
+                            && edit.target().state().is(Blocks.GRASS_BLOCK)),
+                    "A real container below the affected height must not block work above it");
+            require(level.getBlockEntity(chest) == chestItems && chestItems.getItem(0).is(Items.DIAMOND)
+                    && chestItems.getItem(0).getCount() == 3
+                    && level.getBlockEntity(buried) == barrelItems && barrelItems.getItem(0).is(Items.EMERALD)
+                    && barrelItems.getItem(0).getCount() == 2, "Terrain planning touched a real container");
+
+            var decorationAboveCut = terrain(player, args("level", 120));
+            require(decorationAboveCut.excluded().containsKey(flower)
+                    && decorationAboveCut.edits().stream().noneMatch(edit -> edit.pos().equals(flower.below())),
+                    "Cutting a flower's support must not silently remove the flower");
+
+            boundedSurvey(player, new BlockPos(14, 122, 25));
+
+            var unusedFill = args("level", 122);
+            unusedFill.add("from", Values.point(buried.above()));
+            unusedFill.add("to", Values.point(buried.above(2)));
+            unusedFill.addProperty("block", "minecraft:barrel");
+            var surfaceOnly = terrain(player, unusedFill);
+            require(surfaceOnly.edits().size() == 1
+                    && surfaceOnly.edits().getFirst().pos().equals(buried.above(2))
+                    && surfaceOnly.edits().getFirst().target().state().is(Blocks.GRASS_BLOCK),
+                    "An unused fill material must not prevent a surface-only edit");
         } finally {
             for (var entry : original.entrySet()) {
                 level.setBlock(entry.getKey(), entry.getValue(), 2);
@@ -129,9 +167,38 @@ public final class TerrainTest {
         }
     }
 
+    private static void boundedSurvey(ServerPlayer player, BlockPos anchor) {
+        var level = player.level();
+        var water = anchor.above(4);
+        require(level.getBlockState(anchor).isAir() && level.getBlockState(water).isAir(),
+                "Bounded terrain fixture needs an empty foundation and water cell");
+        level.setBlock(water, Blocks.WATER.defaultBlockState(), 2);
+        try {
+            var request = args("level", anchor.getY() + 1);
+            request.add("tile", Values.box(BlockBox.of(anchor.above())));
+            var read = new HashSet<BlockPos>();
+            var projection = Map.of(anchor, Blocks.STONE.defaultBlockState());
+            var plan = Terrain.plan(player, request, projection, (chunk, pos) -> read.add(pos.immutable())).join();
+            var result = prepare(player, plan);
+            require(result.excluded().isEmpty() && result.edits().size() == 1
+                    && result.edits().getFirst().pos().equals(anchor.above()),
+                    "Water outside the modification band must not prevent a scoped terrain edit");
+            var support = result.edits().getFirst().support();
+            require(support.pos().equals(anchor) && support.observed().image().state().isAir()
+                    && support.projectedState().is(Blocks.STONE),
+                    "Projected terrain support must keep its live observation and expected state separate");
+            require(read.contains(water) && read.contains(anchor)
+                    && read.stream().allMatch(pos -> pos.getX() == anchor.getX() && pos.getZ() == anchor.getZ()
+                            && pos.getY() >= anchor.getY()),
+                    "Leveling a selected column must stop its survey at the discovered foundation");
+        } finally {
+            level.setBlock(water, Blocks.AIR.defaultBlockState(), 2);
+        }
+    }
+
     private static void largePlane(ServerPlayer player) {
         var level = player.level();
-        var area = BlockBox.of(new BlockPos(32, 120, 32), new BlockPos(47, 122, 47));
+        var area = BlockBox.of(new BlockPos(32, 120, 32), new BlockPos(47, 128, 47));
         var original = new LinkedHashMap<BlockPos, BlockState>();
         for (BlockPos pos : area) {
             var state = level.getBlockState(pos);
@@ -152,8 +219,7 @@ public final class TerrainTest {
             args.addProperty("op", "level");
             args.addProperty("y", 121);
             args.addProperty("block", "minecraft:stone");
-            var plan = completed(Terrain.plan(player, args));
-            var draft = draft(player, plan);
+            var draft = terrain(player, args);
             require(draft.edits().size() == 256 && draft.dependencies().isEmpty(),
                     "16x16 leveling should produce 256 independent edits");
             var stale = draft.edits().getFirst();
@@ -174,16 +240,22 @@ public final class TerrainTest {
 
             args.addProperty("block", "minecraft:air");
             try {
-                Terrain.plan(player, args);
+                terrain(player, args);
                 throw new AssertionError("Air accepted as terrain filler");
             } catch (IllegalArgumentException expected) {
-                // Terrain filling requires a solid material.
+                require(expected.getMessage().contains("solid blocks"), "Unexpected terrain rejection: " + expected);
             }
             args.addProperty("block", "minecraft:stone");
             args.addProperty("y", 120);
             level.setBlock(stale.support().pos(), Blocks.STONE.defaultBlockState(), 2);
-            var unchanged = completed(Terrain.plan(player, args));
-            require(draft(player, unchanged).edits().isEmpty(), "Unchanged terrain created a synthetic edit");
+            require(terrain(player, args).edits().isEmpty(), "Unchanged terrain created a synthetic edit");
+
+            args.addProperty("y", 128);
+            var raised = terrain(player, args);
+            require(raised.edits().size() == 256 * 8
+                    && raised.edits().stream().filter(edit -> edit.pos().getY() == 128).count() == 256
+                    && raised.edits().stream().allMatch(edit -> edit.support().pos().getY() == 120),
+                    "Leveling across vertical sections lost targets or their original support");
         } finally {
             original.forEach((pos, state) -> level.setBlock(pos, state, 2));
         }
@@ -314,13 +386,37 @@ public final class TerrainTest {
         return args;
     }
 
-    private static BuildPlan completed(CompletableFuture<BuildPlan> future) {
-        require(future.isDone(), "Fixture chunks must already be loaded");
-        return future.join();
+    static Prepared terrain(ServerPlayer player, JsonObject args) {
+        return prepare(player, Terrain.plan(player, args, Map.of(), null).join());
     }
 
-    private static BuildPlan.Draft draft(ServerPlayer player, BuildPlan plan) {
-        var view = WorldSurvey.read(player, plan.bounds(), false);
+    static Prepared prepare(ServerPlayer player, BuildPlan plan) {
+        if (!plan.paged()) {
+            var draft = preparePage(player, plan);
+            return new Prepared(draft.edits(), draft.dependencies(), draft.excluded());
+        }
+
+        var edits = new ArrayList<NativeBatch.Edit>();
+        var dependencies = new LinkedHashMap<BlockPos, ObservedBlock>();
+        var excluded = new LinkedHashMap<BlockPos, String>();
+        while (true) {
+            var next = plan.nextPage(() -> false);
+            require(next.isDone(), "Terrain fixture chunks must already be loaded");
+            if (!next.join()) {
+                break;
+            }
+            if (plan.hasPage()) {
+                var draft = preparePage(player, plan);
+                edits.addAll(draft.edits());
+                dependencies.putAll(draft.dependencies());
+                excluded.putAll(draft.excluded());
+            }
+        }
+        return new Prepared(edits, dependencies, excluded);
+    }
+
+    private static BuildPlan.Draft preparePage(ServerPlayer player, BuildPlan plan) {
+        var view = plan.survey(player);
         require(view.isDone(), "Plan chunks must already be loaded");
         return plan.prepare(player, view.join());
     }

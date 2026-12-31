@@ -6,17 +6,23 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.moulberry.axiom.AxiomServer;
+import com.moulberry.axiom.hooks.ServerLevelExt;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
+import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.util.TriState;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
@@ -24,6 +30,7 @@ import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.phys.Vec3;
 
 import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent;
@@ -34,6 +41,8 @@ import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.AccessTest;
+import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
 import me.bluefunny.atelier.server.ScratchSpace;
 import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -48,6 +57,12 @@ final class VisitPermissionTest {
     private final TestDedicatedServerContext server;
     private final StdioClient mcp;
     private final String lease;
+
+    private record QueryFailure(String node, Vec3 position) {
+    }
+
+    private record Secondary(String node, Decision decision) {
+    }
 
     private record Home(Vec3 position, float yaw, float pitch, GameType mode, GameType previous,
             Abilities.Packed abilities) {
@@ -70,11 +85,13 @@ final class VisitPermissionTest {
         this.context = context;
         this.server = server;
         this.mcp = mcp;
-        lease = mcp.call("scratch", "{\"op\":\"allocate\",\"size\":[4,4,4]}").get("lease").getAsString();
+        lease = mcp.call("scratch", "{\"op\":\"allocate\",\"chunks\":[1,1]}").get("lease").getAsString();
     }
 
     static void run(ClientGameTestContext context, TestDedicatedServerContext server, StdioClient mcp) {
         var grants = new AtomicReference<Set<String>>();
+        var failure = new AtomicReference<QueryFailure>();
+        var secondary = new AtomicReference<Secondary>();
         var profile = server.computeOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
             require(player.isCreative() && game.getPlayerList().isOp(player.getGameProfile())
@@ -83,20 +100,40 @@ final class VisitPermissionTest {
             return player.getGameProfile();
         });
         PermissionCheckEvent.EVENT.register((source, node) -> {
-            var allowed = grants.get();
-            if (allowed == null || !node.startsWith("axiom.") || !(source instanceof CommandSourceStack stack)
-                    || !(stack.getEntity() instanceof ServerPlayer player)
+            if (!(source instanceof CommandSourceStack stack) || !(stack.getEntity() instanceof ServerPlayer player)
                     || !profile.getId().equals(player.getUUID())) {
                 return TriState.DEFAULT;
             }
-            // The spectator dimension continues to grant every right, even after home access is revoked.
-            return ScratchSpace.isScratch(stack.getLevel().dimension()) || allowed.contains(node)
-                    ? TriState.TRUE
-                    : TriState.FALSE;
+            var operation = secondary.get();
+            if (operation != null && operation.node().equals(node)) {
+                if (operation.decision() == Decision.UNAVAILABLE) {
+                    throw new IllegalStateException("Secondary permission query unavailable");
+                }
+                return TriState.FALSE;
+            }
+            var allowed = grants.get();
+            if (allowed == null) {
+                return TriState.DEFAULT;
+            }
+            boolean camera = ScratchSpace.isScratch(stack.getLevel().dimension());
+            var unavailable = failure.get();
+            if (unavailable != null && !camera && unavailable.position().distanceToSqr(stack.getPosition()) < 0.000001
+                    && (node.equals("atelier.use") || unavailable.node().equals(node)
+                            && ScratchSpace.isScratch(player.level().dimension()))) {
+                // Axiom disables its own provider permanently if a native query fails after returning home.
+                throw new IllegalStateException("Home permission query failed");
+            }
+            if (!node.startsWith("axiom.")) {
+                return TriState.DEFAULT;
+            }
+            return camera || allowed.contains(node) ? TriState.TRUE : TriState.FALSE;
         });
         var test = new VisitPermissionTest(context, server, mcp);
         try {
             var scope = HistoryProbe.scope(context);
+            test.visitLedger();
+            test.secondaryVisit(secondary);
+            test.secondaryWrites(secondary);
             String action = test.start();
             test.cameraGrants(action);
             test.delayedHandshake(action);
@@ -106,10 +143,12 @@ final class VisitPermissionTest {
             test.forcedReturn(action, List.of(Level.NETHER));
             test.forcedReturn(action, List.of(Level.OVERWORLD, Level.NETHER));
             require(HistoryProbe.scope(context).equals(scope), "Returning from the visit changed the session");
-            test.revoke(action, grants);
+            test.revoke(action, grants, failure);
         } finally {
             server.runOnServer(game -> {
                 grants.set(null);
+                failure.set(null);
+                secondary.set(null);
                 TestAccess.restore();
                 if (!game.getPlayerList().isOp(profile)) {
                     game.getPlayerList().op(profile);
@@ -120,6 +159,160 @@ final class VisitPermissionTest {
                 "Could not release the test lease");
         System.out
                 .println("Atelier live visit: scoped grants, handshake delay, continued writes and revocation passed");
+    }
+
+    private void secondaryVisit(AtomicReference<Secondary> secondary) {
+        var home = enter();
+        server.runOnServer(game -> secondary.set(new Secondary("atelier.scratch.visit", Decision.UNAVAILABLE)));
+        context.waitTicks(12);
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            require(player.isSpectator() && ScratchSpace.temporary(player.level())
+                    && WorkOrigin.level(player) == game.overworld(),
+                    "Temporary visit-node outage returned the visitor or lost the origin");
+            secondary.set(null);
+        });
+        context.waitTicks(8);
+        server.runOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            require(player.isSpectator() && ScratchSpace.temporary(player.level()),
+                    "The same visit was not retained after recovery");
+            secondary.set(new Secondary("atelier.scratch.visit", Decision.DENIED));
+        });
+        awaitReturn(home);
+        server.runOnServer(game -> secondary.set(null));
+    }
+
+    private void secondaryWrites(AtomicReference<Secondary> secondary) {
+        var saved = ScratchTest.admin(context, "get", null, null);
+        boolean enabled = Values.flag(saved.getAsJsonObject("limits"), "nbtEdit", false);
+        var from = MARKER.south(3);
+        var to = from.east(4);
+        try {
+            if (!enabled) {
+                NbtTest.settings(context, true, true);
+            }
+            DesignTest.claimArea(context, mcp, from, to);
+            var test = mcp.call("build", """
+                    {"label":"Retain an NBT action through provider outage","options":{"pace":1,"interval":45},
+                     "parts":[{"from":%s,"to":%s,"block":"barrel",
+                               "nbt":{"set":[{"path":["CustomName"],"value":"'Retained Draft'"}]}}]}
+                    """.formatted(Values.point(from), Values.point(to)));
+            String id = Values.required(test, "action");
+            DesignTest.approve(context, mcp);
+            awaitNbtProgress(id, 1);
+            server.runOnServer(game -> secondary.set(new Secondary("atelier.nbt.edit", Decision.UNAVAILABLE)));
+            context.waitTicks(55);
+            var paused = status(id);
+            require("running".equals(Values.required(paused, "phase")) && paused.get("changed").getAsInt() == 1
+                    && paused.get("skipped").getAsInt() == 0, paused.toString());
+            server.runOnServer(game -> {
+                require(game.overworld().getBlockState(from).is(Blocks.BARREL)
+                        && game.overworld().getBlockState(from.east()).isAir(),
+                        "Live contents were written during the permission outage");
+                secondary.set(null);
+            });
+            awaitNbtProgress(id, 2);
+            server.runOnServer(game -> secondary.set(new Secondary("atelier.nbt.edit", Decision.DENIED)));
+            context.waitTicks(55);
+            var stopped = status(id);
+            require("stopped".equals(Values.required(stopped, "phase")) && stopped.get("changed").getAsInt() == 2,
+                    stopped.toString());
+            server.runOnServer(game -> secondary.set(null));
+            context.waitTicks(50);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                require(level.getBlockEntity(from) instanceof BarrelBlockEntity a
+                        && a.getCustomName() != null && "Retained Draft".equals(a.getCustomName().getString())
+                        && level.getBlockState(from.east()).is(Blocks.BARREL)
+                        && level.getBlockState(from.east(2)).isAir()
+                        && level.getBlockState(to).isAir(), "Revoked work resumed or wrote incorrect contents");
+            });
+            secondaryLiveTrial(secondary, from);
+            DesignTest.release(context, mcp);
+        } finally {
+            server.runOnServer(game -> {
+                secondary.set(null);
+                var player = game.getPlayerList().getPlayers().getFirst();
+                if (!player.isCreative()) {
+                    player.setGameMode(GameType.CREATIVE);
+                }
+                for (int i = 0; i <= 4; i++) {
+                    game.overworld().setBlock(from.east(i), Blocks.AIR.defaultBlockState(), 2);
+                }
+            });
+            if (!enabled) {
+                NbtTest.settings(context, false, false);
+            }
+        }
+    }
+
+    private void secondaryLiveTrial(AtomicReference<Secondary> secondary, BlockPos at) {
+        server.runOnServer(game -> game.getPlayerList().getPlayers().getFirst().setGameMode(GameType.SURVIVAL));
+        var trial = startLiveTrial(at);
+        var running = runningValidation();
+        server.runOnServer(game -> {
+            game.getPlayerList().getPlayers().getFirst().setGameMode(GameType.SPECTATOR);
+            secondary.set(new Secondary("atelier.structure.contents", Decision.UNAVAILABLE));
+        });
+        context.waitTicks(14);
+        var paused = ScratchTest.admin(context, "list", null, null).getAsJsonArray("validations");
+        require(!trial.isDone() && paused.size() == 1
+                && running.equals(Values.required(paused.get(0).getAsJsonObject(), "id")),
+                "Contents permission outage retired the live-source trial: " + paused);
+        server.runOnServer(game -> secondary.set(null));
+        context.waitFor(c -> trial.isDone(), 400);
+        var resumed = trial.join();
+        require(Values.flag(resumed, "accepted", false) && resumed.get("reloadedAfterTicks").getAsInt() == 150,
+                resumed.toString());
+        var denied = startLiveTrial(at);
+        runningValidation();
+        server.runOnServer(game -> secondary.set(new Secondary("atelier.structure.contents", Decision.DENIED)));
+        context.waitFor(c -> denied.isDone(), 120);
+        var revoked = denied.join();
+        require(revoked.has("error") && !revoked.has("reloaded") && !revoked.has("accepted"), revoked.toString());
+        server.runOnServer(game -> {
+            secondary.set(null);
+            game.getPlayerList().getPlayers().getFirst().setGameMode(GameType.CREATIVE);
+        });
+    }
+
+    private CompletableFuture<JsonObject> startLiveTrial(BlockPos at) {
+        var request = JsonParser.parseString("""
+                {"op":"simulate","at":%s,"ticks":150,
+                 "nbt":{"set":[{"path":["CustomName"],"value":"'Live trial'"}]}}
+                """.formatted(Values.point(at))).getAsJsonObject();
+        request.addProperty("conversation", HistoryProbe.scope(context));
+        return context.computeOnClient(c -> AtelierClient.session().link().call("atelier_nbt", request));
+    }
+
+    private String runningValidation() {
+        for (int i = 0; i < 100; i++) {
+            var validations = ScratchTest.admin(context, "list", null, null).getAsJsonArray("validations");
+            if (validations.size() == 1) {
+                var request = validations.get(0).getAsJsonObject();
+                if ("running".equals(Values.required(request, "state"))) {
+                    return Values.required(request, "id");
+                }
+            }
+            context.waitTick();
+        }
+        throw new AssertionError("No running live-source validation");
+    }
+
+    private void awaitNbtProgress(String id, int changed) {
+        for (int i = 0; i < 120; i++) {
+            var current = status(id);
+            require(!"stopped".equals(Values.required(current, "phase")) && current.get("skipped").getAsInt() == 0,
+                    current.toString());
+            int written = current.get("changed").getAsInt();
+            if (written >= changed && current.get("unconfirmed").getAsInt() == 0) {
+                require(written == changed, "Expected to catch construction between batches: " + current);
+                return;
+            }
+            context.waitTick();
+        }
+        throw new AssertionError("No NBT construction progress on " + id);
     }
 
     private String start() {
@@ -188,20 +381,209 @@ final class VisitPermissionTest {
 
     private void remoteSurvey() {
         var cold = new BlockPos(3072, 176, -3072);
-        var pending = server.computeOnServer(game -> {
-            var player = game.getPlayerList().getPlayers().getFirst();
-            require(game.overworld().getChunkSource().getChunkNow(cold.getX() >> 4, cold.getZ() >> 4) == null,
-                    "The remote survey needs an unloaded home chunk");
-            return WorldSurvey.read(player, BlockBox.of(cold), true).thenApply(view -> {
-                var chunk = view.chunk(cold);
-                return chunk != null && chunk.getLevel() == game.overworld() && player.isSpectator()
-                        && ScratchSpace.temporary(player.level()) && view.state(cold) == chunk.getBlockState(cold);
-            });
-        });
+        var pending = server.computeOnServer(game -> remoteSurvey(game.getPlayerList().getPlayers().getFirst(),
+                game.overworld(), cold));
         for (int i = 0; i < 240 && !pending.isDone(); i++) {
             context.waitTick();
         }
         require(pending.isDone() && pending.join(), "A queued visitor survey missed the original world");
+    }
+
+    private static CompletableFuture<Boolean> remoteSurvey(ServerPlayer player, ServerLevel home, BlockPos cold) {
+        require(home.getChunkSource().getChunkNow(cold.getX() >> 4, cold.getZ() >> 4) == null,
+                "The remote survey needs an unloaded home chunk");
+        return WorldSurvey.read(player, BlockBox.of(cold), true).thenApply(view -> {
+            var chunk = view.chunk(cold);
+            return chunk != null && chunk.getLevel() == home && player.isSpectator()
+                    && ScratchSpace.temporary(player.level()) && view.state(cold) == chunk.getBlockState(cold);
+        });
+    }
+
+    private void visitLedger() {
+        var ledger = server.computeOnServer(game -> {
+            var account = new VisitLedger(game.getPlayerList().getPlayers().getFirst());
+            account.arm(true);
+            return account;
+        });
+        try {
+            var home = enter();
+            ledger.checkCrossed();
+            var surveyed = server.computeOnServer(game -> {
+                TestAccess.deny(game.getPlayerList().getPlayers().getFirst(), AxiomPermission.USE);
+                return ledger.requestSurvey();
+            });
+            context.waitFor(c -> surveyed.isDone(), 240);
+            surveyed.join();
+            int activations = server.computeOnServer(game -> {
+                TestAccess.restore();
+                ledger.arm(false);
+                return TestAccess.activations(game.getPlayerList().getPlayers().getFirst());
+            });
+            back(home);
+            ledger.checkCrossed();
+            awaitActivation(activations);
+            server.runOnServer(game -> ledger.checkLimiter());
+        } finally {
+            server.runOnServer(game -> ledger.close());
+        }
+    }
+
+    private static final class VisitLedger {
+        private static final int MAX_SENDS = 1024;
+        private static final int CREDITS_PER_SEND = 20;
+        private static final int CAPACITY = MAX_SENDS * CREDITS_PER_SEND;
+        private static final int REFILL = 1024;
+        private static final BlockPos COLD = new BlockPos(4096, 176, -4096);
+        private static final ResourceLocation BEFORE = ResourceLocation.fromNamespaceAndPath("atelier",
+                "visit_ledger_before");
+
+        private ServerPlayer player;
+        private final Object limiter;
+        private CompletableFuture<Void> crossing;
+        private boolean entering;
+        private int before;
+        private CompletableFuture<Void> surveyed;
+        private CompletableFuture<Boolean> survey;
+        private int partial;
+        private boolean sawPending;
+
+        VisitLedger(ServerPlayer player) {
+            this.player = player;
+            limiter = AxiomServer.getBlockEntityDecompressionLimiter(player);
+            var change = ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD;
+            // Bracket Axiom's default-phase dimension change listener without allowing a refill tick.
+            change.addPhaseOrdering(BEFORE, Event.DEFAULT_PHASE);
+            change.register(BEFORE, (actor, from, to) -> {
+                if (boundary(actor, from, to)) {
+                    before = TestAccess.credits(actor);
+                }
+            });
+            change.register((actor, from, to) -> {
+                if (boundary(actor, from, to)) {
+                    try {
+                        checkPartial(before);
+                        require(TestAccess.credits(actor) == before,
+                                "Dispatch balance changed on " + (entering ? "entry" : "return"));
+                        checkLimiter();
+                        crossing.complete(null);
+                    } catch (AssertionError failure) {
+                        crossing.completeExceptionally(failure);
+                    }
+                }
+            });
+            var start = ServerTickEvents.START_WORLD_TICK;
+            // The server tick has accounted for the player; the home level has not processed its queue yet.
+            start.addPhaseOrdering(BEFORE, Event.DEFAULT_PHASE);
+            start.register(BEFORE, this::checkSurvey);
+            ServerTickEvents.END_SERVER_TICK.register(this::endTick);
+        }
+
+        void arm(boolean entering) {
+            require(ScratchSpace.temporary(player.level()) != entering, "Wrong side of the visit boundary");
+            this.entering = entering;
+            debit();
+            crossing = new CompletableFuture<>();
+        }
+
+        void checkCrossed() {
+            require(crossing.isDone(), "Did not observe the expected visit boundary");
+            crossing.join();
+        }
+
+        private boolean boundary(ServerPlayer actor, ServerLevel from, ServerLevel to) {
+            if (actor != player || crossing == null || crossing.isDone()) {
+                return false;
+            }
+            var home = from.getServer().overworld();
+            return entering ? from == home && ScratchSpace.temporary(to) : ScratchSpace.temporary(from) && to == home;
+        }
+
+        private void debit() {
+            int balance = TestAccess.credits(player);
+            int sends = Math.max(1, balance / CREDITS_PER_SEND - 80);
+            require(AxiomServer.consumeDispatchSends(player, sends, MAX_SENDS), "Could not debit native dispatch");
+            int remaining = TestAccess.credits(player);
+            checkPartial(remaining);
+            require(remaining < balance, "Native dispatch was not debited");
+            checkLimiter();
+        }
+
+        private static void checkPartial(int balance) {
+            require(balance > 0 && balance < CAPACITY, "Expected a partial dispatch balance: " + balance);
+        }
+
+        private void checkLimiter() {
+            require(limiter != null && AxiomServer.getBlockEntityDecompressionLimiter(player) == limiter,
+                    "The visitor lost its native decompression limiter");
+        }
+
+        CompletableFuture<Void> requestSurvey() {
+            surveyed = new CompletableFuture<>();
+            return surveyed;
+        }
+
+        private void endTick(MinecraftServer game) {
+            if (player == null || game != player.level().getServer()) {
+                return;
+            }
+            if (crossing != null && !crossing.isDone() && TestAccess.credits(player) >= CAPACITY - REFILL) {
+                // Keep headroom if the live packet has not arrived before the bucket nearly refills.
+                try {
+                    debit();
+                } catch (AssertionError failure) {
+                    crossing.completeExceptionally(failure);
+                }
+            }
+            if (surveyed == null || surveyed.isDone() || survey != null || AxiomServer.canUseAxiom(player)
+                    || pending(player.level())) {
+                return;
+            }
+            try {
+                var home = game.overworld();
+                require(player.isSpectator() && ScratchSpace.temporary(player.level())
+                        && WorkOrigin.level(player) == home && WorldSurvey.canRead(player),
+                        "Camera denial removed original-world read access");
+                debit();
+                partial = TestAccess.credits(player);
+                survey = remoteSurvey(player, home, COLD);
+                require(!survey.isDone() && pending(home), "The cold read did not enter the original native queue");
+            } catch (RuntimeException | AssertionError failure) {
+                surveyed.completeExceptionally(failure);
+            }
+        }
+
+        private void checkSurvey(ServerLevel home) {
+            if (player == null || surveyed == null || surveyed.isDone() || survey == null
+                    || home != player.level().getServer().overworld()) {
+                return;
+            }
+            try {
+                require(player.isSpectator() && player.level() != home && !AxiomServer.canUseAxiom(player)
+                        && !pending(player.level()), "Expected only the inactive visitor's original queue to be busy");
+                checkLimiter();
+                int credits = TestAccess.credits(player);
+                if (pending(home)) {
+                    require(credits == partial, "Dispatch refilled during an original-world load: " + credits);
+                    sawPending |= !survey.isDone();
+                } else {
+                    require(sawPending && survey.isDone() && survey.join(),
+                            "The visitor did not finish a queued read in the original world");
+                    require(credits > partial && credits <= partial + REFILL,
+                            "Dispatch did not resume with one normal refill: " + credits + " after " + partial);
+                    surveyed.complete(null);
+                }
+            } catch (RuntimeException | AssertionError failure) {
+                surveyed.completeExceptionally(failure);
+            }
+        }
+
+        private boolean pending(ServerLevel level) {
+            return ((ServerLevelExt) level).axiom$getChunkLoadProvider().hasPendingTasks(player.getUUID());
+        }
+
+        void close() {
+            player = null;
+        }
     }
 
     private void lateReceipt() {
@@ -305,13 +687,18 @@ final class VisitPermissionTest {
             }
             context.waitTick();
         }
-        throw new AssertionError("Expected a fresh home activation");
+        throw new AssertionError(server.computeOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            return "Expected a fresh home activation after " + previous + ", actual=" + TestAccess.activations(player)
+                    + ", native=" + AxiomServer.canUseAxiom(player, AxiomPermission.USE)
+                    + ", use=" + Atelier.useDecision(player) + ", read=" + WorldSurvey.canRead(player);
+        }));
     }
 
     private Home enter() {
         var home = server.computeOnServer(game -> new Home(game.getPlayerList().getPlayers().getFirst()));
         var request = new JsonObject();
-        request.addProperty("op", "visit");
+        request.addProperty("op", "visitDraft");
         request.addProperty("lease", lease);
         context.runOnClient(c -> AtelierClient.scratch(request));
         context.waitFor(c -> c.level != null && c.player != null && AtelierClient.session().connected()
@@ -371,7 +758,32 @@ final class VisitPermissionTest {
         throw new AssertionError("No confirmed construction progress across the visit");
     }
 
-    private void revoke(String action, AtomicReference<Set<String>> grants) {
+    private void permissionOutage(String action, Home home, String use, AtomicReference<QueryFailure> failure) {
+        var scope = HistoryProbe.scope(context);
+        int pausedAt = server.computeOnServer(game -> {
+            var player = game.getPlayerList().getPlayers().getFirst();
+            failure.set(new QueryFailure(use, home.position()));
+            require(WorkOrigin.axiomDecision(player, AxiomPermission.USE) == Decision.UNAVAILABLE
+                    && !NativeBatch.canBuild(player), "An unavailable home provider permitted a live write");
+            return written(game.overworld());
+        });
+        awaitReturn(home);
+        context.waitFor(c -> !AtelierClient.session().usageAllowed(), 100);
+        var denied = mcp.raw("action", "{\"op\":\"status\",\"action\":\"" + action + "\"}");
+        var error = StdioClient.read(denied, 0);
+        require(denied.get("isError").getAsBoolean() && "access_pending".equals(Values.required(error, "code"))
+                && !error.has("changed"), "Outage disclosed action progress: " + denied);
+        context.waitTicks(INTERVAL + 5);
+        server.runOnServer(game -> {
+            require(written(game.overworld()) == pausedAt, "Construction advanced during a home permission outage");
+            failure.set(null);
+        });
+        context.waitFor(c -> AtelierClient.session().ready() && AtelierClient.session().link().idle(), 100);
+        require(HistoryProbe.scope(context).equals(scope), "A temporary query failure changed the session");
+        require(progress(action) > pausedAt, "Restoring the provider did not resume the existing action");
+    }
+
+    private void revoke(String action, AtomicReference<Set<String>> grants, AtomicReference<QueryFailure> failure) {
         String use = AxiomPermission.USE.getPermissionNode();
         String read = AxiomPermission.CHUNK_REQUEST.getPermissionNode();
         String build = AxiomPermission.BUILD_SECTION.getPermissionNode();
@@ -385,6 +797,8 @@ final class VisitPermissionTest {
             require(player.getPermissionLevel() < 2
                     && AxiomServer.hasPermission(player, AxiomPermission.PLAYER_TELEPORT),
                     "Expected an obsolete teleport grant at entry");
+            require(AtelierPermission.NBT_CONFIGURE.decision(player) == Decision.DENIED,
+                    "Unprivileged visitor acquired Atelier administration");
         });
         var home = enter();
         server.runOnServer(game -> {
@@ -396,6 +810,8 @@ final class VisitPermissionTest {
             grants.set(all);
         });
         progress(action);
+        permissionOutage(action, home, use, failure);
+        var returned = enter();
         int stoppedAt = server.computeOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
             grants.set(Set.of(use, read));
@@ -408,7 +824,7 @@ final class VisitPermissionTest {
             require(player.isSpectator() && player.setGameMode(GameType.SURVIVAL), "Could not force departure");
             require(!Atelier.canUse(player), "Non-spectator in a scratch level retained work access");
         });
-        awaitReturn(home);
+        awaitReturn(returned);
         var status = status(action);
         require(status.get("phase").getAsString().equals("stopped") && status.get("changed").getAsInt() == stoppedAt
                 && server.computeOnServer(game -> written(game.overworld())) == stoppedAt, status.toString());

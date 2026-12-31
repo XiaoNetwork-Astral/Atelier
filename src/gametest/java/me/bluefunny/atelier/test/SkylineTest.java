@@ -161,16 +161,18 @@ final class SkylineTest {
         var anchors = AtelierClient.session().anchors();
         context.waitFor(c -> !anchors.hasLocks(), 180);
         int other = context.computeOnClient(c -> {
-            anchors.add(new BlockPos(55, 188, 7));
-            anchors.extend(new BlockPos(58, 192, 10));
+            require(anchors.add(new BlockPos(55, 188, 7)) && anchors.extend(new BlockPos(58, 192, 10)),
+                    "Could not create the independent area");
             return anchors.lastId();
         });
         var separate = mcp.raw("project", """
                 {"op":"get","kind":"camera","name":"%s","region":%d}
                 """.formatted(name, other));
         require(separate.has("isError"), "A disjoint selection inherited the tower view: " + separate);
-        context.runOnClient(c -> require(anchors.undo() && anchors.undo() && anchors.find(other) == null,
-                "The independent area could not be removed"));
+        context.runOnClient(c -> {
+            anchors.remove(anchors.managed().indexOf(anchors.find(other)));
+            require(anchors.find(other) == null, "The independent area could not be removed");
+        });
         SiteAuditTest.manualEdit(context, new BlockPos(5, 189, 8), Blocks.STONE);
         var unrelated = camera(mcp, name);
         require(!unrelated.has("review"), "An external off-axis block flagged the view: " + unrelated);

@@ -5,7 +5,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.moulberry.axiom.render.regions.ChunkedBlockRegion;
 import com.moulberry.axiom.utils.RegionHelper;
 import com.moulberry.axiom.world_modification.Dispatcher;
@@ -17,7 +19,9 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.ShortTag;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -27,15 +31,20 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.RedStoneWireBlock;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.edit.BlockRevisions;
+import me.bluefunny.atelier.edit.PlayerEdit;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Exercises surveys, attribution and player-owned history with the game and MCP interface. */
@@ -44,6 +53,7 @@ final class SiteAuditTest {
     }
 
     static void run(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
+        checkUpdateBounds(context, server, mcp);
         checkProject(context, server, mcp);
         LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Atelier verified pre-order survey conflicts, manual edits, 36 exclusions, scoped amendments and project isolation");
@@ -54,6 +64,9 @@ final class SiteAuditTest {
         checkPairedAndInPlacePlacement(context, server, mcp);
         LoggerFactory.getLogger(SiteAuditTest.class).info(
                 "Atelier verified placement attribution, fence neighbor reread, paired doors and slab stacking");
+        checkWorldNbt(context, server, mcp);
+        checkRunningFurnace(context, server, mcp);
+        checkConnectionAcceptance(context, server, mcp);
     }
 
     private static void focus(ClientGameTestContext context, StdioClient mcp, BlockBox area) {
@@ -61,6 +74,409 @@ final class SiteAuditTest {
         context.waitFor(c -> !anchors.hasLocks(), 200);
         context.runOnClient(c -> anchors.clear());
         DesignTest.claimArea(context, mcp, area.min(), area.max());
+    }
+
+    private static void checkUpdateBounds(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
+        var center = new BlockPos(5, 231, 9);
+        var west = center.west().north();
+        var east = center.east().south();
+        var outside = center.south(3);
+        var points = new BlockPos[]{west, east, outside};
+        var area = BlockBox.of(west.below(), east.south(2).above());
+        server.runOnServer(game -> {
+            for (var at : points) {
+                WorkflowTest.unsupportedWire(game.overworld(), at);
+            }
+        });
+        try {
+            focus(context, mcp, area);
+            mcp.reread(area.min(), area.max());
+            var radius = WorkflowTest.answerUpdate(context, mcp, "\"at\":" + Values.point(center) + ",\"radius\":1",
+                    west, 0);
+            require(radius.has("notified") && radius.get("notified").getAsInt() == 2,
+                    "Radius did not cover exactly the two target wires: " + radius);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                require(level.isEmptyBlock(west) && level.isEmptyBlock(east)
+                        && level.getBlockState(outside).is(Blocks.REDSTONE_WIRE), "Radius escaped its boundary");
+            });
+            mcp.reread(area.min(), area.max());
+            var box = WorkflowTest.answerUpdate(context, mcp,
+                    "\"from\":" + Values.point(area.max()) + ",\"to\":" + Values.point(area.min()), outside, 0);
+            require(box.has("notified") && box.get("notified").getAsInt() == 1,
+                    "A box covering the entire claim did not notify its remaining wire: " + box);
+            server.runOnServer(game -> require(game.overworld().isEmptyBlock(outside),
+                    "The full-box update never reached the wire at its outer edge"));
+        } finally {
+            server.runOnServer(game -> {
+                for (var at : points) {
+                    game.overworld().setBlock(at, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            });
+            DesignTest.release(context, mcp);
+        }
+    }
+
+    private static void checkWorldNbt(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
+        var at = new BlockPos(5, 205, 9);
+        var other = at.east();
+        focus(context, mcp, BlockBox.of(at, other));
+        String point = Values.point(at).toString();
+        String read = """
+                {"op":"read","at":%s,"source":"world"}
+                """.formatted(point);
+        String replace = """
+                {"parts":[{"from":%s,"block":"stone"}]}
+                """.formatted(point);
+        server.runOnServer(game -> {
+            var level = game.overworld();
+            require(level.getBlockState(at).isAir() && level.getBlockState(other).isAir(), "NBT fixture is occupied");
+            level.setBlock(at, Blocks.BARREL.defaultBlockState(), Block.UPDATE_CLIENTS);
+        });
+
+        try {
+            require("world".equals(Values.required(mcp.call("nbt", read), "source")), "Missing live NBT baseline");
+            var preview = mcp.call("build", """
+                    {"parts":[{"from":%s,"block":"barrel[facing=east]"}]}
+                    """.formatted(point));
+            require("preview".equals(Values.required(preview, "phase")), "Missing NBT read preview: " + preview);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                level.setBlock(at, level.getBlockState(at).setValue(BlockStateProperties.FACING, Direction.WEST),
+                        Block.UPDATE_CLIENTS);
+                var barrel = (BarrelBlockEntity) level.getBlockEntity(at);
+                barrel.setItem(0, new ItemStack(Items.DIAMOND, 3));
+                barrel.setChanged();
+            });
+
+            var projected = mcp.call("nbt", """
+                    {"op":"read","at":%s,"source":"design"}
+                    """.formatted(point));
+            require("design".equals(Values.required(projected, "source"))
+                    && Values.required(projected, "block").contains("facing=east")
+                    && "world".equals(Values.required(projected, "contentsSource"))
+                    && Values.required(projected, "snbt").contains("minecraft:diamond"),
+                    "Expected projected state and actual stock: " + projected);
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 120);
+            DesignTest.reclaim(context, mcp);
+            mcp.expectChanged(replace, at);
+
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                level.setBlock(other, Blocks.BARREL.defaultBlockState(), Block.UPDATE_CLIENTS);
+            });
+            context.waitFor(c -> c.level.getBlockState(other).is(Blocks.BARREL), 100);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                level.removeBlockEntity(other);
+                require(!level.getChunkAt(other).getBlockEntities().containsKey(other), "Missing-entity fixture");
+            });
+            var failed = mcp.raw("nbt", """
+                    {"op":"diff","at":%s,"other":%s,"source":"world"}
+                    """.formatted(point, Values.point(other)));
+            require(Values.flag(failed, "isError", false), "Incomplete world NBT diff was returned: " + failed);
+            mcp.expectChanged(replace, at);
+
+            var current = mcp.call("nbt", read);
+            require("world".equals(Values.required(current, "source"))
+                    && Values.required(current, "snbt").contains("minecraft:diamond"), "Missing stock: " + current);
+            var refreshed = mcp.call("build", replace);
+            require("preview".equals(Values.required(refreshed, "phase")) && refreshed.get("planned").getAsInt() == 1,
+                    "A complete NBT reread did not refresh the cell: " + refreshed);
+            server.runOnServer(game -> {
+                var barrel = (BarrelBlockEntity) game.overworld().getBlockEntity(at);
+                require(barrel.getItem(0).is(Items.DIAMOND) && barrel.getItem(0).getCount() == 3,
+                        "A read or preview changed the actual stock");
+            });
+            context.runOnClient(c -> AtelierClient.session().design().discard());
+            context.waitFor(c -> !AtelierClient.session().design().hasDraft(), 120);
+            DesignTest.release(context, mcp);
+        } finally {
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                level.removeBlockEntity(at);
+                level.setBlock(at, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                level.setBlock(other, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            });
+        }
+    }
+
+    private static void checkRunningFurnace(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
+        var running = new BlockPos(5, 207, 9);
+        var stocked = running.east();
+        var manual = stocked.east();
+        var jumped = manual.east();
+        var area = BlockBox.of(running, jumped);
+        focus(context, mcp, area);
+        server.runOnServer(game -> {
+            for (var pos : area) {
+                require(game.overworld().getBlockState(pos).isAir(), "Runtime fixture is occupied at " + pos);
+            }
+        });
+        var config = ScratchTest.admin(context, "get", null, null);
+        boolean enabled = config.getAsJsonObject("limits").get("nbtEdit").getAsBoolean();
+        if (!enabled) {
+            var settings = config.getAsJsonObject("limits").deepCopy();
+            settings.add("revision", config.get("revision"));
+            settings.addProperty("nbtEdit", true);
+            settings.addProperty("acceptNbtRisk", true);
+            var saved = ScratchTest.admin(context, "save", null, settings);
+            require(saved.has("limits") && Values.flag(saved.getAsJsonObject("limits"), "nbtEdit", false),
+                    "NBT runtime fixture needs NBT access: " + saved);
+        }
+
+        try {
+            var build = mcp.call("build", """
+                    {"parts":[{"from":%s,"to":%s,"block":"furnace[facing=north,lit=true]",
+                     "nbt":{"set":[{"path":["lit_time_remaining"],"value":"30000s"},
+                                   {"path":["lit_total_time"],"value":"30000s"}]}}]}
+                    """.formatted(Values.point(running), Values.point(jumped)));
+            DesignTest.approve(context, mcp);
+            context.waitFor(c -> c.level.getBlockState(jumped).is(Blocks.FURNACE), 120);
+            long revision = server.computeOnServer(game -> {
+                var level = game.overworld();
+                var furnace = (FurnaceBlockEntity) level.getBlockEntity(stocked);
+                furnace.setItem(2, new ItemStack(Items.DIAMOND, 3));
+                furnace.setChanged();
+
+                var timer = (FurnaceBlockEntity) level.getBlockEntity(jumped);
+                var data = timer.saveWithoutMetadata(game.registryAccess());
+                require(data.get("lit_time_remaining") instanceof ShortTag original && original.value() > 29_000,
+                        "Jump needs a freshly placed burning furnace");
+                long timerRevision = BlockRevisions.at(level.getChunkAt(jumped), jumped);
+                data.putShort("lit_time_remaining", (short) 1_000);
+                var problems = new ProblemReporter.Collector();
+                timer.loadWithComponents(TagValueInput.create(problems, game.registryAccess(), data));
+                require(problems.isEmpty() && data.equals(timer.saveWithoutMetadata(game.registryAccess()))
+                        && BlockRevisions.at(level.getChunkAt(jumped), jumped) == timerRevision,
+                        "Jump must alter only the countdown without changing its revision");
+                return BlockRevisions.at(level.getChunkAt(running), running);
+            });
+            require(await(context, mcp, Values.required(build, "action")).get("changed").getAsInt() == 4,
+                    "Could not install the runtime fixture");
+            var first = repairReport(context, mcp, 4, 0);
+            var countdown = difference(first, running);
+            require(Values.flag(countdown, "runtimeOnly", false)
+                    && countdown.getAsJsonArray("nbtChanges").size() == 1
+                    && countdown.getAsJsonArray("nbtChanges").get(0).getAsJsonObject().get("path").toString()
+                            .equals("[\"lit_time_remaining\"]"),
+                    "Live furnace did not expose the countdown: " + first);
+            require(Values.flag(difference(first, manual), "runtimeOnly", false)
+                    && !Values.flag(difference(first, stocked), "runtimeOnly", false),
+                    "Inventory mutation was mistaken for ticking: " + first);
+
+            var jump = difference(first, jumped);
+            var jumpFields = jump.getAsJsonArray("nbtChanges");
+            require(!Values.flag(jump, "runtimeOnly", false) && jumpFields.size() == 1
+                    && jumpFields.get(0).getAsJsonObject().get("path").toString().equals("[\"lit_time_remaining\"]"),
+                    "An impossible first countdown jump was treated as ordinary runtime drift: " + jump);
+            requireUnselectable(mcp, first, stocked, running, stocked);
+            requireUnselectable(mcp, first, jumped, jumped);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                var state = level.getBlockState(manual).setValue(BlockStateProperties.HORIZONTAL_FACING,
+                        Direction.EAST);
+                var player = game.getPlayerList().getPlayers().getFirst();
+                require(PlayerEdit.by(player.getUUID(), Set.of(manual),
+                        () -> level.setBlock(manual, state, Block.UPDATE_CLIENTS)), "Player fixture edit failed");
+            });
+            requireUnselectable(mcp, first, manual, running, manual);
+
+            var accepted = mcp.call("action", acceptDifferences(first, running));
+            require(accepted.get("pendingVerification").getAsInt() == 1, "Countdown was not selected: " + accepted);
+            var checked = repairReport(context, mcp, 3, 1);
+            require(!Values.flag(difference(checked, stocked), "runtimeOnly", false)
+                    && !Values.flag(difference(checked, jumped), "runtimeOnly", false)
+                    && Values.required(difference(checked, manual), "actual").contains("facing=east"),
+                    "Recheck lost the inventory, player edit or impossible countdown: " + checked);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                var furnace = (FurnaceBlockEntity) level.getBlockEntity(stocked);
+                var timer = level.getBlockEntity(jumped).saveWithoutMetadata(game.registryAccess());
+                require(BlockRevisions.at(level.getChunkAt(running), running) == revision
+                        && timer.get("lit_time_remaining") instanceof ShortTag remaining
+                        && remaining.value() > 0 && remaining.value() <= 1_000
+                        && furnace.getItem(2).is(Items.DIAMOND) && furnace.getItem(2).getCount() == 3
+                        && level.getBlockState(manual)
+                                .getValue(BlockStateProperties.HORIZONTAL_FACING) == Direction.EAST,
+                        "Acceptance rewrote the world");
+            });
+            mcp.call("action", """
+                    {"op":"repair_end","ticket":"%s","reason":"Keep the existing inventory and player edit"}
+                    """.formatted(Values.required(checked, "ticket")));
+            DesignTest.release(context, mcp);
+        } finally {
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                for (var pos : area) {
+                    level.removeBlockEntity(pos);
+                    level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            });
+            if (!enabled) {
+                var current = ScratchTest.admin(context, "get", null, null);
+                var settings = current.getAsJsonObject("limits");
+                settings.add("revision", current.get("revision"));
+                settings.addProperty("nbtEdit", false);
+                var restored = ScratchTest.admin(context, "save", null, settings);
+                require(restored.has("limits") && !Values.flag(restored.getAsJsonObject("limits"), "nbtEdit", true),
+                        "Could not restore NBT editing settings: " + restored);
+            }
+        }
+    }
+
+    private static void checkConnectionAcceptance(ClientGameTestContext context, TestServerContext server,
+            StdioClient mcp) {
+        var left = new BlockPos(5, 210, 9);
+        var right = left.east(3);
+        var tail = right.above();
+        var filtered = left.above();
+        var protectedCell = filtered.east();
+        var area = BlockBox.of(left, tail.east());
+        focus(context, mcp, area);
+        server.runOnServer(game -> {
+            for (var pos : area) {
+                require(game.overworld().isEmptyBlock(pos), "Connection fixture is occupied at " + pos);
+            }
+        });
+
+        try {
+            var build = mcp.call("build", """
+                    {"options":{"pace":1,"interval":25},"protect":[{"from":%s}],"parts":[
+                     {"from":%s,"block":"oak_fence"},{"from":%s,"block":"oak_fence"},
+                     {"from":%s,"block":"stone"},{"from":%s,"block":"bricks","only":"stone"},
+                     {"from":%s,"block":"bricks"}]}
+                    """.formatted(Values.point(protectedCell), Values.point(left), Values.point(right),
+                    Values.point(tail), Values.point(filtered), Values.point(protectedCell)));
+            require(build.get("excludedTotal").getAsInt() == 2, "The fixture needs both exclusion sources: " + build);
+            DesignTest.approve(context, mcp);
+            context.waitFor(c -> c.level.getBlockState(left).is(Blocks.OAK_FENCE)
+                    && c.level.getBlockState(right).is(Blocks.OAK_FENCE), 120);
+            long revision = server.computeOnServer(game -> {
+                var level = game.overworld();
+                require(level.isEmptyBlock(tail), "Verification fixture advanced too soon");
+                for (var fence : new BlockPos[]{left, right}) {
+                    level.setBlock(fence.east(), Blocks.OAK_FENCE.defaultBlockState(), Block.UPDATE_ALL);
+                    require(level.getBlockState(fence).getValue(BlockStateProperties.EAST),
+                            "Neighbor placement did not connect the approved fence");
+                }
+                return BlockRevisions.at(level.getChunkAt(left), left);
+            });
+            require(await(context, mcp, Values.required(build, "action")).get("changed").getAsInt() == 3,
+                    "Connection fixture did not finish");
+            var first = repairReport(context, mcp, 2, 0);
+            for (var fence : new BlockPos[]{left, right}) {
+                var difference = difference(first, fence);
+                require(Values.flag(difference, "canAccept", false) && Values.flag(difference, "requiresReplan", false),
+                        "Live solver-matched connection could not be accepted without a write: " + difference);
+            }
+
+            server.runOnServer(game -> game.overworld().setBlock(
+                    right, Blocks.BIRCH_FENCE.defaultBlockState(), Block.UPDATE_ALL));
+            requireUnselectable(mcp, first, right, left, right);
+            var reread = mcp.call("action", """
+                    {"op":"repair_page","ticket":"%s"}
+                    """.formatted(Values.required(first, "ticket")));
+            require(first.get("differences").equals(reread.get("differences")),
+                    "A failed decision changed held verification evidence: " + reread);
+            var accepted = mcp.call("action", acceptDifferences(first, left));
+            require(accepted.get("pendingVerification").getAsInt() == 1, "Connection was not selected: " + accepted);
+            var checked = repairReport(context, mcp, 1, 1);
+            require(!Values.flag(difference(checked, right), "canAccept", false)
+                    && Values.required(difference(checked, right), "actual").contains("birch_fence"),
+                    "Recheck hid the real material change: " + checked);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                require(level.getBlockState(left).getValue(BlockStateProperties.EAST)
+                        && BlockRevisions.at(level.getChunkAt(left), left) == revision,
+                        "Accepting a connection wrote to the approved fence");
+            });
+            var replan = mcp.call("action", """
+                    {"op":"repair_replan","ticket":"%s","positions":[%s],"reason":"Use stone for the changed fence"}
+                    """.formatted(Values.required(checked, "ticket"), Values.point(right)));
+            require(Values.flag(replan, "replan", false), "Missing correction for the selected fence: " + replan);
+            mcp.reread(area.min(), area.max());
+            var denied = mcp.raw("build", """
+                    {"parts":[{"from":%s,"block":"stone"},{"from":%s,"block":"bricks"}]}
+                    """.formatted(Values.point(right), Values.point(protectedCell)));
+            require(Values.flag(denied, "isError", false), "Same approval lost its explicit protection");
+            var correction = mcp.call("build", """
+                    {"parts":[{"from":%s,"block":"stone"},{"from":%s,"block":"bricks"}]}
+                    """.formatted(Values.point(right), Values.point(filtered)));
+            DesignTest.approve(context, mcp);
+            require(await(context, mcp, Values.required(correction, "action")).get("changed").getAsInt() == 2,
+                    "A temporary filter became a permanent protection");
+            HistoryProbe.awaitVerified(context);
+            server.runOnServer(game -> {
+                var level = game.overworld();
+                require(level.getBlockState(right).is(Blocks.STONE) && level.getBlockState(filtered).is(Blocks.BRICKS)
+                        && level.isEmptyBlock(protectedCell), "Revised approval did not preserve per-cell intent");
+            });
+            finish(context, mcp, "build", """
+                    {"parts":[{"from":%s,"block":"bricks"}]}
+                    """.formatted(Values.point(protectedCell)));
+            context.waitFor(c -> c.level.getBlockState(protectedCell).is(Blocks.BRICKS), 120);
+            DesignTest.release(context, mcp);
+        } finally {
+            server.runOnServer(game -> {
+                for (var pos : area) {
+                    game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            });
+        }
+    }
+
+    private static JsonObject repairReport(ClientGameTestContext context, StdioClient mcp, int remaining,
+            int accepted) {
+        for (int attempt = 0; attempt < 40; attempt++) {
+            var delivery = mcp.raw("context", "{}");
+            if (delivery.getAsJsonArray("content").size() > 1) {
+                var messages = StdioClient.read(delivery, 1).getAsJsonArray("playerMessages");
+                for (var message : messages) {
+                    String text = Values.required(message.getAsJsonObject(), "text");
+                    if (text.contains("自动验收")) {
+                        var report = JsonParser.parseString(text.substring(text.indexOf('{'))).getAsJsonObject();
+                        require(report.get("remaining").getAsInt() == remaining
+                                && report.get("accepted").getAsInt() == accepted,
+                                "Wrong verification report: " + report);
+                        return report;
+                    }
+                }
+            }
+            context.waitTicks(5);
+        }
+        throw new AssertionError("Missing world verification report");
+    }
+
+    private static JsonObject difference(JsonObject report, BlockPos pos) {
+        var at = Values.point(pos);
+        for (var element : report.getAsJsonArray("differences")) {
+            var difference = element.getAsJsonObject();
+            if (at.equals(difference.get("at"))) {
+                return difference;
+            }
+        }
+        throw new AssertionError("Missing difference at " + pos + ": " + report);
+    }
+
+    private static void requireUnselectable(StdioClient mcp, JsonObject report, BlockPos rejected,
+            BlockPos... positions) {
+        var result = mcp.call("action", acceptDifferences(report, positions));
+        var unselectable = new JsonArray();
+        unselectable.add(Values.point(rejected));
+        require(unselectable.equals(result.get("unselectable")) && !result.has("pendingVerification"),
+                "Acceptance did not reject the obsolete or unsafe evidence: " + result);
+    }
+
+    private static String acceptDifferences(JsonObject report, BlockPos... positions) {
+        var points = new JsonArray();
+        for (var pos : positions) {
+            points.add(Values.point(pos));
+        }
+        return """
+                {"op":"repair_accept","ticket":"%s","positions":%s,"reason":"Keep only the verified live result"}
+                """.formatted(Values.required(report, "ticket"), points);
     }
 
     private static void checkProject(ClientGameTestContext context, TestServerContext server, StdioClient mcp) {
@@ -151,7 +567,7 @@ final class SiteAuditTest {
         finish(context, mcp, "build", """
                 {"parts":[{"from":[5,183,1],"block":"stone_bricks"}]}
                 """);
-        mcp.call("project", """
+        mcp.changeProtection("""
                 {"op":"put","kind":"protect","name":"hole","area":{"from":[6,182,1],"to":[6,182,1]}}
                 """);
         DesignTest.reclaim(context, mcp);
@@ -272,14 +688,16 @@ final class SiteAuditTest {
         var anchors = AtelierClient.session().anchors();
         context.waitFor(c -> !anchors.hasLocks(), 200);
         int other = context.computeOnClient(c -> {
-            anchors.add(new BlockPos(26, 185, 7));
+            require(anchors.add(new BlockPos(26, 185, 7)), "Could not add the disjoint area");
             return anchors.lastId();
         });
         var separate = mcp.call("project", "{\"op\":\"history\",\"region\":" + other + "}");
         require(separate.get("actionCount").getAsInt() == 0 && separate.getAsJsonArray("history").isEmpty(),
                 "Disjoint area inherited another project's receipts: " + separate);
-        context.runOnClient(
-                c -> require(anchors.undo() && anchors.find(other) == null, "Disjoint area was not removed"));
+        context.runOnClient(c -> {
+            anchors.remove(anchors.managed().indexOf(anchors.find(other)));
+            require(anchors.find(other) == null, "Disjoint area was not removed");
+        });
         server.runOnServer(game -> {
             for (var pos : BlockBox.of(new BlockPos(5, 180, 1), new BlockPos(7, 190, 12))) {
                 game.overworld().setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
@@ -680,16 +1098,14 @@ final class SiteAuditTest {
                 "Survey incomplete: " + report);
     }
 
-    private static String finish(ClientGameTestContext context, StdioClient mcp, String tool, String args) {
+    private static void finish(ClientGameTestContext context, StdioClient mcp, String tool, String args) {
         DesignTest.reclaim(context, mcp);
         var receipt = mcp.call(tool, args);
         DesignTest.approve(context, mcp);
-        String id = receipt.get("action").getAsString();
-        var result = await(context, mcp, id);
+        var result = await(context, mcp, receipt.get("action").getAsString());
         require(result.get("phase").getAsString().equals("complete") && result.get("changed").getAsInt() > 0,
                 "Action failed: " + result);
         HistoryProbe.awaitVerified(context);
-        return id;
     }
 
     private static JsonObject await(ClientGameTestContext context, StdioClient mcp, String id) {

@@ -21,10 +21,12 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
@@ -40,11 +42,15 @@ import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.AtelierSession;
+import me.bluefunny.atelier.client.ConversationTest;
 import me.bluefunny.atelier.client.HistoryProbe;
+import me.bluefunny.atelier.client.ui.AtelierScreen;
+import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
 import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.BuildPlan;
 import me.bluefunny.atelier.edit.PlayerEdit;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.WorldAssetProbe;
 
 final class ResumeTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(ResumeTest.class);
@@ -82,11 +88,14 @@ final class ResumeTest {
             """.formatted(ACTION_REQUEST);
 
     private static UUID preparedOwner;
-    private static long previousActionCount;
+    private static HistoryProbe savedWorkPoint;
+    private static String savedActionSource;
     private static long savedActionCount;
     private static JsonObject savedCamera;
     private static JsonArray savedProjectPage;
     private static JsonArray savedExclusionPage;
+    private static Runnable checkOldConnection;
+    private static WorldAssetProbe worldAssets;
 
     private ResumeTest() {
     }
@@ -104,7 +113,10 @@ final class ResumeTest {
 
         Path descriptor = connect(context, session);
         try (var mcp = new StdioClient(context, descriptor)) {
-            mcp.call("context", "{}");
+            var before = mcp.call("context", "{}");
+            if (before.get("constructionPaused").getAsBoolean()) {
+                WorkflowTest.resume(context, mcp);
+            }
             context.waitFor(c -> !session.anchors().hasLocks(), 240);
             context.runOnClient(c -> session.anchors().clear());
             CityTest.prepare(context, world, mcp);
@@ -112,7 +124,7 @@ final class ResumeTest {
             context.runOnClient(c -> session.anchors().clear());
             DesignTest.claimArea(context, mcp, SITE.min(), SITE.max());
             var initial = mcp.call("project", "{\"op\":\"resume\"}");
-            previousActionCount = initial.get("actionCount").getAsLong();
+            long previousActionCount = initial.get("actionCount").getAsLong();
 
             var savedShot = mcp.raw("capture", """
                     {"from":[8,64,-3],"to":[21,82,19],"save":"resume-river",
@@ -140,6 +152,7 @@ final class ResumeTest {
             // The earlier skyline scenario also visited this exclusion sample.
             mcp.reread(new BlockPos(0, 190, 0), new BlockPos(12, 190, 9));
 
+            savedWorkPoint = new HistoryProbe(context);
             JsonObject planned = mcp.call("build", BUILD_REQUEST);
             String action = planned.get("action").getAsString();
             DesignTest.approve(context, mcp);
@@ -149,6 +162,10 @@ final class ResumeTest {
                     && completed.get("changed").getAsInt() == ACTION_AREA.sizeX(),
                     "Saved action did not complete: " + completed);
             require(action.equals(ACTION_REQUEST.toString()), "Build reply did not retain its request UUID");
+            require(completed.get("undoAvailable").getAsBoolean() && !completed.get("persistentUndo").getAsBoolean(),
+                    "The unlicensed test owner should have live undo only: " + completed);
+            savedWorkPoint.checkWorkAvailable(true);
+            savedActionSource = Values.required(completed, "source");
             savedExclusionPage = exclusionDetails(mcp).getAsJsonArray("excluded");
 
             world.runOnServer(server -> {
@@ -172,16 +189,24 @@ final class ResumeTest {
             savedProjectPage = projectPage(mcp, true);
             prepareUnbuiltPlots(context, world, mcp);
             savedActionCount = verifyRejectedSelection(context, world, mcp);
-            prepareReviewRecords(context, world, mcp);
+            prepareReviewRecords(world, mcp);
             prepareNamedProtection(context, world, mcp);
             DesignTest.release(context, mcp);
-            HistoryProbe.stash(context, context.computeOnClient(c -> session.anchors().lastId()));
+            SiteAuditTest.manualEdit(context, PENDING_VIEW_EDIT, Blocks.GOLD_BLOCK);
+            HistoryProbe.stash(context, context.computeOnClient(c -> session.anchors().entries().stream()
+                    .filter(a -> a.bounds().equals(SITE)).findFirst().orElseThrow().id()));
         } finally {
             context.runOnClient(client -> session.disconnect());
         }
+        worldAssets = world.computeOnServer(
+                game -> WorldAssetProbe.publish(game.getPlayerList().getPlayers().getFirst()));
+        checkOldConnection = CodexGameTest.awaitServerReplacement(context);
     }
 
     static void resume(ClientGameTestContext context, TestServerContext server) {
+        var beforeClose = checkOldConnection;
+        checkOldConnection = null;
+        beforeClose.run();
         UUID reopenedOwner = server.computeOnServer(
                 reopened -> reopened.getPlayerList().getPlayers().getFirst().getUUID());
         require(preparedOwner != null && preparedOwner.equals(reopenedOwner),
@@ -194,6 +219,13 @@ final class ResumeTest {
 
         editNamedProtection(context, server);
         changeUnbuiltPlots(context, server);
+        var assets = worldAssets;
+        worldAssets = null;
+        for (int ticks = 0; !server.computeOnServer(
+                game -> assets.verifyWhenLoaded(game.getPlayerList().getPlayers().getFirst())); ticks++) {
+            require(ticks < 240, "Timed out waiting for the reopened world asset chunk and Marker");
+            context.waitTick();
+        }
         SiteAuditTest.manualEdit(context, REOPENED_VIEW_EDIT, Blocks.GOLD_BLOCK);
         SiteAuditTest.manualEdit(context, OUTSIDE_VIEW_EDIT, Blocks.GOLD_BLOCK);
         SiteAuditTest.manualEdit(context, PROTECTED_MANUAL, Blocks.GOLD_BLOCK);
@@ -202,11 +234,21 @@ final class ResumeTest {
         Path descriptor = connect(context, session);
         try (var mcp = new StdioClient(context, descriptor)) {
             mcp.call("context", "{}");
-            context.waitFor(c -> session.anchors().all().size() == 2, 240);
+            HistoryProbe.awaitSite(context, true);
+            context.runOnClient(c -> {
+                var anchors = session.anchors();
+                var saved = anchors.entries().stream().filter(anchors::persistent).toList();
+                var expected = List.of(PROTECTED_AREA, BlockBox.of(PROTECTED_MARKER), OWNERSHIP_PLOT,
+                        REMOTE_PROTECTION);
+                require(anchors.all().size() == 6 && saved.size() == expected.size()
+                        && saved.stream().allMatch(a -> a.ai() && !anchors.adopted(a) && anchors.readOnly(a))
+                        && expected.stream().allMatch(area -> saved.stream().anyMatch(a -> a.bounds().equals(area)))
+                        && anchors.all().contains(SITE), "Wrong restored selections: " + anchors.entries());
+            });
             require(context.computeOnClient(c -> !session.anchors().hasLocks() && !session.design().hasDraft()),
                     "Restored selection carried a live claim or draft");
             var projects = mcp.call("project", "{\"op\":\"projects\"}").getAsJsonArray("projects");
-            require(projects.size() == 1 && projects.get(0).getAsJsonObject().getAsJsonArray("members").size() == 2,
+            require(projects.size() == 1 && projects.get(0).getAsJsonObject().getAsJsonArray("members").size() == 6,
                     "Overlapping saved selections were not merged after rejoining: " + projects);
             verifyReviewRecords(context, server, mcp);
             requirePlotSurvey(mcp, REMOTE_PLOT, "minecraft:air");
@@ -241,6 +283,7 @@ final class ResumeTest {
                     """);
             require(actionList.get("total").getAsInt() == 0,
                     "In-memory undo history unexpectedly survived reopening: " + actionList);
+            savedWorkPoint.checkWorkAvailable(false);
             for (String operation : List.of("undo", "redo")) {
                 String args = "{\"op\":\"" + operation + "\"}";
                 require(mcp.rejectedAction(args).has("isError"), "Model can use " + operation);
@@ -251,6 +294,8 @@ final class ResumeTest {
 
             JsonObject archived = actionStatus(mcp);
             require(archived.get("archived").getAsBoolean()
+                    && savedActionSource.equals(Values.required(archived, "source"))
+                    && !archived.get("persistentUndo").getAsBoolean()
                     && !archived.get("undoAvailable").getAsBoolean()
                     && archived.get("checkWorld").getAsBoolean()
                     && archived.get("changed").getAsInt() == ACTION_AREA.sizeX(),
@@ -258,7 +303,7 @@ final class ResumeTest {
             var details = exclusionDetails(mcp);
             var excluded = details.getAsJsonArray("excluded");
             require(details.get("excludedTotal").getAsInt() == 130 && !details.get("changesAvailable").getAsBoolean()
-                    && details.get("conflictsAvailable").getAsBoolean()
+                    && !details.has("changes") && details.get("conflictsAvailable").getAsBoolean()
                     && excluded.size() == 4 && excluded.equals(savedExclusionPage)
                     && !details.has("excludedNextOffset"),
                     "Archived exclusions did not continue across a storage page: " + details);
@@ -266,8 +311,7 @@ final class ResumeTest {
             claimMain(context, mcp);
             JsonObject duplicate = mcp.call("build", BUILD_REQUEST);
             require(duplicate.get("action").getAsString().equals(ACTION_REQUEST.toString())
-                    && duplicate.get("archived").getAsBoolean()
-                    && !duplicate.get("undoAvailable").getAsBoolean(),
+                    && duplicate.equals(archived),
                     "Retry of the same request did not return its archived receipt: " + duplicate);
             server.runOnServer(level -> {
                 for (BlockPos position : ACTION_AREA) {
@@ -326,6 +370,125 @@ final class ResumeTest {
         } finally {
             context.runOnClient(client -> session.disconnect());
         }
+    }
+
+    static void verifyOfflineCompletion(ClientGameTestContext context, CodexFixture.Offline fixture, String thread) {
+        var session = AtelierClient.session();
+        var first = new BlockPos(11, 112, 4);
+        var last = first.south(8);
+        int region = context.computeOnClient(c -> {
+            require(c.level.getBlockState(first).isAir() && c.level.getBlockState(last).isAir(),
+                    "The Codex completion fixture is not clear");
+            session.anchors().add(first);
+            session.anchors().extend(last);
+            session.design().automatic(false);
+            session.tasks().update(JsonParser.parseString("""
+                    {"op":"set","steps":[{"id":"deck","title":"Place the deck"},
+                    {"id":"check","title":"Check the approaches"}]}
+                    """).getAsJsonObject(), false);
+            return session.anchors().lastId();
+        });
+        ConversationTest.claim(context, session, region);
+        var proposed = fixture.tool(thread, thread, "build", """
+                {"parts":[{"from":[11,112,4],"to":[11,112,12],"block":"polished_andesite"}],
+                "options":{"pace":1,"interval":6}}
+                """);
+        context.waitFor(c -> proposed.isDone(), 120);
+        require("preview".equals(Values.text(StdioClient.read(proposed.join(), 0), "phase", "")),
+                "The paced build was not previewed");
+        var presented = fixture.tool(thread, thread, "action", "{\"op\":\"present\"}");
+        context.waitFor(c -> presented.isDone() && session.design().canApprove(), 120);
+        require(Values.flag(StdioClient.read(presented.join(), 0), "awaitingPlayer", false),
+                "The paced stage bypassed player confirmation");
+        context.runOnClient(c -> session.design().approve());
+
+        context.waitFor(c -> session.tasks().awaitingVerification()
+                && c.level.getBlockState(first).is(Blocks.POLISHED_ANDESITE), 120);
+        context.runOnClient(c -> require(c.level.getBlockState(last).isAir(), "Stage finished before the outage"));
+        var probe = fixture.pauseProbe();
+        fixture.drop();
+        try {
+            context.waitFor(c -> !session.ready() && c.level.getBlockState(last).is(Blocks.POLISHED_ANDESITE), 200);
+        } finally {
+            probe.release().complete(null);
+        }
+        context.waitFor(c -> thread.equals(session.connectedThread()) && session.ready()
+                && session.tasks().completed() == 1 && !session.tasks().awaitingVerification(), 240);
+        context.runOnClient(c -> {
+            require(session.tasks().steps().getFirst().receipt() != null, "Verified stage has no recovered receipt");
+            require(session.tasks().active().equals("check") && ConversationTest.paused(session)
+                    && c.level.getBlockState(last.south()).isAir(), "Readback resumed unfinished work");
+        });
+        context.waitFor(c -> !session.busy(), 120);
+    }
+
+    static void selectedCodexHistory(ClientGameTestContext context, CodexFixture.Offline fixture) {
+        var root = AtelierClient.session();
+        var book = root.conversations();
+        String draft = "Keep the selected Codex draft unsent";
+        String hostThread = context.computeOnClient(c -> {
+            require(root.anchors().hasSelection() || root.anchors().add(BlockPos.ZERO),
+                    "No selection for the independent Codex history");
+            book.create();
+            return root.connectedThread();
+        });
+        context.waitFor(c -> book.active() != root && book.active().ready(), 120);
+        String thread = context.computeOnClient(c -> {
+            var child = book.active();
+            child.draft(draft);
+            book.select(root);
+            ConversationTest.rejoin(c.level);
+            return child.lastThread();
+        });
+        context.waitFor(c -> root.usageAllowed() && hostThread.equals(root.lastThread()), 120);
+        require(hostThread.equals(CodexGameTest.attach(context, fixture.endpoint(), hostThread)),
+                "Could not reattach the same-provider controller");
+        int starts = fixture.starts.get();
+        int resumes = fixture.resumes.size();
+        fixture.missing = thread;
+        var history = context.computeOnClient(c -> {
+            var child = book.all().stream().filter(chat -> draft.equals(chat.draft()))
+                    .findFirst().orElseThrow();
+            require(!child.connected() && !child.connecting() && fixture.resumes.size() == resumes,
+                    "Unopened Codex history attached in the background");
+            book.select(child);
+            c.setScreen(new AtelierScreen(root, root.anchors()));
+            return child;
+        });
+        context.waitFor(c -> history.connectionFailure() != null && !book.opening(), 120);
+        context.waitTicks(3);
+        context.runOnClient(c -> require(!history.connected() && !history.connecting() && book.canResume(history)
+                && fixture.starts.get() == starts && fixture.resumes.size() == resumes + 1
+                && fixture.resumes.getLast().equals(thread),
+                "A failed automatic resume retried by itself, replaced the thread, or lost the manual retry"));
+
+        fixture.missing = "";
+        var verify = fixture.pauseProbe();
+        try {
+            context.runOnClient(c -> ConnectionScreenTest.press(c, "atelier.conversation.resume"));
+            context.waitFor(c -> verify.arrived().isDone(), 120);
+            context.waitTick();
+            context.runOnClient(c -> {
+                String label = Component.translatable("atelier.conversation.resuming").getString();
+                require(c.screen.children().stream().filter(AbstractWidget.class::isInstance)
+                        .map(AbstractWidget.class::cast)
+                        .anyMatch(widget -> label.equals(widget.getMessage().getString()) && !widget.active),
+                        "The resume in progress did not show a disabled action");
+                book.resume(history);
+                book.select(root);
+            });
+        } finally {
+            verify.release().complete(null);
+        }
+        context.waitFor(c -> history.ready() && !book.opening(), 120);
+        context.runOnClient(c -> {
+            require(book.active() == root && thread.equals(history.connectedThread()) && draft.equals(history.draft())
+                    && ConversationTest.paused(history) && history.queued().isEmpty()
+                    && fixture.starts.get() == starts && fixture.resumes.size() == resumes + 2
+                    && fixture.resumes.getLast().equals(thread) && fixture.submittedTo(thread).isEmpty(),
+                    "Retry stole focus, duplicated the attach or failed to restore the original stopped Codex chat");
+            c.setScreen(null);
+        });
     }
 
     private static void claimMain(ClientGameTestContext context, StdioClient mcp) {
@@ -387,7 +550,7 @@ final class ResumeTest {
         return count;
     }
 
-    private static void prepareReviewRecords(ClientGameTestContext context, TestServerContext world, StdioClient mcp) {
+    private static void prepareReviewRecords(TestServerContext world, StdioClient mcp) {
         var top = world.computeOnServer(game -> {
             for (var pos : List.of(PENDING_VIEW_EDIT, REOPENED_VIEW_EDIT, OUTSIDE_VIEW_EDIT, MOVED_VIEW_EDIT)) {
                 require(game.overworld().getBlockState(pos).isAir(), "Review fixture is occupied: " + pos);
@@ -409,7 +572,6 @@ final class ResumeTest {
         requirePlotSurvey(mcp, BlockBox.of(REVIEW_CHEST), CHEST_STATE);
         putProjectEntry(mcp, "component", "view-target", "Check the visible target.", "ready",
                 BlockBox.of(REOPENED_VIEW_EDIT), "{}");
-        // Exercise the former 262,144-cell limit and an otherwise identical range one layer above it.
         putProjectEntry(mcp, "component", "boundary-range", "Check the street block.", "ready",
                 BlockBox.of(new BlockPos(3, 306, 13), new BlockPos(130, 313, 268)), "{}");
         putProjectEntry(mcp, "component", "large-range", "Check the taller street block.", "ready",
@@ -427,8 +589,6 @@ final class ResumeTest {
         require(!remoteLoaded(world), "The camera chunk must be unloaded before the record is saved");
         putReviewCamera(mcp, "remote-view", 1536, 307, -71);
         require(!remoteLoaded(world), "Saving a camera loaded its chunk");
-        // Close the save without another project request to collect this flag.
-        SiteAuditTest.manualEdit(context, PENDING_VIEW_EDIT, Blocks.GOLD_BLOCK);
     }
 
     private static void putReviewCamera(StdioClient mcp, String name, int x, int y, int z) {
@@ -586,7 +746,7 @@ final class ResumeTest {
 
         String oldAction = blocked.get("action").getAsString();
         require(mcp.rejectedAction("{\"op\":\"start\",\"action\":\"" + oldAction + "\"}").has("isError"),
-                "Model used a retired start operation");
+                "Model started construction without approval");
         var oldResult = await(context, mcp, oldAction);
         requireZeroWritable(oldResult, "project protection");
         discardDraft(context);
@@ -612,8 +772,14 @@ final class ResumeTest {
                 "Revising the project protection overwrote the player's block"));
 
         claimMain(context, mcp);
-        var unchanged = mcp.call("build", """
+        var protectedCell = mcp.call("build", """
                 {"parts":[{"from":[14,110,2],"block":"air"}]}
+                """);
+        requireZeroWritable(protectedCell, "project protection");
+        discardDraft(context);
+        claimMain(context, mcp);
+        var unchanged = mcp.call("build", """
+                {"parts":[{"from":[15,110,2],"block":"diamond_block"}]}
                 """);
         var feedback = unchanged.getAsJsonObject("feedback");
         require(unchanged.get("planned").getAsInt() == 0 && !unchanged.has("reason") && !unchanged.has("excludedTotal")
@@ -639,7 +805,7 @@ final class ResumeTest {
         // The MCP schema exposes the batch filter under options. Also test the server's flat input directly.
         server.runOnServer(game -> {
             var player = game.getPlayerList().getPlayers().getFirst();
-            var plan = BuildPlan.parse(player.level(), JsonParser.parseString("""
+            var plan = BuildPlan.request(player.level(), JsonParser.parseString("""
                     {"only":"solid","parts":[{"from":[15,110,2],"to":[17,110,2],
                      "block":"stone","only":["air","diamond_block"]}]}
                     """).getAsJsonObject());
@@ -654,8 +820,11 @@ final class ResumeTest {
         var filtered = mcp.call("build", """
                 {"options":{"only":"stone"},"parts":[{"from":[14,110,2],"to":[15,110,2],"block":"air"}]}
                 """);
-        requireZeroWritable(filtered, "filtered by only");
-        requireZeroWritable(await(context, mcp, filtered.get("action").getAsString()), "filtered by only");
+        var replayed = await(context, mcp, filtered.get("action").getAsString());
+        for (var receipt : List.of(filtered, replayed)) {
+            requireZeroWritable(receipt, "filtered by only");
+            requireZeroWritable(receipt, "project protection");
+        }
         discardDraft(context);
 
         // Only the diamond matches both arrays. The second part has no local filter.
@@ -666,8 +835,12 @@ final class ResumeTest {
                           {"from":[18,110,2],"block":"emerald_block"}]}
                 """);
         String rejected = "filtered by only";
-        require(mixed.get("planned").getAsInt() == 1 && !mixed.has("feedback") && exclusions(mixed).equals(Map.of(
-                PROTECTED_MARKER, rejected, PROTECTED_MANUAL, rejected, PROTECTED_AREA.max(), rejected)),
+        var markers = mixed.getAsJsonObject("feedback").getAsJsonObject("projectProtection").getAsJsonArray("entries");
+        require(mixed.get("planned").getAsInt() == 1 && markers.size() == 1
+                && "marker".equals(Values.text(markers.get(0).getAsJsonObject(), "name", ""))
+                && Values.box(BlockBox.of(PROTECTED_MARKER)).equals(markers.get(0).getAsJsonObject().get("area"))
+                && exclusions(mixed).equals(Map.of(PROTECTED_MARKER, "project protection", PROTECTED_MANUAL, rejected,
+                        PROTECTED_AREA.max(), rejected)),
                 "Batch and part filters were not intersected against the original materials: " + mixed);
         var expanded = mcp.call("action", """
                 {"op":"parameters","action":%s}
@@ -686,14 +859,15 @@ final class ResumeTest {
                  "options":{"only":"emerald_block"}}
                 """);
         require(shape.get("planned").getAsInt() == 1 && shape.get("excludedTotal").getAsInt() == 4
-                && exclusions(shape).values().stream().allMatch(rejected::equals),
+                && exclusions(shape).equals(Map.of(PROTECTED_AREA.min(), "project protection", PROTECTED_MARKER,
+                        "project protection", PROTECTED_MANUAL, rejected, PROTECTED_AREA.max(), rejected)),
                 "Native shape lost its original material filter: " + shape);
         var converted = mcp.call("action", """
                 {"op":"parameters","action":%s}
                 """.formatted(shape.get("action")));
-        require(!converted.has("only") && "emerald_block".equals(Values.text(
-                converted.getAsJsonArray("parts").get(0).getAsJsonObject(), "only", "")),
-                "Native shape should carry only the part filter: " + converted);
+        require(!converted.has("options") && "emerald_block".equals(Values.text(converted, "only", ""))
+                && !converted.getAsJsonArray("parts").get(0).getAsJsonObject().has("only"),
+                "Native shape did not preserve the batch filter exactly once: " + converted);
         require(complete(context, mcp, shape.get("action").getAsString()).get("changed").getAsInt() == 1,
                 "Filtered native shape missed the matching material");
         requirePlotSurvey(mcp, PROTECTED_AREA, "minecraft:air", "minecraft:diamond_block", "minecraft:air",
@@ -1216,21 +1390,17 @@ final class ResumeTest {
     }
 
     private static Path connect(ClientGameTestContext context, AtelierSession session) {
-        try {
-            return context.computeOnClient(client -> {
-                session.join(client.level);
-                session.disconnect();
-                try {
-                    session.connectMcp();
-                } catch (IOException failure) {
-                    throw new UncheckedIOException(failure);
-                }
+        return context.computeOnClient(client -> {
+            session.join(client.level);
+            session.disconnect();
+            try {
+                session.connectMcp();
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
 
-                return session.descriptor().toAbsolutePath();
-            });
-        } catch (UncheckedIOException failure) {
-            throw failure;
-        }
+            return session.descriptor().toAbsolutePath();
+        });
     }
 
     private static JsonObject putProjectEntry(
@@ -1252,7 +1422,7 @@ final class ResumeTest {
         }
 
         args.add("data", JsonParser.parseString(data));
-        return mcp.call("project", args.toString());
+        return kind.equals("protect") ? mcp.changeProtection(args.toString()) : mcp.call("project", args.toString());
     }
 
     private static JsonObject getProjectEntry(StdioClient mcp, String kind, String name) {
@@ -1286,8 +1456,9 @@ final class ResumeTest {
         String input = "{\"op\":\"undo\",\"action\":\"%s\"}".formatted(ACTION_REQUEST);
         require(mcp.rejectedAction(input).has("isError"), "Model gained access to archived undo");
         var error = HistoryProbe.playerAction(context, input);
-        require(error.get("error").getAsString().contains("Only the saved receipt remains"),
-                "Undo rejection did not explain that action history is unavailable: " + error);
+        require(Values.text(error, "error", "").contains("No recoverable history for this action")
+                && !error.has("action") && !error.has("conflict"),
+                "Expected unavailable history without a new action or world conflicts: " + error);
     }
 
     private static void require(boolean pass, String reason) {

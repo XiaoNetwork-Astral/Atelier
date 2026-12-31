@@ -9,6 +9,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 
 import me.bluefunny.atelier.client.Anchors.Anchor;
 import me.bluefunny.atelier.protocol.Values;
@@ -26,6 +27,9 @@ public final class SelectionPanelData {
 
         Anchors.Permission.valueOf(Values.required(data, "permission"));
         Values.flag(data, "locked", true);
+        Values.flag(data, "dragging", false);
+        Values.flag(data, "persistent", false);
+        Values.flag(data, "adopted", false);
         Values.integer(data, "linkNumber", 0, 0, Integer.MAX_VALUE);
         if (Values.text(data, "problem", "").length() > 512) {
             throw new IllegalArgumentException("Invalid problem label");
@@ -55,61 +59,70 @@ public final class SelectionPanelData {
         }
 
         row.addProperty("permission", anchors.permission(a).name());
-        row.addProperty("activity", anchors.activity(a, System.nanoTime()));
-        row.addProperty("locked", anchors.locked(a) || anchors.dragging(a));
+        row.addProperty("activity", anchors.activity(a));
+        boolean dragging = anchors.dragging(a);
+        row.addProperty("locked", anchors.locked(a) || dragging);
+        row.addProperty("dragging", dragging);
+        row.addProperty("persistent", anchors.persistent(a));
+        row.addProperty("adopted", anchors.adopted(a));
         row.addProperty("revision", anchors.revision(a));
-        var root = AtelierClient.session();
-        var linked = root.conversations().linked(a.id());
+        var linked = associatedSession(anchors, a.id());
         if (linked != null) {
             row.addProperty("linkNumber", linked.number);
-        }
-
-        String problem = (linked == null ? root : linked).results().problem(a);
-        if (!problem.isEmpty()) {
-            row.addProperty("problem", problem);
+            String problem = linked.results(a).problem(a);
+            if (!problem.isEmpty()) {
+                row.addProperty("problem", problem);
+            }
         }
         return row;
+    }
+
+    public static AtelierSession associatedSession(Anchors anchors, int id) {
+        var root = AtelierClient.session();
+        var working = root.anchors() == anchors ? root.conversations().linked(id) : null;
+        return working != null ? working : anchors.resultSource(id);
     }
 
     public record Group(Anchor root, List<Anchor> members) {
         public int descendants() {
             return members.size() - 1;
         }
-
-        private boolean matches(String query) {
-            if (query.isEmpty()) {
-                return true;
-            }
-            for (var a : members) {
-                var text = a.title() + " " + a.worldName() + " " + a.from().toShortString() + " "
-                        + a.to().toShortString();
-                if (text.toLowerCase(Locale.ROOT).contains(query)) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
     }
 
-    // Managed selections are in preorder. Fold search matches back into their root.
     public static List<Group> groups(Anchors anchors, String search) {
         String key = search.strip().toLowerCase(Locale.ROOT);
         var all = anchors.managed();
         var groups = new ArrayList<Group>();
-        for (int first = 0; first < all.size();) {
-            int end = first + 1;
-            while (end < all.size() && anchors.parent(all.get(end)) != 0) {
-                end++;
-            }
+        if (key.isEmpty()) {
+            for (int first = 0; first < all.size();) {
+                int end = first + 1;
+                while (end < all.size() && anchors.parent(all.get(end)) != 0) {
+                    end++;
+                }
 
-            var group = new Group(all.get(first), all.subList(first, end));
-            if (group.matches(key)) {
-                groups.add(group);
+                groups.add(new Group(all.get(first), all.subList(first, end)));
+                first = end;
             }
-            first = end;
+            return groups;
         }
 
+        // In preorder, skip each direct child's subtree to find the next sibling.
+        int[] ends = new int[all.size()];
+        for (int i = all.size() - 1; i >= 0; i--) {
+            int end = i + 1;
+            while (end < all.size() && anchors.parent(all.get(end)) == all.get(i).id()) {
+                end = ends[end];
+            }
+            ends[i] = end;
+        }
+        for (int i = 0; i < all.size(); i++) {
+            var a = all.get(i);
+            String text = a.title() + " " + a.worldName() + " " + a.from().toShortString() + " "
+                    + a.to().toShortString();
+            if (text.toLowerCase(Locale.ROOT).contains(key)) {
+                groups.add(new Group(a, all.subList(i, ends[i])));
+            }
+        }
         return groups;
     }
 
@@ -122,9 +135,8 @@ public final class SelectionPanelData {
             return List.of();
         }
 
-        long now = System.nanoTime();
         return members.stream()
-                .map(a -> new Node(a.id(), anchors.parent(a), a.title(), anchors.activity(a, now), a.ai())).toList();
+                .map(a -> new Node(a.id(), anchors.parent(a), a.title(), anchors.activity(a), a.ai())).toList();
     }
 
     // A delegated view receives just this family and no session titles or chat history.
@@ -179,22 +191,28 @@ public final class SelectionPanelData {
             var rows = new JsonArray();
 
             for (int i = page * size; i < Math.min(list.size(), (page + 1) * size); i++) {
-                rows.add(pack(anchors, list.get(i).root(), list.get(i).descendants()));
+                var group = list.get(i);
+                rows.add(pack(anchors, group.root(), anchors.parent(group.root()) == 0 ? group.descendants() : 0));
             }
             data.add("entries", rows);
             return data;
         }
 
         var before = command.getAsJsonObject("expected");
+        if (before.has("key")) {
+            return Values.error("changed");
+        }
         var target = anchors.find(Values.integer(before, "id", -1, 1, Integer.MAX_VALUE));
         if (target == null) {
             return Values.error("removed");
         }
 
-        var tree = family(anchors, target.id());
-        int count = anchors.parent(target) == 0 ? Math.max(0, tree.size() - 1) : 0;
+        var tree = op.equals("inspect") ? family(anchors, target.id()) : null;
+        int count = tree == null
+                ? anchors.descendants(target)
+                : anchors.parent(target) == 0 ? Math.max(0, tree.size() - 1) : 0;
         var current = pack(anchors, target, count);
-        if (op.equals("inspect")) {
+        if (tree != null) {
             data.add("entry", current);
             data.add("tree", diagram(tree));
             return data;
@@ -208,17 +226,16 @@ public final class SelectionPanelData {
             return data;
         }
 
-        if (anchors.locked(target) || anchors.dragging(target)) {
+        if (anchors.dragging(target) || anchors.locked(target) && !op.equals("permission")) {
             return Values.error("locked");
         }
-        int index = anchors.managed().indexOf(target);
         switch (op) {
             case "remove" -> {
-                if (anchors.managed().stream().anyMatch(a -> anchors.parent(a) == target.id())) {
+                if (anchors.hasChildren(target.id())) {
                     return Values.error("children");
                 }
 
-                anchors.remove(index);
+                anchors.removeAnchor(target);
                 if (anchors.find(target.id()) != null) {
                     return Values.error("locked");
                 }
@@ -228,11 +245,18 @@ public final class SelectionPanelData {
                 if (anchors.parent(target) != 0) {
                     return Values.error("child");
                 }
-                anchors.permission(target, Anchors.Permission.valueOf(Values.required(command, "value")));
+                var value = Anchors.Permission.valueOf(Values.required(command, "value"));
+                if (!anchors.canSetPermission(target, value)) {
+                    return Values.error("locked");
+                }
+                anchors.permission(target, value);
+                if (anchors.find(target.id()) != target) {
+                    return Values.error("changed");
+                }
             }
 
             case "rename" -> {
-                if (!anchors.rename(index, Values.text(command, "value", ""))) {
+                if (!anchors.rename(target, Values.text(command, "value", ""))) {
                     return Values.error("name");
                 }
             }
@@ -240,28 +264,63 @@ public final class SelectionPanelData {
             default -> throw new IllegalArgumentException("Unsupported selection edit");
         }
         if (!op.equals("remove")) {
-            data.add("entry", pack(anchors, anchors.find(target.id()), count));
+            var updated = anchors.find(target.id());
+            data.add("entry", pack(anchors, updated, anchors.descendants(updated)));
         }
 
         data.addProperty("changed", true);
         return data;
     }
 
-    static void receive(JsonObject event) {
+    private static JsonObject response(String ticket, JsonObject data) {
         var reply = new JsonObject();
         reply.addProperty("op", "response");
-        reply.addProperty("ticket", Values.required(event, "selectionRequest"));
+        reply.addProperty("ticket", ticket);
+        reply.add("data", data);
+        return reply;
+    }
+
+    static JsonObject undeliverable(JsonObject args, String reason) {
+        return response(Values.required(args, "ticket"), Values.error("Selection reply could not be sent: " + reason
+                + ". Verify the original selection before repeating an edit."));
+    }
+
+    static void receive(JsonObject event) {
+        String ticket = Values.required(event, "selectionRequest");
         try {
             var command = event.getAsJsonObject("action");
-            var player = Minecraft.getInstance().player;
+            var client = Minecraft.getInstance();
+            var player = client.player;
             if (player == null || !player.getUUID().equals(Values.id(command, "owner"))) {
                 throw new IllegalArgumentException("Wrong owner");
             }
 
-            reply.add("data", apply(AtelierClient.session().anchors(), command));
+            var owner = AtelierClient.session();
+            if (event.has("storedDimensions") && "list".equals(Values.required(command, "op"))) {
+                owner.loadManagedSelections(event.getAsJsonArray("storedDimensions"))
+                        .thenApply(ignored -> apply(owner.anchors(), command))
+                        .whenComplete((entries, failure) -> replyOnClient(client, player, ticket, entries, failure,
+                                "Selection list unavailable"));
+                return;
+            }
+            var data = apply(owner.anchors(), command);
+            if (data.has("changed")) {
+                owner.accessReady().whenComplete((ignored, failure) -> replyOnClient(client, player, ticket, data,
+                        failure, "Selection save was not confirmed"));
+            } else {
+                AtelierClient.management(response(ticket, data));
+            }
         } catch (RuntimeException ignored) {
-            reply.add("data", Values.error("Invalid or stale selection request"));
+            AtelierClient.management(response(ticket, Values.error("Invalid or stale selection request")));
         }
-        AtelierClient.management(reply);
+    }
+
+    private static void replyOnClient(Minecraft client, LocalPlayer player, String ticket, JsonObject data,
+            Throwable failure, String failureMessage) {
+        client.execute(() -> {
+            if (client.player == player) {
+                AtelierClient.management(response(ticket, failure == null ? data : Values.error(failureMessage)));
+            }
+        });
     }
 }

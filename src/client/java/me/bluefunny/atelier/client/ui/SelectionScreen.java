@@ -1,50 +1,61 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Consumer;
+import java.util.Set;
+import java.util.UUID;
 
 import com.google.gson.JsonObject;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.AtelierSession;
 import me.bluefunny.atelier.client.SelectionPanelData;
 import me.bluefunny.atelier.protocol.Values;
 
 public final class SelectionScreen extends ManagementPage {
+    private static final List<String> REMOVAL_FIELDS = List.of(
+            "id", "revision", "dimension", "from", "to", "box", "name", "number", "ai", "parent", "descendants",
+            "permission", "persistent", "adopted", "offline", "key", "created");
     private final Anchors anchors;
-    private final Consumer<String> insert;
+    private final AtelierSession source;
     private final Map<Integer, JsonObject> remote = new LinkedHashMap<>();
+    private final Set<UUID> submitting = new HashSet<>();
     private long refresh;
-    private int generation;
+    private int listVersion;
     private boolean loading;
-    private boolean submitting;
+    private Scope remoteScope;
     private List<Integer> locked = List.of();
-    private int confirming;
-    private boolean visiting;
+    private Confirmation<Removal> confirming;
+    private Scope visiting;
     private String error = "";
     private List<SelectionPanelData.Group> groups = List.of();
     private List<Anchors.Anchor> entries = List.of();
 
-    public SelectionScreen(Screen parent, Anchors anchors, Consumer<String> insert) {
+    private record Removal(Anchors.Anchor anchor, List<Anchors.Anchor> family, JsonObject row) {
+    }
+
+    public SelectionScreen(Screen parent, Anchors anchors, AtelierSession source) {
         super("atelier.selections", parent, "selection");
         this.anchors = anchors;
-        this.insert = insert;
+        this.source = source;
     }
 
     @Override
     protected void resetPage(boolean switched) {
-        generation++;
         error = "";
-        confirming = 0;
+        confirming = null;
         if (switched) {
+            visiting = null;
             var details = find(SelectionDetails.class);
             if (details != null && details.delegated()) {
                 details.dismiss(false);
@@ -52,14 +63,15 @@ public final class SelectionScreen extends ManagementPage {
         }
 
         if (switched || delegated()) {
+            invalidateList();
+            remoteScope = null;
             remote.clear();
-            refresh = 0;
         }
     }
 
     @Override
     protected void init() {
-        boolean references = !delegated() && insert != null && find(AtelierScreen.class) != null;
+        boolean references = !delegated() && source != null;
         int count = references ? 4 : 3;
         layoutActions(count);
         groups = delegated() ? List.of() : SelectionPanelData.groups(anchors, search.query());
@@ -67,8 +79,8 @@ public final class SelectionScreen extends ManagementPage {
                 ? remote.values().stream().map(SelectionPanelData::unpack).toList()
                 : groups.stream().map(SelectionPanelData.Group::root).toList();
         locked = lockedIds();
-        if (locked.contains(confirming)) {
-            confirming = 0;
+        if (confirming != null && !confirmationCurrent()) {
+            confirming = null;
         }
 
         boolean badges = entries.stream().anyMatch(Anchors.Anchor::ai);
@@ -83,68 +95,165 @@ public final class SelectionScreen extends ManagementPage {
         page = Math.clamp(page, 0, Math.max(0, pages - 1));
         coordinates = new RegionCoordinates(font, entries);
         int offset = delegated() ? 0 : page * rows;
+        boolean available = contentAvailable();
+        boolean editable = available && (!delegated() || owner().online());
+        boolean commandPending = submitting();
         for (int i = offset; i < Math.min(entries.size(), offset + rows); i++) {
             var a = entries.get(i);
             int top = y + 35 + (badges ? 16 : 0) + (i - offset) * stride;
-            boolean canInsert = references && anchors.here(a) && !anchors.hidden(a.bounds());
+            var group = delegated() ? null : groups.get(i);
             int children = delegated()
                     ? Values.integer(remote.get(a.id()), "descendants", 0, 0, Integer.MAX_VALUE)
-                    : groups.get(i).descendants();
-            addRenderableWidget(new Row(a, children, x + Panel.INSET, top, actions.rowWidth(w - 2 * Panel.INSET)));
+                    : group.descendants();
+            addRenderableWidget(new Row(a, children, x + Panel.INSET, top,
+                    actions.rowWidth(w - 2 * Panel.INSET))).active = available;
             var jump = Panel.action(Component.translatable("atelier.jump"), b -> visit(a));
-            jump.active = !visiting;
+            jump.active = editable && visiting == null && !commandPending;
             var edit = Panel.icon(0, 0, "atelier.rename", Panel.Icon.EDIT, () -> details(a, true));
-            boolean pending = confirming == a.id();
-            boolean busy = locked(a);
+            edit.active = editable;
+            boolean pending = armed(a);
+            boolean busy = group == null ? locked(a) : locked(group);
             String label = busy ? "atelier.locked" : pending ? "atelier.remove_confirm" : "atelier.remove";
-            var remove = Panel.removal(label, pending, busy, () -> remove(a));
-            var add = canInsert ? Panel.icon(0, 0, "atelier.insert", Panel.Icon.ADD, () -> {
-                if (!anchors.hidden(a.bounds()) && find(AtelierScreen.class) != null
-                        && AtelierClient.session().ready()) {
-                    onClose();
-                    insert.accept(a.title());
-                }
-            }).selected(true) : null;
+            var remove = removal(label, pending ? confirming : null, busy, () -> remove(a));
+            remove.active = available && !busy && !commandPending;
+            var add = references
+                    ? Panel.icon(0, 0, "atelier.insert", Panel.Icon.ADD, () -> insert(a)).selected(true)
+                    : null;
             actionBar(top, jump, edit, remove, add);
         }
 
+        if (!delegated()) {
+            var other = Component.translatable(PeerOutlineScreen.TITLE);
+            int preferred = font.width(other) + 30;
+            int span = Math.min(w / 2 - 13, preferred);
+            var entry = Panel.button(x + 11, y + h - 29, span, other, () -> open(new PeerOutlineScreen(this))).tonal();
+            if (span == preferred) {
+                entry.leading(Panel.Icon.PEOPLE);
+            }
+            addRenderableWidget(entry);
+        }
         footer();
     }
 
+    boolean contentAvailable() {
+        return !delegated() || current(remoteScope);
+    }
+
     private boolean locked(Anchors.Anchor a) {
-        return delegated() ? Values.flag(remote.get(a.id()), "locked", true) : anchors.locked(a);
+        if (!delegated()) {
+            return anchors.locked(a) || anchors.dragging(a);
+        }
+        var row = remote.get(a.id());
+        return row == null || Values.flag(row, "locked", true) || Values.flag(row, "dragging", false);
+    }
+
+    private boolean locked(SelectionPanelData.Group group) {
+        return group.members().stream().anyMatch(this::locked);
     }
 
     private List<Integer> lockedIds() {
-        return entries.stream().filter(this::locked).map(Anchors.Anchor::id).toList();
+        return delegated()
+                ? entries.stream().filter(this::locked).map(Anchors.Anchor::id).toList()
+                : groups.stream().filter(this::locked).map(group -> group.root().id()).toList();
+    }
+
+    private void insert(Anchors.Anchor displayed) {
+        var chat = find(AtelierScreen.class);
+        var current = anchors.find(displayed.id());
+        String reason = chat != null && chat.canInsertSelection(source)
+                ? source.selectionReferenceProblem(current)
+                : "atelier.insert.unavailable";
+        if (reason != null) {
+            error = reason;
+            return;
+        }
+        onClose();
+        chat.insert(current.title());
+    }
+
+    private boolean armed(Anchors.Anchor a) {
+        return confirming != null && confirming.target().anchor().id() == a.id();
+    }
+
+    private static boolean sameRemovalVersion(JsonObject before, JsonObject now) {
+        // The server still receives the complete current snapshot; only confirmation ignores display metadata.
+        return now != null && !Values.flag(now, "locked", true) && !Values.flag(now, "dragging", false)
+                && REMOVAL_FIELDS.stream().allMatch(key -> Objects.equals(before.get(key), now.get(key)));
+    }
+
+    private boolean confirmationCurrent() {
+        if (!valid(confirming)) {
+            return false;
+        }
+        var removal = confirming.target();
+        var a = removal.anchor();
+        if (delegated()) {
+            return sameRemovalVersion(removal.row(), remote.get(a.id()));
+        }
+        return groups.stream().anyMatch(group -> group.root().equals(a) && group.members().equals(removal.family())
+                && !locked(group));
+    }
+
+    private boolean submitting() {
+        return delegated() && submitting.contains(owner().id());
+    }
+
+    private void invalidateList() {
+        listVersion++;
+        refresh = 0;
+    }
+
+    private boolean sameRows(Map<Integer, JsonObject> next) {
+        if (remote.size() != next.size()) {
+            return false;
+        }
+        var previous = remote.entrySet().iterator();
+        for (var row : next.entrySet()) {
+            if (!row.equals(previous.next())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
     protected void update() {
-        if (!delegated()
+        if ((confirming != null && !valid(confirming)) || (!delegated()
                 && (!groups.equals(SelectionPanelData.groups(anchors, search.query()))
-                        || !locked.equals(lockedIds()))) {
-            rebuildWidgets();
+                        || !locked.equals(lockedIds())))) {
+            rebuildList();
         }
 
-        if ((!delegated() && minecraft.screen != this) || !present() || loading || submitting
-                || System.nanoTime() < refresh) {
+        if ((!delegated() && minecraft.screen != this) || loading || submitting() || System.nanoTime() < refresh) {
             return;
         }
-        int version = generation;
+        var scope = scope();
+        if (!current(scope)) {
+            return;
+        }
+        int version = listVersion;
+        int size = rows;
         var args = new JsonObject();
         args.addProperty("op", delegated() ? "list" : "get");
         if (delegated()) {
             target(args);
             args.addProperty("page", page);
-            args.addProperty("size", rows);
+            args.addProperty("size", size);
             args.addProperty("search", search.query());
+            if (!owner().online() && !search.empty()) {
+                var labels = new JsonObject();
+                labels.addProperty("region", I18n.get("atelier.region", "{number}"));
+                labels.addProperty("minecraft:overworld", I18n.get("atelier.overworld"));
+                labels.addProperty("minecraft:the_nether", I18n.get("atelier.nether"));
+                labels.addProperty("minecraft:the_end", I18n.get("atelier.end"));
+                args.add("searchLabels", labels);
+            }
         }
 
         loading = true;
         AtelierClient.management(args).whenComplete((reply, failure) -> minecraft.execute(() -> {
             loading = false;
-            if (version != generation || !present()) {
+            if (version != listVersion || !current(scope) || delegated() && rows != size) {
                 return;
             }
 
@@ -153,16 +262,20 @@ public final class SelectionScreen extends ManagementPage {
                 boolean permitted = failure == null && reply != null && Values.flag(reply, "admin", false);
                 if (admin != permitted) {
                     admin = permitted;
-                    rebuildWidgets();
+                    rebuildList();
                 }
+                return;
+            }
 
+            if (updateOwnerPresence(reply)) {
+                return;
+            }
+            if (failure != null || reply == null || !Values.flag(reply, "allowed", true)
+                    || reply.has("error") || !reply.has("entries")) {
+                unavailable();
                 return;
             }
             try {
-                if (failure != null || reply == null || !reply.has("entries")) {
-                    throw new IllegalArgumentException("Player unavailable");
-                }
-
                 var next = new LinkedHashMap<Integer, JsonObject>();
                 for (var value : reply.getAsJsonArray("entries")) {
                     var row = value.getAsJsonObject();
@@ -170,15 +283,17 @@ public final class SelectionScreen extends ManagementPage {
                     next.put(a.id(), row);
                 }
 
-                pages = Values.integer(reply, "pages", 1, 1, Integer.MAX_VALUE);
-                page = Values.integer(reply, "page", 0, 0, pages - 1);
-                if (!Objects.equals(next.get(confirming), remote.get(confirming))) {
-                    confirming = 0;
+                int nextPages = Values.integer(reply, "pages", 1, 1, Integer.MAX_VALUE);
+                int nextPage = Values.integer(reply, "page", 0, 0, nextPages - 1);
+                boolean changed = !current(remoteScope) || nextPages != pages || nextPage != page || !sameRows(next);
+                remoteScope = scope;
+                if (changed) {
+                    pages = nextPages;
+                    page = nextPage;
+                    remote.clear();
+                    remote.putAll(next);
+                    rebuildList();
                 }
-
-                remote.clear();
-                remote.putAll(next);
-                rebuildWidgets();
             } catch (RuntimeException invalid) {
                 unavailable();
             }
@@ -191,70 +306,69 @@ public final class SelectionScreen extends ManagementPage {
         error = "atelier.management.failed";
     }
 
-    private void modify(JsonObject before, String op, String value) {
-        if (!present() || submitting || before == null || !delegated()) {
+    private void modify(JsonObject before, String op) {
+        var scope = remoteScope;
+        if (!delegated() || before == null || !current(scope) || !owner().online() && !op.equals("remove")
+                || !submitting.add(owner().id())) {
             return;
         }
+        UUID player = owner().id();
         error = "";
-        confirming = 0;
-        int version = ++generation;
+        confirming = null;
+        invalidateList();
         var args = new JsonObject();
         args.addProperty("op", op);
-        args.addProperty("value", value);
         args.add("expected", before);
         target(args);
-        submitting = true;
+        rebuildList();
         AtelierClient.management(args).whenComplete((result, failure) -> minecraft.execute(() -> {
-            submitting = false;
-            if (version != generation || !present()) {
+            submitting.remove(player);
+            if (!current(scope) || updateOwnerPresence(result)) {
                 return;
             }
 
-            if (failure != null || result == null || result.has("allowed")) {
+            if (op.equals("visit")) {
+                error = SelectionDetails.visitProblem(failure == null ? result : null);
+                if (error.isEmpty()) {
+                    onClose();
+                    return;
+                }
+            } else if (failure != null || result == null || result.has("allowed")) {
                 unavailable();
                 return;
-            }
-            if (op.equals("visit") && Values.flag(result, "visited", false)) {
-                onClose();
-                return;
-            }
-            if (!Values.flag(result, "changed", false)) {
-                error = switch (Values.text(result, "error", "")) {
-                    case "permission" -> "atelier.no_permission";
-                    case "unsafe", "bounds", "dimension" -> "atelier.no_landing";
-                    case "children" -> "atelier.management.children";
-                    case "name" -> "atelier.name_error";
-                    default -> "atelier.management.failed";
-                };
+            } else if (!Values.flag(result, "changed", false)) {
+                error = Values.text(result, "error", "").equals("children")
+                        ? "atelier.management.children"
+                        : "atelier.management.failed";
             }
 
-            refresh = 0;
-            rebuildWidgets();
+            rebuildList();
         }));
     }
 
     @Override
     protected void paint(GuiGraphics g, int mx, int my, float delta) {
         frame(g);
-        if (entries.isEmpty() && !loading && error.isEmpty()) {
+        boolean showContent = contentAvailable() && error.isEmpty();
+        if (entries.isEmpty() && showContent) {
             String msg = Component.translatable(search.empty() ? "atelier.regions_empty" : "atelier.search.empty")
                     .getString();
             g.drawString(font, msg, x + (w - font.width(msg)) / 2, y + (h - 8) / 2, tint(Panel.MUTED), false);
-        } else if (!entries.isEmpty()) {
+        }
+
+        if (showContent) {
             String count = (page + 1) + " / " + pages;
             g.drawString(font, count, x + (w - font.width(count)) / 2, y + h - 20, tint(Panel.MUTED), false);
         }
-
-        if (!error.isEmpty()) {
+        if (delegated() && !error.isEmpty()) {
             g.drawString(font, Panel.fit(font, Component.translatable(error).getString(), w / 2 - 34), x + 11,
                     y + h - 20, tint(Panel.RED), false);
-        }
-        if (error.isEmpty() && !entries.isEmpty()) {
-            String tip = Component.translatable("atelier.fast").getString();
-            float scale = Math.min(1f, (w / 2f - 35) / font.width(tip));
+        } else if (showContent || !error.isEmpty()) {
+            String tip = Component.translatable(error.isEmpty() ? "atelier.fast" : error).getString();
+            float scale = Math.min(delegated() ? 1f : .75f, (w / 2f - 25) / font.width(tip));
             g.pose().pushMatrix();
-            g.pose().translate(x + 11, y + h - 20).scale(scale);
-            g.drawString(font, tip, 0, 0, tint(Panel.MUTED), false);
+            g.pose().translate(x + 11, y + h - (delegated() ? 20 : 9)).scale(scale);
+            g.drawString(font, tip, 0, 0, tint(error.isEmpty() ? Panel.MUTED : Panel.RED), false);
             g.pose().popMatrix();
         }
 
@@ -263,87 +377,116 @@ public final class SelectionScreen extends ManagementPage {
     }
 
     private void remove(Anchors.Anchor a) {
-        if (delegated()) {
-            if (confirming == a.id() || Screen.hasShiftDown()) {
-                modify(remote.get(a.id()), "remove", "");
-            } else {
-                confirming = a.id();
-                rebuildWidgets();
-            }
+        if (!present() || locked(a) || submitting()) {
+            return;
+        }
 
+        boolean confirmed = armed(a) && valid(confirming);
+        boolean fast = Screen.hasShiftDown();
+        if (delegated()) {
+            var row = remote.get(a.id());
+            if (!current(remoteScope) || row == null || !entries.contains(a)) {
+                return;
+            }
+            if (fast || confirmed && sameRemovalVersion(confirming.target().row(), row)) {
+                modify(row, "remove");
+            } else {
+                confirming = confirm(new Removal(a, List.of(), row));
+                rebuildList();
+            }
             return;
         }
-        int index = anchors.managed().indexOf(a);
-        if (index < 0) {
+
+        var group = SelectionPanelData.groups(anchors, search.query()).stream()
+                .filter(entry -> entry.root() == a).findFirst().orElse(null);
+        if (group == null || locked(group)) {
             return;
         }
-        if (confirming == a.id() || Screen.hasShiftDown()) {
-            anchors.remove(index);
-            confirming = 0;
+        var family = group.members();
+        if (fast || confirmed && family.equals(confirming.target().family())) {
+            anchors.remove(anchors.managed().indexOf(a));
+            confirming = null;
         } else {
-            confirming = a.id();
+            confirming = confirm(new Removal(a, family, null));
         }
 
         error = "";
-        rebuildWidgets();
+        rebuildList();
     }
 
     private void visit(Anchors.Anchor a) {
-        if (visiting) {
+        if (visiting != null || submitting()) {
             return;
         }
-        confirming = 0;
         if (delegated()) {
-            modify(remote.get(a.id()), "visit", "");
-            return;
+            if (owner().online() && entries.contains(a)) {
+                modify(remote.get(a.id()), "visit");
+            }
+        } else if (anchors.find(a.id()) == a) {
+            travel(a);
+        } else {
+            error = "atelier.management.failed";
         }
-
-        travel(a);
     }
 
     private void travel(Anchors.Anchor a) {
-        visiting = true;
+        var scope = scope();
+        if (!current(scope)) {
+            return;
+        }
+        visiting = scope;
+        confirming = null;
         error = "";
-        rebuildWidgets();
+        rebuildList();
         SelectionDetails.visitNearby(a, result -> {
-            visiting = false;
-            if (!present()) {
+            if (visiting != scope) {
+                return;
+            }
+            visiting = null;
+            if (!current(scope)) {
                 return;
             }
             if (result.isEmpty()) {
                 onClose();
             } else {
                 error = result;
-                rebuildWidgets();
+                rebuildList();
             }
         });
     }
 
     private void details(Anchors.Anchor a, boolean rename) {
-        confirming = 0;
+        if (confirming != null) {
+            confirming = null;
+            rebuildList();
+        }
         if (delegated()) {
+            var scope = remoteScope;
+            var row = remote.get(a.id());
+            if (!current(scope) || row == null) {
+                return;
+            }
             var details = find(SelectionDetails.class);
             if (details != null) {
                 details.dismiss(false);
             }
 
             var next = new SelectionDetails(this, anchors, a.id());
-            next.owner(owner(), remote.get(a.id()), () -> refresh = 0);
+            next.owner(owner(), row, () -> {
+                if (current(scope)) {
+                    invalidateList();
+                }
+            }, reply -> current(scope) && updateOwnerPresence(reply));
             open(next);
-            if (rename) {
+            if (rename && owner().online()) {
                 next.rename();
             }
 
             return;
         }
-        var previous = find(SelectionDetails.class);
-        if (previous != null) {
-            previous.select(a.id(), null);
-        }
-
-        open(new SelectionDetails(this, anchors, a.id()));
+        var details = SelectionDetails.openLocal(this, anchors, a.id(), null);
         if (rename) {
-            find(SelectionDetails.class).rename();
+            details.rename();
         }
     }
 
@@ -362,14 +505,14 @@ public final class SelectionScreen extends ManagementPage {
         private String activity() {
             return delegated()
                     ? Values.text(remote.get(a.id()), "activity", "idle")
-                    : anchors.activity(a, System.nanoTime());
+                    : anchors.activity(a);
         }
 
         private String linkedTitle() {
             if (delegated()) {
                 return ManagedSelection.link(remote.get(a.id()));
             }
-            var session = AtelierClient.session().conversations().linked(a.id());
+            var session = SelectionPanelData.associatedSession(anchors, a.id());
             return session == null ? "" : session.title();
         }
 
@@ -387,7 +530,7 @@ public final class SelectionScreen extends ManagementPage {
             String activity = activity();
             boolean working = !activity.equals("idle");
             int accent = tint(delegated() ? Anchors.tint(activity, a.ai()) : anchors.color(a, activity));
-            boolean pending = confirming == a.id();
+            boolean pending = armed(a);
             listItem(g, this, pending, working ? accent : 0);
             int end = pending
                     ? prompt(g, this, "atelier.remove_confirm")

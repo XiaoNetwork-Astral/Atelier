@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.UUID;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -68,27 +69,28 @@ final class CityTest {
         GameMeasurements.begin("city-prepare-test");
 
         try {
-            DesignTest.claimArea(context, mcp, CITY.min(), CITY.max());
-            put(mcp, "goal", "crossing", "Connect both banks and districts", "active",
-                    "{\"deckY\":225,\"width\":3}");
-            put(mcp, "joint", "midspan", "Continue east from this completed endpoint", "ready",
-                    "{\"x\":0,\"y\":225,\"z\":0}");
+            int region = DesignTest.claimArea(context, mcp, CITY.min(), CITY.max());
+            put(mcp, region, "goal", "crossing", "Connect both banks and districts", "active",
+                    JsonParser.parseString("{\"deckY\":225,\"width\":3}"));
+            put(mcp, region, "joint", "midspan", "Continue east from this completed endpoint", "ready",
+                    JsonParser.parseString("{\"x\":0,\"y\":225,\"z\":0}"));
             String request = UUID.randomUUID().toString();
             String first = """
                     {"label":"West approach and half bridge","options":{"request":"%s","pace":2048},
                      "parts":[{"from":[-18,225,-1],"to":[0,225,1],"block":"stone_bricks"}]}
                     """.formatted(request);
             String action = build(context, mcp, first, 57);
-            put(mcp, "component", "west-half", "Completed approach and bridge", "complete",
-                    "{\"action\":\"%s\",\"request\":\"%s\",\"from\":[-18,225,-1],\"to\":[0,225,1]}"
-                            .formatted(action, request));
+            put(mcp, region, "component", "west-half", "Completed approach and bridge", "complete",
+                    JsonParser
+                            .parseString("{\"action\":\"%s\",\"request\":\"%s\",\"from\":[-18,225,-1],\"to\":[0,225,1]}"
+                                    .formatted(action, request)));
             JsonObject cityPlan = new JsonObject();
             cityPlan.addProperty("endX", 18);
             cityPlan.add("districts", districtPlan());
             require(cityPlan.toString().getBytes(StandardCharsets.UTF_8).length < 10_000,
                     "City plan exceeds the test request budget");
-            put(mcp, "task", "finish-city", "Check the river and finish the crossing and districts", "pending",
-                    cityPlan.toString());
+            put(mcp, region, "task", "finish-city", "Check the river and finish the crossing and districts", "pending",
+                    cityPlan);
             server.runOnServer(game -> {
                 for (var pos : BlockBox.of(new BlockPos(7, 224, -8), new BlockPos(9, 224, -6))) {
                     game.overworld().setBlock(pos, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
@@ -111,13 +113,18 @@ final class CityTest {
         mcp.beginCounts();
         GameMeasurements.begin("city-resume-test");
         try {
-            var restored = context.computeOnClient(c -> AtelierClient.session().anchors().all());
+            var restored = context.computeOnClient(c -> {
+                var anchors = AtelierClient.session().anchors();
+                return anchors.entries().stream().filter(a -> !anchors.persistent(a)).map(a -> a.bounds()).toList();
+            });
             require(restored.equals(List.of(CITY)),
                     "City selection did not split from the combined project: " + restored);
             DesignTest.reclaim(context, mcp);
             JsonObject overview = mcp.call("project", "{\"op\":\"resume\"}");
-            require(overview.get("actionCount").getAsInt() == 1, "Wrong saved project progress: " + overview);
+            require(overview.getAsJsonObject("project").getAsJsonArray("members").size() == 1
+                    && overview.get("actionCount").getAsInt() == 1, "Wrong saved city project: " + overview);
 
+            int region = overview.getAsJsonObject("project").get("region").getAsInt();
             var goal = get(mcp, "goal", "crossing").getAsJsonObject("data");
             var joint = get(mcp, "joint", "midspan").getAsJsonObject("data");
             var component = get(mcp, "component", "west-half").getAsJsonObject("data");
@@ -142,15 +149,15 @@ final class CityTest {
             require(dock.get("unknown").getAsInt() == 0 && dock.get("matched").getAsInt() == 9,
                     "Manual dock not visible after reopening: " + dock);
             JsonObject retryArguments = new JsonObject();
-            retryArguments.add("parts", parameters.getAsJsonArray("parts").deepCopy());
+            retryArguments.add("parts", parameters.getAsJsonArray("parts"));
             if (parameters.has("label")) {
-                retryArguments.add("label", parameters.get("label").deepCopy());
+                retryArguments.add("label", parameters.get("label"));
             }
 
             JsonObject retryOptions = new JsonObject();
-            retryOptions.add("request", parameters.get("request").deepCopy());
+            retryOptions.add("request", parameters.get("request"));
             if (parameters.has("pace")) {
-                retryOptions.add("pace", parameters.get("pace").deepCopy());
+                retryOptions.add("pace", parameters.get("pace"));
             }
 
             retryArguments.add("options", retryOptions);
@@ -176,7 +183,7 @@ final class CityTest {
             var districtOptions = new JsonObject();
             districtOptions.addProperty("pace", 2048);
             districts.add("options", districtOptions);
-            districts.add("parts", task.getAsJsonArray("districts").deepCopy());
+            districts.add("parts", task.getAsJsonArray("districts"));
             build(context, mcp, districts.toString(), -1);
 
             var full = mcp.call("survey", """
@@ -218,7 +225,7 @@ final class CityTest {
                         && game.overworld().getBlockState(new BlockPos(4, 223, 0)).is(Blocks.STONE_BRICKS),
                         "Bridge piers are missing");
             });
-            put(mcp, "task", "finish-city", "Crossing and both districts completed", "complete", task.toString());
+            put(mcp, region, "task", "finish-city", "Crossing and both districts completed", "complete", task);
             var shot = mcp.raw("capture", """
                     {"from":[-20,220,-12],"to":[20,234,12],
                      "options":{"eye":[39,250,-43],"target":[0,226,0],"fov":45}}
@@ -325,14 +332,16 @@ final class CityTest {
         return point;
     }
 
-    private static void put(StdioClient mcp, String kind, String name, String note, String state, String data) {
+    private static void put(StdioClient mcp, int region, String kind, String name, String note, String state,
+            JsonElement data) {
         JsonObject entry = new JsonObject();
         entry.addProperty("op", "put");
+        entry.addProperty("region", region);
         entry.addProperty("kind", kind);
         entry.addProperty("name", name);
         entry.addProperty("note", note);
         entry.addProperty("state", state);
-        entry.add("data", JsonParser.parseString(data));
+        entry.add("data", data);
         mcp.call("project", entry.toString());
     }
 

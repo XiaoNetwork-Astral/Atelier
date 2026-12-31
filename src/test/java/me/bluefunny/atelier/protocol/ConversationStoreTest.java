@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import me.bluefunny.atelier.protocol.ConversationStore.Chat;
+import me.bluefunny.atelier.protocol.ConversationStore.CodexMessage;
 import me.bluefunny.atelier.protocol.ConversationStore.Message;
 import me.bluefunny.atelier.protocol.ConversationStore.Page;
 
@@ -91,6 +92,114 @@ final class ConversationStoreTest {
     }
 
     @Test
+    void preservesAnotherWritersArchive() throws IOException {
+        var first = new ConversationStore(directory, player, "server:localhost:25565");
+        first.read();
+        first.write(pages);
+        var stale = new ConversationStore(directory, player, "server:localhost:25565");
+        assertEquals(pages, stale.read());
+
+        first.write(List.of());
+        assertThrows(ConversationStore.StaleArchive.class, () -> stale.write(pages));
+        assertTrue(first.read().isEmpty());
+    }
+
+    @Test
+    void retainsDeliveryStatusAndVerifiedThreadBinding() throws IOException {
+        var store = new ConversationStore(directory, player, "save:local");
+        store.read();
+        var binding = new CodexThreads.Binding(ConversationStore.key("account"), "workspace");
+        var messages = List.of(new Message("You", "Original input", true, "undelivered"),
+                new Message("You", "Unconfirmed input", true, "delivery_unknown"));
+        var saved = new Chat(1, null, "draft", "model", "high", "thread", null, "turn", messages,
+                UUID.randomUUID(), true, "", List.of(), false, binding, List.of());
+        var expected = List.of(new Page("CODEX:local", 0, List.of(saved)));
+        store.write(expected);
+
+        assertEquals(expected, store.read());
+        assertThrows(IllegalArgumentException.class,
+                () -> new Message("You", "Original input", true, "undelivered", "", UUID.randomUUID()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new Message("You", "Unconfirmed input", true, "delivery_unknown", "turn"));
+    }
+
+    @Test
+    void preservesNativeIdentitiesWithoutChangingLegacyCardsOrProjectMarkers() throws IOException {
+        var store = new ConversationStore(directory, player, "save:codex");
+        store.read();
+        var marker = UUID.randomUUID();
+        var pendingMarker = UUID.randomUUID();
+        var messages = List.of(
+                new Message("You", "Repeat", true, "", "", marker, new CodexMessage("user-item", "first-client")),
+                new Message("model", "Working", false, "", "", null, new CodexMessage("reply-item", null)),
+                new Message("You", "Repeat", true, "delivery_unknown", "", pendingMarker,
+                        new CodexMessage(null, "second-client")),
+                new Message("You", "Repeat", true, "delivery_unknown"),
+                new Message("You", "Repeat", true, "undelivered"));
+        var saved = new Chat(1, null, "", "", "", "thread", null, "", messages, UUID.randomUUID(), true, "");
+        var expected = List.of(new Page("CODEX:local", 0, List.of(saved)));
+        store.write(expected);
+        assertEquals(expected, new ConversationStore(directory, player, "save:codex").read());
+    }
+
+    @Test
+    void recoversOnlyForTheOriginalPlayerAndWorld() throws IOException {
+        var sandbox = directory.resolve("recovery");
+        var world = "save:fixture";
+        var original = new ConversationStore(sandbox, player, world);
+        original.read();
+        original.write(pages);
+        Path primary;
+        try (var files = Files.list(sandbox.resolve("conversations"))) {
+            primary = files.findFirst().orElseThrow();
+        }
+        Files.writeString(primary, "{");
+        assertThrows(IOException.class, original::read);
+
+        var recovery = original.recovery();
+        recovery.read();
+        recovery.write(pages);
+        assertEquals("{", Files.readString(primary));
+        assertEquals(pages, new ConversationStore(sandbox, player, world).recovery().read());
+        assertTrue(new ConversationStore(sandbox, UUID.randomUUID(), world).recovery().read().isEmpty());
+        assertTrue(new ConversationStore(sandbox, player, "save:other").recovery().read().isEmpty());
+        assertTrue(new ConversationStore(sandbox, player, "server:fixture").recovery().read().isEmpty());
+    }
+
+    @Test
+    void survivesInterruptedCleanupWithoutConsumingNewRecoveryWrites() throws IOException {
+        var sandbox = directory.resolve("promotion");
+        var world = "save:fixture";
+        var original = new ConversationStore(sandbox, player, world);
+        original.read();
+        var recovery = original.recovery();
+        recovery.read();
+        recovery.write(pages);
+        original.write(pages, recovery);
+        original.write(pages);
+
+        var restarted = new ConversationStore(sandbox, player, world);
+        assertEquals(pages, restarted.read());
+        var merged = restarted.recovery();
+        assertEquals(pages, merged.read());
+        assertTrue(restarted.includesRecovery(merged));
+
+        var subsequent = new Chat(2, "Later", "", "", "", "", null, "", List.of(), UUID.randomUUID(), false, "");
+        var newer = List.of(new Page("MCP", 0, List.of(subsequent)));
+        recovery.write(newer);
+        assertThrows(ConversationStore.StaleArchive.class, () -> restarted.clearRecovery(merged));
+        assertThrows(ConversationStore.StaleArchive.class, () -> restarted.write(newer, merged));
+        assertEquals(pages, original.read());
+        assertEquals(newer, merged.read());
+        assertFalse(restarted.includesRecovery(merged));
+        var combined = List.of(pages.getFirst(), newer.getFirst());
+        restarted.write(combined, merged);
+        restarted.clearRecovery(merged);
+        assertTrue(restarted.recovery().read().isEmpty());
+        assertEquals(combined, new ConversationStore(sandbox, player, world).read());
+    }
+
+    @Test
     void upgradesLegacyChatsWithIndependentScopes() throws IOException {
         var storage = new ConversationStore(directory, player, "save:legacy");
         storage.read();
@@ -115,6 +224,25 @@ final class ConversationStoreTest {
         Assertions.assertNotEquals(records.getFirst().scope(), records.getLast().scope());
         storage.write(upgraded);
         assertEquals(upgraded, storage.read());
+    }
+
+    @Test
+    void rejectsAmbiguousProviderGroupsWithoutReplacingRecords() throws IOException {
+        var store = new ConversationStore(directory, player, "save:local");
+        store.read();
+        store.write(pages);
+        try (var files = Files.list(directory.resolve("conversations"))) {
+            var file = files.findFirst().orElseThrow();
+            var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+            var groups = json.getAsJsonArray("pages");
+            groups.add(groups.get(0).deepCopy());
+            var original = json.toString();
+            Files.writeString(file, original);
+
+            assertThrows(IOException.class, store::read);
+            assertThrows(IOException.class, () -> store.write(pages));
+            assertEquals(original, Files.readString(file));
+        }
     }
 
     @Test

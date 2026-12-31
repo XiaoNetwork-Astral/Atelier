@@ -6,7 +6,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -28,14 +27,16 @@ public final class Survey {
     static final int MAX_STEP = 256;
     private static final int MAX_HEIGHTMAP_COLUMNS = 1_024;
     private static final int MAX_OVERVIEW_COLUMNS = 256;
-    static final int MAX_SECTION_RUNS = 512;
+    private static final int MAX_MAP_AXIS = 256;
+    private static final int MAX_MAP_CELLS = 4096;
     private static final int MAX_EXAMPLES = 32;
     private static final int RARE_MATERIAL_MAX_COUNT = 4;
     private static final int MAX_RARE_MATERIALS = 8;
     private static final int MAX_RARE_POSITIONS = 2;
     static final int MAX_RESPONSE_CHARS = 48_000;
 
-    record Sampling(int step, List<Integer> xs, List<Integer> zs, List<Integer> chunkXs, List<Integer> chunkZs) {
+    record Sampling(int step, int requestedStep, List<Integer> xs, List<Integer> zs, List<Integer> chunkXs,
+            List<Integer> chunkZs) {
         long columns() {
             return (long) xs.size() * zs.size();
         }
@@ -62,14 +63,17 @@ public final class Survey {
             return error("invalid_request", "Bounds, mode, and reader are required.");
         }
 
-        var size = new WorldSurvey.Dimensions(bounds);
-        var sampling = sampling(bounds, size, mode, step);
-        var sizeError = checkSize(bounds, size, mode, step, sampling);
+        var page = mapPage(bounds, mode, step, options);
+        var area = page == null ? bounds : page.bounds();
+        var size = new WorldSurvey.Dimensions(area);
+        var sampling = sampling(area, size, mode, step);
+        var sizeError = checkSize(area, size, mode, step, sampling);
         if (sizeError != null) {
             return sizeError;
         }
 
-        return measure(bounds, size, mode, sampling, read, options, null);
+        var result = measure(area, size, mode, sampling, read, options, null);
+        return page == null ? result : page.finish(result);
     }
 
     static JsonObject measure(BlockBox bounds, WorldSurvey.Dimensions size, String mode, Sampling sampling,
@@ -78,23 +82,25 @@ public final class Survey {
 
         var known = observing(read, observed);
         JsonObject result = switch (mode) {
-            case "map" -> SurveyMap.flat(size)
-                    ? SurveyMap.slice(bounds, known)
-                    : SurveyMap.terrain(bounds, heightmap(bounds, read, sampling, volume, observed, true),
-                            Values.integer(options, "interval", 2, 1, 1024));
+            case "map" -> {
+                if (SurveyMap.flat(size)) {
+                    yield SurveyMap.slice(bounds, known);
+                }
+
+                var height = heightmap(bounds, read, sampling, volume, observed, true);
+                var map = SurveyMap.terrain(bounds, height, Values.integer(options, "interval", 2, 1, 1024));
+                map.add("axes", height.get("axes"));
+                yield map;
+            }
             case "summary" -> summarize(bounds, known, sampling, volume);
             case "heightmap" -> heightmap(bounds, read, sampling, volume, observed,
                     Values.flag(options, "detail", false));
-            case "section" ->
-                section(bounds, read, volume, observed, Values.integer(options, "offset", 0, 0, (int) volume - 1));
             case "clearance" -> clearance(bounds, known, volume);
             case "corridor", "connectivity", "cavities" -> SpatialMeasure.measure(bounds, mode, known, options, null);
             case "terrain" -> SpatialMeasure.measure(bounds, mode, read, options, observed);
             case "walk" -> Walkability.measure(bounds, known, options);
             default -> error("invalid_mode",
-                    "Mode must be summary, map, heightmap, section, clearance, corridor, terrain, connectivity, cavities,"
-                            +
-                            " or walk.");
+                    "Mode must be summary, map, heightmap, clearance, corridor, terrain, connectivity, cavities, or walk.");
         };
 
         return finish(result, bounds, size, sampling, volume);
@@ -106,20 +112,167 @@ public final class Survey {
         if (sampling != null) {
             addCoverage(result, size, sampling);
         }
-        if (result.toString().length() > MAX_RESPONSE_CHARS) {
-            if (result.remove("rareMaterials") != null && result.toString().length() <= MAX_RESPONSE_CHARS) {
+        if (result.has("unknownCells") && (result.get("mode").getAsString().equals("cavities")
+                || result.get("mode").getAsString().equals("connectivity"))) {
+            long unknown = result.get("unknownCells").getAsLong();
+            addVolume(result, volume, volume - unknown, unknown);
+        }
+        int chars = result.toString().length();
+        if (chars <= MAX_RESPONSE_CHARS) {
+            return result;
+        }
+        if (result.remove("rareMaterials") != null) {
+            result.addProperty("rareMaterialsOmitted", true);
+            chars = result.toString().length();
+        }
+        chars = trimExamples(result, chars, "columns", "columnsTruncated");
+        chars = trimExamples(result, chars, "samples", "samplesTruncated");
+        chars = trimExamples(result, chars, "path", "pathTruncated");
+        chars = trimExamples(result, chars, "blockerSamples", "blockerSamplesTruncated");
+        chars = trimExamples(result, chars, "differences", "differencesTruncated");
+        if (chars <= MAX_RESPONSE_CHARS) {
+            return result;
+        }
+
+        JsonObject tooLarge = error("response_limit",
+                "The combined result exceeds " + MAX_RESPONSE_CHARS + " characters.");
+        tooLarge.addProperty("requestedVolume", volume);
+        tooLarge.addProperty("maximumResponseCharacters", MAX_RESPONSE_CHARS);
+        tooLarge.add("bounds", boundsJson(bounds.min(), bounds.max()));
+        return tooLarge;
+    }
+
+    private static int trimExamples(JsonObject result, int chars, String field, String truncated) {
+        if (chars <= MAX_RESPONSE_CHARS || !result.has(field)) {
+            return chars;
+        }
+
+        var examples = result.getAsJsonArray(field);
+        boolean columns = field.equals("columns") && result.has("columnOffset");
+        while (chars > MAX_RESPONSE_CHARS && !examples.isEmpty()) {
+            int count = examples.size();
+            do {
+                if (columns && examples.size() == 1) {
+                    var example = examples.get(0).getAsJsonObject();
+                    if (example.remove("state") != null) {
+                        example.addProperty("stateOmitted", true);
+                        chars = result.toString().length();
+                        continue;
+                    }
+                }
+                chars -= examples.remove(examples.size() - 1).toString().length() + (examples.isEmpty() ? 0 : 1);
+            } while (chars > MAX_RESPONSE_CHARS && !examples.isEmpty());
+            if (examples.size() < count) {
+                result.addProperty(truncated, true);
+                if (columns) {
+                    columnPage(result);
+                }
+                chars = result.toString().length();
+            }
+        }
+        return chars;
+    }
+
+    static void columnPage(JsonObject result) {
+        long offset = result.get("columnOffset").getAsLong();
+        long end = offset + result.getAsJsonArray("columns").size();
+        if (end < result.get("columnsMeasured").getAsLong()) {
+            result.addProperty("nextOffset", end);
+            result.addProperty("next", "Call atelier_survey with the same range and options, setting options.offset="
+                    + "nextOffset.");
+        }
+    }
+
+    record MapPage(BlockBox bounds, BlockBox requested, String axes, long offset, long pages, BigInteger total,
+            BigInteger before) {
+        JsonObject finish(JsonObject result) {
+            if (result.has("error")) {
                 return result;
             }
 
-            JsonObject tooLarge = error("response_limit", "The combined result exceeds " + MAX_RESPONSE_CHARS
-                    + " characters. Omitting columns or samples would change the requested detail.");
-            tooLarge.addProperty("requestedVolume", volume);
-            tooLarge.addProperty("maximumResponseCharacters", MAX_RESPONSE_CHARS);
-            tooLarge.add("bounds", boundsJson(bounds.min(), bounds.max()));
-            return tooLarge;
+            if (axes.equals("south,down") && bounds.sizeY() == 1 && bounds.sizeZ() > 1) {
+                // The tile is horizontal, but it represents one row in a larger vertical slice.
+                var row = new StringBuilder(bounds.sizeZ());
+                for (var cell : result.getAsJsonArray("rows")) {
+                    row.append(cell.getAsString());
+                }
+                var rows = new JsonArray(1);
+                rows.add(row.toString());
+                result.add("rows", rows);
+                if (result.has("airDepth")) {
+                    result.add("airWidth", result.remove("airDepth"));
+                    result.addProperty("airHeight", 1);
+                }
+            } else if (!axes.equals("east,south") && bounds.sizeY() == 1 && result.has("airDepth")) {
+                result.remove("airDepth");
+                result.addProperty("airHeight", 1);
+            }
+
+            result.addProperty("right,down", axes);
+            result.add("requestedBounds", boundsJson(requested.min(), requested.max()));
+            long cells = (long) bounds.sizeX() * bounds.sizeY() * bounds.sizeZ();
+            long unknown = result.get("unknown").getAsLong();
+            addVolume(result, cells, cells - unknown, unknown);
+            result.addProperty("totalCells", total);
+            result.addProperty("sampledCells", cells);
+            result.addProperty("remainingCells", total.subtract(before).subtract(BigInteger.valueOf(cells)));
+            result.addProperty("step", 1);
+            result.addProperty("samplingRate", cells / total.doubleValue());
+            result.addProperty("offset", offset);
+            if (pages > 1) {
+                result.addProperty("coverage", "Counts and largestAirRectangle apply only to this tile.");
+            }
+            if (offset + 1 < pages) {
+                result.addProperty("nextOffset", offset + 1);
+                result.addProperty("next", "Call atelier_survey with the original requestedBounds and options,"
+                        + " setting options.offset=nextOffset.");
+            }
+            return result;
+        }
+    }
+
+    static MapPage mapPage(BlockBox bounds, String mode, int step, JsonObject options) {
+        if (!mode.equals("map") || step < 1 || step > MAX_STEP) {
+            return null;
         }
 
-        return result;
+        var size = new WorldSurvey.Dimensions(bounds);
+        if (!SurveyMap.flat(size)) {
+            if (options.has("offset")) {
+                throw new IllegalArgumentException("Map offset is only available for a flat slice");
+            }
+            return null;
+        }
+
+        boolean plan = size.y() == 1;
+        boolean acrossZ = !plan && size.x() == 1;
+        long width = acrossZ ? size.z() : size.x();
+        long height = plan ? size.z() : size.y();
+        long tileWidth = Math.min(width, MAX_MAP_AXIS);
+        long tileHeight = Math.min(height, Math.min(MAX_MAP_AXIS, MAX_MAP_CELLS / tileWidth));
+        long across = Math.ceilDiv(width, tileWidth);
+        long pages = across * Math.ceilDiv(height, tileHeight);
+        long offset = Values.whole(options, "offset", 0);
+        if (offset >= pages) {
+            throw new IllegalArgumentException("Map offset must identify a tile within the requested slice");
+        }
+
+        long u = offset % across * tileWidth;
+        long v = offset / across * tileHeight;
+        long w = Math.min(width - u, tileWidth);
+        long h = Math.min(height - v, tileHeight);
+        var min = bounds.min();
+        var max = bounds.max();
+        int x = (int) (min.getX() + (acrossZ ? 0 : u));
+        int z = (int) (min.getZ() + (plan ? v : acrossZ ? u : 0));
+        int top = (int) (max.getY() - (plan ? 0 : v));
+        var area = BlockBox.of(new BlockPos(x, top - (int) (plan ? 0 : h - 1), z),
+                new BlockPos(x + (int) (acrossZ ? 0 : w - 1), top,
+                        z + (int) (plan ? h - 1 : acrossZ ? w - 1 : 0)));
+        String axes = plan ? "east,south" : acrossZ ? "south,down" : "east,down";
+        var total = BigInteger.valueOf(width).multiply(BigInteger.valueOf(height));
+        var before = BigInteger.valueOf(width).multiply(BigInteger.valueOf(v)).add(BigInteger.valueOf(u * h));
+        return new MapPage(area, bounds, axes, offset, pages, total, before);
     }
 
     static Sampling sampling(BlockBox bounds, WorldSurvey.Dimensions size, String mode, int step) {
@@ -130,15 +283,15 @@ public final class Survey {
 
         long openColumns = MAX_VOLUME / size.y();
         long requestedLimit = !mode.equals("summary") ? Math.min(openColumns, MAX_HEIGHTMAP_COLUMNS) : openColumns;
-        var requested = fitSampling(bounds, size, step, requestedLimit);
-        if (requested != null
-                && (!mode.equals("map") || Math.max(requested.xs().size(), requested.zs().size()) <= 256)) {
+        var requested = fitSampling(bounds, size, step, step, requestedLimit);
+        if (requested != null && (!mode.equals("map")
+                || Math.max(requested.xs().size(), requested.zs().size()) <= MAX_MAP_AXIS)) {
             return requested;
         }
 
         long overviewLimit = Math.min(openColumns, MAX_OVERVIEW_COLUMNS);
         for (int coarser = step + 1; coarser <= MAX_STEP; coarser++) {
-            var sampling = fitSampling(bounds, size, coarser, overviewLimit);
+            var sampling = fitSampling(bounds, size, coarser, step, overviewLimit);
             if (sampling != null) {
                 return sampling;
             }
@@ -147,7 +300,8 @@ public final class Survey {
         return null;
     }
 
-    private static Sampling fitSampling(BlockBox bounds, WorldSurvey.Dimensions size, int step, long columnLimit) {
+    private static Sampling fitSampling(BlockBox bounds, WorldSurvey.Dimensions size, int step, int requestedStep,
+            long columnLimit) {
         if (samplesOnAxis(size.x(), step) > columnLimit / samplesOnAxis(size.z(), step)) {
             return null;
         }
@@ -159,7 +313,7 @@ public final class Survey {
             return null;
         }
 
-        return new Sampling(step, xs, zs, chunkXs, chunkZs);
+        return new Sampling(step, requestedStep, xs, zs, chunkXs, chunkZs);
     }
 
     private static List<Integer> chunkAxis(List<Integer> axis) {
@@ -189,8 +343,9 @@ public final class Survey {
         }
         JsonObject result;
         boolean slice = mode.equals("map") && SurveyMap.flat(size);
-        if (slice && (size.exceeds(4096) || size.x() > 256 || size.y() > 256 || size.z() > 256)) {
-            return error("map_limit", "Split the slice into at most 4096 cells and 256 per axis.");
+        if (slice && (size.exceeds(MAX_MAP_CELLS) || size.x() > MAX_MAP_AXIS || size.y() > MAX_MAP_AXIS
+                || size.z() > MAX_MAP_AXIS)) {
+            return error("map_limit", "A slice page can cover at most 4096 cells and 256 per axis.");
         }
 
         if (overviewMode(mode) && !slice) {
@@ -223,7 +378,7 @@ public final class Survey {
                 .multiply(BigInteger.valueOf(size.z())));
         result.add("bounds", boundsJson(bounds.min(), bounds.max()));
         boolean suggestFirstPart = switch (mode) {
-            case "summary", "section", "clearance", "match", "heightmap" -> true;
+            case "summary", "clearance", "match", "heightmap" -> true;
             case "terrain", "corridor" -> size.y() <= MAX_VOLUME;
             default -> false;
         };
@@ -233,6 +388,14 @@ public final class Survey {
                     Values.box(firstPart(bounds.min(), size, MAX_VOLUME, mode, step)));
         }
         return result;
+    }
+
+    /** Plans a summary range without reading cells or checking permissions. */
+    public static BlockBox summaryWindow(BlockBox requested) {
+        var size = new WorldSurvey.Dimensions(requested);
+        return sampling(requested, size, "summary", 1) != null
+                ? requested
+                : firstPart(requested.min(), size, MAX_VOLUME, "summary", 1);
     }
 
     private static BlockBox firstPart(BlockPos from, WorldSurvey.Dimensions size, int limit, String mode, int step) {
@@ -489,81 +652,15 @@ public final class Survey {
         long columns = size.x() * size.z();
         long skipped = columns - sampling.columns();
         result.addProperty("step", sampling.step());
+        result.addProperty("requestedStep", sampling.requestedStep());
         result.addProperty("requestedColumns", columns);
         result.addProperty("sampledColumns", sampling.columns());
         result.addProperty("unsampledColumns", skipped);
+        result.addProperty("samplingRate", (double) sampling.columns() / columns);
         result.getAsJsonObject("volume").addProperty("unsampled", skipped * size.y());
         if (skipped > 0) {
             result.addProperty("coverage", "Only sampled columns contribute to counts and samples.");
         }
-    }
-
-    private static JsonObject section(BlockBox bounds, Function<BlockPos, BlockState> read, long volume,
-            Consumer<BlockPos> observed, int offset) {
-        // Buffer one run at a time. A lookahead read must never grant authority for the next page.
-        JsonArray runs = new JsonArray();
-        int cursor = offset;
-        int known = 0;
-        int bytes = 0;
-        int width = bounds.sizeX();
-        int depth = bounds.sizeZ();
-        BlockState state = null;
-
-        while (cursor < volume && runs.size() < MAX_SECTION_RUNS) {
-            BlockPos start = at(bounds, width, depth, cursor);
-            if (cursor == offset) {
-                state = read.apply(start);
-            }
-
-            int end = cursor + 1;
-            BlockState next = null;
-            while (end < volume) {
-                next = read.apply(at(bounds, width, depth, end));
-                if (!Objects.equals(next, state)) {
-                    break;
-                }
-
-                end++;
-            }
-            var run = sectionRun(start.getX(), start.getY(), start.getZ(), end - cursor, state);
-            bytes += run.toString().length() + 1;
-            if (bytes > MAX_RESPONSE_CHARS - 1800) {
-                break;
-            }
-
-            runs.add(run);
-            if (state != null) {
-                known += end - cursor;
-                if (observed != null) {
-                    for (int i = cursor; i < end; i++) {
-                        observed.accept(at(bounds, width, depth, i));
-                    }
-                }
-            }
-
-            cursor = end;
-            state = next;
-        }
-        var result = new JsonObject();
-        result.addProperty("ok", true);
-        result.addProperty("mode", "section");
-        result.addProperty("traversal", "y,z,x (x fastest); runs continue across rows");
-        result.addProperty("runFields", "[x,y,z,length,state]; absolute coordinates; ? means unreadable");
-        result.addProperty("offset", offset);
-        result.addProperty("totalCells", volume);
-        if (cursor < volume) {
-            result.addProperty("nextOffset", cursor);
-            result.addProperty("next",
-                    "Call atelier_section with identical bounds and source, offset=nextOffset. Only this page has been read.");
-        }
-
-        addVolume(result, cursor - offset, known, cursor - offset - known);
-        result.add("runs", runs);
-        return result;
-    }
-
-    private static BlockPos at(BlockBox bounds, int width, int depth, int i) {
-        return bounds.min().offset(i % width, i / width / depth, i / width % depth);
     }
 
     static JsonObject clearance(BlockBox bounds, Function<BlockPos, BlockState> read, long volume) {
@@ -607,16 +704,6 @@ public final class Survey {
         result.add("blockerSamples", blockerSamples);
         result.addProperty("blockerSamplesTruncated", blocked > blockerSamples.size());
         return result;
-    }
-
-    static JsonArray sectionRun(int x, int y, int z, long length, BlockState state) {
-        JsonArray run = new JsonArray();
-        run.add(x);
-        run.add(y);
-        run.add(z);
-        run.add(length);
-        run.add(state == null ? "?" : BlockStateParser.serialize(state));
-        return run;
     }
 
     static void addVolume(JsonObject object, long requested, long known, long unknown) {

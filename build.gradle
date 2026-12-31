@@ -63,6 +63,7 @@ dependencies {
     modImplementation 'net.fabricmc:fabric-loader:0.20.1'
     modImplementation fabricApiModule
     modImplementation(axiom) { transitive = false }
+    gametestImplementation('io.netty:netty-codec-http:4.1.118.Final') { transitive = false }
     modGametestImplementation(clientTestApi) { transitive = false }
     modGametestImplementation('me.lucko:fabric-permissions-api:0.4.1') { transitive = false }
 

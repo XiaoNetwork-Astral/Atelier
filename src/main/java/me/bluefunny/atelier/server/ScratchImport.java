@@ -62,6 +62,7 @@ final class ScratchImport implements Iterator<BlockBox> {
     CompletableFuture<Boolean> readNext(ServerPlayer player, BooleanSupplier cancelled, Runnable check,
             DraftProjection projection, BiConsumer<WorldSurvey, BlockPos> copy) {
         check.run();
+        var origin = WorkOrigin.level(player);
         var area = next();
         var columns = new ArrayList<BlockPos>();
         for (int x = area.min().getX() >> 4; x <= area.max().getX() >> 4; x++) {
@@ -73,6 +74,12 @@ final class ScratchImport implements Iterator<BlockBox> {
 
         return WorldSurvey.readForBuild(player, area, cancelled, columns).thenApply(view -> {
             check.run();
+            for (var pos : columns) {
+                var chunk = view.chunk(pos);
+                if (chunk == null || origin.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != chunk) {
+                    throw new IllegalStateException("Source chunk changed near " + pos.toShortString());
+                }
+            }
             view.withProjection(projection);
             Shapes.positions(area).forEachRemaining(pos -> copy.accept(view, pos));
             return hasNext();

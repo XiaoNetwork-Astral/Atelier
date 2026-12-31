@@ -3,6 +3,8 @@ package me.bluefunny.atelier.server;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -10,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
@@ -26,6 +29,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
@@ -34,10 +38,16 @@ import it.unimi.dsi.fastutil.longs.Long2LongMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.shorts.Short2LongOpenHashMap;
 
+import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BlockRevisions;
+import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.NbtBatch;
+import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.edit.PlayerEdit;
 import me.bluefunny.atelier.edit.SectionCells;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -107,15 +117,117 @@ final class SiteMarks extends SavedData {
                 .apply(instance, OwnershipArea::new));
     }
 
+    private record FieldCells(BitSet state, BitSet contents, BitSet biome) {
+
+        private static final Codec<FieldCells> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                ExtraCodecs.BIT_SET.fieldOf("state").forGetter(FieldCells::state),
+                ExtraCodecs.BIT_SET.fieldOf("contents").forGetter(FieldCells::contents),
+                ExtraCodecs.BIT_SET.fieldOf("biome").forGetter(FieldCells::biome))
+                .apply(instance, FieldCells::new));
+
+        FieldCells() {
+            this(new BitSet(0), new BitSet(0), new BitSet(0));
+        }
+
+        void merge(FieldCells other) {
+            state.or(other.state);
+            contents.or(other.contents);
+            biome.or(other.biome);
+        }
+
+        boolean mark(int cell, int fields) {
+            return mark(state, cell, fields, Fields.STATE)
+                    | mark(contents, cell, fields, Fields.CONTENTS)
+                    | mark(biome, cell, fields, Fields.BIOME);
+        }
+
+        private static boolean mark(BitSet cells, int cell, int fields, int field) {
+            if ((fields & field) == 0 || cells.get(cell)) {
+                return false;
+            }
+
+            cells.set(cell);
+            return true;
+        }
+
+        void clear(int cell, int fields) {
+            if ((fields & Fields.STATE) != 0) {
+                state.clear(cell);
+            }
+            if ((fields & Fields.CONTENTS) != 0) {
+                contents.clear(cell);
+            }
+            if ((fields & Fields.BIOME) != 0) {
+                biome.clear(cell);
+            }
+        }
+
+        void acknowledge(FieldCells dirty, BitSet known, int fields) {
+            if ((fields & Fields.STATE) != 0) {
+                include(state, dirty.state, known, null);
+            }
+            if ((fields & Fields.CONTENTS) != 0) {
+                include(contents, dirty.contents, known, null);
+            }
+            if ((fields & Fields.BIOME) != 0) {
+                include(biome, dirty.biome, known, null);
+            }
+        }
+
+        void unread(BitSet result, BitSet mask, FieldCells seen, int fields) {
+            if ((fields & Fields.STATE) != 0) {
+                include(result, state, mask, seen == null ? null : seen.state);
+            }
+            if ((fields & Fields.CONTENTS) != 0) {
+                include(result, contents, mask, seen == null ? null : seen.contents);
+            }
+            if ((fields & Fields.BIOME) != 0) {
+                include(result, biome, mask, seen == null ? null : seen.biome);
+            }
+        }
+
+        boolean unread(int cell, FieldCells seen, int fields) {
+            return (fields & Fields.STATE) != 0 && state.get(cell) && (seen == null || !seen.state.get(cell))
+                    || (fields & Fields.CONTENTS) != 0 && contents.get(cell)
+                            && (seen == null || !seen.contents.get(cell))
+                    || (fields & Fields.BIOME) != 0 && biome.get(cell) && (seen == null || !seen.biome.get(cell));
+        }
+
+        boolean intersects(BitSet mask, int fields) {
+            return (fields & Fields.STATE) != 0 && state.intersects(mask)
+                    || (fields & Fields.CONTENTS) != 0 && contents.intersects(mask)
+                    || (fields & Fields.BIOME) != 0 && biome.intersects(mask);
+        }
+
+        private static void include(BitSet result, BitSet dirty, BitSet mask, BitSet seen) {
+            for (int cell = dirty.nextSetBit(0); cell >= 0; cell = dirty.nextSetBit(cell + 1)) {
+                if (mask.get(cell) && (seen == null || !seen.get(cell))) {
+                    result.set(cell);
+                }
+            }
+        }
+    }
+
     // Project membership can change as roots move. A world edit belongs to a cell and an observing
     // player. Keep project-specific keys on named watches, never on the underlying change ledger.
     private record Layer(long section, UUID player, BitSet watched, BitSet changed,
             Map<String, BitSet> authors,
-            BitSet surveyed, BitSet unread) {
+            BitSet surveyed, FieldCells dirty) {
         Layer {
             authors = new HashMap<>(authors);
-            surveyed = (BitSet) surveyed.clone();
-            unread = (BitSet) unread.clone();
+        }
+
+        private Layer(long section, UUID player, BitSet watched, BitSet changed, Map<String, BitSet> authors,
+                Optional<BitSet> surveyed, Optional<BitSet> unread, Optional<FieldCells> dirty) {
+            this(section, player, watched, changed, authors, surveyed.orElseGet(BitSet::new),
+                    dirty.orElseGet(() -> legacyChanges(changed, unread)));
+        }
+
+        private static FieldCells legacyChanges(BitSet changed, Optional<BitSet> unread) {
+            var prior = (BitSet) changed.clone();
+            unread.ifPresent(prior::or);
+            // Old records did not distinguish content from state or biome.
+            return new FieldCells(prior, (BitSet) prior.clone(), (BitSet) prior.clone());
         }
 
         // Older saves can contain one layer per project. Preserve all unread cells and never
@@ -123,7 +235,7 @@ final class SiteMarks extends SavedData {
         Layer merge(Layer other) {
             watched.or(other.watched);
             surveyed.or(other.surveyed);
-            unread.or(other.unread);
+            dirty.merge(other.dirty);
             var overlap = (BitSet) changed.clone();
             overlap.and(other.changed);
             for (var entry : authors.entrySet()) {
@@ -162,8 +274,9 @@ final class SiteMarks extends SavedData {
                 ExtraCodecs.BIT_SET.fieldOf("changed").forGetter(Layer::changed),
                 Codec.unboundedMap(Codec.STRING, ExtraCodecs.BIT_SET).optionalFieldOf("authors", Map.of())
                         .forGetter(Layer::authors),
-                ExtraCodecs.BIT_SET.optionalFieldOf("surveyed", new BitSet()).forGetter(Layer::surveyed),
-                ExtraCodecs.BIT_SET.optionalFieldOf("unread", new BitSet()).forGetter(Layer::unread))
+                ExtraCodecs.BIT_SET.optionalFieldOf("surveyed").forGetter(layer -> Optional.of(layer.surveyed())),
+                ExtraCodecs.BIT_SET.optionalFieldOf("unread").forGetter(layer -> Optional.<BitSet>empty()),
+                FieldCells.CODEC.optionalFieldOf("fieldChanges").forGetter(layer -> Optional.of(layer.dirty())))
                 .apply(instance, Layer::new));
     }
 
@@ -238,20 +351,24 @@ final class SiteMarks extends SavedData {
         }
         var marks = get(level);
         long key = chunk.getPos().toLong();
-        marks.loadedChunks.put(key, chunk);
+        var previous = marks.loadedChunks.put(key, chunk);
+        if (previous != null && previous != chunk) {
+            marks.sourceReplaced(key);
+        }
 
         for (var saved = marks.unloadedRevisions.remove(key); saved != null; saved = saved.next()) {
             var section = (BlockRevisions) chunk.getSection(saved.index());
             section.atelier$restoreRevisions(saved.revisions());
         }
+        boolean listen = !marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()
+                || !marks.inspections.isEmpty() || !marks.receipts.isEmpty();
         if (marks.undo.through() != 0) {
             for (int index = 0; index < chunk.getSectionsCount(); index++) {
                 var section = SectionPos.of(chunk.getPos(), chunk.getSectionYFromSectionIndex(index));
-                marks.undo.restore(section.asLong(), (BlockRevisions) chunk.getSection(index));
+                listen |= marks.undo.restore(section.asLong(), (BlockRevisions) chunk.getSection(index));
             }
         }
-        if (!marks.sections.isEmpty() || !marks.ownershipAreas.isEmpty() || !marks.reviews.isEmpty()
-                || !marks.inspections.isEmpty() || !marks.receipts.isEmpty()) {
+        if (listen) {
             marks.listen(chunk);
         }
     }
@@ -263,6 +380,9 @@ final class SiteMarks extends SavedData {
         var marks = get(level);
         long key = chunk.getPos().toLong();
         boolean current = marks.loadedChunks.remove(key, chunk);
+        if (current) {
+            marks.sourceReplaced(key);
+        }
         UnloadedSection saved = null;
 
         for (int i = 0; i < chunk.getSectionsCount(); i++) {
@@ -275,6 +395,14 @@ final class SiteMarks extends SavedData {
 
         if (saved != null) {
             marks.unloadedRevisions.put(key, saved);
+        }
+    }
+
+    private void sourceReplaced(long column) {
+        for (var inspection : inspections) {
+            if (inspection.sameChunks != null && inspection.sameChunks.contains(column)) {
+                inspection.sourceReplaced = true;
+            }
         }
     }
 
@@ -405,50 +533,60 @@ final class SiteMarks extends SavedData {
         if (areasByOwner.isEmpty() && sectionReviews.isEmpty() && !sections.containsKey(key)
                 && inspections.stream().noneMatch(inspection -> inspection.sources.containsKey(key))
                 && receipts.stream().noneMatch(receipt -> receipt.layers().containsKey(key))) {
-            section.atelier$observe(null);
+            section.atelier$observe(undo.hasSection(key) ? (cell, fields) -> {
+                if (invalidateUndo(key, cell) && !undo.hasSection(key)) {
+                    section.atelier$observe(null);
+                }
+            } : null);
             return;
         }
 
-        section.atelier$observe((cell, stateChanged) -> {
+        section.atelier$observe((cell, fields) -> {
             publish(key);
-            // Invalidate even if the same state or container contents are put back later.
-            if (undo.invalidate(key, cell)) {
-                setDirty();
-            }
+            invalidateUndo(key, cell);
             var at = sectionPos.relativeToBlockPos((short) cell);
-            if (!inspections.isEmpty()) {
-                for (var observation : inspections) {
-                    if (observation.read.contains(at)) {
-                        observation.changed.add(at);
-                    }
-                }
+            var author = PlayerEdit.author(at);
+            for (var observation : inspections) {
+                observation.mutated(chunk, at, fields, author);
             }
 
             for (var watch : sectionReviews) {
                 // Camera snapshots contain block states only.
-                if (!watch.pending && (stateChanged || !watch.key.camera()) && watch.area.contains(at)) {
+                if (!watch.pending && ((fields & Fields.STATE) != 0 || !watch.key.camera())
+                        && watch.area.contains(at)) {
                     watch.pending = true;
                     setDirty();
                 }
             }
 
-            var author = PlayerEdit.author(at);
             var owners = sections.get(key);
+            // A visible block without an entity has no hidden contents to re-read.
+            boolean emptyContents = (fields & Fields.STATE) != 0 && !chunk.getBlockState(at).hasBlockEntity();
+            int dirtyFields = emptyContents ? fields & ~Fields.CONTENTS : fields;
             if (owners != null) {
                 for (var entry : owners.entrySet()) {
                     boolean inOwnershipArea = author != null && contains(areasByOwner.get(entry.getKey()), at);
-                    recordChange(entry.getValue(), cell, author, inOwnershipArea);
+                    recordChange(entry.getValue(), cell, author, inOwnershipArea, dirtyFields, emptyContents);
                 }
             }
 
             if (author != null) {
                 for (var entry : areasByOwner.entrySet()) {
                     if ((owners == null || !owners.containsKey(entry.getKey())) && contains(entry.getValue(), at)) {
-                        recordChange(layer(entry.getKey(), key), cell, author, true);
+                        recordChange(layer(entry.getKey(), key), cell, author, true, dirtyFields, emptyContents);
                     }
                 }
             }
         });
+    }
+
+    private boolean invalidateUndo(long section, int cell) {
+        if (!undo.invalidate(section, cell)) {
+            return false;
+        }
+
+        setDirty();
+        return true;
     }
 
     private static boolean contains(List<BlockBox> boxes, BlockPos at) {
@@ -459,7 +597,8 @@ final class SiteMarks extends SavedData {
     private final ArrayDeque<Iterator<Long2LongMap.Entry>> releases = new ArrayDeque<>();
     private final List<Receipt> receipts = new ArrayList<>();
 
-    private record Receipt(String reader, Long2ObjectOpenHashMap<Layer> layers) {
+    private record Receipt(String reader, Long2ObjectOpenHashMap<Layer> layers,
+            Long2ObjectOpenHashMap<BitSet> emptyContents) {
     }
 
     // A complete measurement becomes visible at once. Only the touched section needs to be
@@ -472,12 +611,17 @@ final class SiteMarks extends SavedData {
         receipts.removeIf(receipt -> {
             var added = receipt.layers().remove(key);
             if (added != null) {
+                var empty = receipt.emptyContents() == null ? null : receipt.emptyContents().remove(key);
                 var owners = sections.computeIfAbsent(key, ignored -> new HashMap<>());
                 var previous = owners.putIfAbsent(added.player(), added);
                 if (previous != null) {
                     previous.watched().or(added.watched());
                     if (!added.surveyed().isEmpty()) {
-                        observe(previous, receipt.reader(), added.surveyed());
+                        observe(previous, receipt.reader(), added.surveyed(), Fields.STATE);
+                        if (empty != null && previous.dirty().contents().intersects(empty)) {
+                            acknowledged(previous, receipt.reader()).acknowledge(previous.dirty(), empty,
+                                    Fields.CONTENTS);
+                        }
                     }
                 }
             }
@@ -511,12 +655,53 @@ final class SiteMarks extends SavedData {
         }
     }
 
+    private static final class TrialCountdown {
+        private final LevelChunk chunk;
+        private final BlockEntity entity;
+        private final BlockImage baseline;
+        private long tick;
+        private int spent;
+
+        TrialCountdown(LevelChunk chunk, BlockEntity entity, BlockImage baseline) {
+            this.chunk = chunk;
+            this.entity = entity;
+            this.baseline = baseline;
+            tick = chunk.getLevel().getGameTime();
+        }
+
+        boolean continuous(BlockPos pos) {
+            return !entity.isRemoved() && chunk.getBlockEntities().get(pos) == entity
+                    && chunk.getBlockState(pos) == baseline.state();
+        }
+
+        boolean advanced(LevelChunk current, BlockPos pos) {
+            if (current != chunk || !continuous(pos)) {
+                return false;
+            }
+
+            int next = NbtFields.furnaceCountdown(baseline, BlockImage.read(current, pos));
+            long now = current.getLevel().getGameTime();
+            if (next <= spent || next - spent > now - tick) {
+                return false;
+            }
+
+            tick = now;
+            spent = next;
+            return true;
+        }
+    }
+
     /** Changes made between two pages invalidate the earlier observation, including ABA changes. */
     final class Inspection implements AutoCloseable {
         final SectionCells read = new SectionCells();
-        final SectionCells changed = new SectionCells();
+        SectionCells changed = new SectionCells();
 
+        private final Long2ObjectOpenHashMap<FieldCells> readFields = new Long2ObjectOpenHashMap<>();
         private final Long2LongOpenHashMap sources = new Long2LongOpenHashMap();
+        private Long2ObjectOpenHashMap<BitSet> emptyContents;
+        private LongOpenHashSet sameChunks;
+        private Map<BlockPos, TrialCountdown> trialCountdowns;
+        private boolean sourceReplaced;
         private boolean closed;
 
         Inspection() {
@@ -525,17 +710,101 @@ final class SiteMarks extends SavedData {
 
         // Source pages need change detection without granting a read receipt or permanent ownership.
         void source(LevelChunk chunk, BlockPos pos) {
-            if (closed) {
-                throw new IllegalStateException("The source inspection was cancelled");
+            source(chunk, pos, Fields.ALL);
+        }
+
+        void stateSource(LevelChunk chunk, BlockPos pos) {
+            source(chunk, pos, Fields.STATE);
+        }
+
+        void surveyedState(LevelChunk chunk, BlockPos pos) {
+            stateSource(chunk, pos);
+            long section = SectionPos.asLong(pos);
+            int cell = SectionPos.sectionRelativePos(pos);
+            var owners = sections.get(section);
+            if (owners != null && owners.values().stream().anyMatch(layer -> layer.dirty().contents().get(cell))
+                    && !chunk.getBlockState(pos).hasBlockEntity()) {
+                if (emptyContents == null) {
+                    emptyContents = new Long2ObjectOpenHashMap<>();
+                }
+                emptyContents.computeIfAbsent(section, key -> new BitSet(0)).set(cell);
             }
-            if (!read.add(pos)) {
+        }
+
+        void source(LevelChunk chunk, BlockPos pos, int fields) {
+            long section = SectionPos.asLong(pos);
+            track(section, chunk.getPos().toLong(), chunk);
+            read.add(pos);
+            readFields.computeIfAbsent(section, key -> new FieldCells())
+                    .mark(SectionPos.sectionRelativePos(pos), fields);
+        }
+
+        void source(LevelChunk chunk, long section, BitSet cells, int fields) {
+            if (!cells.isEmpty()) {
+                source(section, chunk.getPos().toLong(), chunk, cells, fields);
+            }
+        }
+
+        void source(SectionCells positions, int fields) {
+            positions.sections((section, cells) -> {
+                if (!cells.isEmpty()) {
+                    var at = SectionPos.of(section);
+                    long column = ChunkPos.asLong(at.x(), at.z());
+                    source(section, column, loadedChunks.get(column), cells, fields);
+                }
+            });
+        }
+
+        private void source(long section, long column, LevelChunk chunk, BitSet cells, int fields) {
+            track(section, column, chunk);
+            read.add(section, cells);
+            var known = readFields.computeIfAbsent(section, key -> new FieldCells());
+            if ((fields & Fields.STATE) != 0) {
+                known.state().or(cells);
+            }
+            if ((fields & Fields.CONTENTS) != 0) {
+                known.contents().or(cells);
+            }
+            if ((fields & Fields.BIOME) != 0) {
+                known.biome().or(cells);
+            }
+        }
+
+        void requireSameChunks() {
+            sameChunks = new LongOpenHashSet(sources.values());
+        }
+
+        boolean sourceChanged() {
+            return sourceReplaced || !changed.isEmpty();
+        }
+
+        boolean changedAt(Collection<BlockPos> positions) {
+            return !changed.isEmpty() && !Collections.disjoint(changed, positions);
+        }
+
+        SectionCells takeChanges() {
+            var previous = changed;
+            changed = new SectionCells();
+            return previous;
+        }
+
+        private void mutated(LevelChunk chunk, BlockPos pos, int fields, UUID author) {
+            var known = readFields.get(SectionPos.asLong(pos));
+            if (known == null || !known.unread(SectionPos.sectionRelativePos(pos), null, fields)) {
                 return;
             }
 
-            track(chunk, SectionPos.asLong(pos), pos.getY());
+            var countdown = trialCountdowns == null ? null : trialCountdowns.get(pos);
+            if (countdown != null) {
+                if (fields == Fields.CONTENTS && author == null && countdown.advanced(chunk, pos)) {
+                    return;
+                }
+                trialCountdowns.remove(pos);
+            }
+            changed.add(pos);
         }
 
-        private void track(LevelChunk chunk, long section, int y) {
+        private void track(long section, long column, LevelChunk chunk) {
             if (closed) {
                 throw new IllegalStateException("The source inspection was cancelled");
             }
@@ -543,8 +812,7 @@ final class SiteMarks extends SavedData {
                 return;
             }
             if (sources.size() >= 65_536) {
-                throw new IllegalArgumentException("Too many source sections to monitor together. "
-                        + "Dropping earlier pages would allow a mixed snapshot after a block change.");
+                throw new IllegalArgumentException("Too many source sections to monitor together.");
             }
 
             // Charge cleanup to admission as well as idle ticks. Each new source pays for one
@@ -552,10 +820,14 @@ final class SiteMarks extends SavedData {
             if (!releases.isEmpty()) {
                 releaseSection();
             }
-            var column = chunk.getPos();
-            sources.put(section, column.toLong());
-            if (!sections.containsKey(section)) {
-                listen(chunk, chunk.getSectionIndex(y), ownershipAreasIn(column), reviewsIn(column));
+            sources.put(section, column);
+            if (sameChunks != null) {
+                sameChunks.add(column);
+            }
+            if (chunk != null && !sections.containsKey(section)) {
+                int y = SectionPos.of(section).minBlockY();
+                var chunkPos = chunk.getPos();
+                listen(chunk, chunk.getSectionIndex(y), ownershipAreasIn(chunkPos), reviewsIn(chunkPos));
             }
         }
 
@@ -572,17 +844,23 @@ final class SiteMarks extends SavedData {
         }
     }
 
-    private final Map<Layer, Map<String, BitSet>> readers = new IdentityHashMap<>();
+    private final Map<Layer, Map<String, FieldCells>> readers = new IdentityHashMap<>();
 
-    private void recordChange(Layer layer, int cell, UUID author, boolean inOwnershipArea) {
+    private void recordChange(Layer layer, int cell, UUID author, boolean inOwnershipArea, int fields,
+            boolean emptyContents) {
         var seen = readers.get(layer);
         if (seen != null) {
-            seen.values().forEach(bits -> bits.clear(cell));
+            int affected = (fields & Fields.STATE) != 0 ? fields | Fields.CONTENTS : fields;
+            seen.values().forEach(bits -> bits.clear(cell, affected));
+        }
+
+        if (emptyContents && layer.dirty().contents().get(cell)) {
+            layer.dirty().contents().clear(cell);
+            setDirty();
         }
 
         boolean hasBaseline = layer.watched().get(cell) || layer.surveyed().get(cell);
-        if (hasBaseline && !layer.unread().get(cell)) {
-            layer.unread().set(cell);
+        if ((hasBaseline || inOwnershipArea || layer.changed().get(cell)) && layer.dirty().mark(cell, fields)) {
             setDirty();
         }
 
@@ -608,7 +886,7 @@ final class SiteMarks extends SavedData {
     private Layer layer(UUID owner, long section) {
         return sections.computeIfAbsent(section, key -> new HashMap<>()).computeIfAbsent(owner,
                 id -> new Layer(section, id, new BitSet(), new BitSet(), Map.of(),
-                        new BitSet(), new BitSet()));
+                        new BitSet(), new FieldCells()));
     }
 
     void watch(Scope owner, LevelChunk chunk, BlockPos pos) {
@@ -620,42 +898,132 @@ final class SiteMarks extends SavedData {
         }
     }
 
-    void watch(Scope owner, LevelChunk chunk, long section, BitSet cells) {
-        var pos = SectionPos.of(section).relativeToBlockPos((short) cells.nextSetBit(0));
-        var watched = layer(owner, chunk, pos).watched();
-        int previous = watched.cardinality();
-        watched.or(cells);
-        if (watched.cardinality() != previous) {
-            setDirty();
-        }
-    }
-
     // Preparing a plan can span several ticks. Its temporary listener detects changes immediately,
     // but only the accepted action may establish a baseline for future manual edits.
     final class Proposal implements AutoCloseable {
         private final Inspection inspection = new Inspection();
-        private final Receipt staged = new Receipt("", new Long2ObjectOpenHashMap<>());
+        private final Receipt staged = new Receipt("", new Long2ObjectOpenHashMap<>(), null);
         private final Scope owner;
+        private Inspection companions;
         final SectionCells observed = inspection.read;
 
         Proposal(Scope owner) {
             this.owner = owner;
         }
 
-        void watch(LevelChunk chunk, long section, BitSet cells) {
-            inspection.track(chunk, section, SectionPos.of(section).minBlockY());
-            observed.add(section, cells);
-            stage(section, cells);
+        void watch(LevelChunk chunk, long section, BitSet cells, int fields) {
+            if (!cells.isEmpty()) {
+                inspection.source(chunk, section, cells, fields);
+                stage(section, cells);
+            }
         }
 
         void watch(LevelChunk chunk, BlockPos pos) {
-            inspection.source(chunk, pos);
+            inspection.source(chunk, pos, Fields.BLOCK);
             staged(SectionPos.asLong(pos)).watched().set(SectionPos.sectionRelativePos(pos));
+        }
+
+        void watchCompanion(LevelChunk chunk, BlockPos pos) {
+            if (companions == null) {
+                companions = new Inspection();
+            }
+
+            companions.source(chunk, pos);
+        }
+
+        // Only trial sample cells can tolerate ticking. The planned write keeps its original baseline.
+        void allowTrialCountdown(ServerLevel level, String reader, List<NativeBatch.Edit> edits,
+                List<NbtBatch.Sample> samples) {
+            for (var sample : samples) {
+                if (edits instanceof EditPages pages) {
+                    var edit = pages.find(sample.reference());
+                    if (edit != null) {
+                        allowTrialCountdown(level, reader, edit);
+                    }
+                } else {
+                    for (var edit : edits) {
+                        if (edit.pos().equals(sample.reference())) {
+                            allowTrialCountdown(level, reader, edit);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        private void allowTrialCountdown(ServerLevel level, String reader, NativeBatch.Edit edit) {
+            var pos = edit.pos();
+            var before = edit.before();
+            var state = before.image().state();
+            if (edit.target().state() != state || !NbtFields.burningFurnace(before.image())) {
+                return;
+            }
+
+            long section = SectionPos.asLong(pos);
+            short cell = SectionPos.sectionRelativePos(pos);
+            var fields = inspection.readFields.get(section);
+            // References need the original observation, even when the same cell is also a trial target.
+            if (fields == null || !fields.contents().get(cell) || fields.biome().get(cell)
+                    || SiteMarks.this.stale(owner, reader, pos, Fields.CONTENTS)) {
+                return;
+            }
+
+            var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null) {
+                return;
+            }
+
+            var entity = chunk.getBlockEntities().get(pos);
+            if (!NbtFields.vanillaFurnaceEntity(state, entity) || !before.matches(chunk, pos, Fields.BLOCK)) {
+                return;
+            }
+
+            if (inspection.trialCountdowns == null) {
+                inspection.trialCountdowns = new HashMap<>();
+                inspection.sameChunks = new LongOpenHashSet();
+            }
+            inspection.trialCountdowns.put(pos, new TrialCountdown(chunk, entity, before.image()));
+            inspection.sameChunks.add(inspection.sources.get(section));
+        }
+
+        SectionCells stale(String reader) {
+            var result = new SectionCells();
+            inspection.readFields.long2ObjectEntrySet().forEach(entry -> {
+                long section = entry.getLongKey();
+                var layer = publishedLayer(owner, section);
+                if (layer == null) {
+                    return;
+                }
+
+                var known = entry.getValue();
+                if (!layer.dirty().state().intersects(known.state())
+                        && !layer.dirty().contents().intersects(known.contents())
+                        && !layer.dirty().biome().intersects(known.biome())) {
+                    return;
+                }
+
+                var seen = acknowledgedBy(layer, reader);
+                var dirty = new BitSet(0);
+                layer.dirty().unread(dirty, known.contents(), seen, Fields.CONTENTS);
+                if (inspection.trialCountdowns != null && !dirty.isEmpty()) {
+                    inspection.trialCountdowns.forEach((pos, countdown) -> {
+                        if (countdown.spent != 0 && SectionPos.asLong(pos) == section) {
+                            dirty.clear(SectionPos.sectionRelativePos(pos));
+                        }
+                    });
+                }
+                layer.dirty().unread(dirty, known.state(), seen, Fields.STATE);
+                layer.dirty().unread(dirty, known.biome(), seen, Fields.BIOME);
+                if (!dirty.isEmpty()) {
+                    result.add(section, dirty);
+                }
+            });
+            return result;
         }
 
         private Layer staged(long section) {
             return staged.layers().computeIfAbsent(section, key -> new Layer(key, owner.player(),
-                    new BitSet(), new BitSet(), Map.of(), new BitSet(), new BitSet()));
+                    new BitSet(), new BitSet(), Map.of(), new BitSet(), new FieldCells()));
         }
 
         void stage(long section, BitSet cells) {
@@ -663,7 +1031,17 @@ final class SiteMarks extends SavedData {
         }
 
         boolean changed() {
-            return !inspection.changed.isEmpty();
+            if (inspection.sourceChanged() || companions != null && companions.sourceChanged()) {
+                return true;
+            }
+            if (inspection.trialCountdowns != null) {
+                for (var entry : inspection.trialCountdowns.entrySet()) {
+                    if (!entry.getValue().continuous(entry.getKey())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         void accept() {
@@ -680,30 +1058,26 @@ final class SiteMarks extends SavedData {
         @Override
         public void close() {
             inspection.close();
+            if (companions != null) {
+                companions.close();
+            }
         }
     }
 
-    SectionCells stale(Scope owner, String reader,
-            SectionCells cells) {
+    SectionCells stale(Scope owner, String reader, SectionCells cells) {
+        return stale(owner, reader, cells, Fields.BLOCK);
+    }
+
+    SectionCells stale(Scope owner, String reader, SectionCells cells, int fields) {
         var changed = new SectionCells();
         cells.sections((id, mask) -> {
-            publish(id);
-            var owners = sections.get(id.longValue());
-            var layer = owners == null ? null : owners.get(owner.player());
-            if (layer == null || !layer.unread().intersects(mask) && !layer.changed().intersects(mask)) {
-                return;
-            }
-
-            var dirty = (BitSet) layer.unread().clone();
-            dirty.or(layer.changed());
-            dirty.and(mask);
-            var byReader = readers.get(layer);
-            if (byReader != null && byReader.containsKey(reader)) {
-                dirty.andNot(byReader.get(reader));
-            }
-
-            if (!dirty.isEmpty()) {
-                changed.add(id, dirty);
+            var layer = publishedLayer(owner, id);
+            if (layer != null && layer.dirty().intersects(mask, fields)) {
+                var unread = new BitSet(0);
+                layer.dirty().unread(unread, mask, acknowledgedBy(layer, reader), fields);
+                if (!unread.isEmpty()) {
+                    changed.add(id, unread);
+                }
             }
         });
         return changed;
@@ -713,18 +1087,50 @@ final class SiteMarks extends SavedData {
     void observe(Scope owner, String reader, WorldSurvey view, Long2ObjectMap<BitSet> cells) {
         for (var entry : cells.long2ObjectEntrySet()) {
             var known = entry.getValue();
-            var section = SectionPos.of(entry.getLongKey());
-            var pos = section.relativeToBlockPos((short) known.nextSetBit(0));
-            observe(layer(owner, view.chunk(pos), pos), reader, known);
+            if (!known.isEmpty()) {
+                var section = SectionPos.of(entry.getLongKey());
+                var pos = section.relativeToBlockPos((short) known.nextSetBit(0));
+                var chunk = view.chunk(pos);
+                var layer = layer(owner, chunk, pos);
+                observe(layer, reader, known, Fields.STATE);
+                var dirty = layer.dirty().contents();
+                if (dirty.intersects(known)) {
+                    for (int cell = dirty.nextSetBit(0); cell >= 0; cell = dirty.nextSetBit(cell + 1)) {
+                        if (known.get(cell) && !chunk.getBlockState(section.relativeToBlockPos((short) cell))
+                                .hasBlockEntity()) {
+                            acknowledged(layer, reader).mark(cell, Fields.CONTENTS);
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    void observe(Scope owner, String reader, Map<BlockPos, ObservedBlock.Version> reads, int fields) {
+        for (var entry : reads.entrySet()) {
+            if (!entry.getValue().current(entry.getKey())) {
+                throw new IllegalStateException("World changed before its read receipt was complete");
+            }
+        }
+
+        reads.forEach((pos, version) -> {
+            var chunk = version.chunk();
+            var known = new BitSet(0);
+            known.set(SectionPos.sectionRelativePos(pos));
+            int covered = (fields & Fields.STATE) != 0 && !chunk.getBlockState(pos).hasBlockEntity()
+                    ? fields | Fields.CONTENTS
+                    : fields;
+            observe(layer(owner, chunk, pos), reader, known, covered);
+        });
     }
 
     CompletableFuture<Void> observe(Scope owner, String reader, Inspection inspection,
             List<SectionCells> measured, WorkSlices slices, BooleanSupplier cancelled) {
-        var pending = new Receipt(reader, new Long2ObjectOpenHashMap<>());
+        var pending = new Receipt(reader, new Long2ObjectOpenHashMap<>(),
+                inspection.emptyContents == null ? null : new Long2ObjectOpenHashMap<>());
         var pages = new ArrayDeque<>(measured);
         return slices.run(() -> {
-            if (inspection.closed || !inspection.changed.isEmpty() || cancelled.getAsBoolean()) {
+            if (inspection.closed || inspection.sourceChanged() || cancelled.getAsBoolean()) {
                 throw new IllegalStateException("Survey changed before its read receipt was complete");
             }
 
@@ -737,10 +1143,22 @@ final class SiteMarks extends SavedData {
                 }
 
                 cells.drainSection((key, bits) -> {
-                    var layer = pending.layers().get(key.longValue());
+                    long section = key;
+                    var known = inspection.readFields.get(section);
+                    if (known == null || !coveredBy(bits, known.state())) {
+                        throw new IllegalStateException("Cannot acknowledge cells outside the measured world");
+                    }
+                    if (pending.emptyContents() != null) {
+                        var empty = inspection.emptyContents.get(section);
+                        if (empty != null && empty.intersects(bits)) {
+                            FieldCells.include(pending.emptyContents().computeIfAbsent(section, id -> new BitSet(0)),
+                                    empty, bits, null);
+                        }
+                    }
+                    var layer = pending.layers().get(section);
                     if (layer == null) {
                         layer = new Layer(key, owner.player(), new BitSet(), new BitSet(), Map.of(), bits,
-                                new BitSet());
+                                new FieldCells());
                         pending.layers().put(key.longValue(), layer);
                     } else {
                         layer.surveyed().or(bits);
@@ -752,6 +1170,9 @@ final class SiteMarks extends SavedData {
             }
             return CompletableFuture.completedFuture(!pages.isEmpty());
         }, () -> {
+            if (inspection.closed || inspection.sourceChanged() || cancelled.getAsBoolean()) {
+                throw new IllegalStateException("Survey changed before its read receipt was complete");
+            }
             if (!pending.layers().isEmpty()) {
                 receipts.add(pending);
                 setDirty();
@@ -760,18 +1181,33 @@ final class SiteMarks extends SavedData {
         });
     }
 
-    private void observe(Layer layer, String reader, BitSet known) {
+    private static boolean coveredBy(BitSet cells, BitSet covered) {
+        for (int i = cells.nextSetBit(0); i >= 0; i = cells.nextSetBit(i + 1)) {
+            if (!covered.get(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void observeBiomes(Scope owner, String reader, SectionCells positions) {
+        positions.sections((section, cells) -> {
+            var layer = publishedLayer(owner, section);
+            if (layer != null && layer.dirty().intersects(cells, Fields.BIOME)) {
+                acknowledged(layer, reader).acknowledge(layer.dirty(), cells, Fields.BIOME);
+            }
+        });
+    }
+
+    private void observe(Layer layer, String reader, BitSet known, int fields) {
         int prior = layer.surveyed().cardinality();
         layer.surveyed().or(known);
         if (layer.surveyed().cardinality() != prior) {
             setDirty();
         }
 
-        var dirty = (BitSet) layer.unread().clone();
-        dirty.or(layer.changed());
-        dirty.and(known);
-        if (!dirty.isEmpty()) {
-            acknowledged(layer, reader).or(dirty);
+        if (layer.dirty().intersects(known, fields)) {
+            acknowledged(layer, reader).acknowledge(layer.dirty(), known, fields);
         }
     }
 
@@ -800,28 +1236,36 @@ final class SiteMarks extends SavedData {
     }
 
     boolean stale(Scope owner, String reader, BlockPos pos) {
-        publish(SectionPos.asLong(pos));
-        var owners = sections.get(SectionPos.asLong(pos));
-        var layer = owners == null ? null : owners.get(owner.player());
+        return stale(owner, reader, pos, Fields.BLOCK);
+    }
+
+    private Layer publishedLayer(Scope owner, long section) {
+        publish(section);
+        var owners = sections.get(section);
+        return owners == null ? null : owners.get(owner.player());
+    }
+
+    boolean stale(Scope owner, String reader, BlockPos pos, int fields) {
+        var layer = publishedLayer(owner, SectionPos.asLong(pos));
         if (layer == null) {
             return false;
         }
 
-        int cell = SectionPos.sectionRelativePos(pos);
-        if (!layer.unread().get(cell) && !layer.changed().get(cell)) {
-            return false;
-        }
-        var byReader = readers.get(layer);
-        return byReader == null || !byReader.containsKey(reader) || !byReader.get(reader).get(cell);
+        return layer.dirty().unread(SectionPos.sectionRelativePos(pos), acknowledgedBy(layer, reader), fields);
     }
 
-    private BitSet acknowledged(Layer layer, String reader) {
+    private FieldCells acknowledgedBy(Layer layer, String reader) {
+        var byReader = readers.get(layer);
+        return byReader == null ? null : byReader.get(reader);
+    }
+
+    private FieldCells acknowledged(Layer layer, String reader) {
         var byReader = readers.computeIfAbsent(layer, k -> new LinkedHashMap<>());
         if (byReader.size() >= 128 && !byReader.containsKey(reader)) {
             byReader.remove(byReader.keySet().iterator().next());
         }
 
-        return byReader.computeIfAbsent(reader, k -> new BitSet());
+        return byReader.computeIfAbsent(reader, k -> new FieldCells());
     }
 
     UndoRevisions undo() {
@@ -839,6 +1283,9 @@ final class SiteMarks extends SavedData {
         boolean current = chunk != null && BlockRevisions.at(chunk, pos) == change.after().revision();
         if (persistent) {
             undo.remember(pos, change.after().revision(), current);
+            if (change.companion() != null) {
+                rememberCompanion(level, change.companionPos(), change.companion().revision());
+            }
             setDirty();
         }
         if (current) {
@@ -848,9 +1295,28 @@ final class SiteMarks extends SavedData {
             layer.clearEdit(index);
             // The write receipt is a read of the resulting state for this conversation alone.
             // Other readers are invalidated at mutation time, not when this receipt arrives.
-            layer.unread().set(index);
-            acknowledged(layer, writer).set(index);
+            var before = change.before().image();
+            var after = change.after().image();
+            int fields = (before.state() != after.state() ? Fields.STATE : 0)
+                    | (!Objects.equals(before.data(), after.data()) ? Fields.CONTENTS : 0)
+                    | (!Objects.equals(before.biome(), after.biome()) ? Fields.BIOME : 0);
+            layer.dirty().mark(index, fields);
+            acknowledged(layer, writer).mark(index, Fields.ALL);
             setDirty();
+        }
+    }
+
+    private void rememberCompanion(ServerLevel level, BlockPos pos, long revision) {
+        var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || !BlockRevisions.unchanged(chunk, pos, revision, Fields.ALL)) {
+            // Reserve even unavailable observations so the live clock cannot reissue a journal revision.
+            undo.remember(pos, revision, false);
+            return;
+        }
+
+        if (undo.remember(pos, revision, true) && !sections.containsKey(SectionPos.asLong(pos))) {
+            var column = chunk.getPos();
+            listen(chunk, chunk.getSectionIndex(pos.getY()), ownershipAreasIn(column), reviewsIn(column));
         }
     }
 

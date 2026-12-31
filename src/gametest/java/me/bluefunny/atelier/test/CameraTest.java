@@ -92,7 +92,7 @@ final class CameraTest {
             throw new AssertionError(e);
         }
 
-        LOGGER.info("Atelier A6 rendered {} quads from the same viewpoint twice", mesh.quadCount());
+        LOGGER.info("Atelier rendered {} quads from the same viewpoint twice", mesh.quadCount());
     }
 
     private static WorldMesh captureWithoutSideEffects(Minecraft client, Map<BlockPos, BlockState> states) {

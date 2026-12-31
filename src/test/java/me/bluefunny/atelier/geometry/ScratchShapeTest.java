@@ -101,7 +101,6 @@ final class ScratchShapeTest {
         var points = new HashSet<BlockPos>();
         var work = ShapeSteps.plan(part, points::add, null);
         while (work.getAsBoolean()) {
-            // Count distinct cells only after every slice.
         }
         assertEquals(403, points.size());
         assertTrue(points.contains(new BlockPos(-199, 1, 1)));
@@ -116,7 +115,6 @@ final class ScratchShapeTest {
         points.clear();
         work = ShapeSteps.plan(path, points::add, null);
         while (work.getAsBoolean()) {
-            // Repeated endpoints coalesce in the section index.
         }
         assertEquals(97, points.size());
         assertTrue(points.contains(new BlockPos(97, 1, 1)));

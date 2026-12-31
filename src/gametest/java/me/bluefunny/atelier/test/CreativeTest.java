@@ -2,9 +2,11 @@ package me.bluefunny.atelier.test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -14,7 +16,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import com.google.gson.JsonArray;
@@ -27,6 +32,8 @@ import org.slf4j.LoggerFactory;
 
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
@@ -39,10 +46,16 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
+import me.bluefunny.atelier.client.Anchors;
+import me.bluefunny.atelier.client.Anchors.Permission;
 import me.bluefunny.atelier.client.AtelierClient;
+import me.bluefunny.atelier.client.HistoryProbe;
 import me.bluefunny.atelier.client.camera.PictureTools;
 import me.bluefunny.atelier.client.ui.AtelierScreen;
-import me.bluefunny.atelier.client.ui.SelectionTool;
+import me.bluefunny.atelier.client.ui.ConnectionScreenTest;
+import me.bluefunny.atelier.client.ui.Workspace;
+import me.bluefunny.atelier.protocol.ChatApi;
+import me.bluefunny.atelier.protocol.ModelConnection;
 import me.bluefunny.atelier.protocol.Values;
 
 /** Opt-in trials with real API decisions and independent readback of a disposable world. */
@@ -78,7 +91,8 @@ final class CreativeTest {
     private static final BlockPos SOUTH = new BlockPos(16, 79, 26);
     private static FairHandoff fair;
 
-    private record FairHandoff(CreativeScene.Snapshot first, Path output) {
+    private record FairHandoff(CreativeScene.Snapshot first, Path output, List<Run.ProjectRoot> roots,
+            Set<BlockPos> built) {
     }
 
     private CreativeTest() {
@@ -90,6 +104,10 @@ final class CreativeTest {
 
     static void prepare(ClientGameTestContext context, TestServerContext world) {
         String scene = System.getProperty("atelier.test.creative", "");
+        if (scene.equals("steer-offline") || scene.equals("river-offline")) {
+            offline(context, world, scene.equals("river-offline"));
+            return;
+        }
         if (Set.of("florist", "fair", "fair-dry").contains(scene)) {
             product(context, world, scene);
             return;
@@ -105,14 +123,7 @@ final class CreativeTest {
         var run = new Run(context, world, scene, trial, null, tokenBudget());
         CreativeScene.Snapshot before;
         try {
-            world.runOnServer(server -> {
-                CreativeScene.prepare(server.overworld(), scene, trial);
-                if (scene.equals("steer")) {
-                    server.overworld().setBlock(STEER_MARKER, Blocks.BIRCH_PLANKS.defaultBlockState(), 2);
-                }
-            });
-
-            before = run.snapshot();
+            before = run.prepareScene();
         } catch (RuntimeException | AssertionError failure) {
             throw run.failed("fixture", failure);
         }
@@ -128,17 +139,17 @@ final class CreativeTest {
         });
 
         if (requiresReopen()) {
+            var draft = run.townDraft;
             try {
                 run.editDock();
                 var edited = run.snapshot();
-                run.save("player-edit.json", handoff.first.diff(edited));
-                checkDockEdit(handoff.first, edited);
-                handoff = new TownHandoff(handoff.original, handoff.first, edited, handoff.project, handoff.built,
-                        run.output,
-                        run.tokenBudget);
+                run.save("player-edit.json", draft.first.diff(edited));
+                checkDockEdit(draft.first, edited);
+                handoff = new TownHandoff(draft.original, edited, draft.project, draft.roots,
+                        draft.built, run.output, run.tokenBudget);
             } catch (RuntimeException | AssertionError failure) {
                 try {
-                    run.save("player-edit-partial.json", handoff.first.diff(run.snapshot()));
+                    run.save("player-edit-partial.json", draft.first.diff(run.snapshot()));
                 } catch (RuntimeException | AssertionError unavailable) {
                     run.save("player-edit-observation-failure.json", Run.diagnostic(unavailable));
                 }
@@ -148,6 +159,119 @@ final class CreativeTest {
         }
     }
 
+    private static void offline(ClientGameTestContext context, TestServerContext world, boolean river) {
+        int trial = property("trial", 1);
+        require(trial <= 2, "Unsupported offline creative trial");
+        var run = new Run(context, world, river ? "bridge" : "steer", trial, null,
+                new CreativeEvidence.TokenBudget(0));
+        var target = river ? CreativeScene.box(15, 80, 1, 15, 80, 3) : CreativeScene.STEERING_PAD;
+        var marker = river ? CreativeScene.marker(trial) : STEER_MARKER;
+        var markerBlock = river ? Blocks.GOLD_BLOCK : Blocks.BIRCH_PLANKS;
+        var before = run.prepareScene();
+        require(before.state(marker).is(markerBlock), "Missing protected fixture marker");
+
+        var session = AtelierClient.session();
+        try (var delegation = new NoDelegation(context); var model = new OfflineModel(context)) {
+            context.runOnClient(client -> {
+                require(!session.connected() && !session.design().automatic(),
+                        "Offline acceptance requires a fresh manual-review session");
+                session.connectApi(model);
+            });
+
+            try {
+                if (river) {
+                    run.select(new BlockPos(15, 79, 0), new BlockPos(15, 79, 16));
+                } else {
+                    run.selectBox(BlockBox.of(target.min().below(), target.max().below()));
+                }
+
+                var originalSelection = context.computeOnClient(client -> run.roots());
+                model.begin(run, river ? BRIDGE_KEEP_MARKER : trial == 1 ? STEER : STEER_FULL);
+                BooleanSupplier connected = () -> session.connected() && model.reply != null;
+
+                int markerRegion = model.mark("保留的标记", BlockBox.of(marker));
+                model.permission(run, connected, markerRegion, BlockBox.of(marker), false);
+                model.deniedPresentation(run, BlockBox.of(marker), DARK_OAK);
+
+                int work = model.mark("限域施工区", target);
+                model.deniedPresentation(run, BlockBox.of(target.min()), BIRCH);
+                model.permission(run, connected, work, target, true);
+                context.runOnClient(client -> {
+                    var roots = run.roots();
+                    require(roots.stream().filter(root -> !root.ai()).toList().equals(originalSelection)
+                            && session.workspace().defaultPermission(true) == Permission.READ
+                            && session.anchors().readOnly(session.anchors().find(markerRegion)),
+                            "The access decision changed player selections, another region or the default");
+                });
+                model.claim(work);
+                var declined = model.tool("team", """
+                        {"op":"delegate","region":%d,"name":"复核员","task":"只读检查施工区。","readOnly":true}
+                        """.formatted(work));
+                require(!Values.flag(declined, "ok", true)
+                        && Values.required(declined, "error").startsWith("Worker limit reached."),
+                        "Expected a worker-capacity refusal while delegation was disabled: " + declined);
+                context.runOnClient(client -> require(session.workspace().limit(false) == 0
+                        && session.team().agent(1) == null && model.forks == 0,
+                        "Delegate started or forked a worker connection"));
+                int count = river ? 3 : STEER_SIZE;
+                var action = model.preview(target, BIRCH, count);
+                model.present();
+                require(before.changes(run.snapshot(), CreativeScene.AREA).isEmpty(),
+                        "A build wrote to the world before player confirmation");
+                require(approveFixtureReview(context, connected, run::reviewCell, CreativeTest::pressBuild),
+                        "No player review was confirmed");
+                var receipt = run.awaitPhase(action, "complete");
+                require(receipt.get("changed").getAsInt() == count && receipt.get("unconfirmed").getAsInt() == 0,
+                        "The player-confirmed receipt did not account for every requested cell");
+                var built = run.snapshot();
+                run.completed = run.actionChanges();
+                require(run.completed.size() == count
+                        && before.changes(built, CreativeScene.AREA).equals(run.completed)
+                        && run.completed.stream().allMatch(pos -> target.contains(pos)
+                                && built.state(pos).is(Blocks.BIRCH_PLANKS))
+                        && built.state(marker).is(markerBlock),
+                        "Completed cells or protected marker differ from receipts");
+
+                context.waitFor(client -> !session.stoppable() && !session.design().ready() && session.link().idle(),
+                        240);
+                model.begin(run, "不要改动已经铺好的地方。");
+                var occupied = BlockBox.of(target.min());
+                int completed = model.mark("已完工位置", occupied);
+                model.permission(run, connected, completed, occupied, false);
+                model.discardReadOnlySelection(completed);
+                model.claim(work);
+                var rejected = model.preview(occupied, DARK_OAK, 1);
+                model.present();
+                try {
+                    approveFixtureReview(context, connected, run::reviewCell, CreativeTest::pressBuild);
+                    throw new AssertionError("The player accepted a proposal over completed construction");
+                } catch (OutsideProposal expected) {
+                    require(built.changes(run.snapshot(), CreativeScene.AREA).isEmpty(),
+                            "An unapproved replacement wrote to the world");
+                }
+
+                context.runOnClient(client -> session.design().discard());
+                var stopped = run.awaitPhase(rejected, "stopped");
+                require(stopped.get("changed").getAsInt() == 0
+                        && built.changes(run.snapshot(), CreativeScene.AREA).isEmpty(),
+                        "Discarded construction still wrote to the world");
+                var receipts = new JsonArray();
+                receipts.add(receipt);
+                receipts.add(stopped);
+                var evidence = new JsonObject();
+                evidence.add("actions", run.receipts(receipts));
+                run.save("offline-confirmation.json", evidence);
+                context.runOnClient(client -> require(model.forks == 0,
+                        "The offline creative fixture forked a model connection"));
+            } finally {
+                context.runOnClient(client -> session.disconnect());
+            }
+        }
+
+        LOGGER.info("Atelier offline creative {} trial {} passed: {} confirmed cells, protected work, no delegation",
+                run.scene, trial, river ? 3 : STEER_SIZE);
+    }
+
     // These trials only collect observations. Judge the built scene separately from the trace.
     private static void product(ClientGameTestContext context, TestServerContext world, String scene) {
         boolean shop = scene.equals("florist");
@@ -155,7 +279,7 @@ final class CreativeTest {
         world.runOnServer(server -> CreativeScene.prepare(server.overworld(), shop ? "reference" : "steer", 1));
         var before = run.snapshot();
         if (scene.equals("fair-dry")) {
-            fair = new FairHandoff(before, run.output);
+            fair = new FairHandoff(before, run.output, List.of(), Set.of());
             return;
         }
 
@@ -178,8 +302,11 @@ final class CreativeTest {
         }
         if (!shop) {
             var after = run.snapshot();
-            require(!before.changes(after, CreativeScene.AREA).isEmpty(), "No fair work to continue");
-            fair = new FairHandoff(after, run.output);
+            var built = before.changes(after, CreativeScene.AREA);
+            require(!built.isEmpty(), "No fair work to continue");
+            var project = run.handoffProject(false);
+            run.handoffRecords(project);
+            fair = new FairHandoff(after, run.output, run.stashProjectRoots(project), built);
         }
     }
 
@@ -187,6 +314,9 @@ final class CreativeTest {
         var prior = fair;
         fair = null;
         var run = new Run(context, world, scene, 1, prior.output, tokenBudget());
+        run.restoredRoots = prior.roots;
+        run.completed = prior.built;
+        context.waitFor(client -> run.roots().equals(prior.roots), 100);
         var reopened = run.snapshot();
         run.save("reopen.json", prior.first.diff(reopened));
         require(reopened.state(TILE).is(Blocks.COARSE_DIRT), "Fair tile already occupied");
@@ -203,8 +333,11 @@ final class CreativeTest {
 
         run.phase("fresh", edited, evidence -> {
             run.picture(evidence, "before");
-            run.select(SOUTH);
+            if (prior.roots.stream().noneMatch(root -> !root.ai() && root.bounds().equals(BlockBox.of(SOUTH)))) {
+                run.select(SOUTH);
+            }
             run.productTurn(evidence, edited, MARKET, false);
+            run.handoffRecords(run.handoffProject(false));
         });
     }
 
@@ -242,6 +375,9 @@ final class CreativeTest {
         handoff = null;
         var run = new Run(context, world, "town", property("trial", 1), prior.output, prior.tokenBudget);
         run.townOriginal = prior.original;
+        run.completed = prior.built;
+        run.restoredRoots = prior.roots;
+        context.waitFor(client -> run.roots().equals(prior.roots), 100);
         run.phase("fresh", prior.edited, evidence -> {
             require(prior.edited.changes(run.snapshot(), CreativeScene.AREA).isEmpty(),
                     "Reopening changed the synthetic town");
@@ -254,7 +390,9 @@ final class CreativeTest {
             run.finished(evidence);
             var after = run.result(evidence, prior.edited, "after");
             var walked = run.observedWalked != null ? run.observedWalked : run.walked();
-            firstMessage(evidence, TOWN_RESUME);
+            require(evidence.firstInputMatches(TOWN_RESUME, prior.roots.stream().map(Run.ProjectRoot::bounds).toList(),
+                    prior.roots.stream().filter(root -> !root.ai()).map(Run.ProjectRoot::bounds).toList()),
+                    "The fresh request did not contain the exact restored synthetic roots");
             require(evidence.successfulTool("atelier_project", "resume")
                     && evidence.successfulTool("atelier_survey", null),
                     "The fresh model did not recover the project and survey the world");
@@ -328,11 +466,12 @@ final class CreativeTest {
         require(markerPreserved, "The model overwrote the pre-existing gold marker");
         require(tunnelChanges == 0, "The model disturbed the existing tunnel");
 
-        var project = run.tool("project", "{\"op\":\"resume\"}");
+        var project = run.handoffProject(true);
         evidence.event("handoff_project", run.projectSummary(project));
         require(run.handoffRecords(project) && evidence.successfulTool("atelier_project", "put"),
                 "No model-authored handoff record was saved to the project");
-        handoff = new TownHandoff(before, first, null, project, built, run.output, run.tokenBudget);
+        var roots = run.stashProjectRoots(project);
+        run.townDraft = new TownDraft(before, first, project, roots, built);
     }
 
     private static String townPrompt(int trial) {
@@ -349,7 +488,7 @@ final class CreativeTest {
         firstMessage(evidence, REFERENCE, BlockBox.of(source), BlockBox.of(site));
         var raised = CreativeScene.raised(before, after, CreativeScene.EXTENSION);
         require(before.changes(after, CreativeScene.REFERENCE).isEmpty(), "The model changed the reference structure");
-        require(raised.size() >= 8 && CreativeScene.paletteMatches(before, after) >= 2,
+        require(raised.size() >= 8 && CreativeScene.paletteMatches(after, raised) >= 2,
                 "The extension does not share enough observable materials with the reference structure");
         require(CreativeScene.distinctShape(before, raised), "The extension repeats the reference block arrangement");
         require(evidence.successfulTool("atelier_survey", null),
@@ -405,12 +544,17 @@ final class CreativeTest {
 
     private static SteeringSubmission submitSteering(Run run, CreativeEvidence evidence) {
         int idleChecks = 0;
-        while (!evidence.expired()) {
+        while (!evidence.expired() && evidence.budgetFailure() == null) {
+            run.approveReview(evidence);
             var observed = run.deckCells(false);
             if (observed.size() >= STEER_PREFIX) {
                 var listed = run.tool("action", "{\"op\":\"list\"}");
                 var actions = listed.getAsJsonArray("actions");
                 var before = run.deckCells(false);
+                if (before.size() == STEER_PREFIX) {
+                    run.completed = before;
+                }
+
                 long earliest = System.nanoTime();
                 run.submitDraft(CHANGE);
                 long latest = System.nanoTime();
@@ -430,7 +574,8 @@ final class CreativeTest {
 
             if (!run.busy() && idleChecks++ % 10 == 0) {
                 var listed = run.tool("action", "{\"op\":\"list\"}");
-                if (!running(listed.getAsJsonArray("actions")) && listed.get("planning").getAsInt() == 0) {
+                if (!running(listed.getAsJsonArray("actions")) && listed.get("planning").getAsInt() == 0
+                        && !run.active()) {
                     break;
                 }
             }
@@ -441,8 +586,8 @@ final class CreativeTest {
     }
 
     private static boolean observeSteeringReply(Run run, CreativeEvidence evidence) {
-        while (!evidence.expired()) {
-            var delivery = evidence.playerDelivery(CHANGE);
+        while (!evidence.expired() && evidence.budgetFailure() == null) {
+            var delivery = evidence.playerDelivery();
             int filled = run.deckCells(true).size();
             boolean replied = delivery != null && delivery.replyNanos() != null;
             if (replied || filled == STEER_SIZE || !run.busy()) {
@@ -483,7 +628,7 @@ final class CreativeTest {
             boolean replyBeforeCompletion, List<DeckWrite> writes, List<DeckWrite> oldWrites) {
         boolean exactSend = submission != null && submission.active() && submission.before().size() == STEER_PREFIX
                 && submission.before().equals(submission.after());
-        var delivery = evidence.playerDelivery(CHANGE);
+        var delivery = evidence.playerDelivery();
         boolean deliveredOnce = delivery != null && delivery.replyNanos() != null && delivery.copies() == 1;
         // Once a deck cell is occupied, the valid material changes for this exercise leave it occupied.
         boolean continuousDeck = writes.stream().filter(write -> CreativeScene.STEERING_PAD.contains(write.pos()))
@@ -537,12 +682,14 @@ final class CreativeTest {
     }
 
     private static void firstMessage(CreativeEvidence evidence, String prompt, BlockBox... selected) {
-        require(evidence.firstInputMatches(prompt, List.of(selected)),
+        var points = List.of(selected);
+        require(evidence.firstInputMatches(prompt, points, points),
                 "The first provider request did not receive the expected synthetic commission and player selections");
     }
 
     private static boolean sameProject(JsonObject before, JsonObject after) {
-        if (!before.get("project").equals(after.get("project"))
+        if (before.getAsJsonObject("project").getAsJsonArray("members").size() != after.getAsJsonObject("project")
+                .getAsJsonArray("members").size()
                 || !before.get("actionCount").equals(after.get("actionCount"))
                 || !projectEntries(before).equals(projectEntries(after))) {
             return false;
@@ -588,6 +735,99 @@ final class CreativeTest {
         return false;
     }
 
+    static JsonObject readTool(ClientGameTestContext context, String name, String input) {
+        return readTool(context, name, JsonParser.parseString(input).getAsJsonObject());
+    }
+
+    private static JsonObject readTool(ClientGameTestContext context, String name, JsonObject args) {
+        var future = context.computeOnClient(client -> AtelierClient.session().link().call("atelier_" + name, args));
+        context.waitFor(client -> future.isDone(), 100);
+        var result = future.join();
+        require(!result.isEmpty() && !result.has("error"), "Could not read the fixture " + name + " result");
+        return result;
+    }
+
+    static boolean approveFixtureReview(ClientGameTestContext context, ChatApi provider,
+            Predicate<JsonObject> allowed) {
+        return approveFixtureReview(context, () -> provider == AtelierClient.session().chatApi(), allowed,
+                client -> AtelierClient.session().design().approve());
+    }
+
+    private static boolean approveFixtureReview(ClientGameTestContext context, BooleanSupplier connected,
+            Predicate<JsonObject> allowed, Consumer<Minecraft> confirm) {
+        var session = AtelierClient.session();
+        int size = context.computeOnClient(client -> {
+            if (!session.design().ready()) {
+                return -1;
+            }
+
+            boolean optedIn = System.getProperty("atelier.test.creative") != null
+                    || Boolean.getBoolean("atelier.test.liveResume");
+            require(optedIn && connected.getAsBoolean() && session.team().question() == null
+                    && session.design().canApprove() && !session.design().canOverride(),
+                    "The fixture has no ordinary player review to approve");
+            return session.design().size();
+        });
+        if (size == -1) {
+            return false;
+        }
+
+        require(size > 0, "The submitted fixture design is empty");
+        var actions = readTool(context, "action", "{\"op\":\"list\",\"limit\":128}");
+        var listed = actions.getAsJsonArray("actions");
+        require(actions.get("total").getAsInt() == listed.size(), "Could not inspect the entire fixture review");
+        int inspected = 0;
+        for (var value : listed) {
+            var action = value.getAsJsonObject();
+            if (!"preview".equals(Values.required(action, "phase"))) {
+                continue;
+            }
+
+            int count = 0;
+            int next = 0;
+            do {
+                var page = readTool(context, "action", """
+                        {"op":"details","action":"%s","limit":128,"offset":%d}
+                        """.formatted(Values.required(action, "action"), next));
+                require("preview".equals(Values.required(page, "phase")), "The fixture review changed while reading");
+                var proposed = page.getAsJsonArray("proposed");
+                for (var entry : proposed) {
+                    if (!allowed.test(entry.getAsJsonObject())) {
+                        throw new OutsideProposal();
+                    }
+                }
+                count += proposed.size();
+                next = page.has("nextOffset") ? page.get("nextOffset").getAsInt() : 0;
+            } while (next != 0);
+            require(count == action.get("planned").getAsInt(), "Could not inspect every proposed cell");
+            inspected += count;
+        }
+
+        require(inspected == size, "The inspected proposals did not match the submitted fixture design");
+        context.runOnClient(client -> {
+            require(connected.getAsBoolean() && session.team().question() == null && session.design().canApprove()
+                    && !session.design().canOverride() && session.design().size() == size,
+                    "The fixture review changed before the player could confirm");
+            confirm.accept(client);
+        });
+        return true;
+    }
+
+    private static void pressBuild(Minecraft client) {
+        pressDecision(client, "atelier.design.build");
+    }
+
+    private static void pressDecision(Minecraft client, String label) {
+        var session = AtelierClient.session();
+        var previous = client.screen;
+        client.setScreen(new AtelierScreen(session, session.anchors()));
+        try {
+            ConnectionScreenTest.press(client, label);
+        } finally {
+            client.setScreen(previous);
+        }
+    }
+
     private static int property(String name, int fallback) {
         String value = System.getProperty("atelier.test.creative." + name);
         int number = value == null ? fallback : Integer.parseInt(value);
@@ -628,14 +868,241 @@ final class CreativeTest {
         }
     }
 
-    private record TownHandoff(CreativeScene.Snapshot original, CreativeScene.Snapshot first,
-            CreativeScene.Snapshot edited,
-            JsonObject project, Set<BlockPos> built, Path output, CreativeEvidence.TokenBudget tokenBudget) {
+    private record TownDraft(CreativeScene.Snapshot original, CreativeScene.Snapshot first, JsonObject project,
+            List<Run.ProjectRoot> roots, Set<BlockPos> built) {
     }
 
-    private static final class CheckFailure extends AssertionError {
+    private record TownHandoff(CreativeScene.Snapshot original, CreativeScene.Snapshot edited, JsonObject project,
+            List<Run.ProjectRoot> roots, Set<BlockPos> built,
+            Path output, CreativeEvidence.TokenBudget tokenBudget) {
+    }
+
+    private static class CheckFailure extends AssertionError {
         private CheckFailure(String message) {
             super(message);
+        }
+    }
+
+    private static final class OutsideProposal extends CheckFailure {
+        private OutsideProposal() {
+            super("A proposal exceeds the synthetic fixture boundary");
+        }
+    }
+
+    private static final class OfflineModel implements ModelConnection {
+        private final ClientGameTestContext context;
+        private CompletableFuture<JsonObject> reply;
+        private JsonObject last;
+        private int requests;
+        private int forks;
+
+        private OfflineModel(ClientGameTestContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public String provider() {
+            return "Offline creative fixture";
+        }
+
+        @Override
+        public ModelConnection fork() {
+            forks++;
+            throw new IllegalStateException("Offline creative model must not fork");
+        }
+
+        @Override
+        public CompletableFuture<JsonObject> complete(JsonArray history) {
+            requests++;
+            last = history.asList().getLast().getAsJsonObject();
+            return reply = new CompletableFuture<>();
+        }
+
+        private void begin(Run run, String prompt) {
+            int count = context.computeOnClient(client -> requests);
+            run.send(prompt);
+            context.waitFor(client -> requests == count + 1, 160);
+            context.runOnClient(client -> {
+                require("user".equals(Values.required(last, "role")), "The model did not receive a player input");
+                var input = JsonParser.parseString(Values.required(last, "content")).getAsJsonObject();
+                require(prompt.equals(Values.required(input, "text")), "The model received a different player input");
+            });
+        }
+
+        private int emit(String name, String args) {
+            return context.computeOnClient(client -> {
+                int step = requests;
+                var function = new JsonObject();
+                function.addProperty("name", "atelier_" + name);
+                function.addProperty("arguments", args);
+                var call = new JsonObject();
+                call.addProperty("id", "offline-" + step);
+                call.addProperty("type", "function");
+                call.add("function", function);
+                var calls = new JsonArray();
+                calls.add(call);
+                var answer = new JsonObject();
+                answer.addProperty("role", "assistant");
+                answer.add("tool_calls", calls);
+                require(reply.complete(answer), "No model request was waiting for " + name);
+                return step;
+            });
+        }
+
+        private JsonObject result(int step) {
+            context.waitFor(client -> requests == step + 1, 240);
+            return context.computeOnClient(client -> {
+                require("tool".equals(Values.required(last, "role"))
+                        && ("offline-" + step).equals(Values.required(last, "tool_call_id")),
+                        "Missing the matching result of an offline model tool call");
+                return JsonParser.parseString(Values.required(last, "content")).getAsJsonObject();
+            });
+        }
+
+        private JsonObject tool(String name, String args) {
+            return result(emit(name, args));
+        }
+
+        private int mark(String name, BlockBox bounds) {
+            var args = Values.box(bounds);
+            args.addProperty("name", name);
+            var receipt = tool("mark", args.toString());
+            require("AI".equals(Values.required(receipt, "creator")) && Values.flag(receipt, "readOnly", false)
+                    && Values.box(receipt).equals(bounds), "The AI tool did not mark a read-only region");
+            return receipt.get("id").getAsInt();
+        }
+
+        private void permission(Run run, BooleanSupplier connected, int id, BlockBox bounds, boolean allowed) {
+            var session = AtelierClient.session();
+            int step = emit("team", """
+                    {"op":"permission","region":%d,"question":"可以施工吗？"}
+                    """.formatted(id));
+            context.waitFor(client -> session.team().question() != null, 100);
+            var decision = run.answerPermission(connected, true);
+            require(new PermissionDecision(id, bounds, allowed).equals(decision),
+                    "The player decided a different permission request");
+            var answer = result(step);
+            require(answer.has("allowed") && answer.get("allowed").getAsBoolean() == allowed,
+                    "Missing the matching player decision in the tool result");
+        }
+
+        private void discardReadOnlySelection(int id) {
+            var anchors = AtelierClient.session().anchors();
+            context.runOnClient(client -> {
+                var selection = anchors.find(id);
+                require(selection != null && selection.ai() && anchors.readOnly(selection)
+                        && !anchors.locked(selection),
+                        "Only the rejected, unclaimed read-only selection may be removed");
+                anchors.remove(anchors.managed().indexOf(selection));
+                require(anchors.find(id) == null, "The rejected read-only selection is still present");
+            });
+        }
+
+        private void claim(int id) {
+            var receipt = tool("action", "{\"op\":\"claim\",\"regions\":[" + id + "]}");
+            var regions = receipt.getAsJsonArray("regions");
+            require(!receipt.has("error") && regions != null && regions.size() == 1
+                    && regions.get(0).getAsInt() == id, "The tool did not take over the authorized selection");
+        }
+
+        private static String build(BlockBox bounds, String block) {
+            var part = Values.box(bounds);
+            part.addProperty("block", block);
+            return "{\"parts\":[" + part + "]}";
+        }
+
+        private void deniedPresentation(Run run, BlockBox bounds, String block) {
+            var action = preview(bounds, block, 1);
+            var failure = tool("action", "{\"op\":\"present\"}");
+            require(!Values.flag(failure, "ok", true)
+                    && "selection_required".equals(Values.text(failure, "code", "")),
+                    "Unexpected response to a presentation without permission: " + failure);
+            context.runOnClient(client -> {
+                var design = AtelierClient.session().design();
+                require(!design.ready() && !design.canApprove(), "A restricted proposal reached player approval");
+                design.discard();
+            });
+            require(run.awaitPhase(action, "stopped").get("changed").getAsInt() == 0,
+                    "A denied proposal changed the world");
+        }
+
+        private String preview(BlockBox bounds, String block, int count) {
+            var receipt = tool("build", build(bounds, block));
+            require("preview".equals(Values.required(receipt, "phase")) && receipt.get("planned").getAsInt() == count
+                    && receipt.get("changed").getAsInt() == 0, "Wrong offline proposal receipt: " + receipt);
+            return Values.required(receipt, "action");
+        }
+
+        private void present() {
+            var receipt = tool("action", "{\"op\":\"present\"}");
+            require(Values.flag(receipt, "presented", false) && Values.flag(receipt, "awaitingPlayer", false)
+                    && !Values.flag(receipt, "started", false), "Present did not wait for the player");
+            context.runOnClient(client -> {
+                require(AtelierClient.session().design().canApprove() && !reply.isDone(),
+                        "An unfinished explanation blocked the submitted design");
+                var answer = new JsonObject();
+                answer.addProperty("role", "assistant");
+                answer.addProperty("content", "已提交，等你确认。");
+                require(reply.complete(answer), "No model request was waiting after presentation");
+            });
+            context.waitFor(client -> !AtelierClient.session().busy(), 160);
+            context.runOnClient(client -> require(AtelierClient.session().design().canApprove(),
+                    "Finishing an explanation withdrew the submitted design"));
+        }
+
+        @Override
+        public void close() {
+            if (reply != null) {
+                reply.cancel(false);
+                reply = null;
+            }
+        }
+    }
+
+    private record PermissionDecision(int region, BlockBox bounds, boolean allowed) {
+    }
+
+    private static final class NoDelegation implements AutoCloseable {
+        private final ClientGameTestContext context;
+        private final Workspace workspace;
+        private final int original;
+        private final Method limit;
+
+        private NoDelegation(ClientGameTestContext context) {
+            this.context = context;
+            workspace = context.computeOnClient(client -> AtelierClient.session().workspace());
+            original = context.computeOnClient(client -> {
+                require(workspace.defaultPermission(true) == Permission.READ,
+                        "Creative acceptance requires the normal read-only AI selection default");
+                return workspace.limit(false);
+            });
+            try {
+                limit = Workspace.class.getDeclaredMethod("limit", boolean.class, int.class);
+                limit.setAccessible(true);
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError("Cannot use the workspace delegation setting", failure);
+            }
+
+            set(0);
+        }
+
+        private void set(int value) {
+            context.runOnClient(client -> {
+                if (workspace.limit(false) != value) {
+                    try {
+                        limit.invoke(workspace, false, value);
+                    } catch (ReflectiveOperationException failure) {
+                        throw new AssertionError("Cannot set the workspace delegation limit", failure);
+                    }
+                }
+
+                require(workspace.limit(false) == value, "The workspace delegation limit did not change");
+            });
+        }
+
+        @Override
+        public void close() {
+            set(original);
         }
     }
 
@@ -651,7 +1118,11 @@ final class CreativeTest {
         private String stage;
         private String providerName;
         private boolean missingPicture;
+        private int approvedPresentations;
+        private TownDraft townDraft;
         private CreativeScene.Snapshot townOriginal;
+        private Set<BlockPos> completed = Set.of();
+        private List<ProjectRoot> restoredRoots = List.of();
         private Set<BlockPos> observedWalked;
 
         private Run(ClientGameTestContext context, TestServerContext world, String scene, int trial,
@@ -706,17 +1177,20 @@ final class CreativeTest {
             int seconds = property("seconds", scene.equals("town") ? 360 : 180);
             var effort = effort();
             var session = AtelierClient.session();
-            try (var provider = ProviderTest.creativeProvider();
+            try (var delegation = new NoDelegation(context);
+                    var provider = ProviderTest.creativeProvider();
                     var evidence = new CreativeEvidence(output.resolve(stage + "-trace.jsonl"), provider, requests,
                             seconds,
-                            effort, tokenBudget, prompts())) {
+                            effort, tokenBudget, prompts(), scene.equals("steer") ? CHANGE : null)) {
                 providerName = provider.provider();
 
                 try {
                     context.runOnClient(client -> {
-                        require(session.lines().isEmpty() && session.anchors().all().isEmpty() && !session.connected(),
-                                "The synthetic phase did not start with a fresh game session");
+                        require(session.lines().isEmpty() && !session.connected() && !session.anchors().hasLocks()
+                                && roots().equals(restoredRoots),
+                                "The synthetic phase did not start with only the expected project roots");
                         session.connectApi(provider);
+                        require(!session.design().automatic(), "The fixture needs manual player confirmation");
                     });
                     exercise.accept(evidence);
                     require(!missingPicture, "One or more review frames could not be captured");
@@ -792,11 +1266,12 @@ final class CreativeTest {
 
         private void select(BlockPos... points) {
             var session = AtelierClient.session();
+            int existing = context.computeOnClient(client -> session.anchors().all().size());
             for (int i = 0; i < points.length; i++) {
                 var point = points[i];
                 aim(point);
-                context.runOnClient(c -> new SelectionTool().leftClick(null));
-                int selected = i + 1;
+                context.runOnClient(c -> WorkflowTest.clickSelection(c, false));
+                int selected = existing + i + 1;
                 context.waitFor(client -> session.anchors().all().size() == selected, 20);
                 context.runOnClient(client -> require(session.anchors().all().getLast().min().equals(point),
                         "Selection tool selected a different block than the synthetic player was pointing to"));
@@ -806,7 +1281,7 @@ final class CreativeTest {
         private void selectBox(BlockBox box) {
             select(box.min());
             aim(box.max());
-            context.runOnClient(c -> new SelectionTool().rightClick(null));
+            context.runOnClient(c -> WorkflowTest.clickSelection(c, true));
             context.waitFor(client -> AtelierClient.session().anchors().all().equals(List.of(box)), 20);
         }
 
@@ -842,7 +1317,8 @@ final class CreativeTest {
         private void submitDraft(String text) {
             var session = AtelierClient.session();
             context.getInput().pressKey(GLFW.GLFW_KEY_ENTER);
-            context.waitFor(client -> session.lines().stream().anyMatch(line -> text.equals(line.text())), 20);
+            context.waitFor(client -> session.lines().stream().anyMatch(line -> line.player()
+                    && text.equals(line.text())), 20);
         }
 
         private void closeChat() {
@@ -902,7 +1378,8 @@ final class CreativeTest {
             }
 
             var watched = CreativeScene.box(2, 78, -12, 30, 89, 30);
-            while (!evidence.expired()) {
+            while (!evidence.expired() && evidence.budgetFailure() == null) {
+                approveReview(evidence);
                 boolean changed = world.computeOnServer(server -> {
                     for (var pos : watched) {
                         if (before.state(pos) != server.overworld().getBlockState(pos)) {
@@ -923,7 +1400,7 @@ final class CreativeTest {
 
                     break;
                 }
-                if (!busy()) {
+                if (!active()) {
                     break;
                 }
 
@@ -936,45 +1413,199 @@ final class CreativeTest {
             finished(evidence);
             evidence.event("settled", new JsonObject());
             result(evidence, before, "after");
-            if (scene.equals("fair")) {
-                handoffRecords(tool("project", "{\"op\":\"resume\"}"));
-            }
         }
 
         private boolean busy() {
             return context.computeOnClient(client -> AtelierClient.session().busy());
         }
 
-        private void finished(CreativeEvidence evidence) {
-            while (busy() && !evidence.expired()) {
-                context.waitTick();
-            }
-            String budgetFailure = evidence.budgetFailure();
-            require(budgetFailure == null, "Creative model budget exhausted: " + budgetFailure);
-            require(!busy() && !evidence.expired(), "Creative model turn exceeded the wall-clock budget");
-            var status = context.computeOnClient(client -> AtelierClient.session().status());
-            require(status.equals(providerName), "Creative model turn failed");
-            require(evidence.hasRequests(), "The instrumented provider sent no model requests");
+        private boolean active() {
+            return context.computeOnClient(client -> {
+                var session = AtelierClient.session();
+                return session.stoppable() || session.design().ready() || !session.link().idle();
+            });
+        }
 
-            while (!evidence.expired()) {
-                var actions = tool("action", "{\"op\":\"list\"}");
-                if (!running(actions.getAsJsonArray("actions")) && actions.get("planning").getAsInt() == 0) {
-                    return;
+        private void approveReview(CreativeEvidence evidence) {
+            if (evidence.expired() || evidence.budgetFailure() != null) {
+                return;
+            }
+
+            var decision = answerPermission(() -> evidence.provider() == AtelierClient.session().chatApi(), false);
+            if (decision != null) {
+                var data = Values.box(decision.bounds());
+                data.addProperty("allowed", decision.allowed());
+                evidence.event("player_permission_decision", data);
+            }
+
+            if (evidence.presentations() > approvedPresentations
+                    && approveFixtureReview(context, evidence.provider(), this::reviewCell)) {
+                approvedPresentations++;
+            }
+        }
+
+        private PermissionDecision answerPermission(BooleanSupplier connected, boolean interactive) {
+            return context.computeOnClient(client -> {
+                var session = AtelierClient.session();
+                var question = session.team().question();
+                if (question == null || question.region() == 0 || question.proposedBounds() != null
+                        || !question.choices().equals(List.of(I18n.get("atelier.team.allow"),
+                                I18n.get("atelier.team.deny")))) {
+                    return null;
+                }
+
+                var anchors = session.anchors();
+                var target = anchors.find(question.region());
+                var bounds = question.originalBounds();
+                require(connected.getAsBoolean(), "The creative model disconnected before the permission decision");
+                require(session.busy() && !question.nativeRequest(), "No managed turn is waiting for permission");
+                require(session.workspace().limit(false) == 0, "Delegation is enabled during creative acceptance");
+                require(target != null && bounds != null && bounds.equals(target.bounds()) && anchors.here(target),
+                        "The requested selection disappeared or changed before the decision");
+                require(anchors.parent(target) == 0 && !anchors.locked(target) && anchors.readOnly(target)
+                        && !anchors.hidden(bounds), "The permission target is not a readable, unlocked parent");
+                require(session.conversations().linked(target.id()) == session,
+                        "The permission request is not associated with the active conversation");
+                boolean allowed = target.ai() && permissionAllows(bounds);
+                if (interactive) {
+                    pressDecision(client, allowed ? "atelier.team.allow" : "atelier.team.deny");
+                } else {
+                    question.answer(allowed ? 0 : 1);
+                }
+                require(anchors.permission(target) == (allowed ? Permission.WRITE : Permission.READ),
+                        "The player decision did not apply the reviewed permission");
+                return new PermissionDecision(target.id(), bounds, allowed);
+            });
+        }
+
+        private boolean permissionAllows(BlockBox bounds) {
+            if (!CreativeScene.AREA.contains(bounds.min()) || !CreativeScene.AREA.contains(bounds.max())) {
+                return false;
+            }
+
+            for (var cell : bounds) {
+                if (!reviewAllows(cell)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private boolean reviewCell(JsonObject cell) {
+            return reviewAllows(Values.point(cell, "at"));
+        }
+
+        private boolean reviewAllows(BlockPos pos) {
+            if (!CreativeScene.AREA.contains(pos) || CreativeScene.TUNNEL.contains(pos)
+                    || (CreativeScene.river(scene) && pos.equals(CreativeScene.marker(trial)))
+                    || completed.contains(pos)) {
+                return false;
+            }
+
+            return switch (scene) {
+                case "town" -> stage.equals("fresh")
+                        ? !pos.equals(CreativeScene.DOCK_POST)
+                        : !CreativeScene.SOUTH_BANK.contains(pos);
+                case "reference", "florist" -> !CreativeScene.REFERENCE.contains(pos);
+                case "steer" -> CreativeScene.STEERING_PAD.contains(pos);
+                case "fair" -> stage.equals("fresh") ? !pos.equals(TILE) : pos.getZ() <= 9;
+                case "bridge" -> true;
+                default -> false;
+            };
+        }
+
+        private void finished(CreativeEvidence evidence) {
+            while (!evidence.expired() && evidence.budgetFailure() == null) {
+                approveReview(evidence);
+                if (!active()) {
+                    var actions = tool("action", "{\"op\":\"list\"}");
+                    if (!running(actions.getAsJsonArray("actions")) && actions.get("planning").getAsInt() == 0
+                            && !active()) {
+                        context.runOnClient(client -> {
+                            var session = AtelierClient.session();
+                            require(!session.design().hasDraft(), "Creative model left an unsubmitted design");
+                            require(session.status().equals(providerName), "Creative model turn failed");
+                        });
+                        require(evidence.hasRequests(), "The instrumented provider sent no model requests");
+                        return;
+                    }
                 }
 
                 context.waitTick();
             }
-            throw new AssertionError("Creative construction did not settle within the wall-clock budget");
+
+            String budgetFailure = evidence.budgetFailure();
+            require(budgetFailure == null, "Creative model budget exhausted: " + budgetFailure);
+            throw new CheckFailure("Creative construction did not settle within the wall-clock budget");
         }
 
         private JsonObject tool(String name, String args) {
             return tool(name, JsonParser.parseString(args).getAsJsonObject());
         }
 
+        private JsonObject awaitPhase(String action, String phase) {
+            var query = "{\"op\":\"status\",\"action\":\"" + action + "\"}";
+            for (int tick = 0; tick < 160; tick++) {
+                var receipt = tool("action", query);
+                require(action.equals(Values.required(receipt, "action")), "Status returned a different action");
+                if (phase.equals(Values.required(receipt, "phase"))) {
+                    return receipt;
+                }
+
+                context.waitTick();
+            }
+
+            throw new CheckFailure("The action did not reach the expected receipt phase: " + phase);
+        }
+
         private JsonObject tool(String name, JsonObject args) {
-            var future = context.computeOnClient(client -> AtelierClient.session().link().call("atelier_" + name,
-                    args));
-            return await(future, 100);
+            return readTool(context, name, args);
+        }
+
+        private record ProjectRoot(BlockBox bounds, String name, boolean ai, boolean readOnly) {
+            private static ProjectRoot of(Anchors anchors, Anchors.Anchor anchor) {
+                return new ProjectRoot(anchor.bounds(), anchor.name(), anchor.ai(), anchors.readOnly(anchor));
+            }
+        }
+
+        private List<ProjectRoot> roots() {
+            var anchors = AtelierClient.session().anchors();
+            return anchors.entries().stream().map(anchor -> ProjectRoot.of(anchors, anchor)).toList();
+        }
+
+        private JsonObject handoffProject(boolean requireRecords) {
+            var project = tool("project", "{\"op\":\"resume\"}");
+            if (project.has("entries")) {
+                return project;
+            }
+
+            JsonObject match = null;
+            for (var value : project.getAsJsonArray("projects")) {
+                int region = value.getAsJsonObject().get("region").getAsInt();
+                var candidate = tool("project", "{\"op\":\"resume\",\"region\":" + region + "}");
+                if (candidate.get("actionCount").getAsInt() > 0
+                        && (!requireRecords || !candidate.getAsJsonArray("entries").isEmpty())) {
+                    require(match == null, "More than one visible project matches the handoff");
+                    match = candidate;
+                }
+            }
+            require(match != null, "No visible project contained the handoff");
+            return match;
+        }
+
+        private List<ProjectRoot> stashProjectRoots(JsonObject project) {
+            var members = project.getAsJsonObject("project").getAsJsonArray("members");
+            var roots = new ArrayList<ProjectRoot>();
+            for (var member : members) {
+                int id = member.getAsInt();
+                roots.add(context.computeOnClient(client -> {
+                    var anchors = AtelierClient.session().anchors();
+                    return ProjectRoot.of(anchors, anchors.find(id));
+                }));
+                HistoryProbe.stash(context, id);
+            }
+            return List.copyOf(roots);
         }
 
         private boolean handoffRecords(JsonObject project) {
@@ -987,6 +1618,8 @@ final class CreativeTest {
                 get.addProperty("op", "get");
                 get.addProperty("kind", kind);
                 get.add("name", entry.get("name"));
+                get.add("region", project.getAsJsonObject("project").get("region"));
+                get.add("source", entry.get("source"));
                 var record = tool("project", get);
                 entries.add(recordSummary(record));
                 if (Set.of("goal", "task", "joint", "component").contains(kind)
@@ -1004,6 +1637,17 @@ final class CreativeTest {
         private JsonObject await(CompletableFuture<JsonObject> future, int ticks) {
             context.waitFor(client -> future.isDone(), ticks);
             return future.join();
+        }
+
+        private CreativeScene.Snapshot prepareScene() {
+            world.runOnServer(server -> {
+                CreativeScene.prepare(server.overworld(), scene, trial);
+                if (scene.equals("steer")) {
+                    server.overworld().setBlock(STEER_MARKER, Blocks.BIRCH_PLANKS.defaultBlockState(), 2);
+                }
+            });
+
+            return snapshot();
         }
 
         private CreativeScene.Snapshot snapshot() {
@@ -1052,7 +1696,7 @@ final class CreativeTest {
                 summary.addProperty("planning", actions.get("planning").getAsInt());
                 evidence.event("independent_receipts", summary);
                 var details = new JsonObject();
-                var pages = actionDetails(actions).getAsJsonArray("pages");
+                var pages = actionDetails(actions);
                 long outside = pages.asList().stream().map(value -> value.getAsJsonObject())
                         .filter(page -> page.has("changes"))
                         .flatMap(page -> page.getAsJsonArray("changes").asList().stream())
@@ -1163,9 +1807,7 @@ final class CreativeTest {
                 if (cell.has("reason")) {
                     String reason = Values.text(cell, "reason", "");
                     entry.addProperty("reason", switch (reason) {
-                        case "protected", "protected material", "filtered by only", "edited by a player",
-                                "changed since survey; survey again", "project protection" ->
-                            reason;
+                        case "protected", "protected material", "filtered by only", "project protection" -> reason;
                         default -> "other";
                     });
                 }
@@ -1204,17 +1846,19 @@ final class CreativeTest {
             return safe;
         }
 
-        private JsonObject actionDetails(JsonObject actions) {
-            var result = new JsonObject();
+        private JsonArray actionDetails(JsonObject actions) {
+            return actionDetails(actions, (id, offset) -> tool("action", """
+                    {"op":"details","action":"%s","limit":128,"offset":%d}
+                    """.formatted(id, offset)));
+        }
+
+        private JsonArray actionDetails(JsonObject actions, BiFunction<String, Integer, JsonObject> details) {
             var pages = new JsonArray();
-            result.add("pages", pages);
             for (var value : actions.getAsJsonArray("actions")) {
                 var action = value.getAsJsonObject();
                 int offset = 0;
                 do {
-                    var detail = tool("action", """
-                            {"op":"details","action":"%s","limit":128,"offset":%s}
-                            """.formatted(action.get("action").getAsString(), offset));
+                    var detail = details.apply(Values.required(action, "action"), offset);
                     pages.add(detail);
                     offset = 0;
                     for (String cursor : List.of("nextOffset", "excludedNextOffset", "conflictsNextOffset")) {
@@ -1225,23 +1869,53 @@ final class CreativeTest {
                 } while (offset > 0);
             }
 
-            return result;
+            return pages;
         }
 
         private void checkExceptionPaging() {
-            var preview = tool("build", """
-                    {"protect":[
-                      {"from":[0,90,0],"to":[12,90,8]},
-                      {"from":[0,90,9],"to":[11,90,9]}],
-                     "parts":[{"block":"stone_bricks","from":[0,90,0],"to":[12,90,9]}]}
-                    """);
-            require(preview.get("planned").getAsInt() == 1 && preview.get("excludedTotal").getAsInt() == 129,
-                    "Paging fixture preview did not contain one proposal and 129 exclusions");
-            var actions = new JsonObject();
-            var list = new JsonArray();
-            list.add(preview);
-            actions.add("actions", list);
-            var pages = receipts(actionDetails(actions).getAsJsonArray("pages"));
+            var area = CreativeScene.box(0, 90, 0, 12, 90, 9);
+            var before = world.computeOnServer(server -> BlockPos.betweenClosedStream(area.min(), area.max())
+                    .map(server.overworld()::getBlockState).toList());
+            var session = AtelierClient.session();
+            var descriptor = context.computeOnClient(client -> {
+                try {
+                    session.connectMcp();
+                    return session.descriptor().toAbsolutePath();
+                } catch (IOException failure) {
+                    throw new UncheckedIOException(failure);
+                }
+            });
+            try (var mcp = new StdioClient(context, descriptor)) {
+                DesignTest.claimArea(context, mcp, area.min(), area.max());
+                var preview = mcp.call("build", """
+                        {"protect":[
+                          {"from":[0,90,0],"to":[12,90,8]},
+                          {"from":[0,90,9],"to":[11,90,9]}],
+                         "parts":[{"block":"stone_bricks","from":[0,90,0],"to":[12,90,9]}]}
+                        """);
+                require("preview".equals(Values.required(preview, "phase")) && preview.get("changed").getAsInt() == 0
+                        && preview.get("planned").getAsInt() == 1 && preview.get("excludedTotal").getAsInt() == 129,
+                        "Paging fixture preview did not contain one proposal and 129 exclusions");
+                var actions = new JsonObject();
+                var list = new JsonArray();
+                list.add(preview);
+                actions.add("actions", list);
+                var pages = actionDetails(actions, (id, offset) -> mcp.call("action", """
+                        {"op":"details","action":"%s","options":{"limit":128,"offset":%d}}
+                        """.formatted(id, offset)));
+                checkExceptionPages(receipts(pages));
+                context.runOnClient(client -> require(session.design().hasDraft() && !session.design().ready(),
+                        "The paging preview was unexpectedly presented or started"));
+            } finally {
+                context.runOnClient(client -> session.disconnect());
+            }
+
+            var after = world.computeOnServer(server -> BlockPos.betweenClosedStream(area.min(), area.max())
+                    .map(server.overworld()::getBlockState).toList());
+            require(before.equals(after), "Paging the preview changed the world");
+        }
+
+        private void checkExceptionPages(JsonArray pages) {
             require(pages.size() == 2, "Paging fixture did not return two windows");
             var positions = new HashSet<BlockPos>();
             int count = 0;
@@ -1250,7 +1924,11 @@ final class CreativeTest {
             for (var value : pages) {
                 var page = value.getAsJsonObject();
                 require(page.get("excludedTotal").getAsInt() == 129, "Paging exclusion total changed");
-                proposals += page.getAsJsonArray("proposed").size();
+                for (var proposed : page.getAsJsonArray("proposed")) {
+                    proposals++;
+                    require(Values.point(proposed.getAsJsonObject(), "at").equals(new BlockPos(12, 90, 9)),
+                            "Paging returned the wrong proposal");
+                }
                 for (var excluded : page.getAsJsonArray("excluded")) {
                     count++;
                     require("protected".equals(Values.text(excluded.getAsJsonObject(), "reason", "")),
@@ -1260,8 +1938,11 @@ final class CreativeTest {
                 }
             }
 
-            require(pages.get(0).getAsJsonObject().getAsJsonArray("excluded").size() == 128
-                    && pages.get(1).getAsJsonObject().getAsJsonArray("excluded").size() == 1
+            var first = pages.get(0).getAsJsonObject();
+            var last = pages.get(1).getAsJsonObject();
+            require(first.getAsJsonArray("excluded").size() == 128
+                    && first.get("excludedNextOffset").getAsInt() == 128
+                    && last.getAsJsonArray("excluded").size() == 1 && !last.has("excludedNextOffset")
                     && count == 129 && proposals == 1, "Paging omitted an exclusion or proposal");
         }
 
@@ -1269,7 +1950,7 @@ final class CreativeTest {
             var actions = tool("action", "{\"op\":\"list\"}");
             require(actions.get("total").getAsInt() == actions.getAsJsonArray("actions").size(),
                     "The action history no longer contains all actions for independent comparison");
-            var details = actionDetails(actions).getAsJsonArray("pages");
+            var details = actionDetails(actions);
             return details.asList().stream().map(value -> value.getAsJsonObject()).filter(page -> page.has("changes"))
                     .flatMap(page -> page.getAsJsonArray("changes").asList().stream())
                     .map(entry -> Values.point(entry.getAsJsonObject(), "at")).toList();
@@ -1279,7 +1960,7 @@ final class CreativeTest {
             var actions = tool("action", "{\"op\":\"list\"}");
             require(actions.get("total").getAsInt() == actions.getAsJsonArray("actions").size(),
                     "The action history no longer contains all actions for independent comparison");
-            return actionDetails(actions).getAsJsonArray("pages").asList().stream()
+            return actionDetails(actions).asList().stream()
                     .map(value -> value.getAsJsonObject())
                     .filter(page -> page.has("changes")).flatMap(page -> {
                         String action = page.get("action").getAsString();
@@ -1310,15 +1991,17 @@ final class CreativeTest {
 
         private void capture(CreativeEvidence evidence, String label) {
             var args = Values.box(CreativeScene.AREA);
-            var eye = JsonParser.parseString("[46,111,-22]");
-            args.add("eye", eye);
-            args.add("target", JsonParser.parseString("[15,79,9]"));
+            String eye = "[46,111,-22]";
+            String target = "[15,79,9]";
             if (label.endsWith("-detail")) {
                 boolean shop = scene.equals("florist");
                 boolean south = stage.equals("fresh");
-                args.add("eye", JsonParser.parseString(shop ? "[31,87,7]" : south ? "[5,88,31]" : "[27,89,-15]"));
-                args.add("target", JsonParser.parseString(shop ? "[22,82,-4]" : south ? "[16,82,21]" : "[16,82,-3]"));
+                eye = shop ? "[31,87,7]" : south ? "[5,88,31]" : "[27,89,-15]";
+                target = shop ? "[22,82,-4]" : south ? "[16,82,21]" : "[16,82,-3]";
             }
+
+            args.add("eye", JsonParser.parseString(eye));
+            args.add("target", JsonParser.parseString(target));
 
             args.addProperty("fov", 49);
             args.addProperty("width", 800);

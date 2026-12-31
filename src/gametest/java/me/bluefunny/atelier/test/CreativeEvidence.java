@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -36,20 +38,25 @@ import me.bluefunny.atelier.protocol.Values;
 public final class CreativeEvidence implements AutoCloseable {
     private static final Map<ChatApi, CreativeEvidence> ACTIVE = new ConcurrentHashMap<>();
     private static final Set<String> ROLES = Set.of("assistant", "system", "tool", "user");
-    private static final Set<String> TOOL_NAMES = Set.copyOf(ToolCatalog.tools().asList().stream()
-            .map(tool -> tool.getAsJsonObject().get("name").getAsString()).toList());
-    private static final Set<String> OPERATIONS = Set.of("compare", "details", "export", "get", "import", "list",
-            "parameters",
-            "projects", "put", "redo", "release", "remove", "replace_remaining", "resume", "select", "start", "status",
-            "stop", "undo", "wait");
-    private static final Set<String> SELECTION_FIELDS = Set.of("ok", "dimension", "position", "yaw", "pitch", "points");
-    private static final Set<String> SELECTION_WITH_SPAN = Set.of("ok", "dimension", "position", "yaw", "pitch",
-            "points", "pointSpan");
-    private static final Set<String> SURVEY_MODES = Set.of("summary", "heightmap", "section", "clearance", "match",
-            "corridor", "terrain", "connectivity", "cavities", "walk");
-    private static final Set<String> PROJECT_OPS = Set.of("select", "projects", "resume", "list", "get", "remove",
-            "put", "ack");
-    private static final Set<String> SURVEY_ERRORS = Set.of("sample_limit", "volume_limit", "section_limit",
+    private static final Map<String, Set<String>> TOOL_OPERATIONS = toolOperations();
+    private static final Set<String> SELECTION_FIELDS = Set.of("ok", "dimension", "position", "yaw", "pitch",
+            "points", "aiParentLimit", "permissionMode", "review");
+    private static final Set<String> SELECTION_EXTRAS = Set.of("pointSpan", "nameConversation", "schedule");
+    private static final Set<String> POINT_FIELDS = Set.of("id", "label", "from", "to", "projectRegion");
+    private static final Set<String> POINT_EXTRAS = Set.of("creator", "readOnly", "name", "parent");
+    private static final Set<String> REVIEW_STATES = Set.of("player_on_present", "awaiting_player", "starting",
+            "revise", "recheck_world");
+    private static final Set<String> SURVEY_MODES = Set.of("summary", "heightmap", "clearance", "match",
+            "corridor", "terrain", "connectivity", "cavities", "walk", "map", "distance");
+    private static final Pattern PLAYER_LABEL = Pattern.compile("(?:Region |选区 )[1-9][0-9]{0,6}");
+    private static final Pattern VERIFIED_STAGE = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final String NAME_CONVERSATION = "请根据首条委托调用 atelier_team op=title name=简短会话名，无需征求确认。";
+    private static final String PRESENT_REMINDER = "[Atelier] 本阶段仍有未交稿的设计，请核对失败或遗漏的步骤。"
+            + "仅在符合玩家要求且设计完整时调用 atelier_action op=present。";
+    private static final String TASK_REMINDER = "[Atelier] 清单中还有未完成的阶段，请继续当前任务。若任务已调整，更新清单。"
+            + "确实需要玩家决定时向玩家提问。";
+    private static final String VERIFIED_PREFIX = "[Atelier 阶段验收] 已回读世界，阶段 ";
+    private static final Set<String> SURVEY_ERRORS = Set.of("sample_limit", "volume_limit",
             "chunk_limit", "response_limit");
 
     private final Path trace;
@@ -61,14 +68,16 @@ public final class CreativeEvidence implements AutoCloseable {
     private final long deadline;
     private final long start = System.nanoTime();
     private final Set<String> seenResults = new HashSet<>();
-    private final Set<FunctionCall> successful = new HashSet<>();
-    private final Map<String, PromptDelivery> deliveries = new HashMap<>();
+    private final Map<String, Set<String>> successful = new HashMap<>();
+    private final String measuredPrompt;
+    private PromptDelivery delivery;
     private Map<String, Integer> messages = Map.of();
     private FixtureInput firstInput;
     private int requests;
     private int proposedCalls;
     private int recognizedCalls;
     private int observedResults;
+    private int presentations;
     private int usageResponses;
     private int missingInputUsage;
     private int missingOutputUsage;
@@ -79,13 +88,14 @@ public final class CreativeEvidence implements AutoCloseable {
     private IOException evidenceWriteFailure;
 
     CreativeEvidence(Path trace, ChatApi provider, int requestLimit, int seconds, Effort effort,
-            TokenBudget tokenBudget, Set<String> prompts) {
+            TokenBudget tokenBudget, Set<String> prompts, String measuredPrompt) {
         this.trace = trace;
         this.provider = provider;
         this.requestLimit = requestLimit;
         this.effort = effort;
         this.tokenBudget = tokenBudget;
         this.prompts = prompts;
+        this.measuredPrompt = measuredPrompt;
         deadline = start + TimeUnit.SECONDS.toNanos(seconds);
         var budget = new JsonObject();
         budget.addProperty("requests", requestLimit);
@@ -148,6 +158,25 @@ public final class CreativeEvidence implements AutoCloseable {
         if (evidence != null) {
             evidence.recordUsage(body);
         }
+    }
+
+    ChatApi provider() {
+        return provider;
+    }
+
+    private static Map<String, Set<String>> toolOperations() {
+        var operations = new HashMap<String, Set<String>>();
+        for (var value : ToolCatalog.tools()) {
+            var tool = value.getAsJsonObject();
+            var properties = tool.getAsJsonObject("inputSchema").getAsJsonObject("properties");
+            var names = new HashSet<String>();
+            if (properties.get("op") instanceof JsonObject op && op.get("enum") instanceof JsonArray options) {
+                options.forEach(item -> names.add(item.getAsString()));
+            }
+
+            operations.put(string(tool, "name"), Set.copyOf(names));
+        }
+        return Map.copyOf(operations);
     }
 
     private synchronized void recordUsage(JsonObject body) {
@@ -215,10 +244,14 @@ public final class CreativeEvidence implements AutoCloseable {
         }
 
         summary.addProperty("number", ++requests);
-        long recordedAt = System.nanoTime();
-        messages.forEach((prompt, copies) -> deliveries.compute(prompt, (key, previous) -> previous == null
-                ? new PromptDelivery(requests, recordedAt, null, copies)
-                : previous.withCopies(copies)));
+        if (measuredPrompt != null) {
+            int copies = messages.getOrDefault(measuredPrompt, 0);
+            if (copies > 0) {
+                delivery = delivery == null
+                        ? new PromptDelivery(requests, System.nanoTime(), null, copies)
+                        : delivery.withCopies(copies);
+            }
+        }
         summary.addProperty("reasoningEffort", effort.label());
         event("model_request_summary", summary);
         return effort == Effort.UNSET ? body : request.toString();
@@ -290,6 +323,13 @@ public final class CreativeEvidence implements AutoCloseable {
                 case "assistant" -> rememberCalls(message, proposed);
                 case "user" -> {
                     var input = fixtureInput(message);
+                    if (input == null) {
+                        if (requests == 0) {
+                            throw new IllegalArgumentException();
+                        }
+
+                        continue;
+                    }
                     if (requests == 0) {
                         firstInput = input;
                     }
@@ -326,7 +366,11 @@ public final class CreativeEvidence implements AutoCloseable {
                         toolResults.add(result);
                         observedResults++;
                         if (ok) {
-                            successful.add(call);
+                            successful.computeIfAbsent(call.name(), ignored -> new HashSet<>()).add(call.operation());
+                            if (call.name().equals("atelier_action") && call.operation().equals("present")
+                                    && result.has("awaitingPlayer") && result.get("awaitingPlayer").getAsBoolean()) {
+                                presentations++;
+                            }
                         }
                     }
                 }
@@ -360,29 +404,146 @@ public final class CreativeEvidence implements AutoCloseable {
         String text = string(input, "text");
         var selected = input.getAsJsonObject("selection");
         boolean hasSpan = selected.has("pointSpan");
-        if (!prompts.contains(text) || !input.keySet().equals(Set.of("text", "selection"))
-                || !selected.keySet().equals(hasSpan ? SELECTION_WITH_SPAN : SELECTION_FIELDS)
+        if (!input.keySet().equals(Set.of("text", "selection"))
+                || !fields(selected, SELECTION_FIELDS, SELECTION_EXTRAS)
+                || !bool(selected, "ok") || !selected.get("ok").getAsBoolean()
                 || !"minecraft:overworld".equals(string(selected, "dimension"))
-                || !CreativeScene.AREA.contains(Values.point(selected, "position"))) {
+                || !CreativeScene.AREA.contains(Values.point(selected, "position"))
+                || !number(selected, "yaw") || !number(selected, "pitch")
+                || !count(selected, "aiParentLimit", 0, 256)
+                || !"manual".equals(string(selected, "permissionMode"))
+                || !REVIEW_STATES.contains(string(selected, "review"))
+                || selected.has("nameConversation")
+                        && !NAME_CONVERSATION.equals(string(selected, "nameConversation"))) {
             throw new IllegalArgumentException();
         }
 
-        var points = selected.getAsJsonArray("points").asList().stream().map(value -> {
+        var points = new ArrayList<BlockBox>();
+        var playerPoints = new ArrayList<BlockBox>();
+        var ids = new HashSet<Integer>();
+        var references = new HashSet<Integer>();
+        for (var value : selected.getAsJsonArray("points")) {
             var point = value.getAsJsonObject();
             var box = Values.box(point);
-            if (!point.keySet().equals(Set.of("id", "from", "to")) || !CreativeScene.AREA.contains(box.min())
-                    || !CreativeScene.AREA.contains(box.max())) {
+            boolean ai = "AI".equals(string(point, "creator"));
+            String label = string(point, "label");
+            if (!fields(point, POINT_FIELDS, POINT_EXTRAS)
+                    || !count(point, "id", 1, Integer.MAX_VALUE)
+                    || !count(point, "projectRegion", 1, Integer.MAX_VALUE)
+                    || !ids.add(point.get("id").getAsInt())
+                    || !CreativeScene.AREA.contains(box.min()) || !CreativeScene.AREA.contains(box.max())
+                    || point.has("readOnly") && !bool(point, "readOnly")
+                    || (ai
+                            ? !point.has("readOnly") || !shortText(label, 36) || !label.equals(string(point, "name"))
+                            : point.has("creator") || point.has("name") || point.has("parent")
+                                    || !PLAYER_LABEL.matcher(label).matches())) {
                 throw new IllegalArgumentException();
             }
 
-            return box;
-        }).toList();
-        var span = hasSpan ? expectedSpan(points) : null;
-        if (hasSpan && (span == null || !span.equals(selected.get("pointSpan")))) {
+            references.add(point.get("projectRegion").getAsInt());
+            if (point.has("parent")) {
+                if (!count(point, "parent", 1, Integer.MAX_VALUE) || point.get("parent").equals(point.get("id"))) {
+                    throw new IllegalArgumentException();
+                }
+
+                references.add(point.get("parent").getAsInt());
+            }
+            if (!ai) {
+                playerPoints.add(box);
+            }
+            points.add(box);
+        }
+        var span = expectedSpan(playerPoints);
+        if (!ids.containsAll(references) || hasSpan != (span != null)
+                || hasSpan && !span.equals(selected.get("pointSpan"))) {
             throw new IllegalArgumentException();
         }
 
-        return new FixtureInput(text, points, span);
+        var schedule = selected.has("schedule") ? selected.getAsJsonObject("schedule") : null;
+        if (schedule != null && !fixtureSchedule(schedule)) {
+            throw new IllegalArgumentException();
+        }
+        if (prompts.contains(text)) {
+            return new FixtureInput(text, points, span);
+        }
+        if (fixtureContinuation(text, schedule)) {
+            return null;
+        }
+
+        throw new IllegalArgumentException();
+    }
+
+    private static boolean fields(JsonObject object, Set<String> required, Set<String> extras) {
+        return object.keySet().containsAll(required)
+                && object.keySet().stream().allMatch(key -> required.contains(key) || extras.contains(key));
+    }
+
+    private static boolean number(JsonObject object, String field) {
+        var value = object.get(field);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()
+                && Double.isFinite(value.getAsDouble());
+    }
+
+    private static boolean bool(JsonObject object, String field) {
+        var value = object.get(field);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean();
+    }
+
+    private static boolean count(JsonObject object, String field, int min, int max) {
+        Long checked = nonnegativeCount(object, field);
+        return checked != null && checked >= min && checked <= max;
+    }
+
+    private static boolean shortText(String value, int max) {
+        return !value.isBlank() && value.length() <= max && value.codePoints().noneMatch(Character::isISOControl);
+    }
+
+    private static boolean fixtureSchedule(JsonObject schedule) {
+        if (!fields(schedule, Set.of("total", "completed", "steps"), Set.of("current", "paused", "verifying"))
+                || !count(schedule, "total", 1, 128)
+                || !count(schedule, "completed", 0, schedule.get("total").getAsInt())
+                || schedule.has("paused") && !Set.of("restored", "stalled", "discarded", "interrupted", "verification",
+                        "replan", "delivery").contains(string(schedule, "paused"))
+                || schedule.has("verifying") && !VERIFIED_STAGE.matcher(string(schedule, "verifying")).matches()) {
+            return false;
+        }
+
+        var steps = schedule.getAsJsonArray("steps");
+        if (!schedule.has("current")) {
+            return steps.isEmpty() && schedule.get("completed").equals(schedule.get("total"));
+        }
+        if (steps.size() != 1 || schedule.get("completed").equals(schedule.get("total"))) {
+            return false;
+        }
+
+        var step = steps.get(0).getAsJsonObject();
+        return fields(step, Set.of("id", "title", "done"), Set.of())
+                && shortText(string(step, "id"), 48) && shortText(string(step, "title"), 160)
+                && schedule.get("current").equals(step.get("id"))
+                && bool(step, "done") && !step.get("done").getAsBoolean();
+    }
+
+    private static boolean fixtureContinuation(String text, JsonObject schedule) {
+        if (text.equals(PRESENT_REMINDER)) {
+            return true;
+        }
+        if (schedule == null) {
+            return false;
+        }
+        if (text.equals(TASK_REMINDER + schedule)) {
+            return true;
+        }
+
+        String suffix = " 与方案一致。" + schedule + (schedule.has("current")
+                ? " 继续当前未完成项，核对现场后执行。"
+                : " 全部阶段已验收，简短告知玩家结果。");
+        if (text.startsWith(VERIFIED_PREFIX) && text.endsWith(suffix)
+                && text.length() == VERIFIED_PREFIX.length() + 36 + suffix.length()) {
+            return VERIFIED_STAGE.matcher(text.substring(VERIFIED_PREFIX.length(), VERIFIED_PREFIX.length() + 36))
+                    .matches();
+        }
+
+        return false;
     }
 
     private static JsonObject expectedSpan(List<BlockBox> points) {
@@ -418,10 +579,9 @@ public final class CreativeEvidence implements AutoCloseable {
             throw new IllegalStateException("The synthetic fixture cannot access the local structure library");
         }
 
-        long recordedAt = System.nanoTime();
-        deliveries.replaceAll((prompt, delivery) -> delivery.request() == requests && delivery.replyNanos() == null
-                ? new PromptDelivery(requests, delivery.requestNanos(), recordedAt, delivery.copies())
-                : delivery);
+        if (delivery != null && delivery.request() == requests && delivery.replyNanos() == null) {
+            delivery = new PromptDelivery(requests, delivery.requestNanos(), System.nanoTime(), delivery.copies());
+        }
     }
 
     private static boolean rememberCalls(JsonObject message, Map<String, FunctionCall> calls) {
@@ -442,7 +602,7 @@ public final class CreativeEvidence implements AutoCloseable {
             String name = string(function, "name");
             usesLocalStructures |= name.equals("atelier_structure");
             String id = string(call, "id");
-            if (!id.isBlank() && TOOL_NAMES.contains(name)) {
+            if (!id.isBlank() && TOOL_OPERATIONS.containsKey(name)) {
                 calls.put(id, describeCall(name, string(function, "arguments")));
             }
         }
@@ -456,7 +616,7 @@ public final class CreativeEvidence implements AutoCloseable {
             String op = string(args, "op");
             var survey = name.equals("atelier_survey") ? survey(args) : null;
             JsonObject project = name.equals("atelier_project") ? projectFields(args) : null;
-            return new FunctionCall(name, OPERATIONS.contains(op) ? op : "", survey, project);
+            return new FunctionCall(name, TOOL_OPERATIONS.get(name).contains(op) ? op : "", survey, project);
         } catch (RuntimeException invalid) {
             return new FunctionCall(name, "", null, null);
         }
@@ -466,7 +626,8 @@ public final class CreativeEvidence implements AutoCloseable {
         var result = new JsonObject();
         String op = string(args, "op");
         String kind = string(args, "kind");
-        result.addProperty("opClass", op.isBlank() ? "missing" : PROJECT_OPS.contains(op) ? "valid" : "unknown");
+        result.addProperty("opClass",
+                op.isBlank() ? "missing" : TOOL_OPERATIONS.get("atelier_project").contains(op) ? "valid" : "unknown");
         result.addProperty("kindClass",
                 kind.isBlank() ? "missing" : ToolCatalog.PROJECT_KINDS.contains(kind) ? "valid" : "unknown");
         result.addProperty("nameMissing", string(args, "name").isBlank());
@@ -487,7 +648,9 @@ public final class CreativeEvidence implements AutoCloseable {
         String mode = Values.text(args, "mode", "summary");
         var from = Values.point(args, "from");
         var to = args.has("to") ? Values.point(args, "to") : from;
-        return SURVEY_MODES.contains(mode) ? new SurveyRange(mode, from, to) : null;
+        return SURVEY_MODES.contains(mode) && CreativeScene.AREA.contains(from) && CreativeScene.AREA.contains(to)
+                ? new SurveyRange(mode, from, to)
+                : null;
     }
 
     private static boolean successfulResult(String content, String tool, JsonObject evidence) {
@@ -498,7 +661,7 @@ public final class CreativeEvidence implements AutoCloseable {
         boolean ok;
         try {
             result = JsonParser.parseString(content).getAsJsonObject();
-            ok = !result.has("error") && (!result.has("ok") || result.get("ok").getAsBoolean());
+            ok = !result.isEmpty() && !result.has("error") && (!result.has("ok") || result.get("ok").getAsBoolean());
         } catch (RuntimeException invalid) {
             return false;
         }
@@ -509,6 +672,9 @@ public final class CreativeEvidence implements AutoCloseable {
         if (ok && Set.of("atelier_build", "atelier_shape", "atelier_terrain", "atelier_stamp",
                 "atelier_action").contains(tool)) {
             addActionEvidence(evidence, result);
+            if (tool.equals("atelier_action") && bool(result, "awaitingPlayer")) {
+                evidence.addProperty("awaitingPlayer", result.get("awaitingPlayer").getAsBoolean());
+            }
         }
         if (ok && tool.equals("atelier_survey") && string(result, "mode").equals("walk")) {
             String status = string(result, "status");
@@ -562,24 +728,28 @@ public final class CreativeEvidence implements AutoCloseable {
                 : "";
     }
 
-    synchronized boolean firstInputMatches(String prompt, List<BlockBox> selected) {
+    synchronized boolean firstInputMatches(String prompt, List<BlockBox> selected, List<BlockBox> playerSelected) {
         return firstInput != null && prompt.equals(firstInput.text()) && selected.equals(firstInput.selected())
-                && Objects.equals(expectedSpan(selected), firstInput.pointSpan());
+                && Objects.equals(expectedSpan(playerSelected), firstInput.pointSpan());
     }
 
     synchronized boolean successfulTool(String name, String operation) {
-        return successful.stream().anyMatch(
-                call -> name.equals(call.name()) && (operation == null || operation.equals(call.operation())));
+        var operations = successful.get(name);
+        return operations != null && (operation == null || operations.contains(operation));
     }
 
-    synchronized PromptDelivery playerDelivery(String prompt) {
-        return deliveries.get(prompt);
+    synchronized PromptDelivery playerDelivery() {
+        return delivery;
     }
 
     record PromptDelivery(int request, long requestNanos, Long replyNanos, int copies) {
         PromptDelivery withCopies(int observed) {
             return new PromptDelivery(request, requestNanos, replyNanos, Math.max(copies, observed));
         }
+    }
+
+    synchronized int presentations() {
+        return presentations;
     }
 
     synchronized boolean hasRequests() {

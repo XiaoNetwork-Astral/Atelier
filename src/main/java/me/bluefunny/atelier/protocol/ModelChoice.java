@@ -7,21 +7,12 @@ import java.util.Locale;
 import com.google.gson.JsonObject;
 
 /** A model and the controls actually advertised by the connected service. */
-public record ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers,
+public record ModelChoice(String id, List<String> efforts, String defaultEffort, List<Tier> tiers,
         boolean images, int contextWindow) {
-    public ModelChoice(String id, String name, List<String> efforts, String defaultEffort, List<Tier> tiers,
-            boolean images) {
-        this(id, name, efforts, defaultEffort, tiers, images, 0);
-    }
-
     public record Tier(String id, String name) {
         public String display() {
             return name.toLowerCase(Locale.ROOT);
         }
-    }
-
-    public ModelChoice(String id, String name, List<String> efforts, String defaultEffort) {
-        this(id, name, efforts, defaultEffort, List.of(), false);
     }
 
     public String display() {
@@ -32,9 +23,6 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
         tiers = List.copyOf(tiers);
         if (id.isBlank()) {
             throw new IllegalArgumentException("Missing model ID");
-        }
-        if (name.isBlank()) {
-            name = id;
         }
 
         efforts = List.copyOf(efforts);
@@ -84,7 +72,7 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
             }
         }
 
-        return new ModelChoice(id, text(model, subscription ? "display_name" : "displayName"), levels,
+        return new ModelChoice(id, levels,
                 text(model, "defaultReasoningEffort", "default_reasoning_level", "default_reasoning_effort"), tiers,
                 ModelImages.supports(model), contextWindow(model));
     }
@@ -97,17 +85,18 @@ public record ModelChoice(String id, String name, List<String> efforts, String d
             }
             var source = key.isEmpty() ? model : model.getAsJsonObject(key);
             for (String name : List.of("context_window", "contextWindow", "context_length", "contextLength",
-                    "max_context_tokens", "max_input_tokens", "maxInputTokens", "inputTokenLimit")) {
+                    "max_context_tokens", "maxContextTokens", "max_input_tokens", "maxInputTokens",
+                    "input_token_limit", "inputTokenLimit")) {
                 var value = source.get(name);
                 if (value == null || !value.isJsonPrimitive()) {
                     continue;
                 }
                 try {
-                    int limit = Integer.parseInt(value.getAsString());
+                    int limit = value.getAsBigDecimal().intValueExact();
                     if (limit > 0 && (smallest == 0 || limit < smallest)) {
                         smallest = limit;
                     }
-                } catch (NumberFormatException ignored) {
+                } catch (NumberFormatException | ArithmeticException ignored) {
                     // Unknown metadata is not a capacity claim.
                 }
             }

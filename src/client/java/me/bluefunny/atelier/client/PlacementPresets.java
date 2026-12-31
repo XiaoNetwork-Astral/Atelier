@@ -2,78 +2,172 @@ package me.bluefunny.atelier.client;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.google.gson.Strictness;
 
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 
+import me.bluefunny.atelier.config.Toml;
 import me.bluefunny.atelier.edit.PlacementRules;
 
 public final class PlacementPresets {
+    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+
     private final Path path;
+    private final Path legacy;
     private JsonObject overrides = new JsonObject();
     private boolean unreadable;
 
     public PlacementPresets(Path path) {
-        this.path = path;
-        if (Files.isRegularFile(path)) {
-            try (var reader = Files.newBufferedReader(path)) {
-                overrides = JsonParser.parseReader(reader).getAsJsonObject();
-            } catch (RuntimeException | IOException ex) {
-                unreadable = true;
-            }
+        this(path, null);
+    }
+
+    public PlacementPresets(Path path, Path legacy) {
+        this.path = path.toAbsolutePath();
+        this.legacy = legacy == null ? null : legacy.toAbsolutePath();
+        try {
+            overrides = read(true);
+        } catch (IOException | RuntimeException failure) {
+            unreadable = true;
         }
+    }
+
+    private JsonObject read(boolean migrate) throws IOException {
+        var rules = Toml.read(path);
+        if (rules != null) {
+            return checkedRules(rules, false);
+        }
+        if (legacy == null || Files.notExists(legacy, LinkOption.NOFOLLOW_LINKS)) {
+            return new JsonObject();
+        }
+        if (!Files.isRegularFile(legacy, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(legacy.getParent())) {
+            throw new IOException("Invalid legacy placement rule file");
+        }
+
+        try (var reader = Files.newBufferedReader(legacy)) {
+            rules = checkedRules(JSON.fromJson(reader, JsonObject.class), true);
+        }
+        if (migrate) {
+            Toml.write(path, rules);
+        }
+        return rules;
     }
 
     public boolean unreadable() {
         return unreadable;
     }
 
-    private static JsonObject states(JsonObject rule) {
-        var copy = rule.deepCopy();
-        copy.keySet().removeIf(k -> k.equals("$nbt") || k.startsWith("$text"));
-        return copy;
+    private static boolean retired(String field) {
+        return field.equals("$nbt") || field.startsWith("$text");
+    }
+
+    private static JsonObject checkedRules(JsonObject rules, boolean fromLegacy) throws IOException {
+        if (rules == null) {
+            throw new IOException("Invalid placement rules");
+        }
+        for (var value : rules.asMap().values()) {
+            if (!(value instanceof JsonObject rule)) {
+                throw new IOException("Expected a placement rule table");
+            }
+            checkRule(rule, fromLegacy);
+        }
+        return rules;
+    }
+
+    private static void checkRule(JsonObject rule, boolean allowRetiredNonScalars) throws IOException {
+        var fields = rule.entrySet().iterator();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            String key = field.getKey();
+            var value = field.getValue();
+            boolean isRetired = retired(key);
+            if ((!isRetired || !allowRetiredNonScalars) && !value.isJsonPrimitive()) {
+                throw new IOException("Expected a scalar placement setting");
+            }
+            if (isRetired) {
+                fields.remove();
+            } else if (key.equals("$wax") && !"true".equalsIgnoreCase(value.getAsString())
+                    && !"false".equalsIgnoreCase(value.getAsString())) {
+                throw new IOException("Invalid placement wax setting");
+            }
+        }
+    }
+
+    private static String editorValue(String field, JsonElement value) {
+        return field.equals("$wax") ? Boolean.toString(value.getAsBoolean()) : value.getAsString();
+    }
+
+    JsonObject getOverride(String id) {
+        var rule = overrides.getAsJsonObject(id);
+        if (rule == null) {
+            return null;
+        }
+        var result = new JsonObject();
+        rule.entrySet()
+                .forEach(field -> result.addProperty(field.getKey(), editorValue(field.getKey(), field.getValue())));
+        return result;
     }
 
     public JsonObject get(Block block) {
-        String key = PlacementRules.id(block);
-        var value = overrides.get(key);
-        return value == null
-                ? PlacementRules.defaults(block)
-                : value.isJsonObject() ? states(value.getAsJsonObject()) : new JsonObject();
+        var rule = getOverride(PlacementRules.id(block));
+        return rule == null ? PlacementRules.defaults(block) : rule;
     }
 
     public boolean save(Block block, JsonObject rule) {
-        if (unreadable && block != null) {
+        return block == null
+                ? saveOverride(null, null, null)
+                : saveOverride(PlacementRules.id(block), rule, PlacementRules.defaults(block));
+    }
+
+    boolean saveOverride(String id, JsonObject rule, JsonObject defaults) {
+        JsonObject updated;
+        try {
+            updated = read(false);
+            unreadable = false;
+        } catch (IOException | RuntimeException failure) {
+            unreadable = true;
             return false;
-        }
-        JsonObject updated = block == null ? new JsonObject() : overrides.deepCopy();
-        if (block != null) {
-            String key = PlacementRules.id(block);
-            rule = states(rule);
-            if (rule.equals(PlacementRules.defaults(block))) {
-                updated.remove(key);
-            } else {
-                updated.add(key, rule.deepCopy());
-            }
         }
 
         try {
-            Files.createDirectories(path.getParent());
-            var temporary = path.resolveSibling(path.getFileName() + ".tmp");
-            Files.writeString(temporary, updated.toString());
-            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            if (id == null) {
+                updated = new JsonObject();
+            } else {
+                var candidate = rule.deepCopy();
+                checkRule(candidate, true);
+                if (matchesDefaults(candidate, defaults)) {
+                    updated.remove(id);
+                } else {
+                    updated.add(id, candidate);
+                }
+            }
+            Toml.write(path, updated);
             overrides = updated;
-            unreadable = false;
             return true;
-        } catch (IOException e) {
+        } catch (IOException | SecurityException failure) {
             return false;
         }
+    }
+
+    private static boolean matchesDefaults(JsonObject rule, JsonObject defaults) {
+        if (rule.size() != defaults.size()) {
+            return false;
+        }
+        for (var field : defaults.entrySet()) {
+            var value = rule.get(field.getKey());
+            if (value == null || !editorValue(field.getKey(), value).equals(field.getValue().getAsString())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public void attach(JsonObject args) {
@@ -109,8 +203,12 @@ public final class PlacementPresets {
         String spec = part.get("block").getAsString();
         int bracket = spec.indexOf('[');
         var id = ResourceLocation.tryParse((bracket < 0 ? spec : spec.substring(0, bracket)).strip());
-        if (id != null && overrides.has(id.toString()) && BuiltInRegistries.BLOCK.containsKey(id)) {
-            active.add(id.toString(), get(BuiltInRegistries.BLOCK.getValue(id)));
+        if (id != null) {
+            String key = id.toString();
+            var rule = overrides.get(key);
+            if (rule != null && BuiltInRegistries.BLOCK.containsKey(id)) {
+                active.add(key, rule.deepCopy());
+            }
         }
     }
 }
