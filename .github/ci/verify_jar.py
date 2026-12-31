@@ -11,6 +11,8 @@ from zipfile import ZipFile
 MINECRAFT = "26.3"
 JAVA = 25
 NAMESPACE = "official"
+ICON = "assets/atelier/icon.png"
+ICON_SHA256 = "1546062312db23dc61cac7c5adab892b30aa08ec4dc3d773f76d0ed903d44a60"
 
 
 def require(ok, description):
@@ -55,8 +57,11 @@ def verify(path, number):
                 side = classes[owner]
             else:
                 require(name == manifest or name in resources, f"Unexpected resource: {name}")
-                require(name.endswith((".json", ".vsh", ".fsh", ".glsl", ".version")) or name == manifest,
-                        f"Unreviewed resource type: {name}")
+                if name == ICON:
+                    require(hashlib.sha256(data).hexdigest() == ICON_SHA256, "Unexpected Atelier icon content")
+                else:
+                    require(name.endswith((".json", ".vsh", ".fsh", ".glsl", ".version")) or name == manifest,
+                            f"Unreviewed resource type: {name}")
                 if name in ("fabric.mod.json", "atelier.version", manifest):
                     metadata[name] = data
                 side = resources.get(name)
@@ -65,6 +70,7 @@ def verify(path, number):
 
         require(classes.keys() <= files and resources.keys() <= files, "Missing production classes or resources")
         mod = json.loads(metadata["fabric.mod.json"])
+        require(mod.get("icon") == ICON and ICON in files, "Missing or misdeclared Atelier icon")
         version = mod["version"]
         suffix = f"ci.{number}" if number else "dev"
         require(mod["id"] == "atelier" and "jars" not in mod, "Unexpected mod identity or bundled JAR")
