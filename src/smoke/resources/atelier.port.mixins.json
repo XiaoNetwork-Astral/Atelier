@@ -2,7 +2,8 @@
   "required": true,
   "package": "me.bluefunny.atelier.port.mixin",
   "compatibilityLevel": "JAVA_25",
+  "mixins": ["CpuClockMixin", "NbtLoadTrialMixin"],
   "server": ["QueueAccessMixin"],
-  "client": ["HideWindow", "IsolateMouse", "Mute"],
+  "client": ["ChunkRequestMixin", "HideWindow", "WindowFrameMixin", "IsolateMouse", "Mute"],
   "injectors": {"defaultRequire": 1}
 }

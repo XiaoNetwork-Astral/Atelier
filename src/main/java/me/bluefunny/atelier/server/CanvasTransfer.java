@@ -1,6 +1,9 @@
 package me.bluefunny.atelier.server;
 
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.BitSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,23 +21,46 @@ import net.minecraft.world.level.block.state.BlockState;
 import me.bluefunny.atelier.axiom.AxiomCanvas;
 import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.axiom.CanvasPages;
+import me.bluefunny.atelier.edit.BlockImage;
 import me.bluefunny.atelier.edit.BuildPlan;
-import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Per-player, per-world transfer. Only the final packet can submit a plan. */
 final class CanvasTransfer implements AutoCloseable {
+    enum End {
+        EXPIRED("The Axiom workspace expired between pages. Read it again."),
+        CHANGED("The Axiom workspace or its permissions changed. Read it again."),
+        CANCELLED("The Axiom workspace was closed."),
+        FAILED("The Axiom workspace was discarded after a processing failure."),
+        COMPLETE("The Axiom transfer already finished. Read it again for a new calculation.");
+
+        private final String message;
+
+        End(String message) {
+            this.message = message;
+        }
+
+        IllegalStateException failure() {
+            return new IllegalStateException(message);
+        }
+    }
+
     final UUID id = UUID.randomUUID();
     final JsonObject parameters;
     final String conversation;
     private final ServerPlayer owner;
+    private final BlockBox area;
     private final List<BlockBox> pages;
     private final List<String> revisions = new ArrayList<>();
     private final AxiomTool tool;
+    private final boolean metadataOnly;
+    private final boolean writesBiomes;
+    private Set<String> analyzed;
     private final Map<BlockPos, BlockState> overlay;
     private final BooleanSupplier stale;
-    private final Set<AxiomTool> required;
+    final AxiomTool.Instruments required;
     private SiteMarks.Inspection watch;
     private BuildPlan.Workspace output;
     private long expires;
@@ -51,36 +77,133 @@ final class CanvasTransfer implements AutoCloseable {
         parameters = args.deepCopy();
         conversation = Values.required(args, "conversation");
         tool = AxiomTool.check(args, AxiomTool.find(Values.required(args, "op")).edit());
-        var area = Values.box(args);
-        WorldSurvey.checkRegion(owner, area);
-        required = AxiomCanvas.tools(args);
-        required.forEach(t -> t.require(owner));
-        if (tool.edit() && !NativeBatch.canBuild(owner)) {
-            throw new IllegalStateException("Axiom building permission is required");
+        metadataOnly = tool.metadataOnly(args);
+        writesBiomes = tool == AxiomTool.BIOME_PAINTER || tool == AxiomTool.SET_BIOME;
+        if (tool == AxiomTool.ANALYZE && !args.has("review") && !args.has("selector")
+                && !(args.has("config") && Values.flag(args.getAsJsonObject("config"), "blockEntitiesOnly", false))
+                && Values.integer(args, "biomeOffset", 0, 0, Integer.MAX_VALUE) == 0) {
+            analyzed = new HashSet<>();
         }
-        pages = CanvasPages.split(area);
+        required = AxiomTool.instruments(args);
+        required.require(owner);
+        if (metadataOnly) {
+            area = null;
+            pages = List.of();
+        } else {
+            area = Values.box(args);
+            WorldSurvey.checkRegion(owner, area);
+            pages = CanvasPages.split(area);
+        }
         if (tool.edit()) {
             Values.id(args, "request");
             parameters.addProperty("instrument", tool.id());
         }
-        watch = marks.new Inspection();
+        if (!metadataOnly) {
+            watch = marks.new Inspection();
+        }
         touch();
+    }
+
+    private WorldSurvey inspect(WorldSurvey world, SiteMarks.Inspection inspection) {
+        int fields = writesBiomes
+                ? Fields.ALL
+                : tool == AxiomTool.ANALYZE ? Fields.STATE | Fields.BIOME : tool.edit() ? Fields.BLOCK : Fields.STATE;
+        return world.withProjection(overlay).inspect((chunk, pos) -> inspection.source(chunk, pos, fields));
+    }
+
+    private static String entityPresence(BlockBox page, WorldSurvey view) {
+        var bits = new BitSet();
+        int offset = 0;
+        for (var pos : BlockPos.betweenClosed(page.min(), page.max())) {
+            int presence = entityPresence(view, pos);
+            if ((presence & 1) != 0) {
+                bits.set(offset);
+            }
+            if ((presence & 2) != 0) {
+                bits.set(offset + 1);
+            }
+            offset += 2;
+        }
+        return Base64.getEncoder().encodeToString(bits.toByteArray());
+    }
+
+    private static int entityPresence(WorldSurvey view, BlockPos pos) {
+        var chunk = view.chunk(pos);
+        if (chunk == null) {
+            return 3;
+        }
+
+        try {
+            var live = chunk.getBlockState(pos);
+            var edit = view.planned(pos);
+            if (edit == null) {
+                return BlockImage.liveEntity(chunk, pos, live) == null ? 0 : 1;
+            }
+
+            var target = edit.target();
+            if (target.entityIssue() != null) {
+                return target.entityIssue() == BlockImage.EntityIssue.MISSING ? 2 : 3;
+            }
+            if (target.data() != null) {
+                return 1;
+            }
+            if (target.state().getBlock() == live.getBlock()) {
+                var entity = BlockImage.liveEntity(chunk, pos, live);
+                if (target.state() == live
+                        || entity != null && BlockImage.compatibleEntity(entity, pos, target.state())) {
+                    return entity == null ? 0 : 1;
+                }
+            }
+            return BlockImage.createEntity(pos, target.state()) == null ? 0 : 1;
+        } catch (BlockImage.EntityUnavailable unavailable) {
+            return unavailable.issue() == BlockImage.EntityIssue.MISSING ? 2 : 3;
+        }
+    }
+
+    private String revision(BlockBox bounds, WorldSurvey view, String presence) {
+        return AxiomCanvas.revision(bounds, view, writesBiomes).concat(presence);
+    }
+
+    void finishAnalysis(SiteMarks marks, SiteMarks.Scope scope) {
+        if (analyzed != null && queryComplete() && !watch.sourceChanged()) {
+            marks.observeBiomes(scope, conversation, watch.read);
+        }
     }
 
     private void touch() {
         expires = WorkOrigin.level(owner).getGameTime() + 1200;
     }
 
-    boolean expired(long now) {
-        return closed || !reading && now >= expires || stale.getAsBoolean() || !watch.changed.isEmpty()
-                || tool.edit() && !NativeBatch.canBuild(owner) || required.stream().anyMatch(t -> !t.allowed(owner));
+    private End inactiveReason(long now) {
+        if (closed) {
+            return End.CANCELLED;
+        }
+        if (stale.getAsBoolean() || watch != null && !watch.changed.isEmpty()) {
+            return End.CHANGED;
+        }
+        return !reading && now >= expires ? End.EXPIRED : null;
+    }
+
+    End endReason(long now) {
+        var end = inactiveReason(now);
+        if (end == null && !required.allowed(owner)) {
+            return End.CHANGED;
+        }
+        return end;
     }
 
     private void requireCurrent(ServerPlayer player) {
-        if (player != owner || expired(WorkOrigin.level(player).getGameTime())) {
-            throw new IllegalStateException("The Axiom workspace expired or changed. Read it again.");
+        if (player != owner) {
+            throw new IllegalStateException("The Axiom workspace belongs to a different player");
         }
-        WorldSurvey.checkRegion(player, Values.box(parameters));
+        if (!metadataOnly) {
+            WorldSurvey.checkRegion(player, area);
+        }
+        required.require(player);
+        var end = inactiveReason(WorkOrigin.level(player).getGameTime());
+        if (end != null) {
+            throw end.failure();
+        }
     }
 
     private void checkPacket(ServerPlayer player, JsonObject packet) {
@@ -92,6 +215,12 @@ final class CanvasTransfer implements AutoCloseable {
 
     CompletableFuture<JsonObject> read(ServerPlayer player, JsonObject packet) {
         checkPacket(player, packet);
+        if (metadataOnly) {
+            var reply = new JsonObject();
+            reply.addProperty("metadataOnly", true);
+            return CompletableFuture.completedFuture(reply);
+        }
+
         int index = revisions.size();
         if (index >= pages.size() || index != Values.integer(packet, "partIndex", 0, 0, pages.size() - 1)) {
             throw new IllegalStateException("Out-of-order Axiom scene page");
@@ -102,13 +231,26 @@ final class CanvasTransfer implements AutoCloseable {
         return WorldSurvey.readPage(player, bounds, () -> closed || stale.getAsBoolean() || !watch.changed.isEmpty())
                 .thenApply(world -> {
                     requireCurrent(player);
-                    var view = world.withProjection(overlay).inspect(watch::source);
+                    var view = inspect(world, watch);
                     var reply = AxiomCanvas.scene(bounds, tool, view);
                     if (reply.has("error") || reply.get("unknown").getAsInt() != 0) {
                         throw new IllegalStateException("Every Axiom page must be fully loaded before calculation");
                     }
 
-                    revisions.add(tool.edit() ? AxiomCanvas.revision(bounds, view) : "");
+                    if (analyzed != null) {
+                        reply.getAsJsonObject("biomeNames").entrySet()
+                                .forEach(e -> analyzed.add(e.getValue().getAsString()));
+                        if (analyzed.size() > AxiomCanvas.CLASS_PAGE
+                                || reply.getAsJsonArray("biomes").asList().stream().anyMatch(b -> b.getAsInt() < 0)) {
+                            analyzed = null;
+                        }
+                    }
+                    var presence = "";
+                    if (tool.stateOnlyTransform(parameters)) {
+                        presence = entityPresence(bounds, view);
+                        reply.addProperty("entityPresence", presence);
+                    }
+                    revisions.add(tool.edit() ? revision(bounds, view, presence) : "");
                     reply.addProperty("canvas", id.toString());
                     reply.addProperty("partIndex", index);
                     reply.addProperty("lastPart", pages.size() == revisions.size());
@@ -135,7 +277,7 @@ final class CanvasTransfer implements AutoCloseable {
         }
 
         if (output == null) {
-            output = new BuildPlan.Workspace(parameters);
+            output = new BuildPlan.Workspace(WorkOrigin.level(player), parameters);
         }
         output.append(pages.get(index), Values.required(packet, "data"));
         received++;
@@ -153,8 +295,8 @@ final class CanvasTransfer implements AutoCloseable {
                 if (cancelled.getAsBoolean() || stale.getAsBoolean()) {
                     throw new IllegalStateException("Axiom projection or permissions changed during submission");
                 }
-                WorldSurvey.checkRegion(player, Values.box(parameters));
-                required.forEach(t -> t.require(player));
+                WorldSurvey.checkRegion(player, area);
+                required.require(player);
             }
 
             private CompletableFuture<Boolean> advance() {
@@ -162,8 +304,9 @@ final class CanvasTransfer implements AutoCloseable {
                 var bounds = pages.get(next);
                 return WorldSurvey.readPage(player, bounds, cancelled).thenApply(world -> {
                     guard();
-                    var view = world.withProjection(overlay).inspect(inspection::source);
-                    if (!revisions.get(next).equals(AxiomCanvas.revision(bounds, view))) {
+                    var view = inspect(world, inspection);
+                    var presence = tool.stateOnlyTransform(parameters) ? entityPresence(bounds, view) : "";
+                    if (!revisions.get(next).equals(revision(bounds, view, presence))) {
                         throw new IllegalStateException("Axiom workspace changed during calculation. Read it again.");
                     }
                     return ++next < pages.size();
@@ -177,8 +320,10 @@ final class CanvasTransfer implements AutoCloseable {
     public void close() {
         if (!closed) {
             closed = true;
-            watch.close();
-            watch = null;
+            if (watch != null) {
+                watch.close();
+                watch = null;
+            }
         }
     }
 }

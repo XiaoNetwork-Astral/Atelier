@@ -1,12 +1,13 @@
 package me.bluefunny.atelier.protocol;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -17,6 +18,8 @@ import com.google.gson.JsonObject;
 /** Filters Codex thread items into the messages that belong in the player transcript. */
 public final class CodexTranscript {
     private static final int SELECTION_LIMIT = 64;
+    private static final int RECENT_ITEMS = 8192;
+    private static final int RECENT_ANSWERS = 256;
 
     public record Entry(String id, boolean user, String text, String clientId, String model) {
         public Entry(String id, boolean user, String text, String clientId) {
@@ -24,10 +27,19 @@ public final class CodexTranscript {
         }
     }
 
-    private final Set<String> seenIds = new HashSet<>();
+    record Reply(String turn, String item) {
+    }
+
+    private final LinkedHashMap<String, Boolean> seenItems = new LinkedHashMap<>();
+    private final Set<String> answeredTurns = new LinkedHashSet<>();
     private final Map<String, Submission> selections = new LinkedHashMap<>();
     private String currentSelection;
     private long userVersion;
+
+    void clearSelection() {
+        currentSelection = null;
+        userVersion++;
+    }
 
     void rewind(long id) {
         selections.values().removeIf(selection -> selection.id >= id);
@@ -40,7 +52,10 @@ public final class CodexTranscript {
         var selection = message.context();
         selection.addProperty("clientUserMessageId", clientId);
         String text = message.text();
-        int end = text.offsetByCodePoints(0, Math.min(160, text.codePointCount(0, text.length())));
+        int end = 0;
+        for (int points = 0; points < 160 && end < text.length(); points++) {
+            end += Character.charCount(text.codePointAt(end));
+        }
         String excerpt = end == text.length() ? text : text.substring(0, end) + "…";
         selections.put(clientId, new Submission(message.id(), excerpt, selection, userVersion));
         if (selections.size() > SELECTION_LIMIT) {
@@ -162,86 +177,135 @@ public final class CodexTranscript {
     }
 
     /**
-     * Adds visible messages from a {@code thread/read} response in turn and item order. Messages already seen through
-     * live events are omitted, so this can safely fill a transcript after reconnecting.
+     * Adds visible messages from history in turn and item order. Messages already seen through live events are omitted,
+     * so this can safely fill a transcript after reconnecting.
      */
     public List<Entry> history(JsonObject thread) {
         List<Entry> entries = new ArrayList<>();
-        history(thread, entries::add, ignored -> {
+        history(thread, entries::add, (turn, item) -> {
         }, () -> {
         });
         return List.copyOf(entries);
     }
 
-    void history(JsonObject thread, Consumer<Entry> output,
-            Consumer<String> answered, Runnable compacted) {
+    Reply history(JsonObject thread, Consumer<Entry> output, BiConsumer<String, String> answered, Runnable compacted) {
         JsonArray turns = array(thread, "turns");
-        if (turns == null) {
-            return;
-        }
+        return turns == null ? null : history(turns, turns.size(), output, answered, compacted, null);
+    }
 
-        for (JsonElement turnElement : turns) {
+    // A checkpoint has no output sink: record item IDs without decoding the remembered messages.
+    private Reply history(JsonArray turns, int limit, Consumer<Entry> output, BiConsumer<String, String> answered,
+            Runnable compacted, BiConsumer<String, String> checkpointUserItem) {
+        boolean emit = output != null;
+        Reply activeReply = null;
+        for (int i = 0; i < limit; i++) {
+            var turnElement = turns.get(i);
             if (!turnElement.isJsonObject()) {
                 continue;
             }
             var turn = turnElement.getAsJsonObject();
-            String model = string(turn, "model");
             JsonArray items = array(turn, "items");
             if (items == null) {
                 continue;
             }
 
-            boolean reply = false;
-            for (JsonElement itemElement : items) {
+            String model = emit ? string(turn, "model") : null;
+            String turnId = string(turn, "id");
+            String status = string(turn, "status");
+            boolean completed = "completed".equals(status);
+            String reply = null;
+            for (var itemElement : items) {
                 if (!itemElement.isJsonObject()) {
                     continue;
                 }
 
                 var item = itemElement.getAsJsonObject();
-                if ("contextCompaction".equals(string(item, "type"))) {
-                    if ("completed".equals(string(turn, "status")) && completeCompaction(item)) {
+                String type = string(item, "type");
+                if ("contextCompaction".equals(type)) {
+                    if (completed && completeCompaction(item) && emit) {
                         compacted.run();
                     }
 
                     continue;
                 }
-                var entry = accept(item, model);
-                if (entry.isPresent()) {
-                    output.accept(entry.get());
-                    reply = !entry.get().user();
+                if ("userMessage".equals(type)) {
+                    reply = null;
+                }
+                String id = messageId(item, type);
+                if (id == null) {
+                    continue;
+                }
+                if (!emit) {
+                    if (checkpointUserItem != null && "userMessage".equals(type)) {
+                        checkpointUserItem.accept(id, clientId(item));
+                    }
+                    rememberItem(id, false);
+                    continue;
+                }
+                var seen = seenItems.get(id);
+                if (Boolean.FALSE.equals(seen) || withheld(item, type, id)) {
+                    continue;
+                }
+                if (seen != null) {
+                    // A reply seen live is still evidence when its completed turn is reread.
+                    if ("agentMessage".equals(type)) {
+                        reply = id;
+                    }
+                    continue;
+                }
+                var entry = visibleMessage(item, type, id, model);
+                if (entry != null) {
+                    rememberItem(id, true);
+                    output.accept(entry);
+                    if (!entry.user()) {
+                        reply = id;
+                    }
                 }
             }
 
-            if (reply && "completed".equals(string(turn, "status"))) {
-                answered.accept(string(turn, "id"));
+            if (completed && (!emit || reply != null) && remember(answeredTurns, turnId, RECENT_ANSWERS) && emit) {
+                answered.accept(turnId, reply);
+            }
+            if ("inProgress".equals(status)) {
+                activeReply = reply == null ? null : new Reply(turnId, reply);
             }
         }
+        return activeReply;
     }
 
     boolean pendingCompaction(String id) {
-        return id != null && !id.isBlank() && !seenIds.contains(id);
+        return id != null && !id.isBlank() && !seenItems.containsKey(id);
     }
 
     boolean completeCompaction(JsonObject item) {
         var status = string(item, "status");
         var id = string(item, "id");
         return (status == null || status.equals("completed")) && (!item.has("error") || item.get("error").isJsonNull())
-                && pendingCompaction(id) && seenIds.add(id);
+                && rememberItem(id, false);
     }
 
     /** A resumed thread can coalesce steers. Keep the player's exact lines through the last completed turn. */
     public boolean rememberThrough(JsonObject thread, String id) {
-        if (id.isBlank() || !thread.has("turns")) {
+        return rememberThrough(thread, id, null);
+    }
+
+    public boolean rememberThrough(JsonObject thread, String id, BiConsumer<String, String> userItem) {
+        var turns = array(thread, "turns");
+        if (id == null || id.isBlank() || turns == null) {
             return false;
         }
-        var prefix = new JsonArray();
-        for (var item : thread.getAsJsonArray("turns")) {
-            prefix.add(item);
-            if (id.equals(string(item.getAsJsonObject(), "id"))) {
-                var covered = new JsonObject();
-                covered.add("turns", prefix);
-                history(covered);
-                return true;
+        for (int i = 0; i < turns.size(); i++) {
+            var value = turns.get(i);
+            if (value.isJsonObject()) {
+                var turn = value.getAsJsonObject();
+                var status = string(turn, "status");
+                if (id.equals(string(turn, "id")) && (status == null || switch (status) {
+                    case "completed", "interrupted", "failed" -> true;
+                    default -> false;
+                })) {
+                    history(turns, i + 1, null, null, null, userItem);
+                    return true;
+                }
             }
         }
 
@@ -250,44 +314,81 @@ public final class CodexTranscript {
 
     /** Accepts the {@code params.item} payload of an {@code item/completed} notification. */
     public Optional<Entry> accept(JsonObject item) {
-        return accept(item, null);
-    }
-
-    private Optional<Entry> accept(JsonObject item, String turnModel) {
-        if (item == null) {
+        String type = string(item, "type");
+        String id = messageId(item, type);
+        if (id == null || withheld(item, type, id) || seenItems.containsKey(id)) {
             return Optional.empty();
         }
-        String type = string(item, "type");
+        var entry = visibleMessage(item, type, id, null);
+        if (entry != null) {
+            rememberItem(id, true);
+        }
+        return Optional.ofNullable(entry);
+    }
+
+    private static String messageId(JsonObject item, String type) {
         if (!"userMessage".equals(type) && !"agentMessage".equals(type)) {
-            return Optional.empty();
+            return null;
         }
 
         String id = string(item, "id");
-        if (id == null || id.isEmpty() || !seenIds.add(id)) {
-            return Optional.empty();
-        }
+        return id == null || id.isBlank() ? null : id;
+    }
 
+    private boolean withheld(JsonObject item, String type, String id) {
+        if (!"agentMessage".equals(type) || !isModeratedAway(item)) {
+            return false;
+        }
+        if (!rememberItem(id, false)) {
+            seenItems.replace(id, false);
+        }
+        return true;
+    }
+
+    private boolean rememberItem(String id, boolean visible) {
+        if (id == null || id.isBlank() || seenItems.putIfAbsent(id, visible) != null) {
+            return false;
+        }
+        if (seenItems.size() > RECENT_ITEMS) {
+            seenItems.pollFirstEntry();
+        }
+        return true;
+    }
+
+    private static boolean remember(Set<String> ids, String id, int limit) {
+        if (id == null || id.isBlank() || !ids.add(id)) {
+            return false;
+        }
+        if (ids.size() > limit) {
+            var oldest = ids.iterator();
+            oldest.next();
+            oldest.remove();
+        }
+        return true;
+    }
+
+    private static Entry visibleMessage(JsonObject item, String type, String id, String turnModel) {
         if ("userMessage".equals(type)) {
             String text = userText(array(item, "content"));
             if (text.isEmpty()) {
-                return Optional.empty();
+                return null;
             }
 
-            String clientId = string(item, "clientId");
-            return Optional.of(new Entry(id, true, text,
-                    clientId != null ? clientId : string(item, "clientUserMessageId")));
+            return new Entry(id, true, text, clientId(item));
         }
 
-        if (isModeratedAway(item)) {
-            return Optional.empty();
-        }
         String text = string(item, "text");
         if (text == null || text.isEmpty()) {
-            return Optional.empty();
+            return null;
         }
 
         String model = string(item, "model");
-        return Optional.of(new Entry(id, false, text, null, model == null || model.isBlank() ? turnModel : model));
+        return new Entry(id, false, text, null, model == null || model.isBlank() ? turnModel : model);
+    }
+
+    private static String clientId(JsonObject item) {
+        String id = string(item, "clientId");
+        return id == null || id.isBlank() ? string(item, "clientUserMessageId") : id;
     }
 
     private static boolean isModeratedAway(JsonObject item) {

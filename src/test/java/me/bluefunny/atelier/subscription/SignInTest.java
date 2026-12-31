@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.subscription;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import me.bluefunny.atelier.AtelierPaths;
+import me.bluefunny.atelier.bridge.PrivateFile;
 
 final class SignInTest {
     private static final String FIRST_CLIENT = "oaiapp_synthetic_one";
@@ -57,6 +59,7 @@ final class SignInTest {
     private static final String SCOPES = "openid profile email offline_access resource.invoke" +
             " chatgpt.tokens.use.direct";
     private static final String CODE = "synthetic-callback-code";
+    private static final String LOGIN_FILE = "chatgpt-login.json";
     private static KeyPair signingKey;
 
     @TempDir
@@ -74,18 +77,6 @@ final class SignInTest {
     @BeforeEach
     void createRegistrationDirectory() throws IOException {
         directory = Files.createTempDirectory(temporaryDirectory, "registration-");
-    }
-
-    @Test
-    void browserMessagesUseTheSamePunctuationAsGameLabels() {
-        for (var result : SignInPage.Result.values()) {
-            for (var chinese : new boolean[]{true, false}) {
-                for (var value : List.of(result.title(chinese), result.message(chinese))) {
-                    assertFalse(value.isBlank());
-                    assertFalse(value.contains("。") || value.endsWith(".") || value.contains(". "), value);
-                }
-            }
-        }
     }
 
     @Test
@@ -144,6 +135,7 @@ final class SignInTest {
         assertFalse(persisted.contains(provider.token));
         try (var restarted = provider.signIn(AtelierPaths.registrations(home))) {
             assertEquals(account, restarted.accounts().getFirst());
+            assertNull(restarted.restore());
             assertNull(restarted.activeAccount());
             var attempt = restarted.begin(account.id(), true);
             var authorize = form(attempt.uri().getRawQuery());
@@ -162,6 +154,213 @@ final class SignInTest {
     }
 
     @Test
+    void restoresTheLastAuthorizedAccountRatherThanTheLastRegisteredAccount() throws Exception {
+        var provider = new Provider();
+        SignIn.Account selected;
+        try (var signIn = provider.signIn(directory)) {
+            var first = login(signIn, provider, null, FIRST_CLIENT, SUBJECT);
+            assertTrue(await(signIn.signOut()));
+            login(signIn, provider, null, SECOND_CLIENT, "another-subject");
+            assertTrue(await(signIn.signOut()));
+
+            provider.displayName = "Example";
+            selected = login(signIn, provider, first.id(), FIRST_CLIENT, SUBJECT);
+            assertEquals(first.id(), selected.id());
+            assertEquals("Example", selected.label());
+        }
+
+        var saved = Files.readString(directory.resolve(LOGIN_FILE));
+        var json = OpenAiIdentity.parseObject(saved);
+        assertEquals("synthetic-access", OpenAiIdentity.string(json, "access_token"));
+        assertEquals("synthetic-refresh", OpenAiIdentity.string(json, "refresh_token"));
+        assertFalse(saved.contains(provider.token));
+        assertFalse(saved.contains(SUBJECT));
+        try (var reopened = provider.signIn(directory)) {
+            assertEquals(selected, reopened.restore());
+            assertNotEquals(reopened.accounts().getLast().id(), reopened.activeAccount().id());
+            assertTrue(reopened.hasPlanAccess());
+            assertEquals("synthetic-access", await(reopened.accessToken()));
+            assertEquals(3, provider.codeCalls.get());
+            assertEquals(0, provider.refreshCalls.get());
+        }
+    }
+
+    @Test
+    void closeAndReopenShareAnInFlightRefreshAndPersistRotatedCredentials() throws Exception {
+        var provider = new Provider();
+        provider.expiresIn = 10;
+        provider.refresh = new CompletableFuture<>();
+        try (var first = provider.signIn(directory); var second = provider.signIn(directory)) {
+            var account = login(first, provider, null, FIRST_CLIENT, SUBJECT);
+            provider.clock.now = provider.clock.instant().plusSeconds(15);
+            var oldRequest = first.accessToken();
+            first.close();
+            assertFalse(provider.refresh.isCancelled());
+            assertEquals(account, second.restore());
+            var newRequest = second.accessToken();
+            assertFalse(newRequest.isDone());
+            assertEquals(1, provider.refreshCalls.get());
+
+            provider.refresh.complete(tokenReply("rotated-access", "rotated-refresh", SCOPES, 3600, null));
+            assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, oldRequest);
+            assertEquals("rotated-access", await(newRequest));
+        }
+
+        try (var reopened = provider.signIn(directory)) {
+            assertEquals(reopened.accounts().getFirst(), reopened.restore());
+            assertEquals("rotated-access", await(reopened.accessToken()));
+            assertTrue(await(reopened.signOut()));
+            assertEquals("rotated-refresh", provider.revokeForm.get("token"));
+        }
+        assertEquals(1, provider.codeCalls.get());
+        assertEquals(1, provider.refreshCalls.get());
+    }
+
+    @Test
+    void corruptOrMismatchedLoginIsPreservedUntilExplicitReauthorization() throws Exception {
+        var provider = new Provider();
+        SignIn.Account account;
+        try (var first = provider.signIn(directory)) {
+            account = login(first, provider, null, FIRST_CLIENT, SUBJECT);
+        }
+
+        var file = directory.resolve(LOGIN_FILE);
+        var saved = OpenAiIdentity.parseObject(Files.readString(file));
+        saved.addProperty("client_id", SECOND_CLIENT);
+        for (var invalid : List.of(saved.toString(), "{\"access_token\":")) {
+            PrivateFile.write(file, invalid);
+            try (var reopened = provider.signIn(directory)) {
+                var failure = assertThrows(SignIn.Failure.class, reopened::restore);
+                assertEquals(SignIn.Reason.LOCAL_STORAGE, failure.reason());
+                assertNull(reopened.activeAccount());
+                assertEquals(invalid, PrivateFile.read(file));
+                var preferred = reopened.beginPreferred(false);
+                var authorize = form(preferred.uri().getRawQuery());
+                assertEquals(FIRST_CLIENT, authorize.get("client_id"));
+                provider.token = asToken(clientClaims(FIRST_CLIENT, authorize.get("nonce"), SUBJECT));
+                assertEquals(200, success(authorize, null).statusCode());
+                assertEquals(account, await(preferred.completion()));
+            }
+            try (var restarted = provider.signIn(directory)) {
+                assertEquals(account, restarted.restore());
+            }
+        }
+    }
+
+    @Test
+    void unreadableLoginIsPreservedAndCanBeRestoredAfterRepair() throws Exception {
+        var provider = new Provider();
+        provider.displayName = "Example";
+        SignIn.Account account;
+        try (var first = provider.signIn(directory)) {
+            account = login(first, provider, null, FIRST_CLIENT, SUBJECT);
+        }
+
+        var file = directory.resolve(LOGIN_FILE);
+        var saved = Files.readAllBytes(file);
+        var malformed = saved.clone();
+        int labelStart = new String(saved, StandardCharsets.UTF_8).indexOf("\"Example\"") + 1;
+        assertTrue(labelStart > 0);
+        malformed[labelStart] = (byte) 0x80;
+        for (var unreadable : List.of(new byte[1024 * 1024 + 1], malformed)) {
+            Files.write(file, unreadable);
+            try (var reopened = provider.signIn(directory)) {
+                var failure = assertThrows(SignIn.Failure.class, reopened::restore);
+                assertEquals(SignIn.Reason.LOCAL_STORAGE, failure.reason());
+                assertNull(reopened.activeAccount());
+                assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, reopened.accessToken());
+                assertArrayEquals(unreadable, Files.readAllBytes(file));
+
+                Files.write(file, saved);
+                assertEquals(account, reopened.restore());
+                assertEquals("synthetic-access", await(reopened.accessToken()));
+            }
+        }
+        assertEquals(1, provider.codeCalls.get());
+        assertEquals(0, provider.refreshCalls.get());
+    }
+
+    @Test
+    void unreadableLoginBlocksRefreshAndSignOutUntilRepair() throws Exception {
+        var provider = new Provider();
+        provider.expiresIn = 10;
+        provider.refresh = CompletableFuture.completedFuture(tokenReply("rotated-access", "rotated-refresh", SCOPES,
+                3600, null));
+        var file = directory.resolve(LOGIN_FILE);
+        try (var signIn = provider.signIn(directory)) {
+            var account = login(signIn, provider, null, FIRST_CLIENT, SUBJECT);
+            provider.clock.now = provider.clock.instant().plusSeconds(15);
+            var saved = Files.readAllBytes(file);
+            var unreadable = new byte[1024 * 1024 + 1];
+            Files.write(file, unreadable);
+
+            assertFailure(SignIn.Reason.LOCAL_STORAGE, signIn.accessToken());
+            assertFailure(SignIn.Reason.LOCAL_STORAGE, signIn.signOut());
+            assertArrayEquals(unreadable, Files.readAllBytes(file));
+            assertEquals(account, signIn.activeAccount());
+            assertEquals(0, provider.refreshCalls.get());
+            assertNull(provider.revokeForm);
+
+            Files.write(file, saved);
+            assertEquals("rotated-access", await(signIn.accessToken()));
+            assertEquals(1, provider.refreshCalls.get());
+            try (var restarted = provider.signIn(directory)) {
+                assertEquals(account, restarted.restore());
+                assertEquals("rotated-access", await(restarted.accessToken()));
+            }
+
+            assertTrue(await(signIn.signOut()));
+            assertEquals("rotated-refresh", provider.revokeForm.get("token"));
+            assertFalse(Files.exists(file));
+        }
+    }
+
+    @Test
+    void expiredLoginWithoutARefreshTokenIsClearedOnRestore() throws Exception {
+        var provider = new Provider();
+        provider.scopes = SCOPES.replace(" offline_access", "");
+        provider.expiresIn = 3;
+        provider.issuedRefresh = null;
+        try (var first = provider.signIn(directory)) {
+            login(first, provider, null, FIRST_CLIENT, SUBJECT);
+        }
+
+        provider.clock.now = provider.clock.instant().plusSeconds(5);
+        try (var restarted = provider.signIn(directory)) {
+            assertNull(restarted.restore());
+            assertFalse(restarted.hasPlanAccess());
+            assertEquals(1, restarted.accounts().size());
+        }
+        assertFalse(Files.exists(directory.resolve(LOGIN_FILE)));
+        assertEquals(0, provider.refreshCalls.get());
+    }
+
+    @Test
+    void lateRefreshCannotOverwriteAReplacementAuthorization() throws Exception {
+        var provider = new Provider();
+        provider.expiresIn = 3;
+        provider.refresh = new CompletableFuture<>();
+        try (var signIn = provider.signIn(directory)) {
+            var account = login(signIn, provider, null, FIRST_CLIENT, SUBJECT);
+            provider.clock.now = provider.clock.instant().plusSeconds(5);
+            var oldRequest = signIn.accessToken();
+
+            provider.expiresIn = 3600;
+            provider.issuedRefresh = "replacement-refresh";
+            login(signIn, provider, account.id(), FIRST_CLIENT, SUBJECT);
+            provider.refresh.complete(tokenReply("late-access", "late-refresh", SCOPES, 3600, null));
+            assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, oldRequest);
+        }
+
+        try (var restarted = provider.signIn(directory)) {
+            assertEquals(restarted.accounts().getFirst(), restarted.restore());
+            assertEquals("synthetic-access", await(restarted.accessToken()));
+            assertTrue(await(restarted.signOut()));
+            assertEquals("replacement-refresh", provider.revokeForm.get("token"));
+        }
+    }
+
+    @Test
     void rejectsAccountMismatchAndBindsEachTokenSupplierToItsSession() throws Exception {
         var provider = new Provider();
         try (var signIn = provider.signIn(directory)) {
@@ -172,8 +371,13 @@ final class SignInTest {
             var attempt = signIn.begin(first.id(), false);
             var authorize = form(attempt.uri().getRawQuery());
             provider.token = asToken(clientClaims(FIRST_CLIENT, authorize.get("nonce"), "another-subject"));
-            assertEquals(200, success(authorize, null).statusCode());
+            var page = success(authorize, null);
+            assertEquals(200, page.statusCode());
             assertFailure(SignIn.Reason.ACCOUNT_MISMATCH, attempt.completion());
+            String result = status(page);
+            assertTrue(result.contains("registered account"));
+            assertTrue(result.contains("original account in your browser"));
+            assertFalse(result.contains("another-subject"));
             assertEquals(first, signIn.activeAccount());
             assertEquals("synthetic-access", await(firstTokens.get()));
 
@@ -283,12 +487,41 @@ final class SignInTest {
 
             var signedOut = signIn.signOut();
             assertFalse(signedOut.isDone());
+            assertFalse(Files.exists(directory.resolve(LOGIN_FILE)));
+            try (var restarted = provider.signIn(directory)) {
+                assertNull(restarted.restore());
+            }
             assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, tokens.get());
             provider.refresh.complete(tokenReply("rotated-access", "rotated-refresh", SCOPES, 3600, null));
             assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, first);
             assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, second);
             assertTrue(await(signedOut));
             assertEquals("rotated-refresh", provider.revokeForm.get("token"));
+            assertFalse(Files.exists(directory.resolve(LOGIN_FILE)));
+        }
+    }
+
+    @Test
+    void closingDuringSignOutDoesNotCancelRevocationOrRemoveTheNextLogin() throws Exception {
+        var provider = new Provider();
+        provider.revokeResponse = new CompletableFuture<>();
+        try (var old = provider.signIn(directory); var next = provider.signIn(directory)) {
+            login(old, provider, null, FIRST_CLIENT, SUBJECT);
+            var signedOut = old.signOut();
+            assertEquals("synthetic-refresh", provider.revokeForm.get("token"));
+            assertFalse(signedOut.isDone());
+            old.close();
+            assertFalse(provider.revokeResponse.isCancelled());
+            assertNull(next.restore());
+            var busy = assertThrows(SignIn.Failure.class, () -> next.begin(null, false));
+            assertEquals(SignIn.Reason.BUSY, busy.reason());
+
+            provider.revokeResponse.complete(new OpenAiOAuth.Reply(200, ""));
+            assertTrue(await(signedOut));
+            var replacement = login(next, provider, null, SECOND_CLIENT, "second-subject");
+            try (var restarted = provider.signIn(directory)) {
+                assertEquals(replacement, restarted.restore());
+            }
         }
     }
 
@@ -308,12 +541,17 @@ final class SignInTest {
             assertEquals(account, signIn.accounts().getFirst());
             assertFailure(SignIn.Reason.SIGN_IN_REQUIRED, signIn.accessToken());
             assertEquals(1, provider.refreshCalls.get());
+            try (var restarted = provider.signIn(directory)) {
+                assertNull(restarted.restore());
+                assertEquals(account, restarted.accounts().getFirst());
+            }
 
             login(signIn, provider, account.id(), FIRST_CLIENT, SUBJECT);
             provider.revocationEndpoint = "https://example.invalid/api/accounts/oauth/revoke";
             assertFalse(await(signIn.signOut()));
             assertNull(provider.revokeForm);
             assertNull(signIn.activeAccount());
+            assertFalse(Files.exists(directory.resolve(LOGIN_FILE)));
         }
     }
 
@@ -343,6 +581,32 @@ final class SignInTest {
             assertNull(signIn.activeAccount());
             assertTrue(signIn.accounts().isEmpty());
             assertFailure(SignIn.Reason.CLOSED, signIn.accessToken());
+        }
+    }
+
+    @Test
+    void cancelledExchangeCannotReplaceTheNextVerifiedAccount() throws Exception {
+        var provider = new Provider();
+        var delayed = new CompletableFuture<OpenAiOAuth.Reply>();
+        provider.codeResponse = delayed;
+        try (var signIn = provider.signIn(directory)) {
+            var abandoned = signIn.begin(null, false);
+            var authorize = form(abandoned.uri().getRawQuery());
+            assertEquals(200, success(authorize, FIRST_CLIENT).statusCode());
+            assertTrue(provider.codeReceived.await(5, TimeUnit.SECONDS));
+
+            signIn.cancel();
+            assertFailure(SignIn.Reason.CANCELLED, abandoned.completion());
+            provider.codeResponse = null;
+            var selected = login(signIn, provider, null, SECOND_CLIENT, "another-subject");
+            int verified = provider.keyCalls.get();
+
+            delayed.complete(tokenReply("old-access", "old-refresh", SCOPES, 3600,
+                    asToken(clientClaims(FIRST_CLIENT, authorize.get("nonce"), SUBJECT))));
+            assertEquals(selected, signIn.activeAccount());
+            assertEquals(List.of(selected), signIn.accounts());
+            assertEquals("synthetic-access", await(signIn.accessToken()));
+            assertEquals(verified, provider.keyCalls.get());
         }
     }
 
@@ -410,6 +674,7 @@ final class SignInTest {
             assertFalse(signIn.hasPlanAccess());
             assertFailure(SignIn.Reason.ACCOUNT_MISMATCH, signIn.accessToken());
             assertEquals(1, provider.refreshCalls.get());
+            assertFalse(Files.exists(directory.resolve(LOGIN_FILE)));
         }
     }
 
@@ -493,6 +758,27 @@ final class SignInTest {
         }
     }
 
+    @Test
+    void browserReportsLocalRegistrationFailureWithoutExposingTheFile() throws Exception {
+        var provider = new Provider();
+        try (var signIn = provider.signIn(directory)) {
+            var attempt = signIn.beginPreferred(true);
+            var authorize = form(attempt.uri().getRawQuery());
+            Files.writeString(directory.resolve("chatgpt-registrations.json"), "private invalid registration");
+            provider.token = asToken(clientClaims(FIRST_CLIENT, authorize.get("nonce"), SUBJECT));
+
+            var page = success(authorize, FIRST_CLIENT);
+            assertEquals(200, page.statusCode());
+            assertFailure(SignIn.Reason.LOCAL_STORAGE, attempt.completion());
+            assertNull(signIn.activeAccount());
+
+            String result = status(page);
+            assertTrue(result.contains("无法读取或保存") && result.contains("用户主目录") && result.contains("重新登录"));
+            assertFalse(result.contains("chatgpt-registrations.json"));
+            assertFalse(result.contains("private invalid registration"));
+        }
+    }
+
     private static String status(HttpResponse<String> page) throws Exception {
         var match = Pattern.compile("/auth/result/[A-Za-z0-9_-]+").matcher(page.body());
         assertTrue(match.find());
@@ -507,7 +793,11 @@ final class SignInTest {
             String subject) throws Exception {
         var attempt = signIn.begin(accountId, false);
         var authorize = form(attempt.uri().getRawQuery());
-        provider.token = asToken(clientClaims(clientId, authorize.get("nonce"), subject));
+        var claims = clientClaims(clientId, authorize.get("nonce"), subject);
+        if (provider.displayName != null) {
+            claims.addProperty("name", provider.displayName);
+        }
+        provider.token = asToken(claims);
         assertEquals(200, success(authorize, clientId).statusCode());
         return await(attempt.completion());
     }
@@ -620,7 +910,9 @@ final class SignInTest {
             String idToken) {
         var reply = new JsonObject();
         reply.addProperty("access_token", access);
-        reply.addProperty("refresh_token", refresh);
+        if (refresh != null) {
+            reply.addProperty("refresh_token", refresh);
+        }
         reply.addProperty("expires_in", expiresIn);
         reply.addProperty("scope", scope);
         reply.addProperty("token_type", "Bearer");
@@ -638,6 +930,8 @@ final class SignInTest {
         private final AtomicInteger refreshCalls = new AtomicInteger();
         private final CountDownLatch codeReceived = new CountDownLatch(1);
         private volatile String token;
+        private volatile String displayName;
+        private volatile String issuedRefresh = "synthetic-refresh";
         private volatile String scopes = SCOPES;
         private volatile int expiresIn = 3600;
         private volatile Map<String, String> codeForm;
@@ -645,6 +939,7 @@ final class SignInTest {
         private volatile Map<String, String> revokeForm;
         private volatile CompletableFuture<OpenAiOAuth.Reply> codeResponse;
         private volatile CompletableFuture<OpenAiOAuth.Reply> refresh;
+        private volatile CompletableFuture<OpenAiOAuth.Reply> revokeResponse;
         private volatile String revocationEndpoint = OpenAiIdentity.ISSUER + "/api/accounts/oauth/revoke";
 
         SignIn signIn(Path path) {
@@ -676,20 +971,24 @@ final class SignInTest {
                         yield refresh;
                     }
 
+                    var response = codeResponse;
                     codeForm = form;
                     codeCalls.incrementAndGet();
                     codeReceived.countDown();
-                    if (codeResponse != null) {
-                        yield codeResponse;
+                    if (response != null) {
+                        yield response;
                     }
 
-                    yield CompletableFuture.completedFuture(tokenReply("synthetic-access", "synthetic-refresh",
+                    yield CompletableFuture.completedFuture(tokenReply("synthetic-access", issuedRefresh,
                             scopes, expiresIn, token));
                 }
                 case "/api/accounts/oauth/revoke" -> {
                     assertEquals("POST", request.method());
                     revokeForm = form(body(request));
-                    yield CompletableFuture.completedFuture(new OpenAiOAuth.Reply(200, ""));
+                    var response = revokeResponse;
+                    yield response != null
+                            ? response
+                            : CompletableFuture.completedFuture(new OpenAiOAuth.Reply(200, ""));
                 }
 
                 default -> throw new AssertionError("Unexpected synthetic request endpoint");

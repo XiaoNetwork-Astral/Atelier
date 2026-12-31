@@ -108,7 +108,7 @@ public final class Framing {
         }
 
         var eye = options.eye != null ? options.eye : target.subtract(axes.forward().scale(distance));
-        if (options.rotation == null) {
+        if (options.rotation == null && options.eye == null) {
             axes = Orientation.look(target.subtract(eye));
         }
         double backDepth = Math.max(RasterCamera.NEAR, target.subtract(eye).dot(axes.forward()) + far);
@@ -251,8 +251,10 @@ public final class Framing {
             }
 
             for (int i = 0; i < 9 - faceRays; i++) {
-                var start = i == corners.size() ? center : center.lerp(corners.get(i), 0.75);
-                if (faceRays != 0) {
+                Vec3 start;
+                if (faceRays == 0) {
+                    start = i == corners.size() ? center : center.lerp(corners.get(i), 0.75);
+                } else {
                     start = i == 0 ? center : center.lerp(corners.get(((i - 1) * 3) % corners.size()), 0.75);
                 }
 

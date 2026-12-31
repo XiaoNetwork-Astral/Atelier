@@ -17,7 +17,8 @@ final class ProjectionSurface {
     private static final int[] SHIFTS = {8, 0, 4};
     private final int[][] sides = new int[6][];
 
-    void draw(PoseStack poses, VertexConsumer out, AABB section, Vec3 camera, BitSet cells, boolean removal) {
+    void draw(PoseStack poses, VertexConsumer out, AABB section, Vec3 camera, BitSet cells,
+            float red, float green, float blue) {
         float x = (float) section.minX;
         float y = (float) section.minY;
         float z = (float) section.minZ;
@@ -38,9 +39,9 @@ final class ProjectionSurface {
             }
 
             float light = axis == 1 ? 1 : axis == 0 ? .84f : .93f;
-            float r = (removal ? 1 : .46f) * light;
-            float g = (removal ? .36f : .76f) * light;
-            float b = (removal ? .31f : .96f) * light;
+            float r = red * light;
+            float g = green * light;
+            float b = blue * light;
             for (int rect : sides[side]) {
                 int u = rect & 15;
                 int v = rect >> 4 & 15;
@@ -63,7 +64,7 @@ final class ProjectionSurface {
         }
     }
 
-    // Cache only the first occupied face per column. Merge equal-depth runs without bridging holes.
+    // Use only the nearest occupied face in each column.
     static int[] merge(BitSet cells, int axis, boolean high) {
         int u = SHIFTS[(axis + 1) % 3];
         int v = SHIFTS[(axis + 2) % 3];

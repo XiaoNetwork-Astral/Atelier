@@ -8,25 +8,39 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
 
 import me.bluefunny.atelier.protocol.AgentLoop;
 import me.bluefunny.atelier.protocol.Mailbox;
+import me.bluefunny.atelier.protocol.ModelChoice;
+import me.bluefunny.atelier.protocol.ModelConnection;
 import me.bluefunny.atelier.protocol.ToolCatalog;
 
 final class PlanInferenceTest {
     private static final String MODEL = "synthetic-model";
-    private static final String REQUEST_ID = "req_synthetic";
     private static final String TOKEN = "local-synthetic-credential-123";
     private static final String CALL = """
             {"id":"fc_synthetic","type":"function_call","namespace":"atelier","name":"capture",
@@ -47,7 +61,9 @@ final class PlanInferenceTest {
         var visible = new ArrayList<String>();
         var errors = new ArrayList<String>();
         var invoked = new AtomicInteger();
-        String first = ": keepalive\r\n\r\n" + event("response.output_item.done", "\"item\":" + REASONING.strip())
+        String first = ": keepalive\r\n\r\n" + event("response.reasoning_summary_text.delta", "\"delta\":\"private\"")
+                + event("response.output_text.delta", "\"delta\":\"provisional\"")
+                + event("response.output_item.done", "\"item\":" + REASONING.strip())
                 + completed(REASONING.replace("synthetic-encrypted", "partial"), COMMENTARY, CALL);
         String second = completed(COMMENTARY.replace("Inspecting.", "Finished.").replace("commentary", "final_answer"));
         var loop = new AgentLoop(Runnable::run, history -> {
@@ -159,17 +175,44 @@ final class PlanInferenceTest {
                 """));
         var request = json.request(MODEL, history);
         assertTrue(history.toString().contains("c3ludGhldGlj"));
-        assertTrue(request.toString().contains("Keep this"));
-        assertFalse(request.toString().contains("options.image"));
+        var sent = request.toString();
+        assertTrue(sent.contains("Keep this"));
+        assertFalse(sent.contains("options.image"));
         assertFalse(
                 ToolCatalog.help("survey", false).toString().contains("options.image"));
         assertThrows(IllegalArgumentException.class,
                 () -> ToolCatalog.help("capture", false));
-        assertFalse(request.toString().contains("c3ludGhldGlj"));
+        assertFalse(sent.contains("c3ludGhldGlj"));
         var group = record(request.getAsJsonArray("tools"), 0);
         assertTrue(group.getAsJsonArray("tools").asList().stream()
                 .noneMatch(tool -> "capture".equals(string(tool.getAsJsonObject(), "name"))));
         assertThrows(PlanInference.Failure.class, () -> read(json, completed(CALL)));
+    }
+
+    @Test
+    void filtersConfigurationOnlyFromNativeCompaction() {
+        var response = ResponsesJson.parse("""
+                {"output":[{"type":"configuration_update","id":"conf_synthetic"},
+                          {"type":"compaction","encrypted_content":"opaque"}]}
+                """);
+        var output = response.getAsJsonArray("output");
+        var history = new JsonArray();
+        history.add(ResponsesJson.compacted(response));
+        var json = new ResponsesJson(true);
+
+        var compact = json.compact(MODEL, history);
+        assertEquals(ResponsesJson.parse("""
+                {"model":"synthetic-model","input":[{"type":"compaction","encrypted_content":"opaque"}]}
+                """), compact);
+
+        var summary = json.request(MODEL, history, false);
+        assertFalse(summary.has("tools"));
+        assertFalse(summary.get("store").getAsBoolean());
+        assertTrue(summary.get("stream").getAsBoolean());
+        assertEquals(output, summary.getAsJsonArray("input"));
+
+        var turn = json.request(MODEL, history);
+        assertEquals(output, turn.getAsJsonArray("input"));
     }
 
     @Test
@@ -180,7 +223,7 @@ final class PlanInferenceTest {
                     "default_reasoning_level":"low"},
                     {"slug":"b","visibility":"list","default_reasoning_level":"high"}]}
                 """);
-        assertEquals("Model A", choices.getFirst().name());
+        assertEquals("a", choices.getFirst().display());
         assertEquals(List.of("low", "high"), choices.getFirst().efforts());
         assertEquals("low", choices.getFirst().defaultEffort());
         assertTrue(choices.getLast().efforts().isEmpty());
@@ -188,33 +231,37 @@ final class PlanInferenceTest {
     }
 
     @Test
-    void preservesSafeDiagnosticsAndModelOrdering() {
+    void reportsStatusAndKnownCodesWithoutExposingCredentials() {
         var unauthorized = assertThrows(PlanInference.Failure.class, () -> PlanInference.checkStatus(401,
-                bytes("{\"detail\":\"" + TOKEN + "\"}"), REQUEST_ID));
-        assertEquals(401, unauthorized.statusCode());
-        assertTrue(unauthorized.requiresSignIn());
-        assertEquals(REQUEST_ID, unauthorized.requestId());
-        assertEquals("detail", unauthorized.bodyShape());
+                bytes("{\"detail\":\"" + TOKEN + "\"}"), TOKEN));
+        assertEquals("HTTP 401", unauthorized.getMessage());
+        assertTrue(unauthorized.detail().contains("HTTP 401"));
+        assertFalse(unauthorized.detail().contains(TOKEN));
         assertFalse(unauthorized.toString().contains(TOKEN));
 
         var unsupported = assertThrows(PlanInference.Failure.class, () -> PlanInference.checkStatus(400, bytes("""
                 {"error":{"code":"subscription_sharing_unsupported_capability","param":"tools[0].execution",
                 "message":"local-synthetic-credential-123"}}
-                """), REQUEST_ID));
+                """), TOKEN));
         assertEquals("subscription_sharing_unsupported_capability", unsupported.code());
-        assertEquals("tools[0].execution", unsupported.parameter());
+        assertFalse(unsupported.detail().contains(TOKEN));
         assertFalse(unsupported.toString().contains(TOKEN));
-        assertEquals(List.of("b", "a"), ResponsesJson.models("""
+    }
+
+    @Test
+    void preservesTheOrderOfVisibleModels() {
+        var choices = ResponsesJson.catalog("""
                 {"models":[{"slug":"b","display_name":"B","visibility":"list"},
                  {"slug":"hidden","visibility":"hidden"},{"slug":"a","display_name":"A","visibility":"list"}]}
-                """));
+                """);
+        assertEquals(List.of("b", "a"), choices.stream().map(ModelChoice::id).toList());
     }
 
     @Test
     void stripsReflectedCredentialBeforeShorteningTheProviderMessage() {
         var body = "{\"error\":{\"code\":\"bad_field\",\"message\":\"" + "ok ".repeat(112) + TOKEN + "\"}}";
         var failure = assertThrows(PlanInference.Failure.class,
-                () -> PlanInference.checkStatus(400, bytes(body), REQUEST_ID, TOKEN));
+                () -> PlanInference.checkStatus(400, bytes(body), TOKEN));
         assertTrue(failure.detail().contains("HTTP 400"));
         assertTrue(failure.detail().contains("bad_field"));
         assertFalse(failure.detail().contains(TOKEN.substring(0, 8)));
@@ -238,8 +285,305 @@ final class PlanInferenceTest {
         }
     }
 
+    @Test
+    void readsRealResponsesSseWithMissingOrIncorrectContentType() throws Exception {
+        var calls = new AtomicInteger();
+        var request = new AtomicReference<JsonObject>();
+        var target = new AtomicReference<List<String>>();
+        try (var wire = Wire.open(exchange -> {
+            target.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
+                    exchange.getRequestHeaders().getFirst("Accept")));
+            request.set(ResponsesJson.parse(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8)));
+            String mime = calls.getAndIncrement() == 0 ? null : "text/html; charset=utf-8";
+            String events = "\uFEFF: keepalive\r\n\r\n"
+                    + completed(COMMENTARY).replace("event: response.completed", "event: message");
+            respond(exchange, 200, mime, events);
+        }); var inference = wire.inference()) {
+            for (int i = 0; i < 2; i++) {
+                var reply = inference.complete(new JsonArray()).get(5, TimeUnit.SECONDS);
+                assertEquals("Inspecting.", string(reply, "content"));
+                assertEquals(List.of("POST", "/v1/responses", "text/event-stream"), target.get());
+                assertTrue(request.get().get("stream").getAsBoolean());
+                assertFalse(request.get().get("store").getAsBoolean());
+            }
+        }
+    }
+
+    @Test
+    void rejectsUnverifiedHttpBodiesEvenWhenTheyClaimToBeEventStreams() throws Exception {
+        String provisional = event("response.output_item.done", "\"item\":" + CALL.strip());
+        var bodies = List.of(
+                "<html><title>Sign in</title><p>" + TOKEN + "</p></html>",
+                "{\"status\":\"completed\",\"output\":[" + CALL + "]}",
+                provisional + "data: [DONE]\n\n" + completed(CALL),
+                provisional + completed(CALL).stripTrailing(),
+                completed(CALL).replace("event: response.completed", "event: response.in_progress"),
+                event("response.failed", "\"response\":{\"error\":{\"code\":\"invalid_api_key\",\"message\":\""
+                        + TOKEN + "\"}}"));
+        var errors = List.of(
+                "Received HTML instead of an event stream",
+                "Received JSON instead of an event stream",
+                "Responses stream ended without a completion event",
+                "Responses stream ended before completion",
+                "Invalid Responses stream",
+                "Responses stream failed");
+        var next = new AtomicInteger();
+        try (var wire = Wire.open(exchange -> respond(exchange, 200, "text/event-stream",
+                bodies.get(next.getAndIncrement()))); var inference = wire.inference()) {
+            for (String message : errors) {
+                var error = assertThrows(ExecutionException.class,
+                        () -> inference.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+                var failure = (PlanInference.Failure) error.getCause();
+                assertEquals(message, failure.getMessage());
+                assertFalse(failure.detail().contains(TOKEN));
+                assertNull(failure.getCause());
+            }
+        }
+    }
+
+    @Test
+    void preservesServerRetryDelayOnAStreamFailure() throws Exception {
+        try (var wire = Wire.open(exchange -> {
+            exchange.getResponseHeaders().set("Retry-After", "80");
+            respond(exchange, 200, null, event("error", "\"code\":\"server_error\",\"message\":\"" + TOKEN + "\""));
+        }); var inference = wire.inference()) {
+            var error = assertThrows(ExecutionException.class,
+                    () -> inference.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            var failure = (PlanInference.Failure) error.getCause();
+            assertEquals("server_error", failure.code());
+            assertEquals(Duration.ofSeconds(80), failure.retryAfter());
+            assertFalse(failure.detail().contains(TOKEN));
+        }
+    }
+
+    @Test
+    void nativeCompactionStillRequiresJsonAndSummaryCannotReturnTools() throws Exception {
+        var request = new AtomicReference<JsonObject>();
+        var accept = new AtomicReference<String>();
+        try (var wire = Wire.open(exchange -> {
+            request.set(ResponsesJson.parse(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8)));
+            accept.set(exchange.getRequestHeaders().getFirst("Accept"));
+            if (exchange.getRequestURI().getPath().endsWith("/compact")) {
+                respond(exchange, 200, "application/json", """
+                        {"output":[{"type":"compaction","encrypted_content":"opaque"}]}
+                        """);
+            } else {
+                respond(exchange, 200, null, completed(CALL));
+            }
+        }); var inference = wire.inference()) {
+            var compacted = inference.condense(new JsonArray(), true).get(5, TimeUnit.SECONDS);
+            assertEquals("application/json", accept.get());
+            assertFalse(request.get().has("stream"));
+            assertFalse(compacted.has("tool_calls"));
+
+            var rejected = assertThrows(ExecutionException.class,
+                    () -> inference.condense(new JsonArray(), false).get(5, TimeUnit.SECONDS));
+            assertEquals("Invalid Responses stream", rejected.getCause().getMessage());
+            assertEquals("text/event-stream", accept.get());
+            assertTrue(request.get().get("stream").getAsBoolean());
+            assertFalse(request.get().has("tools"));
+        }
+    }
+
+    @Test
+    void rejectsOverlongLineBeforeAnyTerminalEvent() throws Exception {
+        try (var wire = Wire.open(exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+                exchange.sendResponseHeaders(200, 0);
+                var body = exchange.getResponseBody();
+                body.write(':');
+                var chunk = "x".repeat(8192).getBytes(StandardCharsets.US_ASCII);
+                for (int i = 0; i < 1024; i++) {
+                    body.write(chunk);
+                }
+                write(exchange, "\n\n" + completed(CALL));
+            }
+        }); var inference = wire.inference()) {
+            var error = assertThrows(ExecutionException.class,
+                    () -> inference.complete(new JsonArray()).get(5, TimeUnit.SECONDS));
+            assertEquals("Event stream is too large", error.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void validProgressReplacesTheFirstEventDeadline() throws Exception {
+        var release = new CountDownLatch(1);
+        try (var wire = Wire.open(exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                write(exchange, event("response.output_text.delta", "\"delta\":\"Inspecting.\""));
+                awaitRelease(release);
+                write(exchange, completed(COMMENTARY));
+            }
+        }); var inference = wire.inference(Duration.ofSeconds(2), Duration.ofSeconds(5), Duration.ofSeconds(10))) {
+            var reply = inference.complete(new JsonArray());
+            try {
+                assertThrows(TimeoutException.class, () -> reply.get(2250, TimeUnit.MILLISECONDS));
+                assertEquals("Inspecting.", inference.live().text());
+            } finally {
+                release.countDown();
+            }
+            assertEquals("Inspecting.", string(reply.get(5, TimeUnit.SECONDS), "content"));
+        }
+    }
+
+    @Test
+    void distinguishesFirstEventIdleAndAbsoluteTimeouts() throws Exception {
+        var release = new CountDownLatch(1);
+        var mode = new AtomicInteger();
+        try (var wire = Wire.open(exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                if (mode.get() != 0) {
+                    write(exchange, event("response.output_item.done", "\"item\":" + CALL.strip()));
+                }
+                write(exchange, ": keepalive\n\n" + event("response.output_text.delta", "\"delta\":\"\""));
+                awaitRelease(release);
+            }
+        })) {
+            var second = Duration.ofSeconds(1);
+            var five = Duration.ofSeconds(5);
+            assertTimeout(wire, second, five, five, "Timed out waiting for the first stream event", true);
+            mode.set(1);
+            assertTimeout(wire, five, second, five, "Stream stopped making progress", true);
+            assertTimeout(wire, five, five, second, "Stream reached its absolute time limit", false);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void cancellingAnOpenResponseDoesNotAcceptItsLaterTerminalEvent() throws Exception {
+        var emitted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var wire = Wire.open(exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 0);
+                write(exchange, event("response.output_item.done", "\"item\":" + CALL.strip()));
+                emitted.countDown();
+                awaitRelease(release);
+                write(exchange, completed(CALL));
+            }
+        }); var inference = wire.inference()) {
+            var reply = inference.complete(new JsonArray());
+            try {
+                assertTrue(emitted.await(5, TimeUnit.SECONDS));
+                assertTrue(reply.cancel(true));
+                assertTrue(reply.isCancelled());
+                assertNull(inference.live());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void inferenceRetryCannotReplayAnAcceptedToolCall() throws Exception {
+        var requests = new AtomicInteger();
+        var continued = new AtomicReference<JsonObject>();
+        var calls = new AtomicInteger();
+        var finished = new CompletableFuture<String>();
+        try (var wire = Wire.open(exchange -> {
+            var input = ResponsesJson.parse(new String(exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8));
+            switch (requests.getAndIncrement()) {
+                case 0 -> respond(exchange, 200, null, completed(CALL));
+                case 1 -> respond(exchange, 503, "application/json", "{}");
+                case 2 -> {
+                    continued.set(input);
+                    respond(exchange, 200, "text/plain", completed(COMMENTARY));
+                }
+                default -> respond(exchange, 400, "application/json", "{}");
+            }
+        }); var inference = wire.inference()) {
+            var loop = new AgentLoop(Runnable::run, inference::complete, (name, args) -> {
+                calls.incrementAndGet();
+                return CompletableFuture.completedFuture(ResponsesJson.parse("""
+                        {"content":[{"type":"text","text":"Captured"}]}
+                        """));
+            }, finished::complete, error -> finished.completeExceptionally(new AssertionError(error)));
+            loop.submit(List.of(new Mailbox.Message(1, "Capture", new JsonObject())));
+
+            assertEquals("Inspecting.", finished.get(5, TimeUnit.SECONDS));
+            assertEquals(3, requests.get());
+            assertEquals(1, calls.get());
+            var input = continued.get().getAsJsonArray("input");
+            var receipts = input.asList().stream().map(JsonElement::getAsJsonObject)
+                    .filter(item -> "function_call_output".equals(ResponsesJson.string(item, "type"))).toList();
+            assertEquals(1, receipts.size());
+            assertEquals("call_synthetic", string(receipts.getFirst(), "call_id"));
+        }
+    }
+
+    private static void assertTimeout(Wire wire, Duration first, Duration idle, Duration absolute,
+            String message, boolean temporary) {
+        try (var inference = wire.inference(first, idle, absolute)) {
+            var failure = assertThrows(ExecutionException.class,
+                    () -> inference.complete(new JsonArray()).get(5, TimeUnit.SECONDS)).getCause();
+            assertEquals(message, failure.getMessage());
+            assertEquals(temporary, ((ModelConnection.Problem) failure).transportFailure());
+        }
+    }
+
+    private static void respond(HttpExchange exchange, int status, String mime, String body) throws IOException {
+        try (exchange) {
+            if (mime != null) {
+                exchange.getResponseHeaders().set("Content-Type", mime);
+            }
+            var data = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, data.length);
+            exchange.getResponseBody().write(data);
+        }
+    }
+
+    private static void write(HttpExchange exchange, String data) throws IOException {
+        var body = exchange.getResponseBody();
+        body.write(data.getBytes(StandardCharsets.UTF_8));
+        body.flush();
+    }
+
+    private static void awaitRelease(CountDownLatch release) throws IOException {
+        try {
+            if (!release.await(8, TimeUnit.SECONDS)) {
+                throw new IOException("Streaming fixture did not release its response");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        }
+    }
+
+    private record Wire(HttpServer server) implements AutoCloseable {
+        static Wire open(HttpHandler handler) throws IOException {
+            var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            // The loopback peer must not compete with the client's stream reader for Java 21 carrier threads.
+            server.setExecutor(command -> Thread.ofPlatform().daemon().start(command));
+            server.createContext("/v1/responses", handler);
+            server.start();
+            return new Wire(server);
+        }
+
+        PlanInference inference() {
+            return inference(Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(10));
+        }
+
+        PlanInference inference(Duration first, Duration idle, Duration absolute) {
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/responses");
+            return new PlanInference(() -> CompletableFuture.completedFuture(TOKEN), MODEL, true, "",
+                    uri, first, idle, absolute);
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
     private static JsonObject read(ResponsesJson json, String events) throws IOException {
-        return ResponsesEvents.read(bytes(events), json, REQUEST_ID);
+        return ResponsesEvents.read(bytes(events), json, null);
     }
 
     private static ByteArrayInputStream bytes(String text) {

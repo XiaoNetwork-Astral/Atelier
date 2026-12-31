@@ -37,13 +37,6 @@ public final class PlayerEdit {
         return scoped(new Scope(author, new HashSet<>(positions)), edit);
     }
 
-    public static void allow(BlockPos pos) {
-        Scope scope = AUTHOR.get();
-        if (scope != null && scope.positions() != null) {
-            scope.positions().add(pos.immutable());
-        }
-    }
-
     public static void retarget(Set<BlockPos> positions) {
         Scope scope = AUTHOR.get();
         if (scope != null && scope.positions() != null) {

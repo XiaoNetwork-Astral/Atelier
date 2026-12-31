@@ -18,6 +18,7 @@ import com.google.gson.JsonObject;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
@@ -91,7 +92,11 @@ public final class Stamp {
         }
 
         BlockBox bounds = Values.box(source);
-        WorldSurvey.checkRegion(player, bounds);
+        WorldSurvey.requireRead(player);
+        var level = WorkOrigin.level(player);
+        if (!WorldSurvey.inBounds(level, bounds.min()) || !WorldSurvey.inBounds(level, bounds.max())) {
+            throw new IllegalArgumentException("Source exceeds world border or build height");
+        }
         List<BlockPos> origins = new ArrayList<>();
         if (options.has("path")) {
             if (options.has("at") || options.has("count") || options.has("step")) {
@@ -183,20 +188,26 @@ public final class Stamp {
         boolean air = Values.flag(options, "air", false);
         var footprintSurvey = footprint ? new Footprint(groundMin, groundMax, bounds.sizeY(), observer) : null;
         boolean placed = options.has("path") || ground != null;
-        var plan = BuildPlan.stamping(options, placed, footprintSurvey);
+        var plan = BuildPlan.stamping(options, placed, footprintSurvey, ground != null);
         var layout = new Layout(bounds, origins, rotations, mirror, air, placed, orient.equals("path"),
                 ground != null, groundMin, groundMax);
-        return new Planner(player, projection, observer, plan, layout, footprintSurvey);
+        return new Planner(player, level, projection, observer, plan, layout, footprintSurvey);
     }
 
     private record Layout(BlockBox source, List<BlockPos> origins, List<Integer> rotations, Mirror mirror,
             boolean air, boolean placed, boolean alongPath, boolean ground, int minY, int maxY) {
     }
 
-    private record Placement(BlockPos base, NativeBatch.Support support, boolean safe) {
+    private record Placement(BlockPos base, NativeBatch.Support support, String issue) {
     }
 
-    private record Destination(int order, BlockImage image, NativeBatch.Support support) {
+    private record Pending(int index, BlockPos offset, BlockState state) {
+    }
+
+    record Source(BlockPos pos, BlockState state, boolean projected) {
+    }
+
+    private record Destination(int order, BlockImage image, NativeBatch.Support support, BlockState entitySource) {
         static Destination winning(Destination left, Destination right) {
             return left.order > right.order ? left : right;
         }
@@ -207,14 +218,22 @@ public final class Stamp {
         private final Map<BlockPos, Destination> small = new LinkedHashMap<>();
         private final Set<Long> sections = new HashSet<>();
         private final ShapePages<Destination> pages;
-        private final SectionCells touched = new SectionCells();
-        private final JsonArray overlaps = new JsonArray();
+        private final SectionCells touched;
+        private final JsonArray overlaps;
+        private final Layout layout;
+        private final Placement[] placements;
+        private final Map<BlockPos, BlockState> projection;
         private final int limit;
         private long overlapCount;
         private boolean paged;
         private boolean lastInColumn;
 
-        Tiles(Footprint footprint) {
+        Tiles(Layout layout, Placement[] placements, Map<BlockPos, BlockState> projection, Footprint footprint) {
+            this.layout = layout;
+            this.placements = placements;
+            this.projection = projection;
+            touched = layout.placed ? new SectionCells() : null;
+            overlaps = layout.placed ? new JsonArray() : null;
             pages = new ShapePages<>(footprint != null);
             limit = footprint == null
                     ? EditPages.THRESHOLD
@@ -222,7 +241,7 @@ public final class Stamp {
         }
 
         void add(BlockPos pos, Destination destination) {
-            if (!touched.add(pos)) {
+            if (touched != null && !touched.add(pos)) {
                 overlapCount = Math.incrementExact(overlapCount);
                 if (overlaps.size() < 32) {
                     overlaps.add(Values.point(pos));
@@ -243,7 +262,9 @@ public final class Stamp {
         }
 
         void finish(BuildPlan plan) {
-            touched.clear();
+            if (touched != null) {
+                touched.clear();
+            }
             if (paged) {
                 plan.stampPages(this);
             } else {
@@ -257,14 +278,42 @@ public final class Stamp {
                 return false;
             }
 
-            lastInColumn = pages.next((pos, item) -> small.merge(pos.immutable(), item, Destination::winning));
-            write(plan);
+            lastInColumn = pages.next((pos, item) -> write(plan, pos, item));
             return true;
         }
 
         private void write(BuildPlan plan) {
-            small.forEach((pos, item) -> plan.putStamp(pos, item.image, item.support));
+            small.forEach((pos, item) -> write(plan, pos, item));
             small.clear();
+        }
+
+        private void write(BuildPlan plan, BlockPos pos, Destination item) {
+            Source source = null;
+            if (item.entitySource != null) {
+                // Recover the winning source without allocating a raster mask per source cell.
+                var base = placements[item.order].base;
+                int angle = layout.rotations.get(item.order);
+                int x = pos.getX() - base.getX();
+                int z = pos.getZ() - base.getZ();
+                int sx = layout.source.sizeX();
+                int sz = layout.source.sizeZ();
+                int sourceX = switch (angle) {
+                    case 90 -> z;
+                    case 180 -> sx - 1 - x;
+                    case 270 -> sx - 1 - z;
+                    default -> x;
+                };
+                int sourceZ = switch (angle) {
+                    case 90 -> sz - 1 - x;
+                    case 180 -> sz - 1 - z;
+                    case 270 -> x;
+                    default -> z;
+                };
+                var at = layout.source.min().offset(layout.mirror == Mirror.FRONT_BACK ? sx - 1 - sourceX : sourceX,
+                        pos.getY() - base.getY(), layout.mirror == Mirror.LEFT_RIGHT ? sz - 1 - sourceZ : sourceZ);
+                source = new Source(at, item.entitySource, projection.containsKey(at));
+            }
+            plan.putStamp(pos, item.image, item.support, source);
         }
 
         boolean lastInColumn() {
@@ -274,6 +323,7 @@ public final class Stamp {
 
     public static final class Planner {
         private final ServerPlayer player;
+        private final ServerLevel level;
         private final Map<BlockPos, BlockState> projection;
         private final BiConsumer<LevelChunk, BlockPos> observer;
         private final BuildPlan plan;
@@ -284,22 +334,22 @@ public final class Stamp {
         private final boolean[] selected;
         private final List<Map<BlockState, Destination>> palettes = new ArrayList<>();
 
-        private Planner(ServerPlayer player, Map<BlockPos, BlockState> projection,
+        private Planner(ServerPlayer player, ServerLevel level, Map<BlockPos, BlockState> projection,
                 BiConsumer<LevelChunk, BlockPos> observer, BuildPlan plan, Layout layout, Footprint footprint) {
             this.player = player;
+            this.level = level;
             this.projection = projection;
             this.observer = observer;
             this.plan = plan;
             this.layout = layout;
-            tiles = new Tiles(footprint);
             int count = layout.origins.size();
             placements = new Placement[count];
+            tiles = new Tiles(layout, placements, projection, footprint);
             selected = new boolean[count];
             for (int i = 0; i < count; i++) {
                 palettes.add(new HashMap<>());
                 if (!layout.ground) {
-                    placements[i] = new Placement(layout.origins.get(i), null, true);
-                    selected[i] = true;
+                    placements[i] = new Placement(layout.origins.get(i), null, null);
                 }
             }
             source = new BlockWindows(layout.source, 4096 / count);
@@ -317,112 +367,187 @@ public final class Stamp {
             }
 
             var window = source.next();
-            return WorldSurvey.readPage(player, window, cancelled).thenApply(view -> {
-                if (cancelled.getAsBoolean() || !WorldSurvey.canRead(player)) {
-                    throw new IllegalStateException("Player, world, source or chunk permission changed");
-                }
-                view.withProjection(projection).inspect(observer);
-                for (int y = window.min().getY(); y <= window.max().getY(); y++) {
-                    for (int z = window.min().getZ(); z <= window.max().getZ(); z++) {
-                        for (int x = window.min().getX(); x <= window.max().getX(); x++) {
-                            read(view, new BlockPos(x, y, z));
+            var cells = new ArrayList<BlockPos>();
+            var cursor = new BlockPos.MutableBlockPos();
+            for (int y = window.min().getY(); y <= window.max().getY(); y++) {
+                for (int z = window.min().getZ(); z <= window.max().getZ(); z++) {
+                    for (int x = window.min().getX(); x <= window.max().getX(); x++) {
+                        var offset = cursor.set(x, y, z).subtract(layout.source.min());
+                        for (int i = 0; i < placements.length; i++) {
+                            if (intersects(i, offset(i, offset))) {
+                                cells.add(cursor.immutable());
+                                break;
+                            }
                         }
                     }
                 }
-                return source.hasNext();
+            }
+            if (cells.isEmpty()) {
+                return CompletableFuture.completedFuture(source.hasNext());
+            }
+            return WorldSurvey.readForBuild(player, window, cancelled, cells).thenCompose(view -> {
+                checkCurrent(view, cancelled);
+                view.withProjection(projection).inspect(observer);
+                var pending = new ArrayList<Pending>();
+                var origins = new LinkedHashMap<Integer, BlockPos>();
+                for (var pos : cells) {
+                    read(view, pos, pending, origins);
+                }
+                if (origins.isEmpty()) {
+                    return CompletableFuture.completedFuture(source.hasNext());
+                }
+
+                if (layout.minY < level.getMinY() || layout.maxY > level.getMaxY()) {
+                    throw new IllegalArgumentException("Ground range exceeds build height");
+                }
+                BlockBox groundBounds = null;
+                for (var top : origins.values()) {
+                    groundBounds = groundBounds == null ? BlockBox.of(top) : groundBounds.include(top);
+                }
+                return WorldSurvey.readForBuild(player, groundBounds, cancelled, origins.values()).thenApply(ground -> {
+                    checkCurrent(ground, cancelled);
+                    ground.withProjection(projection).inspect(observer);
+                    origins.forEach((index, top) -> placements[index] = ground(ground, top));
+                    for (var cell : pending) {
+                        if (intersects(cell.index, cell.offset)) {
+                            place(cell.index, cell.offset, cell.state);
+                        }
+                    }
+                    return source.hasNext();
+                });
             });
         }
 
-        private void read(WorldSurvey view, BlockPos pos) {
+        private void checkCurrent(WorldSurvey view, BooleanSupplier cancelled) {
+            if (cancelled.getAsBoolean() || WorkOrigin.level(player) != level
+                    || !WorldSurvey.canRead(player) || !view.currentChunks()) {
+                throw new IllegalStateException("No current stamp data; player, world, permission or chunks changed");
+            }
+        }
+
+        private void read(WorldSurvey view, BlockPos pos, List<Pending> pending, Map<Integer, BlockPos> origins) {
             var state = view.state(pos);
             if (state == null) {
                 throw new IllegalStateException("Source contains unavailable chunks");
             }
-            // Check the entire source, including cells outside the destination crop.
-            if (state.hasBlockEntity()) {
-                throw new IllegalArgumentException("Sources containing block entities cannot be copied");
-            }
             if (!layout.air && state.isAir()) {
                 return;
             }
-
-            var offset = pos.subtract(layout.source.min());
+            var sourceOffset = pos.subtract(layout.source.min());
             for (int i = 0; i < placements.length; i++) {
-                place(i, offset, state);
+                var offset = offset(i, sourceOffset);
+                if (!intersects(i, offset)) {
+                    continue;
+                }
+                if (placements[i] == null) {
+                    origins.computeIfAbsent(i, index -> layout.origins.get(index).atY(layout.maxY));
+                }
+                if (origins.isEmpty()) {
+                    place(i, offset, state);
+                } else {
+                    pending.add(new Pending(i, offset, state));
+                }
             }
         }
 
-        private void place(int index, BlockPos sourceOffset, BlockState state) {
+        private BlockPos offset(int index, BlockPos source) {
+            return transform(source, layout.rotations.get(index), layout.mirror, layout.source.sizeX(),
+                    layout.source.sizeZ());
+        }
+
+        private boolean intersects(int index, BlockPos offset) {
             var origin = layout.origins.get(index);
-            int angle = layout.rotations.get(index);
-            var offset = transform(sourceOffset, angle, layout.mirror, layout.source.sizeX(), layout.source.sizeZ());
+            var placement = placements[index];
             long x = (long) origin.getX() + offset.getX();
             long z = (long) origin.getZ() + offset.getZ();
-            if (placements[index] == null) {
-                // A cropped-out placement must not even inspect its ground column.
-                if (!plan.intersectsStamp(x, layout.minY + 1L + offset.getY(),
-                        layout.maxY + 1L + offset.getY(), z)) {
-                    return;
-                }
-                placements[index] = ground(origin);
+            if (placement == null) {
+                return plan.intersectsStamp(x, layout.minY + 1L + offset.getY(),
+                        layout.maxY + 1L + offset.getY(), z);
             }
-
-            var placement = placements[index];
+            if (placement.issue != null) {
+                return false;
+            }
             long y = (long) placement.base.getY() + offset.getY();
-            if (!plan.intersectsStamp(x, y, y, z)) {
-                return;
-            }
-            if (!placement.safe) {
-                throw new IllegalArgumentException("Unsafe ground or decoration at "
-                        + placement.base.below().toShortString());
-            }
+            return plan.intersectsStamp(x, y, y, z);
+        }
+
+        private void place(int index, BlockPos offset, BlockState state) {
+            var placement = placements[index];
+            int angle = layout.rotations.get(index);
+            long x = (long) placement.base.getX() + offset.getX();
+            long y = (long) placement.base.getY() + offset.getY();
+            long z = (long) placement.base.getZ() + offset.getZ();
             if ((int) x != x || (int) y != y || (int) z != z) {
                 throw new IllegalArgumentException("Destination coordinates exceed integer limits");
             }
 
             var dest = new BlockPos((int) x, (int) y, (int) z);
-            var level = WorkOrigin.level(player);
-            if (!level.isInWorldBounds(dest) || !level.getWorldBorder().isWithinBounds(dest)) {
+            if (!WorldSurvey.inBounds(level, dest)) {
                 throw new IllegalArgumentException("Destination exceeds world border or build height");
             }
             selected[index] = true;
             var item = palettes.get(index).computeIfAbsent(state, block -> new Destination(index,
-                    BlockImage.of(block.mirror(layout.mirror).rotate(rotation(angle))), placement.support));
+                    BlockImage.of(block.mirror(layout.mirror).rotate(rotation(angle))), placement.support,
+                    block.hasBlockEntity() ? block : null));
             tiles.add(dest, item);
         }
 
-        private Placement ground(BlockPos origin) {
-            var bottom = new BlockPos(origin.getX(), layout.minY, origin.getZ());
-            var top = new BlockPos(origin.getX(), layout.maxY, origin.getZ());
-            var view = WorldSurvey.read(player, BlockBox.of(bottom, top), false).join()
-                    .withProjection(projection).inspect(observer);
+        private Placement ground(WorldSurvey view, BlockPos top) {
             for (int y = layout.maxY; y >= layout.minY; y--) {
-                var pos = new BlockPos(origin.getX(), y, origin.getZ());
+                var pos = top.atY(y);
                 var state = view.state(pos);
                 if (state == null) {
                     throw new IllegalStateException("No current ground data at " + pos.toShortString());
                 }
-                if (!state.isAir()) {
-                    boolean safe = safeTarget(pos, state);
-                    var support = safe ? new NativeBatch.Support(pos, ObservedBlock.read(view.chunk(pos), pos)) : null;
-                    return new Placement(pos.above(), support, safe);
+                var chunk = view.chunk(pos);
+                var actual = chunk.getBlockState(pos);
+                boolean solid = Terrain.motionBlockingMaterial(state);
+                if (hazard(state) || state != actual && (hazard(actual)
+                        || !solid && Terrain.motionBlockingMaterial(actual)) || hasEntity(chunk, pos, state, actual)) {
+                    return new Placement(pos.above(), null, "unsafe ground or decoration");
+                }
+                if (solid) {
+                    return new Placement(pos.above(), support(chunk, pos, state, actual), null);
                 }
             }
-            throw new IllegalArgumentException("No ground in requested range at " + origin.toShortString());
+            return new Placement(null, null, "no ground in requested range");
         }
 
         public BuildPlan finish() {
             if (source.hasNext()) {
                 throw new IllegalStateException("Stamp source is incomplete");
             }
+            if (!tiles.paged && tiles.small.isEmpty()) {
+                for (int i = 0; i < placements.length; i++) {
+                    var placement = placements[i];
+                    if (placement != null && placement.issue != null) {
+                        throw new IllegalArgumentException(
+                                "No usable stamp placements: " + placement.issue + " at "
+                                        + (placement.base == null ? layout.origins.get(i) : placement.base.below())
+                                                .toShortString());
+                    }
+                }
+            }
             tiles.finish(plan);
             if (layout.placed) {
                 var feedback = new JsonArray();
+                var skipped = new JsonArray();
                 for (int i = 0; i < placements.length; i++) {
+                    var origin = layout.origins.get(i);
+                    var placement = placements[i];
+                    if (placement != null && placement.issue != null) {
+                        var item = new JsonObject();
+                        item.add("requested", Values.point(origin));
+                        item.addProperty("reason", placement.issue);
+                        if (placement.base != null) {
+                            item.add("observedAt", Values.point(placement.base.below()));
+                        }
+                        skipped.add(item);
+                        continue;
+                    }
                     if (!selected[i]) {
                         continue;
                     }
-                    var origin = layout.origins.get(i);
                     var item = new JsonObject();
                     item.add("requested", Values.point(origin));
                     item.add("actual", Values.point(placements[i].base));
@@ -437,6 +562,9 @@ public final class Stamp {
                     feedback.add(item);
                 }
                 plan.feedback().add("placements", feedback);
+                if (!skipped.isEmpty()) {
+                    plan.feedback().add("skippedPlacements", skipped);
+                }
                 plan.feedback().addProperty("overlapCount", tiles.overlapCount);
                 plan.feedback().add("overlaps", tiles.overlaps);
                 plan.feedback().addProperty("placementLimit", layout.alongPath
@@ -460,10 +588,59 @@ public final class Stamp {
         };
     }
 
-    static boolean safeTarget(BlockPos pos, BlockState state) {
-        return state.getFluidState().isEmpty() && !state.hasBlockEntity()
-                && BlockLinks.partner(pos, state) == null
-                && (state.isAir() || Terrain.motionBlockingMaterial(state));
+    static void checkSource(WorldSurvey view, Source source) {
+        var pos = source.pos;
+        var chunk = view.chunk(pos);
+        if (chunk == null) {
+            throw new IllegalStateException("No current stamp source data at " + pos.toShortString());
+        }
+        var actual = chunk.getBlockState(pos);
+        if (actual != source.state && !source.projected) {
+            throw new IllegalStateException("Stamp source changed at " + pos.toShortString());
+        }
+        if ((actual == source.state
+                ? BlockImage.liveEntity(chunk, pos, actual)
+                : BlockImage.createEntity(pos, source.state)) != null) {
+            throw new IllegalArgumentException("Stamp copies states only; block entity at " + pos.toShortString()
+                    + ". Use atelier_structure export/import with options.contents=true for supported containers.");
+        }
+    }
+
+    static boolean safeTarget(BlockImage image) {
+        return safeShape(image.state()) && safeEntityTarget(image);
+    }
+
+    static boolean safeEntityTarget(BlockImage image) {
+        return image.data() == null && image.entityIssue() == null;
+    }
+
+    static boolean safeShape(BlockState state) {
+        return !hazard(state) && (state.isAir() || Terrain.motionBlockingMaterial(state));
+    }
+
+    private static boolean hazard(BlockState state) {
+        return !state.getFluidState().isEmpty() || BlockLinks.linked(state);
+    }
+
+    static NativeBatch.Support support(LevelChunk chunk, BlockPos pos, BlockState state, BlockState actual) {
+        return new NativeBatch.Support(pos, ObservedBlock.read(chunk, pos), state == actual ? null : state);
+    }
+
+    static boolean hasEntity(WorldSurvey view, BlockPos pos, BlockState state) {
+        var chunk = view.chunk(pos);
+        if (chunk == null) {
+            throw new IllegalStateException("No current data at " + pos.toShortString());
+        }
+        return hasEntity(chunk, pos, state, chunk.getBlockState(pos));
+    }
+
+    static boolean hasEntity(LevelChunk chunk, BlockPos pos, BlockState state, BlockState actual) {
+        try {
+            return BlockImage.liveEntity(chunk, pos, actual) != null
+                    || state != actual && BlockImage.createEntity(pos, state) != null;
+        } catch (BlockImage.EntityUnavailable unavailable) {
+            return true;
+        }
     }
 
     static final class Footprint {
@@ -549,22 +726,20 @@ public final class Stamp {
                         issue = "unknown";
                         break;
                     }
-                    if (state.isAir()) {
-                        continue;
-                    }
-
-                    observedAt = pos;
-                    if (!safeTarget(pos, state)) {
+                    if (hazard(state) || hasEntity(view, pos, state)) {
+                        observedAt = pos;
                         issue = "sensitive";
-                    } else {
+                    } else if (Terrain.motionBlockingMaterial(state)) {
+                        observedAt = pos;
                         gap = base.getY() - y - 1;
                         if (gap > 0) {
                             issue = "gap";
                         } else if (gap < 0) {
                             issue = "embedded";
                         }
+                    } else {
+                        continue;
                     }
-
                     break;
                 }
                 if (issue == null && gap == null) {

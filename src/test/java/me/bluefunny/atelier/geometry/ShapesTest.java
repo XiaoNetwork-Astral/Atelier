@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
+import com.google.gson.JsonParser;
+
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockBox;
@@ -69,7 +71,7 @@ class ShapesTest {
 
     @Test
     void boxShellContainsTheBoundaryAndLeavesItsInteriorEmpty() {
-        Set<BlockPos> blocks = collect(out -> Shapes.box(pos(-2, -2, -2), pos(2, 2, 2), 1, out));
+        Set<BlockPos> blocks = collect(out -> emitBoxRegions(pos(-2, -2, -2), pos(2, 2, 2), 1, null, out));
 
         assertEquals(98, blocks.size());
         assertTrue(blocks.contains(pos(0, 0, 2)));
@@ -83,11 +85,15 @@ class ShapesTest {
         var left = BlockBox.of(min, pos(-1, 4, 3));
         var right = BlockBox.of(pos(0, -2, -4), max);
         for (int shell : new int[]{0, 1, 2, 4}) {
-            Set<BlockPos> whole = collect(out -> Shapes.box(min, max, shell, out));
-            Set<BlockPos> tiled = new HashSet<>();
-            Shapes.box(min, max, shell, left, block -> assertTrue(tiled.add(block)));
-            Shapes.box(min, max, shell, right, block -> assertTrue(tiled.add(block)));
-            assertEquals(whole, tiled);
+            Set<BlockPos> whole = collect(out -> emitBoxRegions(min, max, shell, null, out));
+            for (boolean reverse : List.of(false, true)) {
+                BlockPos from = reverse ? max : min;
+                BlockPos to = reverse ? min : max;
+                Set<BlockPos> tiled = new HashSet<>();
+                emitBoxRegions(from, to, shell, left, block -> assertTrue(tiled.add(block)));
+                emitBoxRegions(from, to, shell, right, block -> assertTrue(tiled.add(block)));
+                assertEquals(whole, tiled);
+            }
         }
     }
 
@@ -96,8 +102,8 @@ class ShapesTest {
         BlockPos min = pos(Integer.MIN_VALUE, 0, 0);
         BlockPos max = pos(Integer.MAX_VALUE, 4, 4);
         var small = BlockBox.of(pos(-1, 0, 0), pos(1, 1, 1));
-        Set<BlockPos> clipped = collect(out -> Shapes.box(min, max, 1, small, out));
-        assertEquals(clipped, collect(out -> Shapes.boxForBuild(max, min, 1, small, 0, false, out)));
+        Set<BlockPos> clipped = collect(out -> emitBoxRegions(min, max, 1, small, out));
+        assertEquals(clipped, collect(out -> emitBoxRegions(max, min, 1, small, out)));
         assertEquals(9, clipped.size());
         assertFalse(clipped.contains(pos(-1, 1, 1)));
         assertFalse(clipped.contains(pos(1, 1, 1)));
@@ -105,120 +111,17 @@ class ShapesTest {
         for (int edge : new int[]{Integer.MIN_VALUE, Integer.MAX_VALUE}) {
             var edgeTile = BlockBox.of(pos(edge, 1, 1));
             assertEquals(Set.of(edgeTile.min()),
-                    collect(out -> Shapes.boxForBuild(max, min, 1, edgeTile, 0, false, out)));
+                    collect(out -> emitBoxRegions(max, min, 1, edgeTile, out)));
         }
 
         var noShell = BlockBox.of(pos(-1, 1, 1), pos(1, 3, 3));
-        assertTrue(collect(out -> Shapes.box(min, max, 1, noShell, out)).isEmpty());
+        assertTrue(Shapes.boxRegions(min, max, 1, noShell).isEmpty());
 
         Set<BlockPos> partial = new HashSet<>();
         var oversized = BlockBox.of(BlockPos.ZERO, pos(180_000, 4, 4));
         assertThrows(IllegalArgumentException.class,
                 () -> Shapes.box(min, max, 1, oversized, partial::add));
         assertTrue(partial.isEmpty());
-    }
-
-    @Test
-    void largeBoxEmitsCompleteChunksInTheRequestedDirection() {
-        var min = pos(-16, 0, 0);
-        var max = pos(15, 64, 15);
-        var ordered = new ArrayList<BlockPos>();
-        Shapes.boxForBuild(max, min, 0, null, 32_768, false, ordered::add);
-
-        assertEquals(33_280, ordered.size());
-        assertEquals(max, ordered.getFirst());
-        assertEquals(min, ordered.getLast());
-        assertTrue(ordered.subList(0, 16_640).stream().allMatch(pos -> pos.getX() >= 0));
-        assertTrue(ordered.subList(16_640, ordered.size()).stream().allMatch(pos -> pos.getX() < 0));
-        assertEquals(ordered.size(), new HashSet<>(ordered).size());
-    }
-
-    @Test
-    void fastBoundaryBoxFillsEachChunkBeforeMovingToTheNext() {
-        var from = pos(0, 239, -16);
-        var to = pos(31, 302, -1);
-        var grouped = new ArrayList<BlockPos>();
-        var raster = new ArrayList<BlockPos>();
-        Shapes.boxForBuild(from, to, 0, null, 32_768, true, grouped::add);
-        Shapes.boxForBuild(from, to, 0, null, 32_768, false, raster::add);
-
-        assertEquals(32_768, grouped.size());
-        assertEquals(from, grouped.getFirst());
-        assertEquals(to, grouped.getLast());
-        assertTrue(grouped.subList(0, 16_384).stream().allMatch(block -> block.getX() < 16));
-        assertTrue(grouped.subList(16_384, grouped.size()).stream().allMatch(block -> block.getX() >= 16));
-        assertEquals(new HashSet<>(raster), new HashSet<>(grouped));
-        assertEquals(pos(16, 239, -16), raster.get(16));
-        assertEquals(pos(0, 239, -15), raster.get(32));
-    }
-
-    @Test
-    void fastReversedSolidTileKeepsItsEndpointsAndVisitsNineNegativeChunksOnce() {
-        var min = pos(-35, -4, -34);
-        var max = pos(-14, 5, -7);
-        var tile = BlockBox.of(min, max);
-        var from = max.offset(4, 2, 6);
-        var to = min.offset(-4, -2, -6);
-        var grouped = new ArrayList<BlockPos>();
-        Shapes.boxForBuild(from, to, 0, tile, 32_768, true, grouped::add);
-
-        assertEquals(6_160, grouped.size());
-        assertEquals(min, grouped.getFirst());
-        assertEquals(max, grouped.getLast());
-        assertEquals(collect(out -> Shapes.box(from, to, 0, tile, out)), new HashSet<>(grouped));
-        var visited = new HashSet<BlockPos>();
-        BlockPos previous = null;
-        for (var block : grouped) {
-            var chunk = pos(block.getX() >> 4, 0, block.getZ() >> 4);
-            if (!chunk.equals(previous)) {
-                assertTrue(visited.add(chunk));
-                previous = chunk;
-            }
-        }
-
-        assertEquals(9, visited.size());
-    }
-
-    @Test
-    void fastSmallBoxKeepsRasterOrderAcrossChunkSeams() {
-        var from = pos(-14, 1, -14);
-        var to = pos(-17, 0, -17);
-        var original = new ArrayList<BlockPos>();
-        var fast = new ArrayList<BlockPos>();
-        Shapes.box(from, to, 0, original::add);
-        Shapes.boxForBuild(from, to, 0, null, 32_768, true, fast::add);
-        assertEquals(original, fast);
-    }
-
-    @Test
-    void fastThinBoxStillGroupsChunksWhenItsTotalFitsTheMaximumPace() {
-        var from = pos(15, 0, 0);
-        var to = pos(16, 0, 1_023);
-        var grouped = new ArrayList<BlockPos>();
-        Shapes.boxForBuild(from, to, 0, null, 32_768, true, grouped::add);
-
-        assertEquals(2_048, grouped.size());
-        assertEquals(pos(15, 0, 15), grouped.get(15));
-        assertEquals(pos(16, 0, 0), grouped.get(16));
-        assertEquals(pos(15, 0, 16), grouped.get(32));
-        assertEquals(to, grouped.getLast());
-    }
-
-    @Test
-    void chunkEmissionKeepsTheClippedOriginalShellAndSmallBoxesKeepRasterOrder() {
-        var min = pos(-17, 0, 0);
-        var max = pos(32, 7, 32);
-        var tile = BlockBox.of(pos(-16, 1, 0), pos(31, 6, 31));
-        Set<BlockPos> clipped = collect(out -> Shapes.box(min, max, 1, tile, out));
-        Set<BlockPos> chunked = new HashSet<>();
-        Shapes.boxForBuild(max, min, 1, tile, 0, false, block -> assertTrue(chunked.add(block)));
-        assertEquals(clipped, chunked);
-
-        var original = new ArrayList<BlockPos>();
-        var small = new ArrayList<BlockPos>();
-        Shapes.box(max, min, 1, original::add);
-        Shapes.boxForBuild(max, min, 1, null, 32_768, true, small::add);
-        assertEquals(original, small);
     }
 
     @Test
@@ -230,7 +133,6 @@ class ShapesTest {
         assertFalse(blocks.contains(pos(-1, 3, 2)));
         assertFalse(blocks.contains(pos(-1, 6, 2)));
         assertFalse(blocks.contains(pos(-1, 4, 2)));
-        assertTrue(blocks.size() > 0);
     }
 
     @Test
@@ -277,7 +179,6 @@ class ShapesTest {
         assertTrue(blocks.contains(pos(2, 0, 0)));
         assertTrue(blocks.contains(pos(3, 8, 0)));
         assertTrue(blocks.stream().anyMatch(block -> block.getY() == 4));
-        assertTrue(blocks.size() > 0);
     }
 
     @Test
@@ -360,6 +261,33 @@ class ShapesTest {
     }
 
     @Test
+    void omittingBothPrecisionInputsKeepsTheVerticalSamplerButAnExplicitAxisCertifies() {
+        var part = JsonParser.parseString("""
+                {"shape":"revolve","center":[0,0,0],"points":[[4,0,0],[2,4,0],[4,8,0]]}
+                """).getAsJsonObject();
+        var sampled = new HashSet<BlockPos>();
+        var reports = new java.util.ArrayList<Shapes.RevolutionReport>();
+        var work = ShapeSteps.plan(part, sampled::add, reports::add);
+        while (work.getAsBoolean()) {
+        }
+        assertTrue(reports.isEmpty());
+
+        part.add("axisDirection", JsonParser.parseString("[0,1,0]"));
+        var certified = new HashSet<BlockPos>();
+        work = ShapeSteps.plan(part, certified::add, reports::add);
+        while (work.getAsBoolean()) {
+        }
+        assertEquals(1, reports.size());
+        assertTrue(reports.getFirst().maxOuterDeviation() <= 1);
+        assertTrue(sampled.contains(pos(3, 1, 2)));
+        assertFalse(certified.contains(pos(3, 1, 2)));
+        for (var end : List.of(pos(4, 0, 0), pos(4, 8, 0))) {
+            assertTrue(sampled.contains(end));
+            assertTrue(certified.contains(end));
+        }
+    }
+
+    @Test
     void cubicRevolutionMatchesAnalyticSlicesOnTheXAxis() {
         List<BlockPos> profile = List.of(pos(0, 1, 0), pos(4, 5, 0), pos(8, 5, 0), pos(12, 1, 0));
         Set<BlockPos> blocks = collect(out -> Shapes.revolve(BlockPos.ZERO, pos(1, 0, 0), profile, 0, 1, out));
@@ -388,13 +316,74 @@ class ShapesTest {
                 () -> Shapes.revolve(BlockPos.ZERO, pos(0, 1, 0), profile, 1, 0.1, blocks::add));
 
         assertTrue(failure.getMessage().contains("outer face at ("));
-        assertTrue(failure.getMessage().contains("tolerance"));
+        assertTrue(failure.getMessage().contains("deviation exceeds tolerance 0.1"));
+        assertTrue(failure.getMessage().contains("proven lower bound"));
         assertThrows(IllegalArgumentException.class,
                 () -> Shapes.revolve(BlockPos.ZERO, BlockPos.ZERO, profile, 1, 1, blocks::add));
         assertThrows(IllegalArgumentException.class,
                 () -> Shapes.revolve(BlockPos.ZERO, pos(1, 1, 0),
                         List.of(pos(0, 0, 4), pos(6, 2, 4), pos(1, 4, 4)), 0, 1, blocks::add));
         assertTrue(blocks.isEmpty());
+    }
+
+    @Test
+    void revolutionSeparatesUnresolvedPatchesFromProvedViolationsFurtherAlongTheBoundary() {
+        var axis = pos(0, 1, 0);
+        var profile = List.of(pos(3, 0, 0), pos(3, 2, 0), pos(3, 4, 0));
+        var blocks = new HashSet<BlockPos>();
+
+        // This cylinder's voxel faces deviate by less than 0.74, but the final corner patch bounds still straddle it.
+        var unresolved = assertThrows(IllegalArgumentException.class,
+                () -> Shapes.revolve(BlockPos.ZERO, axis, profile, 0, 0.74, blocks::add));
+        assertTrue(unresolved.getMessage().contains("cannot certify tolerance 0.74"));
+        assertTrue(unresolved.getMessage().contains("patch upper bound"));
+
+        // At this tolerance a cap patch is inconclusive, but a side patch can prove a violation.
+        var exceeded = assertThrows(IllegalArgumentException.class,
+                () -> Shapes.revolve(BlockPos.ZERO, axis, profile, 0, 0.7075, blocks::add));
+        assertTrue(exceeded.getMessage().contains("deviation exceeds tolerance 0.7075"));
+        assertTrue(blocks.isEmpty());
+
+        var staged = assertThrows(IllegalArgumentException.class, () -> emitScheduled("""
+                {"shape":"revolve","center":[0,0,0],"points":[[3,0,0],[3,2,0],[3,4,0]],"tolerance":0.7075}
+                """, blocks::add));
+        assertEquals(exceeded.getMessage(), staged.getMessage());
+    }
+
+    @Test
+    void scheduledBrushKeepsBothDiagonalCrossingsAndOnlyEmitsFirstVisits() {
+        var cells = new ArrayList<BlockPos>();
+        emitScheduled("""
+                {"shape":"brush","brush":"sphere","radius":0,"points":[[1,64,1],[0,64,0],[1,64,1]]}
+                """, cells::add);
+        assertEquals(List.of(pos(1, 64, 1), pos(0, 64, 1), pos(0, 64, 0), pos(1, 64, 0)), cells);
+    }
+
+    @Test
+    void scheduledCuboidWithZeroWidthKeepsItsHalfHeightAndOverlapOrder() {
+        var cells = new ArrayList<BlockPos>();
+        emitScheduled("""
+                {"shape":"brush","brush":"cuboid","radius":0,"height":2,"points":[[0,64,0],[0,63,0]]}
+                """, cells::add);
+        assertEquals(List.of(pos(0, 62, 0), pos(0, 63, 0), pos(0, 64, 0), pos(0, 65, 0),
+                pos(0, 66, 0), pos(0, 61, 0)), cells);
+    }
+
+    @Test
+    void scheduledBrushKeepsNativeBoundariesAboveImmediateDimensionLimits() {
+        var disk = collect(out -> emitScheduled("""
+                {"shape":"brush","brush":"disk","radius":129,"center":[0,300,0]}
+                """, out));
+        assertTrue(disk.contains(pos(-129, 300, 0)));
+        assertTrue(disk.contains(pos(129, 300, 0)));
+        assertFalse(disk.contains(pos(130, 300, 0)));
+
+        var capsule = collect(out -> emitScheduled("""
+                {"shape":"brush","brush":"capsule","radius":1,"height":129,"center":[0,300,0]}
+                """, out));
+        assertTrue(capsule.contains(pos(0, 170, 0)));
+        assertTrue(capsule.contains(pos(0, 430, 0)));
+        assertFalse(capsule.contains(pos(0, 431, 0)));
     }
 
     @Test
@@ -455,6 +444,18 @@ class ShapesTest {
                 () -> Shapes.revolve(pos(0, 0, 0),
                         List.of(pos(1, 0, 0), pos(1, 100_000, 0), pos(1, 200_000, 0)), 0, blocks::add));
         assertTrue(blocks.isEmpty());
+    }
+
+    private static void emitBoxRegions(BlockPos from, BlockPos to, int shell, BlockBox tile, Consumer<BlockPos> out) {
+        for (var region : Shapes.boxRegions(from, to, shell, tile)) {
+            Shapes.positions(region).forEachRemaining(out);
+        }
+    }
+
+    private static void emitScheduled(String part, Consumer<BlockPos> out) {
+        var work = ShapeSteps.plan(JsonParser.parseString(part).getAsJsonObject(), out, null);
+        while (work.getAsBoolean()) {
+        }
     }
 
     private static Set<BlockPos> collect(Consumer<Consumer<BlockPos>> draw) {

@@ -22,6 +22,7 @@ import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import me.bluefunny.atelier.camera.ScenePlan;
@@ -115,6 +116,15 @@ public final class SceneData {
     }
 
     public static Snapshot snapshot(JsonObject scene) {
+        return snapshot(scene, false);
+    }
+
+    /** Preserve distinct air blocks while leaving ordinary air implicit. */
+    public static Snapshot snapshotWithAirVariants(JsonObject scene) {
+        return snapshot(scene, true);
+    }
+
+    private static Snapshot snapshot(JsonObject scene, boolean preserveAirVariants) {
         if (scene == null || scene.toString().length() > MAX_REPLY || !scene.has("encoding")
                 || !"block-state-rle-deflate-v1".equals(scene.get("encoding").getAsString())
                 || !scene.has("from") || !scene.has("to") || !scene.has("data")) {
@@ -157,7 +167,7 @@ public final class SceneData {
                             int z = bounds.min().getZ() + i / sx % sz;
                             missingChunks.add(((long) (x >> 4) << 32) | ((z >> 4) & 0xffffffffL));
                         }
-                    } else if (!state.isAir()) {
+                    } else if (preserveAirVariants ? state != Blocks.AIR.defaultBlockState() : !state.isAir()) {
                         for (int i = offset; i < offset + count; i++) {
                             int x = bounds.min().getX() + i % sx;
                             int z = bounds.min().getZ() + i / sx % sz;
@@ -189,26 +199,42 @@ public final class SceneData {
             throw new IllegalArgumentException("Invalid scene data", e);
         }
 
-        return new Snapshot(bounds, blocks, missingCells, sx, sz);
+        return new Snapshot(blocks, new Coverage(bounds, missingCells, sx, sz));
     }
 
     public static final class Snapshot {
-        private final BlockBox bounds;
         private final Map<BlockPos, BlockState> blocks;
-        private final BitSet missing;
-        private final int width;
-        private final int depth;
+        private final Coverage coverage;
 
-        private Snapshot(BlockBox bounds, Map<BlockPos, BlockState> blocks, BitSet missing, int width, int depth) {
-            this.bounds = bounds;
+        private Snapshot(Map<BlockPos, BlockState> blocks, Coverage coverage) {
             this.blocks = blocks;
-            this.missing = missing;
-            this.width = width;
-            this.depth = depth;
+            this.coverage = coverage;
         }
 
         public Map<BlockPos, BlockState> blocks() {
             return blocks;
+        }
+
+        public Coverage coverage() {
+            return coverage;
+        }
+
+        public boolean knows(BlockPos pos) {
+            return coverage.knows(pos);
+        }
+    }
+
+    public static final class Coverage {
+        private final BlockBox bounds;
+        private final BitSet missing;
+        private final int width;
+        private final int depth;
+
+        private Coverage(BlockBox bounds, BitSet missing, int width, int depth) {
+            this.bounds = bounds;
+            this.missing = missing;
+            this.width = width;
+            this.depth = depth;
         }
 
         public boolean knows(BlockPos pos) {

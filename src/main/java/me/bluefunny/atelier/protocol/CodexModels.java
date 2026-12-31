@@ -1,7 +1,10 @@
 package me.bluefunny.atelier.protocol;
 
-import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
@@ -26,9 +29,11 @@ public final class CodexModels {
     }
 
     public void tier(String value) {
-        if (!value.isEmpty()
-                && (current() == null || current().tiers().stream().noneMatch(t -> t.id().equals(value)))) {
-            throw new IllegalArgumentException("Unsupported service tier");
+        if (!value.isEmpty()) {
+            var current = current();
+            if (current == null || current.tiers().stream().noneMatch(t -> t.id().equals(value))) {
+                throw new IllegalArgumentException("Unsupported service tier");
+            }
         }
         if (!tier.equals(value)) {
             tier = value;
@@ -76,10 +81,14 @@ public final class CodexModels {
 
     void updated(JsonObject settings) {
         // Preserve an unsent selection while another client changes the shared thread.
-        if (settings == null || override && !submitted || ModelChoice.text(settings, "model").isBlank()) {
+        if (settings == null || override && !submitted) {
             return;
         }
-        model = ModelChoice.text(settings, "model");
+        String updatedModel = ModelChoice.text(settings, "model");
+        if (updatedModel.isBlank()) {
+            return;
+        }
+        model = updatedModel;
         effort = ModelChoice.text(settings, "effort");
         if (settings.has("serviceTier") && !tierChanged) {
             tier = ModelChoice.text(settings, "serviceTier");
@@ -122,14 +131,13 @@ public final class CodexModels {
 
             model = source.model;
             effort = source.effort;
+            override = true;
+            submitted = false;
+            revision++;
         } else {
             select(chosen, chosen.efforts().contains(source.effort) ? source.effort : chosen.defaultEffort());
             tier(chosen.tiers().stream().anyMatch(t -> t.id().equals(source.tier)) ? source.tier : "");
         }
-
-        override = true;
-        submitted = false;
-        revision++;
     }
 
     public void select(ModelChoice choice, String level) {
@@ -177,7 +185,8 @@ public final class CodexModels {
         var result = new CompletableFuture<Void>();
         refreshing = result;
         revision++;
-        CompletableFuture.completedFuture("").thenCompose(cursor -> load(rpc, new ArrayList<>(), cursor))
+        CompletableFuture.completedFuture("").thenCompose(cursor -> load(rpc, new LinkedHashMap<>(), new HashSet<>(),
+                cursor))
                 .whenCompleteAsync((entries, failure) -> {
                     if (failure == null) {
                         catalog = entries;
@@ -194,11 +203,12 @@ public final class CodexModels {
                                         : "");
                             });
                         }
-                    }
-
-                    if (failure == null && current() != null && !tier.isBlank() &&
-                            current().tiers().stream().noneMatch(t -> t.id().equals(tier))) {
-                        tier("");
+                        if (!tier.isBlank()) {
+                            var current = current();
+                            if (current != null && current.tiers().stream().noneMatch(t -> t.id().equals(tier))) {
+                                tier("");
+                            }
+                        }
                     }
                     preferred = preferredEffort = preferredTier = null;
                 }, main).whenComplete((ignored, failure) -> {
@@ -212,32 +222,57 @@ public final class CodexModels {
 
     private static CompletableFuture<List<ModelChoice>> load(
             BiFunction<String, JsonObject, CompletableFuture<JsonObject>> rpc,
-            List<ModelChoice> entries, String cursor) {
-        var params = new JsonObject();
-        params.addProperty("limit", 100);
-        if (!cursor.isBlank()) {
-            params.addProperty("cursor", cursor);
+            Map<String, ModelChoice> entries, Set<String> cursors, String cursor) {
+        while (true) {
+            var params = new JsonObject();
+            params.addProperty("limit", 100);
+            if (!cursor.isEmpty()) {
+                params.addProperty("cursor", cursor);
+            }
+
+            var page = rpc.apply("model/list", params);
+            if (!page.isDone()) {
+                return page.thenCompose(reply -> {
+                    var next = readPage(reply, entries, cursors);
+                    return next.isEmpty()
+                            ? CompletableFuture.completedFuture(List.copyOf(entries.values()))
+                            : load(rpc, entries, cursors, next);
+                });
+            }
+
+            cursor = readPage(page.join(), entries, cursors);
+            if (cursor.isEmpty()) {
+                return CompletableFuture.completedFuture(List.copyOf(entries.values()));
+            }
+        }
+    }
+
+    private static String readPage(JsonObject reply, Map<String, ModelChoice> entries, Set<String> cursors) {
+        for (var entry : reply.getAsJsonArray("data")) {
+            var info = entry.getAsJsonObject();
+            if (info.has("hidden") && info.get("hidden").getAsBoolean()) {
+                continue;
+            }
+
+            var choice = ModelChoice.parse(info, false);
+            entries.putIfAbsent(choice.id(), choice);
         }
 
-        return rpc.apply("model/list", params).thenCompose(reply -> {
-            int before = entries.size();
-            for (var entry : reply.getAsJsonArray("data")) {
-                var info = entry.getAsJsonObject();
-                if (info.has("hidden") && info.get("hidden").getAsBoolean()) {
-                    continue;
-                }
+        var cursor = reply.get("nextCursor");
+        if (cursor == null || cursor.isJsonNull()) {
+            return "";
+        }
+        if (!cursor.isJsonPrimitive() || !cursor.getAsJsonPrimitive().isString()) {
+            throw new IllegalStateException("Invalid Codex model catalog cursor");
+        }
 
-                var choice = ModelChoice.parse(info, false);
-                if (entries.stream().noneMatch(row -> row.id().equals(choice.id()))) {
-                    entries.add(choice);
-                }
-            }
-
-            String next = ModelChoice.text(reply, "nextCursor");
-            if (next.isEmpty() || next.equals(cursor) || entries.size() == before || entries.size() >= 1000) {
-                return CompletableFuture.completedFuture(List.copyOf(entries));
-            }
-            return load(rpc, entries, next);
-        });
+        String next = cursor.getAsString();
+        if (next.isBlank()) {
+            return "";
+        }
+        if (!cursors.add(next)) {
+            throw new IllegalStateException("Repeated Codex model catalog cursor");
+        }
+        return next;
     }
 }

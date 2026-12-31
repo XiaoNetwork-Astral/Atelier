@@ -5,14 +5,24 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import me.bluefunny.atelier.protocol.ExternalInput;
+
 /** Optional host hook. The prompt stays in this short-lived process. */
 public final class PromptHook {
+    private static final int MAX_EVENT_BYTES = 1024 * 1024;
+    private static final Pattern SESSION_ID = Pattern.compile("[a-zA-Z0-9_:-]{1,160}");
+    private static final Pattern CLAUDE_MENTION = Pattern.compile("(?si)^@atelier\\s+\\S.*");
+    private static final List<String> AGENT_FIELDS = List.of("agent_id", "agent_type");
+
     private PromptHook() {
     }
 
@@ -44,60 +54,89 @@ public final class PromptHook {
         }
     }
 
-    static String signal(JsonObject event, String claude, long at) {
-        if (!event.has("hook_event_name") || !"UserPromptSubmit".equals(event.get("hook_event_name").getAsString()) ||
-                event.has("agent_id") || event.has("agent_type") || event.has("is_sidechain") || !event.has("prompt")) {
-            return null;
-        }
+    record Signal(String frame, String reason) {
+    }
 
-        String id = event.get("session_id").getAsString();
-        String text = event.get("prompt").getAsString().strip();
-        if (!id.matches("[a-zA-Z0-9_:-]{1,160}") || text.isEmpty() || text.startsWith("<")) {
-            return null;
+    static Signal signal(JsonObject event, String claude, long at) {
+        if (!"UserPromptSubmit".equals(text(event.get("hook_event_name")))) {
+            return new Signal(null, "UNSUPPORTED_EVENT");
         }
-        // Claude fires UserPromptSubmit for scheduled tasks and other agents too.
-        if (claude != null) {
-            if (!claude.equals(id) || !text.matches("(?si)^@atelier\\s+\\S.*")) {
-                return null;
+        var sidechain = event.get("is_sidechain");
+        if (sidechain != null && (!sidechain.isJsonPrimitive() || !sidechain.getAsJsonPrimitive().isBoolean())) {
+            return new Signal(null, "UNKNOWN_SOURCE");
+        }
+        if (sidechain != null && sidechain.getAsBoolean()) {
+            return new Signal(null, "SUBAGENT");
+        }
+        for (var field : AGENT_FIELDS) {
+            var metadata = event.get(field);
+            if (metadata != null && !metadata.isJsonNull()) {
+                var value = text(metadata);
+                if (value == null || !value.isBlank()) {
+                    return new Signal(null, value == null ? "UNKNOWN_SOURCE" : "SUBAGENT");
+                }
             }
-        } else if (!event.has("turn_id") || event.get("turn_id").getAsString().isBlank()) {
-            return null;
         }
 
-        return id + " " + at;
+        String id = text(event.get("session_id"));
+        String turn = text(event.get("turn_id"));
+        if (id == null || !SESSION_ID.matcher(id).matches()
+                || (claude != null ? !claude.equals(id) : turn == null || turn.isBlank())) {
+            return new Signal(null, "UNKNOWN_SOURCE");
+        }
+
+        String prompt = text(event.get("prompt"));
+        if (prompt == null || prompt.isBlank()) {
+            return new Signal(null, "EMPTY_PROMPT");
+        }
+        // Claude also submits background prompts. Keep the explicit mention gate.
+        if (claude != null && !CLAUDE_MENTION.matcher(prompt.strip()).matches()) {
+            return new Signal(null, "NO_EXPLICIT_MENTION");
+        }
+
+        return new Signal(id + " " + at, null);
+    }
+
+    private static String text(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString()
+                : null;
+    }
+
+    private static void report(String reason) {
+        System.err.println("[Atelier] External prompt: " + reason);
     }
 
     public static void main(String[] args) {
         if (args.length != 1) {
+            report("INVALID_ARGUMENTS");
+            return;
+        }
+
+        Signal signal;
+        try {
+            var started = ProcessHandle.current().info().startInstant().orElseGet(Instant::now);
+            byte[] bytes = System.in.readNBytes(MAX_EVENT_BYTES + 1);
+            if (bytes.length > MAX_EVENT_BYTES) {
+                report("EVENT_TOO_LARGE");
+                return;
+            }
+            var event = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+            signal = signal(event, System.getenv("CLAUDE_CODE_SESSION_ID"), started.toEpochMilli());
+        } catch (IOException | RuntimeException invalidEvent) {
+            report("INVALID_EVENT");
+            return;
+        }
+
+        if (signal.reason() != null) {
+            report(signal.reason());
             return;
         }
         try {
-            var started = ProcessHandle.current().info().startInstant().orElseThrow();
-            byte[] bytes = System.in.readNBytes(1024 * 1024 + 1);
-            if (bytes.length > 1024 * 1024) {
-                return;
-            }
-
-            var parsed = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
-            String signal = signal(parsed, System.getenv("CLAUDE_CODE_SESSION_ID"), started.toEpochMilli());
-            if (signal == null) {
-                return;
-            }
-
-            String reply = StdioBridge.prompt(Path.of(args[0]), signal);
-            if (reply == null || !reply.matches("[0-9a-f-]{36}")) {
-                return;
-            }
-            var msg = new JsonObject();
-            var hook = new JsonObject();
-            hook.addProperty("hookEventName", "UserPromptSubmit");
-            hook.addProperty("additionalContext",
-                    "[Atelier] The player sent new instructions after stopping. Call atelier_action op=resume ticket="
-                            + reply + " only in this conversation before continuing.");
-            msg.add("hookSpecificOutput", hook);
-            System.out.println(msg);
-        } catch (IOException | RuntimeException unavailable) {
-            // No active game binding. Never print prompt text, paths or credentials.
+            String reply = StdioBridge.prompt(Path.of(args[0]), signal.frame());
+            report(reply == null ? "BRIDGE_UNAVAILABLE" : ExternalInput.Observation.valueOf(reply).name());
+        } catch (IOException | IllegalArgumentException unavailable) {
+            report("BRIDGE_UNAVAILABLE");
         }
     }
 }

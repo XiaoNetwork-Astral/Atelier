@@ -6,11 +6,26 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Random;
 
+import com.google.gson.JsonParser;
+
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockPos;
 
 class BuildOrderTest {
+    @Test
+    void aZeroIntervalKeepsLoadBasedPacingUnlessPaceIsExplicit() {
+        assertEquals(4096, pace("{}"));
+        assertEquals(pace("{}"), pace("{\"interval\":0}"));
+        assertEquals(32, pace("{\"interval\":1}"));
+        assertEquals(2048, pace("{\"pace\":2048,\"interval\":0}"));
+        assertEquals(7, pace("{\"pace\":7,\"interval\":1}"));
+    }
+
+    private static int pace(String options) {
+        return BuildPlan.pace(JsonParser.parseString(options).getAsJsonObject());
+    }
+
     @Test
     void everyStepInASolidSectionTouchesTheNextIncludingAtBatchBoundaries() {
         for (int sx = -1; sx <= 1; sx++) {

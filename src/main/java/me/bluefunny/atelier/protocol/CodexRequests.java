@@ -2,10 +2,14 @@ package me.bluefunny.atelier.protocol;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -17,6 +21,11 @@ import com.google.gson.JsonPrimitive;
 
 /** One client-thread inbox per verified Codex connection. Never persist prompts or grants. */
 public final class CodexRequests {
+    public static final int MAX_PENDING = 16;
+    private static final int MAX_QUESTIONS = 3;
+    private static final int MAX_OPTIONS = 6;
+    private static final int MAX_DETAIL = 2400;
+
     public record Prompt(String type, String detail, List<String> choices, boolean free) {
     }
 
@@ -26,17 +35,24 @@ public final class CodexRequests {
         }
     }
 
-    private record Pending(String turn, CompletableFuture<Answer> answer) {
-    }
-
-    private final Map<String, Pending> pending = new HashMap<>();
+    private final Map<String, CompletableFuture<Answer>> pending = new HashMap<>();
+    private final Set<String> received = new HashSet<>();
+    private Map<String, JsonObject> awaitingTurn;
     private final Function<Prompt, CompletableFuture<Answer>> display;
     private final BiConsumer<JsonElement, JsonObject> respond;
+    private final Consumer<String> rejected;
 
     public CodexRequests(Function<Prompt, CompletableFuture<Answer>> display,
             BiConsumer<JsonElement, JsonObject> respond) {
+        this(display, respond, reason -> {
+        });
+    }
+
+    public CodexRequests(Function<Prompt, CompletableFuture<Answer>> display,
+            BiConsumer<JsonElement, JsonObject> respond, Consumer<String> rejected) {
         this.display = display;
         this.respond = respond;
+        this.rejected = rejected;
     }
 
     private final Map<String, String> files = new HashMap<>();
@@ -48,7 +64,7 @@ public final class CodexRequests {
         }
         String id = Values.text(item, "id", "");
         files.remove(id);
-        if (!started || id.isBlank() || files.size() >= 16 || !item.has("changes")
+        if (!started || id.isBlank() || files.size() >= MAX_PENDING || !item.has("changes")
                 || !item.get("changes").isJsonArray()) {
             return;
         }
@@ -66,7 +82,7 @@ public final class CodexRequests {
             }
 
             paths.append(path.getAsString()).append('\n');
-            if (paths.length() > 2400) {
+            if (paths.length() > MAX_DETAIL) {
                 break;
             }
         }
@@ -101,40 +117,97 @@ public final class CodexRequests {
         return result;
     }
 
-    public void event(JsonObject event, String thread, String turn) {
+    private static boolean requestId(JsonElement id) {
+        return id != null && id.isJsonPrimitive()
+                && (id.getAsJsonPrimitive().isString() || id.getAsJsonPrimitive().isNumber());
+    }
+
+    public void decline(JsonObject event) {
+        var id = event.get("id");
         String method = Values.text(event, "method", "");
-        JsonObject p = event.getAsJsonObject("params");
-        if (p == null || !thread.equals(Values.text(p, "threadId", ""))) {
+        if (requestId(id) && supports(method) && received.add(id.toString())) {
+            respond.accept(id, refused(method));
+        }
+    }
+
+    public void event(JsonObject event, String thread, String turn) {
+        event(event, thread, turn, false);
+    }
+
+    public void awaitTurn(JsonObject event, String thread) {
+        event(event, thread, null, true);
+    }
+
+    public void verifiedTurn(String turn) {
+        if (awaitingTurn == null) {
+            return;
+        }
+        var waiting = awaitingTurn;
+        awaitingTurn = null;
+        for (var event : waiting.values()) {
+            present(event.get("id"), Values.text(event, "method", ""), event.getAsJsonObject("params"), turn);
+        }
+    }
+
+    private void event(JsonObject event, String thread, String turn, boolean verifying) {
+        String method = Values.text(event, "method", "");
+        var params = event.get("params");
+        if (params == null || !params.isJsonObject()) {
+            return;
+        }
+        var p = params.getAsJsonObject();
+        if (!thread.equals(Values.text(p, "threadId", ""))) {
             return;
         }
         if (method.equals("serverRequest/resolved")) {
-            var request = pending.remove(String.valueOf(p.get("requestId")));
+            String key = String.valueOf(p.get("requestId"));
+            if (awaitingTurn != null) {
+                awaitingTurn.remove(key);
+            }
+            var request = pending.remove(key);
             if (request != null) {
-                request.answer.cancel(false);
+                request.cancel(false);
             }
 
             return;
         }
-        if (!event.has("id") || !supports(method)) {
-            return;
-        }
-
         JsonElement id = event.get("id");
-        if (!id.isJsonPrimitive() || pending.containsKey(id.toString())) {
+        if (!requestId(id) || !supports(method) || !received.add(id.toString())) {
             return;
         }
+        var requestedTurn = p.get("turnId");
+        if (verifying && method.endsWith("requestUserInput") && requestedTurn instanceof JsonPrimitive value
+                && value.isString() && !value.getAsString().isBlank()) {
+            if (awaitingTurn == null) {
+                awaitingTurn = new LinkedHashMap<>();
+            }
+            if (awaitingTurn.size() < MAX_PENDING) {
+                awaitingTurn.put(id.toString(), event);
+            } else {
+                refuse(id, refused(method), "The native question queue is full (" + MAX_PENDING + " pending).");
+            }
+            return;
+        }
+        present(id, method, p, turn);
+    }
+
+    private void present(JsonElement id, String method, JsonObject p, String turn) {
         var deny = refused(method);
         if (turn == null || p.has("turnId") && !p.get("turnId").isJsonNull()
-                && !new JsonPrimitive(turn).equals(p.get("turnId")) || pending.size() >= 16) {
-            respond.accept(id, deny);
+                && !new JsonPrimitive(turn).equals(p.get("turnId"))) {
+            refuse(id, deny, "The native request is not for the active turn.");
+            return;
+        }
+        if (pending.size() >= MAX_PENDING) {
+            refuse(id, deny, "The native question queue is full (" + MAX_PENDING + " pending).");
             return;
         }
 
         try {
             if (method.endsWith("requestUserInput")) {
                 var questions = p.getAsJsonArray("questions");
-                if (questions.isEmpty() || questions.size() > 3) {
-                    throw new IllegalArgumentException();
+                if (questions.isEmpty() || questions.size() > MAX_QUESTIONS) {
+                    throw new InvalidPrompt("Native forms require one to three questions.");
                 }
 
                 var answers = new JsonObject();
@@ -143,13 +216,17 @@ public final class CodexRequests {
                 for (var element : questions) {
                     var question = element.getAsJsonObject();
                     if (Values.flag(question, "isSecret", false)) {
-                        throw new IllegalArgumentException();
+                        throw new InvalidPrompt("Secret questions are not supported in Atelier.");
                     }
 
                     var options = new ArrayList<String>();
                     var detail = new StringBuilder(Values.required(question, "question"));
-                    if (question.has("options") && question.get("options").isJsonArray()) {
-                        for (var option : question.getAsJsonArray("options")) {
+                    if (question.has("options") && !question.get("options").isJsonNull()) {
+                        var offered = question.getAsJsonArray("options");
+                        if (offered.size() > MAX_OPTIONS) {
+                            throw new InvalidPrompt("A native question can have at most six options.");
+                        }
+                        for (var option : offered) {
                             var o = option.getAsJsonObject();
                             String label = Values.required(o, "label");
                             options.add(label);
@@ -165,11 +242,11 @@ public final class CodexRequests {
                         throw new IllegalArgumentException();
                     }
                     ids.add(key);
-                    tasks.add(new Prompt("input", detail.toString(), List.copyOf(options),
-                            options.isEmpty() || Values.flag(question, "isOther", false)));
+                    tasks.add(validated(new Prompt("input", detail.toString(), List.copyOf(options),
+                            options.isEmpty() || Values.flag(question, "isOther", false))));
                 }
 
-                next(id, turn, tasks, deny, (i, a) -> {
+                next(id, tasks, deny, (i, a) -> {
                     var answer = new JsonObject();
                     var texts = new JsonArray();
                     texts.add(a.index >= 0 ? tasks.get(i).choices.get(a.index) : a.text);
@@ -192,7 +269,7 @@ public final class CodexRequests {
                 type = "mcp";
                 detail = Values.required(p, "serverName") + "\n" + Values.required(p, "message");
                 if (!"form".equals(Values.text(p, "mode", "form"))) {
-                    throw new IllegalArgumentException();
+                    throw new InvalidPrompt("Only native form-mode MCP requests are supported.");
                 }
 
                 var schema = p.getAsJsonObject("requestedSchema");
@@ -223,10 +300,13 @@ public final class CodexRequests {
                 allow.add("permissions", permissions.deepCopy());
                 allow.addProperty("scope", "turn");
             } else {
-                type = method.startsWith("item/file") ? "file" : "command";
-                detail = p.has("command") && p.get("command").isJsonPrimitive() ? p.get("command").getAsString() : "";
-                if (type.equals("file")) {
+                if (method.startsWith("item/file")) {
+                    type = "file";
                     detail = files.getOrDefault(Values.text(p, "itemId", ""), "");
+                } else {
+                    type = "command";
+                    var command = p.get("command");
+                    detail = command != null && command.isJsonPrimitive() ? command.getAsString() : "";
                 }
 
                 for (String key : List.of("cwd", "grantRoot", "networkApprovalContext", "additionalPermissions")) {
@@ -250,62 +330,87 @@ public final class CodexRequests {
                 detail += "\n" + p.get("reason").getAsString();
             }
 
-            var prompt = new Prompt(type, detail.strip(), choices, free);
-            next(id, turn, List.of(prompt), deny, (i, a) -> {
+            var prompt = validated(new Prompt(type, detail.strip(), choices, free));
+            next(id, List.of(prompt), deny, (i, a) -> {
                 if (a.index != 0) {
                     throw new IllegalArgumentException();
                 }
             }, () -> allow, 0);
+        } catch (InvalidPrompt invalid) {
+            refuse(id, deny, invalid.getMessage());
         } catch (RuntimeException invalid) {
-            respond.accept(id, deny);
+            refuse(id, deny, "The native request format is invalid or not supported.");
         }
     }
 
-    private void next(JsonElement id, String turn, List<Prompt> steps, JsonObject deny,
-            BiConsumer<Integer, Answer> collect,
+    private void refuse(JsonElement id, JsonObject deny, String reason) {
+        rejected.accept(reason);
+        respond.accept(id, deny);
+    }
+
+    private static final class InvalidPrompt extends IllegalArgumentException {
+        InvalidPrompt(String reason) {
+            super(reason);
+        }
+    }
+
+    private static Prompt validated(Prompt prompt) {
+        if (prompt.detail.length() > MAX_DETAIL) {
+            throw new InvalidPrompt("A native prompt is too long to show in full (2400 characters).");
+        }
+        if (prompt.detail.codePoints().anyMatch(c -> c == 167 || Character.getType(c) == Character.FORMAT
+                || Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
+            throw new InvalidPrompt("The native prompt contains characters that cannot be shown safely.");
+        }
+        return prompt;
+    }
+
+    private void next(JsonElement id, List<Prompt> steps, JsonObject deny, BiConsumer<Integer, Answer> collect,
             Supplier<JsonObject> result, int step) {
         var prompt = steps.get(step);
-        if (prompt.detail.length() > 2400
-                || prompt.detail.codePoints().anyMatch(c -> c == 167 || Character.getType(c) == Character.FORMAT
-                        || Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')
-                || prompt.choices.size() > 6) {
-            throw new IllegalArgumentException();
-        }
-
         var reply = display.apply(prompt);
-        var entry = new Pending(turn, reply);
-        pending.put(id.toString(), entry);
+        String key = id.toString();
+        pending.put(key, reply);
         reply.whenComplete((answer, error) -> {
-            if (!pending.remove(id.toString(), entry)) {
+            if (pending.get(key) != reply) {
                 return;
             }
+            pending.remove(key);
 
+            if (error != null || answer == null || (answer.index == -2
+                    ? !prompt.type.equals("input")
+                    : answer.index < 0 && (!prompt.free || answer.text.isBlank()))) {
+                respond.accept(id, deny);
+                return;
+            }
+            JsonObject response;
             try {
-                if (error != null || answer == null || (answer.index == -2
-                        ? !prompt.type.equals("input")
-                        : answer.index < 0 && (!prompt.free || answer.text.isBlank()))) {
-                    throw new IllegalArgumentException();
-                }
-
                 collect.accept(step, answer);
                 if (step + 1 < steps.size()) {
-                    next(id, turn, steps, deny, collect, result, step + 1);
-                } else {
-                    respond.accept(id, result.get());
+                    next(id, steps, deny, collect, result, step + 1);
+                    return;
                 }
+                response = result.get();
             } catch (RuntimeException invalid) {
-                respond.accept(id, deny);
+                response = deny;
             }
+            respond.accept(id, response);
         });
     }
 
-    public void expireExcept(String activeTurn) {
+    public void expireAll() {
         files.clear();
-        for (var entry : List.copyOf(pending.entrySet())) {
-            if (!entry.getValue().turn.equals(activeTurn)) {
-                pending.remove(entry.getKey());
-                entry.getValue().answer.cancel(false);
-            }
+        received.clear();
+        awaitingTurn = null;
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        var expired = pending.values().toArray(CompletableFuture<?>[]::new);
+        // Detach all replies before cancellation runs their callbacks.
+        pending.clear();
+        for (var reply : expired) {
+            reply.cancel(false);
         }
     }
 }

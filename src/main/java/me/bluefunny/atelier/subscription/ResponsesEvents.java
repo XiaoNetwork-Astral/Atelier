@@ -1,118 +1,150 @@
 package me.bluefunny.atelier.subscription;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 
 import com.google.gson.JsonObject;
 
+import me.bluefunny.atelier.protocol.EventStream;
 import me.bluefunny.atelier.protocol.LiveReply;
+import me.bluefunny.atelier.protocol.ModelConnection;
+import me.bluefunny.atelier.protocol.ServiceError;
 
-/** Reads a terminal Responses event before releasing text or any tool calls. */
+/** Streams provisional previews and returns the finalized reply only on completion. */
 public final class ResponsesEvents {
-    private static final int MAX_STREAM_CHARS = 8 * 1024 * 1024;
-
     private ResponsesEvents() {
     }
 
-    static JsonObject read(InputStream body, ResponsesJson json, String requestId) throws IOException {
-        return read(body, json, requestId, new LiveReply());
+    public static JsonObject read(InputStream body, ResponsesJson json, LiveReply live, String... secrets)
+            throws IOException {
+        return read(body, json, live, () -> {
+        }, secrets);
     }
 
-    public static JsonObject read(InputStream body, ResponsesJson json, String requestId,
-            LiveReply live, String... secrets) throws IOException {
-        var reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
-        var data = new StringBuilder();
+    public static JsonObject read(InputStream body, ResponsesJson json, LiveReply live, Runnable progress,
+            String... secrets) throws IOException {
+        var frames = new EventStream.Frames(body);
         var reasoning = new HashMap<String, JsonObject>();
-        String eventType = "";
-        int chars = 0;
+        var completedItems = new HashSet<String>();
+        int phase = 0;
 
         try {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.length() >= MAX_STREAM_CHARS - chars) {
-                    throw PlanInference.responseFailure("Responses stream is too large", 200, requestId);
+            EventStream.Frame frame;
+            while ((frame = frames.next()) != null) {
+                String data = frame.data().strip();
+                if ("[DONE]".equals(data)) {
+                    throw new PlanInference.Failure("Responses stream ended without a completion event");
+                }
+                if (data.startsWith("<")) {
+                    throw new PlanInference.Failure("Received HTML instead of an event stream");
+                }
+                var event = ResponsesJson.parse(data);
+                if (event == null) {
+                    throw invalid();
                 }
 
-                chars += line.length() + 1;
-                if (line.isEmpty()) {
-                    if (!data.isEmpty()) {
-                        data.setLength(data.length() - 1);
-                        var event = ResponsesJson.parse(data.toString());
-                        if (event == null) {
-                            throw invalid(requestId);
+                String type = ResponsesJson.string(event, "type");
+                if (type.isEmpty()) {
+                    if ("error".equals(frame.type())) {
+                        throw failed(event, secrets);
+                    }
+                    throw new PlanInference.Failure("Received JSON without a Responses event type");
+                }
+                if (!frame.matches(type)
+                        || (!type.startsWith("response.") && !"error".equals(type) && !"ping".equals(type))) {
+                    throw invalid();
+                }
+                if (event.has("error") && !event.get("error").isJsonNull()) {
+                    throw failed(event, secrets);
+                }
+
+                switch (type) {
+                    case "response.created", "response.in_progress" -> {
+                        int next = "response.created".equals(type) ? 1 : 2;
+                        if (phase < next && ResponsesJson.object(event, "response") != null) {
+                            progress.run();
+                            phase = next;
                         }
-
-                        String type = ResponsesJson.string(event, "type");
-                        if (type.isEmpty() || (!eventType.isEmpty() && !eventType.equals(type))) {
-                            throw invalid(requestId);
-                        }
-                        switch (type) {
-                            case "response.output_text.delta" -> live.append(ResponsesJson.string(event, "delta"));
-                            case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" ->
-                                live.thinking(ResponsesJson.string(event, "delta").length());
-                            case "response.completed" -> {
-                                var response = ResponsesJson.object(event, "response");
-                                return json.reply(response, reasoning);
-                            }
-
-                            case "response.failed" -> {
-                                var response = ResponsesJson.object(event, "response");
-                                var error = response == null ? null : ResponsesJson.object(response, "error");
-                                throw PlanInference.remoteFailure("Responses stream failed", 200, error, requestId,
-                                        "error", secrets);
-                            }
-
-                            case "response.incomplete", "response.cancelled" -> throw PlanInference.responseFailure(
-                                    "Responses stream was incomplete", 200, requestId);
-                            case "error" -> throw PlanInference.remoteFailure(
-                                    "Responses stream failed", 200, event, requestId, "error", secrets);
-                            case "response.output_item.done" -> {
-                                var item = ResponsesJson.object(event, "item");
-                                if (item != null && "reasoning".equals(ResponsesJson.string(item, "type"))) {
-                                    String id = ResponsesJson.string(item, "id");
-                                    if (!id.isEmpty()) {
-                                        reasoning.put(id, item);
+                    }
+                    case "response.output_text.delta", "response.reasoning_summary_text.delta",
+                            "response.reasoning_text.delta", "response.refusal.delta",
+                            "response.function_call_arguments.delta" -> {
+                        String delta = ResponsesJson.string(event, "delta");
+                        if (!delta.isEmpty()) {
+                            progress.run();
+                            if (live != null) {
+                                switch (type) {
+                                    case "response.output_text.delta" -> live.append(delta);
+                                    case "response.reasoning_summary_text.delta", "response.reasoning_text.delta" ->
+                                        live.thinking(delta.length());
+                                    default -> {
                                     }
                                 }
                             }
-
-                            default -> {
-                                // Deltas are provisional. The terminal event carries the finalized response.
+                        }
+                    }
+                    case "response.completed" -> {
+                        var response = ResponsesJson.object(event, "response");
+                        return json.reply(response, reasoning);
+                    }
+                    case "response.failed" -> {
+                        var response = ResponsesJson.object(event, "response");
+                        throw failed(response, secrets);
+                    }
+                    case "response.incomplete" -> {
+                        var response = ResponsesJson.object(event, "response");
+                        var details = response == null ? null : ResponsesJson.object(response, "incomplete_details");
+                        String reason = details == null ? "" : ResponsesJson.string(details, "reason");
+                        if ("max_output_tokens".equals(reason)) {
+                            throw new ServiceError("Response length limit", reason);
+                        }
+                        if ("content_filter".equals(reason)) {
+                            throw new ServiceError("Provider refused the request", reason);
+                        }
+                        throw new PlanInference.Failure("Responses stream was incomplete");
+                    }
+                    case "response.cancelled" -> throw new PlanInference.Failure("Responses stream was incomplete");
+                    case "error" -> throw failed(event, secrets);
+                    case "response.output_item.done" -> {
+                        var item = ResponsesJson.object(event, "item");
+                        if (item != null) {
+                            String id = ResponsesJson.string(item, "id");
+                            String itemType = ResponsesJson.string(item, "type");
+                            if (!id.isEmpty() && ("message".equals(itemType) || "function_call".equals(itemType)
+                                    || "reasoning".equals(itemType))) {
+                                if (completedItems.add(id)) {
+                                    progress.run();
+                                }
+                                if ("reasoning".equals(itemType)) {
+                                    reasoning.put(id, item);
+                                }
                             }
                         }
-                        data.setLength(0);
                     }
-                    eventType = "";
-                    continue;
-                }
-
-                int colon = line.indexOf(':');
-                String field = colon < 0 ? line : line.substring(0, colon);
-                String value = colon < 0 ? "" : line.substring(colon + 1);
-                if (value.startsWith(" ")) {
-                    value = value.substring(1);
-                }
-
-                if ("event".equals(field)) {
-                    eventType = value;
-                } else if ("data".equals(field)) {
-                    data.append(value).append('\n');
+                    default -> {
+                    }
                 }
             }
-        } catch (PlanInference.Failure failure) {
-            throw failure;
-        } catch (RuntimeException malformed) {
-            throw invalid(requestId);
+        } catch (EventStream.FramingFailure failure) {
+            throw new PlanInference.Failure(failure.getMessage());
+        } catch (RuntimeException failure) {
+            if (failure instanceof ModelConnection.Problem) {
+                throw failure;
+            }
+            throw invalid();
         }
 
-        throw PlanInference.responseFailure("Responses stream ended before completion", 200, requestId);
+        throw new PlanInference.Failure("Responses stream ended before completion");
     }
 
-    private static PlanInference.Failure invalid(String requestId) {
-        return PlanInference.responseFailure("Invalid Responses stream", 200, requestId);
+    private static PlanInference.Failure failed(JsonObject event, String... secrets) {
+        var error = event == null ? null : ResponsesJson.object(event, "error");
+        return PlanInference.remoteFailure("Responses stream failed", 200, error == null ? event : error, secrets);
+    }
+
+    private static PlanInference.Failure invalid() {
+        return new PlanInference.Failure("Invalid Responses stream");
     }
 }

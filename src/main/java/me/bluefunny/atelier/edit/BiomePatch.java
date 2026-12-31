@@ -30,6 +30,8 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 
 /** Use the whole 4x4x4 footprint for authorization, exclusion, history and conflict checks. */
 public final class BiomePatch extends BiomeBuffer {
+    private static final int MAX_ENCODED_CELLS = BuildPlan.MAX_BLOCKS / 64;
+
     private final ServerPlayer player;
     private final Map<Long, LevelChunk> ready;
     private boolean applied;
@@ -41,6 +43,15 @@ public final class BiomePatch extends BiomeBuffer {
 
     public static BlockPos origin(BlockPos p) {
         return new BlockPos(p.getX() & ~3, p.getY() & ~3, p.getZ() & ~3);
+    }
+
+    public static BlockBox cell(BlockPos pos) {
+        var base = origin(pos);
+        return BlockBox.of(base, base.offset(3, 3, 3));
+    }
+
+    private static boolean aligned(BlockPos pos) {
+        return ((pos.getX() | pos.getY() | pos.getZ()) & 3) == 0;
     }
 
     // A cycle of exactly 64 positions, with the low six bits wrapping in either direction.
@@ -64,11 +75,12 @@ public final class BiomePatch extends BiomeBuffer {
                     "No biome cells selected. Use full 4x4x4 cells aligned on multiples of 4.");
         }
 
-        if (origins.size() > BuildPlan.MAX_BLOCKS / 64) {
-            throw new IllegalArgumentException("Too many selected biome cells");
-        }
+        checkEncodedCount(origins.size());
         var result = new StringJoiner(",");
         for (var pos : origins) {
+            if (!aligned(pos)) {
+                throw new IllegalArgumentException("Unaligned biome cell origin at " + pos.toShortString());
+            }
             result.add(Long.toString(pos.asLong()));
         }
 
@@ -82,18 +94,23 @@ public final class BiomePatch extends BiomeBuffer {
 
     static Map<BlockPos, BlockImage> decode(BlockBox area, String data, ResourceKey<Biome> key) {
         WorldSurvey.validateVolume(area, AxiomCanvas.MAX_VOLUME);
-        var origins = data.split(",", -1);
-        if (origins.length > BuildPlan.MAX_BLOCKS / 64) {
-            throw new IllegalArgumentException("Too many biome cells");
-        }
+        var origins = data.split(",", MAX_ENCODED_CELLS + 1);
+        checkEncodedCount(origins.length);
 
         var out = new LinkedHashMap<BlockPos, BlockImage>();
         var material = BlockImage.of(Blocks.AIR.defaultBlockState()).withBiome(key);
         for (var entry : origins) {
             var pos = BlockPos.of(Long.parseLong(entry));
+            if (!aligned(pos)) {
+                throw new IllegalArgumentException("Unaligned biome cell origin at " + pos.toShortString());
+            }
             var end = pos.offset(3, 3, 3);
-            if (!area.contains(pos) || !area.contains(end) || !origin(pos).equals(pos) || out.containsKey(pos)) {
-                throw new IllegalArgumentException("Invalid or partial biome cell");
+            if (!area.contains(pos) || !area.contains(end)) {
+                throw new IllegalArgumentException("Biome cell at " + pos.toShortString()
+                        + " is not fully inside the submitted window");
+            }
+            if (out.containsKey(pos)) {
+                throw new IllegalArgumentException("Duplicate biome cell at " + pos.toShortString());
             }
 
             for (var p : BlockPos.betweenClosed(pos, end)) {
@@ -101,6 +118,13 @@ public final class BiomePatch extends BiomeBuffer {
             }
         }
         return out;
+    }
+
+    private static void checkEncodedCount(int count) {
+        if (count > MAX_ENCODED_CELLS) {
+            throw new IllegalArgumentException("A biome output window can encode at most " + MAX_ENCODED_CELLS
+                    + " complete 4x4x4 cells");
+        }
     }
 
     static void apply(ServerPlayer player, Map<Long, LevelChunk> ready, Collection<NativeBatch.Edit> edits) {
@@ -111,7 +135,7 @@ public final class BiomePatch extends BiomeBuffer {
             }
 
             var p = edit.pos();
-            if (!origin(p).equals(p)) {
+            if (!aligned(p)) {
                 continue;
             }
             if (patch == null) {

@@ -1,9 +1,13 @@
 package me.bluefunny.atelier.edit;
 
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -31,15 +35,6 @@ public final class Terrain {
         return Heightmap.Types.OCEAN_FLOOR.isOpaque().test(state);
     }
 
-    public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args) {
-        return plan(player, args, Map.of());
-    }
-
-    public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args,
-            Map<BlockPos, BlockState> projection) {
-        return plan(player, args, projection, null);
-    }
-
     public static CompletableFuture<BuildPlan> plan(ServerPlayer player, JsonObject args,
             Map<BlockPos, BlockState> projection, BiConsumer<LevelChunk, BlockPos> observer) {
         if (args == null || !args.has("from") || !args.has("to")) {
@@ -47,15 +42,17 @@ public final class Terrain {
         }
 
         BlockBox bounds = Values.box(args);
-        WorldSurvey.checkRegion(player, bounds);
+        WorldSurvey.requireRead(player);
+        var level = WorkOrigin.level(player);
+        if (!WorldSurvey.inBounds(level, bounds.min()) || !WorldSurvey.inBounds(level, bounds.max())) {
+            throw new IllegalArgumentException("Terrain exceeds world border or build height");
+        }
         String op = Values.text(args, "op", "level");
         if (!op.equals("level") && !op.equals("smooth") && !op.equals("noise") && !op.equals("slope")) {
             throw new IllegalArgumentException("Unknown terrain operation: " + op);
         }
 
-        int baseY = op.equals("smooth") && !args.has("y")
-                ? bounds.min().getY()
-                : Values.integer(args, "y", bounds.min().getY(), bounds.min().getY(), bounds.max().getY());
+        int baseY = Values.integer(args, "y", bounds.min().getY(), bounds.min().getY(), bounds.max().getY());
         if ((op.equals("level") || op.equals("noise")) && !args.has("y")) {
             throw new IllegalArgumentException("Missing y");
         }
@@ -75,23 +72,8 @@ public final class Terrain {
         long seed = longInteger(args, "seed", 0L);
         SimplexNoise noise = op.equals("noise") ? new SimplexNoise(seed) : null;
         var settings = new Settings(op, baseY, start, end, fill, surface, air, amplitude, frequency, noise);
-        if (observer != null || !WorldSurvey.fitsWindow(bounds, BuildPlan.MAX_BLOCKS)) {
-            return CompletableFuture.completedFuture(BuildPlan.terrain(args,
-                    new Pages(player, projection, observer, bounds, settings)));
-        }
-
-        var level = WorkOrigin.level(player);
-        return WorldSurvey.read(player, bounds, false).thenApply(view -> {
-            view.withProjection(projection);
-            if (WorkOrigin.level(player) != level || !WorldSurvey.canRead(player)) {
-                throw new IllegalStateException("Player, world or chunk permission changed");
-            }
-
-            var columns = new Columns(bounds, bounds, settings);
-            columns.read(view, Integer.MAX_VALUE);
-            var result = columns.edits(view, bounds.min().getY(), bounds.max().getY());
-            return BuildPlan.terrain(result.blocks, result.supports, bounds, args, columns.excluded);
-        });
+        return CompletableFuture.completedFuture(BuildPlan.terrain(args,
+                new Pages(player, projection, observer, bounds, settings, level.getMaxY())));
     }
 
     private record Settings(String op, int baseY, BlockPos start, BlockPos end, BuildMaterials.Material fill,
@@ -122,75 +104,184 @@ public final class Terrain {
         private final BlockBox area;
         private final BlockBox window;
         private final Settings settings;
+        private final int maxBuildY;
         private final int[] heights;
+        private final int[] targets;
+        private final NativeBatch.Support[] supports;
+        private final BitSet selected = new BitSet();
+        private final BitSet blocked = new BitSet();
+        private final List<BlockPos> readStarts = new ArrayList<>();
         private final Map<BlockPos, String> excluded = new LinkedHashMap<>();
         private int next;
+        private int reviewed;
 
-        Columns(BlockBox area, BlockBox window, Settings settings) {
+        Columns(BuildPlan plan, BlockBox area, BlockBox window, Settings settings, int border, int maxBuildY) {
             this.area = area;
             this.window = window;
             this.settings = settings;
+            this.maxBuildY = maxBuildY;
             this.heights = new int[window.sizeX() * window.sizeZ()];
+            this.targets = new int[area.sizeX() * area.sizeZ()];
+            this.supports = new NativeBatch.Support[targets.length];
+
+            int low = area.min().getY();
+            int high = area.max().getY();
+            var surveyed = new BitSet();
+            for (int z = area.min().getZ(); z <= area.max().getZ(); z++) {
+                for (int x = area.min().getX(); x <= area.max().getX(); x++) {
+                    if (!plan.intersectsStamp(x, low, high, z)) {
+                        continue;
+                    }
+                    selected.set(index(area, x, z));
+                    for (int nz = Math.max(z - border, window.min().getZ()); nz <= Math.min(z + border,
+                            window.max().getZ()); nz++) {
+                        for (int nx = Math.max(x - border, window.min().getX()); nx <= Math.min(x + border,
+                                window.max().getX()); nx++) {
+                            int column = index(window, nx, nz);
+                            if (!surveyed.get(column)) {
+                                surveyed.set(column);
+                                readStarts.add(new BlockPos(nx, high, nz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private static int index(BlockBox box, int x, int z) {
+            return (z - box.min().getZ()) * box.sizeX() + x - box.min().getX();
         }
 
         boolean read(WorldSurvey view, int limit) {
-            while (next < heights.length && limit-- > 0) {
-                int x = next % window.sizeX();
-                int z = next / window.sizeX();
-                var obstacle = columnObstacle(view, window, x, z);
-                if (obstacle == null) {
-                    heights[next] = surfaceHeight(view, window, x, z);
-                } else {
-                    if (area.contains(obstacle)) {
-                        excluded.put(obstacle,
-                                "terrain column contains fluid, decoration, linked block or block entity");
-                    }
-                    heights[next] = Integer.MIN_VALUE;
-                }
-                next++;
+            for (int stop = Math.min(next + limit, readStarts.size()); next < stop; next++) {
+                var top = readStarts.get(next);
+                heights[index(window, top.getX(), top.getZ())] = readHeight(view, top);
             }
-            return next < heights.length;
+            return next < readStarts.size();
         }
 
-        Changes edits(WorldSurvey view, int low, int high) {
+        private int readHeight(WorldSurvey view, BlockPos top) {
+            for (int y = top.getY(); y >= window.min().getY(); y--) {
+                if (motionBlockingMaterial(current(view, top.atY(y)))) {
+                    return y;
+                }
+            }
+            return window.min().getY() - 1;
+        }
+
+        boolean review(BuildPlan plan, WorldSurvey view, int limit) {
+            int width = area.sizeX();
+            for (int cell = selected.nextSetBit(reviewed); cell >= 0; cell = selected.nextSetBit(reviewed)) {
+                if (limit-- == 0) {
+                    return true;
+                }
+                int worldX = area.min().getX() + cell % width;
+                int worldZ = area.min().getZ() + cell / width;
+                int oldHeight = heights[index(window, worldX, worldZ)];
+                int target = settings.target(window, heights, worldX - window.min().getX(),
+                        worldZ - window.min().getZ());
+                targets[cell] = target;
+                reviewBand(plan, view, cell, worldX, worldZ, oldHeight, target);
+                reviewed = cell + 1;
+            }
+            return false;
+        }
+
+        private void reviewBand(BuildPlan plan, WorldSurvey view, int cell, int x, int z, int oldHeight, int target) {
+            boolean placed = false;
+            int first = target > oldHeight ? oldHeight + 1 : target;
+            for (int y = first; y <= Math.max(oldHeight, target); y++) {
+                if (!plan.intersectsStamp(x, y, y, z)) {
+                    continue;
+                }
+                var pos = new BlockPos(x, y, z);
+                if (plan.protectedCell(pos)) {
+                    continue;
+                }
+                var before = current(view, pos);
+                var material = y == target ? settings.surface : y < target ? settings.fill : settings.air;
+                var after = material.on(before).state();
+                if (before == after) {
+                    continue;
+                }
+                if (excludeSensitive(view, cell, pos, before)) {
+                    return;
+                }
+                if (BlockImage.createEntity(pos, after) != null) {
+                    throw new IllegalArgumentException("Terrain materials cannot carry block entities at "
+                            + pos.toShortString());
+                }
+                if (motionBlockingMaterial(before) && after.isAir() && y < maxBuildY) {
+                    var above = pos.above();
+                    if (excludeSensitive(view, cell, above, current(view, above))) {
+                        return;
+                    }
+                }
+                placed = true;
+            }
+            if (placed && target > oldHeight && oldHeight >= area.min().getY()) {
+                var anchor = new BlockPos(x, oldHeight, z);
+                var state = current(view, anchor);
+                var chunk = view.chunk(anchor);
+                var actual = chunk.getBlockState(anchor);
+                if (!excludeSensitive(chunk, cell, anchor, state, actual)) {
+                    supports[cell] = Stamp.support(chunk, anchor, state, actual);
+                }
+            }
+        }
+
+        private boolean excludeSensitive(WorldSurvey view, int cell, BlockPos pos, BlockState state) {
+            var chunk = view.chunk(pos);
+            return excludeSensitive(chunk, cell, pos, state, chunk.getBlockState(pos));
+        }
+
+        private boolean excludeSensitive(LevelChunk chunk, int cell, BlockPos pos, BlockState state,
+                BlockState actual) {
+            String reason = null;
+            if (Stamp.hasEntity(chunk, pos, state, actual)) {
+                reason = "terrain would change or build on a block entity";
+            } else if (!Stamp.safeShape(state) || !Stamp.safeShape(actual)) {
+                reason = "terrain would change or build on a sensitive block";
+            }
+            if (reason == null) {
+                return false;
+            }
+            blocked.set(cell);
+            excluded.put(pos, reason);
+            return true;
+        }
+
+        Changes edits(BuildPlan plan, WorldSurvey view, int low, int high) {
             var changes = new Changes();
             for (int worldZ = area.min().getZ(); worldZ <= area.max().getZ(); worldZ++) {
                 for (int worldX = area.min().getX(); worldX <= area.max().getX(); worldX++) {
-                    int x = worldX - window.min().getX();
-                    int z = worldZ - window.min().getZ();
-                    int oldHeight = heights[z * window.sizeX() + x];
-                    if (oldHeight == Integer.MIN_VALUE) {
+                    int cell = index(area, worldX, worldZ);
+                    if (!selected.get(cell) || blocked.get(cell)) {
                         continue;
                     }
 
-                    int target = settings.target(window, heights, x, z);
+                    int oldHeight = heights[index(window, worldX, worldZ)];
+                    int target = targets[cell];
                     if (target > oldHeight) {
                         int first = Math.max(low, oldHeight + 1);
                         if (first > Math.min(high, target)) {
                             continue;
                         }
-                        NativeBatch.Support support = null;
-                        if (oldHeight >= area.min().getY()) {
-                            var pos = new BlockPos(worldX, oldHeight, worldZ);
-                            var chunk = view.chunk(pos);
-                            if (chunk == null) {
-                                throw new IllegalStateException("No current data at " + pos.toShortString());
-                            }
-                            support = new NativeBatch.Support(pos, ObservedBlock.read(chunk, pos));
-                        }
+                        var support = supports[cell];
                         for (int y = first; y <= Math.min(high, target); y++) {
                             var pos = new BlockPos(worldX, y, worldZ);
                             var material = y == target ? settings.surface : settings.fill;
-                            if (addTarget(view, changes.blocks, pos, material) && support != null) {
+                            if (addTarget(plan, view, changes.blocks, pos, material) && support != null) {
                                 changes.supports.put(pos, support);
                             }
                         }
                     } else {
                         for (int y = Math.max(low, target + 1); y <= Math.min(high, oldHeight); y++) {
-                            addTarget(view, changes.blocks, new BlockPos(worldX, y, worldZ), settings.air);
+                            addTarget(plan, view, changes.blocks, new BlockPos(worldX, y, worldZ), settings.air);
                         }
                         if (low <= target && target <= high) {
-                            addTarget(view, changes.blocks, new BlockPos(worldX, target, worldZ), settings.surface);
+                            addTarget(plan, view, changes.blocks, new BlockPos(worldX, target, worldZ),
+                                    settings.surface);
                         }
                     }
                 }
@@ -200,8 +291,8 @@ public final class Terrain {
     }
 
     /**
-     * Survey complete columns before cutting them vertically. Smooth reads a one-column border from the original
-     * projection, so section edges never use a truncated neighborhood or an earlier page's edits.
+     * Find surfaces before emitting vertical sections. Smoothing uses a one-column border from the original projection
+     * so each section sees the same neighborhood as an unpaged edit.
      */
     static final class Pages {
         private final ServerPlayer player;
@@ -209,19 +300,22 @@ public final class Terrain {
         private final BiConsumer<LevelChunk, BlockPos> observer;
         private final BlockBox bounds;
         private final Settings settings;
+        private final int maxBuildY;
         private Columns columns;
+        private WorldSurvey current;
         private int x;
         private int z;
         private int y;
         private boolean proposed;
 
         Pages(ServerPlayer player, Map<BlockPos, BlockState> projection, BiConsumer<LevelChunk, BlockPos> observer,
-                BlockBox bounds, Settings settings) {
+                BlockBox bounds, Settings settings, int maxBuildY) {
             this.player = player;
             this.projection = projection;
             this.observer = observer;
             this.bounds = bounds;
             this.settings = settings;
+            this.maxBuildY = maxBuildY;
             x = bounds.min().getX();
             z = bounds.min().getZ();
         }
@@ -234,9 +328,12 @@ public final class Terrain {
             return proposed;
         }
 
-        boolean next(BuildPlan plan) {
+        CompletableFuture<Boolean> next(BuildPlan plan, BooleanSupplier cancelled) {
+            if (cancelled.getAsBoolean()) {
+                throw new IllegalStateException("Terrain preparation cancelled");
+            }
             if (z > bounds.max().getZ()) {
-                return false;
+                return CompletableFuture.completedFuture(false);
             }
             if (columns == null) {
                 int right = Math.min(bounds.max().getX(), x | 15);
@@ -248,48 +345,53 @@ public final class Terrain {
                         Math.max(z - border, bounds.min().getZ()));
                 var to = new BlockPos(Math.min(right + border, bounds.max().getX()), bounds.max().getY(),
                         Math.min(back + border, bounds.max().getZ()));
-                columns = new Columns(area, BlockBox.of(from, to), settings);
+                columns = new Columns(plan, area, BlockBox.of(from, to), settings, border, maxBuildY);
             }
+            if (columns.readStarts.isEmpty()) {
+                advanceColumn();
+                return CompletableFuture.completedFuture(true);
+            }
+            if (current != null && current.currentChunks()) {
+                WorldSurvey.requireRead(player);
+                return CompletableFuture.completedFuture(advance(plan, current));
+            }
+            return WorldSurvey.readForBuild(player, columns.window, cancelled, columns.readStarts).thenApply(view -> {
+                if (cancelled.getAsBoolean() || !WorldSurvey.canRead(player) || !view.currentChunks()) {
+                    throw new IllegalStateException(
+                            "No current terrain data; preparation, permission or chunks changed");
+                }
+                current = view.withProjection(projection).inspect(observer);
+                return advance(plan, current);
+            });
+        }
 
-            // Terrain has always required loaded columns. This read cannot wait for a chunk ticket.
-            var view = WorldSurvey.read(player, columns.window, false).join().withProjection(projection)
-                    .inspect(observer);
-            if (columns.read(view, Math.max(1, 4096 / bounds.sizeY()))) {
+        private boolean advance(BuildPlan plan, WorldSurvey view) {
+            int limit = Math.max(1, 4096 / bounds.sizeY());
+            if (columns.read(view, limit) || columns.review(plan, view, limit)) {
                 return true;
             }
             int high = Math.min(bounds.max().getY(), y | 15);
-            var changes = columns.edits(view, y, high);
+            var changes = columns.edits(plan, view, y, high);
             proposed |= !changes.blocks.isEmpty();
             plan.terrainPage(changes, columns.excluded);
             columns.excluded.clear();
 
             y = high + 1;
             if (y > bounds.max().getY()) {
-                x = columns.area.max().getX() + 1;
-                if (x > bounds.max().getX()) {
-                    x = bounds.min().getX();
-                    z = columns.area.max().getZ() + 1;
-                }
-                columns = null;
+                advanceColumn();
             }
             return true;
         }
-    }
 
-    private static BlockPos columnObstacle(WorldSurvey view, BlockBox bounds, int x, int z) {
-        for (int y = bounds.max().getY(); y >= bounds.min().getY(); y--) {
-            var pos = new BlockPos(bounds.min().getX() + x, y, bounds.min().getZ() + z);
-            var state = view.state(pos);
-            if (state == null) {
-                throw new IllegalStateException("No current data at " + pos.toShortString());
+        private void advanceColumn() {
+            x = columns.area.max().getX() + 1;
+            if (x > bounds.max().getX()) {
+                x = bounds.min().getX();
+                z = columns.area.max().getZ() + 1;
             }
-            if (state.hasBlockEntity() || !state.getFluidState().isEmpty() || BlockLinks.partner(pos, state) != null
-                    || (!state.isAir() && !motionBlockingMaterial(state))) {
-                return pos;
-            }
+            columns = null;
+            current = null;
         }
-
-        return null;
     }
 
     private static int slopeHeight(BlockPos start, BlockPos end, int x, int z) {
@@ -300,43 +402,26 @@ public final class Terrain {
         return (int) Math.round(start.getY() + t * (end.getY() - start.getY()));
     }
 
-    private static int surfaceHeight(WorldSurvey view, BlockBox bounds, int x, int z) {
-        for (int y = bounds.max().getY(); y >= bounds.min().getY(); y--) {
-            var pos = new BlockPos(bounds.min().getX() + x, y, bounds.min().getZ() + z);
-            var state = view.state(pos);
-            if (state == null) {
-                throw new IllegalStateException("No current data at " + pos.toShortString());
-            }
-            if (!state.isAir() && !state.hasBlockEntity() && state.getFluidState().isEmpty()
-                    && BlockLinks.partner(pos, state) == null) {
-                return y;
-            }
-        }
-
-        return bounds.min().getY() - 1;
-    }
-
     private static BuildMaterials.Material material(ServerPlayer player, String specification) {
         var material = BuildMaterials.direct(WorkOrigin.level(player), specification);
         var state = material.image().state();
-        if (state.isAir() || state.hasBlockEntity() || !state.getFluidState().isEmpty()
-                || BlockLinks.partner(BlockPos.ZERO, state) != null) {
-            throw new IllegalArgumentException(
-                    "Terrain materials must be unlinked solid blocks without block entities");
+        if (state.isAir() || !state.getFluidState().isEmpty() || BlockLinks.linked(state)) {
+            throw new IllegalArgumentException("Terrain materials must be unlinked solid blocks without fluid");
         }
 
         return material;
     }
 
-    private static boolean addTarget(WorldSurvey view, Map<BlockPos, BuildMaterials.Material> targets, BlockPos pos,
-            BuildMaterials.Material target) {
-        BlockState before = view.state(pos);
-        if (before == null) {
-            throw new IllegalStateException("No current data at " + pos.toShortString());
+    private static boolean addTarget(BuildPlan plan, WorldSurvey view, Map<BlockPos, BuildMaterials.Material> targets,
+            BlockPos pos, BuildMaterials.Material target) {
+        if (!plan.intersectsStamp(pos.getX(), pos.getY(), pos.getY(), pos.getZ())) {
+            return false;
         }
-        if (before.hasBlockEntity() || !before.getFluidState().isEmpty() || BlockLinks.partner(pos, before) != null) {
-            throw new IllegalArgumentException("Terrain cannot change a sensitive block at " + pos.toShortString());
+        if (plan.protectedCell(pos)) {
+            targets.put(pos, target);
+            return false;
         }
+        var before = current(view, pos);
         if (before == target.on(before).state()) {
             return false;
         }
@@ -345,16 +430,21 @@ public final class Terrain {
         return true;
     }
 
+    private static BlockState current(WorldSurvey view, BlockPos pos) {
+        var state = view.state(pos);
+        if (state == null) {
+            throw new IllegalStateException("No current data at " + pos.toShortString());
+        }
+        return state;
+    }
+
     private static int smoothHeight(int[] heights, int width, int depth, int x, int z, int minY, int maxY) {
         long sum = 0;
         int count = 0;
         for (int nz = Math.max(0, z - 1); nz <= Math.min(depth - 1, z + 1); nz++) {
             for (int nx = Math.max(0, x - 1); nx <= Math.min(width - 1, x + 1); nx++) {
-                int height = heights[nz * width + nx];
-                if (height != Integer.MIN_VALUE) {
-                    sum += height;
-                    count++;
-                }
+                sum += heights[nz * width + nx];
+                count++;
             }
         }
 

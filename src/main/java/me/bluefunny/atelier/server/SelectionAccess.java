@@ -1,10 +1,15 @@
 package me.bluefunny.atelier.server;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -23,56 +28,240 @@ import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
-/** Session restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
+/** Selection restrictions only narrow a player's existing permissions. Never take them from tool arguments. */
 public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
     private static final SelectionAccess EMPTY = new SelectionAccess(List.of(), List.of());
-    private static final Map<ServerLevel, Map<UUID, SelectionAccess>> ACTIVE = new WeakHashMap<>();
-
-    private static final Map<ServerLevel, SelectionAccess> COMBINED = new WeakHashMap<>();
+    private static final Map<ServerLevel, Masks> LEVELS = new WeakHashMap<>();
 
     public static SelectionAccess current(ServerPlayer player) {
-        return current(WorkOrigin.level(player));
+        return current(WorkOrigin.level(player), player.getUUID());
     }
 
     static SelectionAccess current(ServerLevel level) {
-        return COMBINED.getOrDefault(level, EMPTY);
+        var masks = LEVELS.get(level);
+        return masks == null ? EMPTY : masks.global;
+    }
+
+    static SelectionAccess current(ServerLevel level, UUID owner) {
+        var masks = LEVELS.get(level);
+        return masks == null ? EMPTY : masks.current(owner);
     }
 
     static void install(ServerLevel level, UUID owner, JsonObject args) {
-        var rules = new SelectionAccess(boxes(args, "private"), boxes(args, "read_only"));
-        var owners = ACTIVE.computeIfAbsent(level, l -> new HashMap<>());
-        var previous = owners.getOrDefault(owner, EMPTY);
-        if (previous.equals(rules)) {
-            return;
+        if (LEVELS.computeIfAbsent(level, ignored -> new Masks()).install(owner, args)) {
+            broadcast(level);
         }
-        if (rules.equals(EMPTY)) {
-            owners.remove(owner);
-        } else {
-            owners.put(owner, rules);
-        }
+    }
 
-        changed(level, owners);
+    static boolean apply(ServerLevel level, ServerPlayer player, JsonObject args) {
+        var owner = player.getUUID();
+        var masks = LEVELS.computeIfAbsent(level, ignored -> new Masks());
+        // Validate both transient snapshots before committing anything. Publish each pair of layers together.
+        var temporary = Layers.parse(args);
+        boolean hasOutlines = args.has("outlines");
+        var live = hasOutlines ? SelectionOutlineStream.temporary(player, level, args) : null;
+        PersistentSelections saved = null;
+        boolean changed = false;
+        if (args.has("persistent") || args.has("expected")) {
+            if (!(args.get("persistent") instanceof JsonObject next)
+                    || !(args.get("expected") instanceof JsonObject expected)) {
+                throw new IllegalArgumentException("Expected complete persistent selection snapshots");
+            }
+            var ledger = PersistentSelections.get(level);
+            if (ledger.replace(owner, player.getGameProfile().name(), expected, next)) {
+                ProjectBook.get(level, owner).reconcileProtections(level, owner);
+                changed = masks.updatePersistent(ledger);
+                saved = ledger;
+            }
+        }
+        if (hasOutlines || saved != null) {
+            masks.outlines.apply(owner, live, hasOutlines, saved);
+        }
+        if (!masks.updateTemporary(owner, temporary) && !changed) {
+            return false;
+        }
+        var globalBefore = masks.global;
+        var personalBefore = masks.personal;
+        if (masks.rebuild()) {
+            broadcast(level);
+        }
+        return globalBefore != masks.global || !personalBefore.equals(masks.personal);
+    }
+
+    static SelectionOutlineStream.World outlines(ServerLevel level) {
+        return LEVELS.computeIfAbsent(level, ignored -> new Masks()).outlines;
+    }
+
+    static void refresh(ServerLevel level) {
+        var masks = LEVELS.computeIfAbsent(level, ignored -> new Masks());
+        var ledger = PersistentSelections.get(level);
+        masks.outlines.refresh(ledger);
+        if (masks.refresh(ledger)) {
+            broadcast(level);
+        }
     }
 
     static void leave(UUID owner) {
-        ACTIVE.forEach((level, owners) -> {
-            if (owners.remove(owner) != null) {
-                changed(level, owners);
+        LEVELS.forEach((level, masks) -> {
+            masks.outlines.leave(owner);
+            if (masks.leave(owner)) {
+                broadcast(level);
             }
         });
     }
 
-    private static void changed(ServerLevel level, Map<UUID, SelectionAccess> owners) {
-        var merged = new SelectionAccess(owners.values().stream().flatMap(r -> r.hidden.stream()).toList(),
-                owners.values().stream().flatMap(r -> r.readOnly.stream()).toList());
-        var previous = COMBINED.put(level, merged);
-        if (previous == null || !previous.hidden.equals(merged.hidden)) {
-            for (var viewer : level.getServer().getPlayerList().getPlayers()) {
-                if (!viewer.hasDisconnected() && WorkOrigin.level(viewer) == level) {
-                    sendMasks(viewer);
-                }
+    private static void broadcast(ServerLevel level) {
+        for (var viewer : level.getServer().getPlayerList().getPlayers()) {
+            if (!viewer.hasDisconnected() && WorkOrigin.level(viewer) == level) {
+                sendMasks(viewer);
             }
         }
+    }
+
+    private record Layers(SelectionAccess global, SelectionAccess ai) {
+        static Layers parse(JsonObject args) {
+            return new Layers(new SelectionAccess(boxes(args, "private"), boxes(args, "read_only")),
+                    new SelectionAccess(boxes(args, "ai_private"), boxes(args, "ai_read_only")));
+        }
+    }
+
+    static final class Masks {
+        private final SelectionOutlineStream.World outlines = new SelectionOutlineStream.World();
+        private final Map<UUID, Layers> temporary = new HashMap<>();
+        private Map<UUID, Layers> persistent = Map.of();
+        private Map<UUID, SelectionAccess> personal = Map.of();
+        private Map<UUID, List<BlockBox>> hiddenByOwner = Map.of();
+        private SelectionAccess global = EMPTY;
+
+        SelectionAccess current(UUID owner) {
+            return personal.getOrDefault(owner, global);
+        }
+
+        boolean install(UUID owner, JsonObject args) {
+            return updateTemporary(owner, Layers.parse(args)) && rebuild();
+        }
+
+        private boolean updateTemporary(UUID owner, Layers declared) {
+            if (EMPTY.equals(declared.global) && EMPTY.equals(declared.ai)) {
+                return temporary.remove(owner) != null;
+            }
+            return !declared.equals(temporary.put(owner, declared));
+        }
+
+        boolean leave(UUID owner) {
+            return temporary.remove(owner) != null && rebuild();
+        }
+
+        boolean refresh(PersistentSelections data) {
+            return updatePersistent(data) && rebuild();
+        }
+
+        private boolean updatePersistent(PersistentSelections data) {
+            var next = new HashMap<UUID, Layers>();
+            data.forEachOwner((owner, name) -> {
+                var hidden = new ArrayList<BlockBox>();
+                var readOnly = new ArrayList<BlockBox>();
+                var aiHidden = new ArrayList<BlockBox>();
+                var aiReadOnly = new ArrayList<BlockBox>();
+                for (var entry : data.rows(owner).values()) {
+                    boolean global = !entry.ai() || entry.adopted();
+                    switch (entry.permission()) {
+                        case DENY -> (global ? hidden : aiHidden).add(entry.bounds());
+                        case READ -> (global ? readOnly : aiReadOnly).add(entry.bounds());
+                        case WRITE -> {
+                        }
+                    }
+                }
+                if (!hidden.isEmpty() || !readOnly.isEmpty() || !aiHidden.isEmpty() || !aiReadOnly.isEmpty()) {
+                    next.put(owner, new Layers(new SelectionAccess(List.copyOf(hidden), List.copyOf(readOnly)),
+                            new SelectionAccess(List.copyOf(aiHidden), List.copyOf(aiReadOnly))));
+                }
+            });
+            if (persistent.equals(next)) {
+                return false;
+            }
+            persistent = next;
+            return true;
+        }
+
+        private boolean rebuild() {
+            var ai = new HashMap<UUID, SelectionAccess>();
+            var hidden = new LinkedHashMap<UUID, List<BlockBox>>();
+            var readOnly = new ArrayList<BlockBox>();
+            Stream.concat(temporary.keySet().stream(), persistent.keySet().stream()).distinct().sorted()
+                    .forEach(owner -> {
+                        var live = temporary.get(owner);
+                        var saved = persistent.get(owner);
+                        var common = live == null
+                                ? saved.global
+                                : saved == null ? live.global : combine(live.global, saved.global);
+                        if (!common.hidden.isEmpty()) {
+                            var previous = hiddenByOwner.get(owner);
+                            hidden.put(owner, previous != null && sameBoxes(previous, common.hidden)
+                                    ? previous
+                                    : common.hidden);
+                        }
+                        readOnly.addAll(common.readOnly);
+                        var own = live == null ? saved.ai : saved == null ? live.ai : combine(live.ai, saved.ai);
+                        if (!EMPTY.equals(own)) {
+                            ai.put(owner, own);
+                        }
+                    });
+
+            // Preserve mask identity for in-flight requests whose permissions have not changed.
+            var merged = new SelectionAccess(hidden.values().stream().flatMap(List::stream).toList(),
+                    List.copyOf(readOnly));
+            var previousGlobal = global;
+            global = merged.sameRules(previousGlobal) ? previousGlobal : merged;
+            ai.replaceAll((owner, own) -> {
+                var effective = combine(global, own);
+                var previous = personal.getOrDefault(owner, previousGlobal);
+                return effective.sameRules(previous) ? previous : effective.sameRules(global) ? global : effective;
+            });
+            ai.values().removeIf(mask -> mask == global);
+            personal = ai;
+            boolean visibilityChanged = !hiddenByOwner.equals(hidden);
+            hiddenByOwner = hidden;
+            return visibilityChanged;
+        }
+
+        void forOtherHidden(UUID viewer, Consumer<BlockBox> consumer) {
+            hiddenByOwner.forEach((owner, boxes) -> {
+                if (!owner.equals(viewer)) {
+                    boxes.forEach(consumer);
+                }
+            });
+        }
+    }
+
+    private boolean sameRules(SelectionAccess other) {
+        return sameBoxes(hidden, other.hidden) && sameBoxes(readOnly, other.readOnly);
+    }
+
+    private static boolean sameBoxes(List<BlockBox> first, List<BlockBox> second) {
+        // A rule applies on any match. Reordering or repeating the same box does not change it.
+        return first.equals(second) || !first.isEmpty() && !second.isEmpty()
+                && new HashSet<>(first).equals(new HashSet<>(second));
+    }
+
+    private static SelectionAccess combine(SelectionAccess first, SelectionAccess second) {
+        if (EMPTY.equals(first)) {
+            return second;
+        }
+        if (EMPTY.equals(second)) {
+            return first;
+        }
+        return new SelectionAccess(concat(first.hidden, second.hidden), concat(first.readOnly, second.readOnly));
+    }
+
+    private static List<BlockBox> concat(List<BlockBox> first, List<BlockBox> second) {
+        if (first.isEmpty()) {
+            return second;
+        }
+        if (second.isEmpty()) {
+            return first;
+        }
+        return Stream.concat(first.stream(), second.stream()).toList();
     }
 
     // Only Atelier clients need this mask to redact locally collected context and cached pictures.
@@ -83,28 +272,38 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
         }
 
         var event = new JsonObject();
-        var masks = new JsonArray();
-        ACTIVE.getOrDefault(WorkOrigin.level(viewer), Map.of()).forEach((owner, rules) -> {
-            if (!owner.equals(viewer.getUUID())) {
-                for (var box : rules.hidden) {
-                    masks.add(Values.box(box));
-                }
-            }
-        });
-
-        event.addProperty("dimension", WorkOrigin.level(viewer).dimension().identifier().toString());
-        event.add("hidden", masks);
-        if (event.toString().length() > 190000) {
-            event.add("hidden", new JsonArray());
-            event.addProperty("redactAll", true);
+        var hidden = new JsonArray();
+        var level = WorkOrigin.level(viewer);
+        var masks = LEVELS.get(level);
+        if (masks != null) {
+            masks.forOtherHidden(viewer.getUUID(), box -> hidden.add(Values.box(box)));
         }
 
-        ServerPlayNetworking.send(viewer,
-                new AtelierPackets.Display(event.toString()));
+        event.addProperty("dimension", level.dimension().identifier().toString());
+        event.add("hidden", hidden);
+        String encoded = event.toString();
+        if (encoded.length() > 190000) {
+            event.add("hidden", new JsonArray());
+            event.addProperty("redactAll", true);
+            encoded = event.toString();
+        }
+
+        ServerPlayNetworking.send(viewer, new AtelierPackets.Display(encoded));
     }
 
     private static List<BlockBox> boxes(JsonObject args, String key) {
-        return args.getAsJsonArray(key).asList().stream().map(e -> Values.box(e.getAsJsonObject())).toList();
+        if (!args.has(key)) {
+            return List.of();
+        }
+        if (!args.get(key).isJsonArray()) {
+            throw new IllegalArgumentException("Expected selection mask array: " + key);
+        }
+        return args.getAsJsonArray(key).asList().stream().map(e -> {
+            if (!e.isJsonObject()) {
+                throw new IllegalArgumentException("Expected selection bounds in " + key);
+            }
+            return Values.box(e.getAsJsonObject());
+        }).toList();
     }
 
     boolean privateArea(BlockBox area) {

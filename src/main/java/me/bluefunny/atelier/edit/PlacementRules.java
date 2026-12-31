@@ -49,29 +49,39 @@ public final class PlacementRules {
                 || block instanceof FenceGateBlock;
     }
 
-    private static <T extends Comparable<T>> BlockState set(BlockState state, Property<T> key, String value) {
-        return key.getValue(value).map(v -> state.setValue(key, v)).orElse(state);
+    private static <T extends Comparable<T>> BlockState applyRule(BlockState state, Property<T> property,
+            String text, Set<String> pinned) {
+        var value = property.getValue(text);
+        if (value.isEmpty()) {
+            return state;
+        }
+
+        var updated = state.setValue(property, value.get());
+        if (pinned != null) {
+            pinned.add(property.getName());
+        }
+        return updated;
     }
 
-    static BuildMaterials.Material resolve(ServerLevel level, String spec, JsonObject rules, JsonObject part) {
+    static BuildMaterials.Material resolve(ServerLevel level, String spec, JsonObject rules, JsonObject part,
+            boolean collectPins) {
         var parsed = Values.parseState(level, spec);
         var state = parsed.blockState();
+        var explicit = parsed.properties();
         var block = state.getBlock();
         String key = id(block);
         var rule = rules != null && rules.has(key) && rules.get(key).isJsonObject()
                 ? rules.getAsJsonObject(key)
                 : defaults(block);
-        var pinned = new HashSet<String>();
-        parsed.properties().keySet().forEach(p -> pinned.add(p.getName()));
+        var pinned = collectPins && connected(block) ? new HashSet<String>() : null;
+        if (pinned != null) {
+            explicit.keySet().forEach(property -> pinned.add(property.getName()));
+        }
 
         for (var property : state.getProperties()) {
             String name = property.getName();
-            if (!pinned.contains(name) && rule.has(name) && rule.get(name).isJsonPrimitive()) {
-                String value = rule.get(name).getAsString();
-                if (property.getValue(value).isPresent()) {
-                    state = set(state, property, value);
-                    pinned.add(name);
-                }
+            if (!explicit.containsKey(property) && rule.has(name) && rule.get(name).isJsonPrimitive()) {
+                state = applyRule(state, property, rule.get(name).getAsString(), pinned);
             }
         }
 
@@ -89,7 +99,7 @@ public final class PlacementRules {
         }
 
         return new BuildMaterials.Material(BlockImage.of(state),
-                block instanceof LeavesBlock ? parsed.properties().keySet() : null,
-                connected(block) ? Set.copyOf(pinned) : null);
+                block instanceof LeavesBlock ? explicit.keySet() : null,
+                pinned == null ? null : Set.copyOf(pinned));
     }
 }

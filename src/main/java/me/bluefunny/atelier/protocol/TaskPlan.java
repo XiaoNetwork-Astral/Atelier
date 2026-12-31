@@ -10,18 +10,23 @@ import com.google.gson.JsonObject;
 
 /** A conversation owns its schedule. Only a verified stage can advance a construction step. */
 public final class TaskPlan {
+    private static final int MAX_STEPS = 128;
+    private static final int PAGE_SIZE = 32;
+
     public record Step(String id, String title, boolean done, String receipt) {
         public Step {
             if (id == null || id.isBlank() || id.length() > 48 || title == null || title.isBlank()
                     || title.length() > 160
                     || id.codePoints().anyMatch(Character::isISOControl)
                     || title.codePoints().anyMatch(Character::isISOControl)) {
-                throw new IllegalArgumentException("Use a short step id and a single-line title");
+                throw new IllegalArgumentException("Use a single-line step id (up to 48 characters) "
+                        + "and title (up to 160 characters)");
             }
         }
     }
 
     private List<Step> steps = List.of();
+    private final Set<String> unverified = new HashSet<>();
     private String stage;
     private String bound;
     private String pause = "";
@@ -29,6 +34,14 @@ public final class TaskPlan {
 
     public List<Step> steps() {
         return steps;
+    }
+
+    public List<String> unverified() {
+        return unverified.stream().sorted().toList();
+    }
+
+    public boolean hasUnverified() {
+        return !unverified.isEmpty();
     }
 
     public String active() {
@@ -53,7 +66,7 @@ public final class TaskPlan {
     }
 
     public boolean awaitingVerification() {
-        return stage != null;
+        return bound != null;
     }
 
     public long revision() {
@@ -64,21 +77,27 @@ public final class TaskPlan {
         return (int) steps.stream().filter(Step::done).count();
     }
 
-    public JsonObject update(JsonObject args) {
+    public JsonObject update(JsonObject args, boolean untrackedConstruction) {
         String op = Values.required(args, "op");
         if (op.equals("get")) {
-            return describe(true);
+            int offset = Values.integer(args, "offset", 0, 0, MAX_STEPS);
+            int limit = Values.integer(args, "limit", PAGE_SIZE, 1, MAX_STEPS);
+            var page = describe(true, offset, limit);
+            page.addProperty("offset", offset);
+            return page;
         }
 
-        if (!op.equals("set") || !args.has("steps") || !args.get("steps").isJsonArray()) {
-            throw new IllegalArgumentException("Use op=set with the entire ordered steps array, or op=get");
+        if (!op.equals("set") || !Set.of("op", "steps").containsAll(args.keySet())
+                || !args.has("steps") || !args.get("steps").isJsonArray()) {
+            throw new IllegalArgumentException("Use op=set with the ordered steps array, or op=get");
         }
         var input = args.getAsJsonArray("steps");
-        if (input.size() > 128) {
-            throw new IllegalArgumentException("Use up to 128 stages per plan. Combine related steps.");
+        if (input.size() > MAX_STEPS) {
+            throw new IllegalArgumentException("Use up to 128 steps in the current plan. "
+                    + "Group related work or replace completed steps with the next phase, keeping unfinished steps.");
         }
 
-        var revised = new ArrayList<Step>();
+        var revised = new ArrayList<Step>(input.size());
         var ids = new HashSet<String>();
         for (var item : input) {
             if (!item.isJsonObject()) {
@@ -96,8 +115,12 @@ public final class TaskPlan {
 
             var existing = steps.stream().filter(step -> step.id().equals(id)).findFirst().orElse(null);
             boolean done = Values.flag(entry, "done", existing != null && existing.done());
-            if (id.equals(bound) && done) {
-                throw new IllegalStateException("This step is still under verification");
+            if (done && (id.equals(bound) || unverified.contains(id))) {
+                throw new IllegalStateException("This construction step has no successful verification receipt");
+            }
+            if (untrackedConstruction && done && (existing == null || !existing.done())) {
+                throw new IllegalStateException(
+                        "Prepare unfinished steps only. Ongoing untracked construction does not complete a step.");
             }
 
             revised.add(new Step(id, Values.required(entry, "title").strip(), done,
@@ -107,27 +130,36 @@ public final class TaskPlan {
             throw new IllegalStateException("Keep the current step until verification or cancellation");
         }
 
-        steps = List.copyOf(revised);
-        pause = "";
-        revision++;
+        if (!steps.equals(revised) || !pause.isEmpty()) {
+            steps = List.copyOf(revised);
+            pause = "";
+            revision++;
+        }
         return describe(false);
     }
 
     public void begin(String version) {
-        if (!running() || owns(version)) {
+        if (version.equals(stage)) {
             return;
         }
-        if (stage != null) {
+        if (bound != null) {
             throw new IllegalStateException("Wait for the active stage receipt before submitting another");
         }
 
-        bound = active();
+        // Keep the last version even without a binding so repeated approval cannot adopt a new step.
         stage = version;
-        revision++;
+        if (pause.isEmpty()) {
+            String next = active();
+            if (!next.isEmpty()) {
+                bound = next;
+                unverified.add(next);
+                revision++;
+            }
+        }
     }
 
     public boolean owns(String version) {
-        return stage != null && stage.equals(version);
+        return bound != null && stage.equals(version);
     }
 
     public boolean verified(String version) {
@@ -137,7 +169,8 @@ public final class TaskPlan {
         steps = steps.stream().map(step -> step.id().equals(bound)
                 ? new Step(step.id(), step.title(), true, version)
                 : step).toList();
-        stage = bound = null;
+        unverified.remove(bound);
+        bound = null;
         revision++;
         return true;
     }
@@ -146,19 +179,30 @@ public final class TaskPlan {
         if (active().isEmpty()) {
             return;
         }
-        stage = bound = null;
+        bound = null;
         pause = reason;
         revision++;
     }
 
     public void restore(List<Step> snapshot) {
+        restore(snapshot, List.of());
+    }
+
+    public void restore(List<Step> snapshot, List<String> pending) {
         steps = List.copyOf(snapshot);
+        unverified.clear();
+        unverified.addAll(pending);
+        // An archived verification guard is not an active stage or a permission to resume it.
         stage = bound = null;
         pause = active().isEmpty() ? "" : "restored";
         revision++;
     }
 
     public JsonObject describe(boolean full) {
+        return describe(full, 0, MAX_STEPS);
+    }
+
+    private JsonObject describe(boolean full, int offset, int limit) {
         var result = new JsonObject();
         result.addProperty("completed", completed());
         result.addProperty("total", steps.size());
@@ -170,25 +214,47 @@ public final class TaskPlan {
         if (!pause.isEmpty()) {
             result.addProperty("paused", pause);
         }
-        if (stage != null) {
+        if (awaitingVerification()) {
             result.addProperty("verifying", stage);
         }
 
         var list = new JsonArray();
-        for (var step : steps) {
-            if (full || step.id().equals(next)) {
-                var item = new JsonObject();
-                item.addProperty("id", step.id());
-                item.addProperty("title", step.title());
-                item.addProperty("done", step.done());
+        JsonObject verified = null;
+        if (full) {
+            int end = Math.min(offset + limit, steps.size());
+            if (end < steps.size()) {
+                result.addProperty("nextOffset", end);
+            }
+            for (int i = offset; i < end; i++) {
+                var step = steps.get(i);
+                list.add(describe(step));
                 if (step.receipt() != null) {
-                    item.addProperty("verified", step.receipt());
+                    if (verified == null) {
+                        verified = new JsonObject();
+                    }
+                    verified.addProperty(step.id(), step.receipt());
                 }
-
-                list.add(item);
+            }
+        } else {
+            for (var step : steps) {
+                if (step.id().equals(next)) {
+                    list.add(describe(step));
+                    break;
+                }
             }
         }
         result.add("steps", list);
+        if (verified != null) {
+            result.add("verified", verified);
+        }
         return result;
+    }
+
+    private static JsonObject describe(Step step) {
+        var item = new JsonObject();
+        item.addProperty("id", step.id());
+        item.addProperty("title", step.title());
+        item.addProperty("done", step.done());
+        return item;
     }
 }

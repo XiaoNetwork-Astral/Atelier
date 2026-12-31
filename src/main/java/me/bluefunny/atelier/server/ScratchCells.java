@@ -5,13 +5,52 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.TreeMap;
+import java.util.function.IntConsumer;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 
-/** Allocate only occupied sections. Draft volume never determines the size of a Java array. */
+/** Section-paged cell storage with copy-on-write snapshots. */
 final class ScratchCells<T> implements Iterable<BlockPos> {
+    static final class Positions implements Iterable<BlockPos> {
+        private final ScratchCells<Boolean> cells;
+
+        Positions(BlockBox bounds) {
+            cells = new ScratchCells<>(bounds);
+        }
+
+        Positions(Positions source) {
+            cells = new ScratchCells<>(source.cells);
+        }
+
+        boolean add(BlockPos pos) {
+            return cells.set(pos, Boolean.TRUE);
+        }
+
+        boolean contains(BlockPos pos) {
+            return cells.get(pos) != null;
+        }
+
+        boolean contains(BlockPos pos, BlockPos origin) {
+            return cells.get(pos.getX() - origin.getX(), pos.getY() - origin.getY(),
+                    pos.getZ() - origin.getZ()) != null;
+        }
+
+        boolean isEmpty() {
+            return cells.isEmpty();
+        }
+
+        void clear() {
+            cells.clear();
+        }
+
+        @Override
+        public Iterator<BlockPos> iterator() {
+            return cells.iterator();
+        }
+    }
+
     private static final class Page {
         final BitSet present;
         Object single;
@@ -88,13 +127,18 @@ final class ScratchCells<T> implements Iterable<BlockPos> {
     }
 
     void put(BlockPos pos, T value) {
-        long key = key(pos.getX(), pos.getY(), pos.getZ());
-        var page = sections.get(key);
-        if (page == null) {
-            if (value == null) {
-                return;
-            }
+        set(pos, value);
+    }
 
+    private boolean set(BlockPos pos, T value) {
+        long key = key(pos.getX(), pos.getY(), pos.getZ());
+        int index = index(pos.getX(), pos.getY(), pos.getZ());
+        var page = sections.get(key);
+        if ((page == null ? null : page.get(index)) == value) {
+            return false;
+        }
+
+        if (page == null) {
             page = new Page(value);
             sections.put(key, page);
         } else if (page.shared) {
@@ -102,10 +146,12 @@ final class ScratchCells<T> implements Iterable<BlockPos> {
             sections.put(key, page);
         }
 
-        page.set(index(pos.getX(), pos.getY(), pos.getZ()), value);
+        page.set(index, value);
         if (value == null && page.present.isEmpty()) {
             sections.remove(key);
         }
+
+        return true;
     }
 
     boolean isEmpty() {
@@ -116,22 +162,18 @@ final class ScratchCells<T> implements Iterable<BlockPos> {
         sections.clear();
     }
 
-    // A viewing section can straddle at most eight local pages, regardless of plot size.
-    boolean overlapsSection(BlockPos local) {
-        for (int x = local.getX() >> 4; x <= (local.getX() + 15) >> 4; ++x) {
-            for (int y = local.getY() >> 4; y <= (local.getY() + 15) >> 4; ++y) {
-                for (int z = local.getZ() >> 4; z <= (local.getZ() + 15) >> 4; ++z) {
-                    if (sections.containsKey(SectionPos.asLong(x, y, z))) {
-                        return true;
-                    }
-                }
-            }
+    void forEachSectionY(int x, int z, IntConsumer visit) {
+        if (sections.isEmpty()) {
+            return;
         }
-
-        return false;
+        // Local Y starts at zero and occupies the low bits of the section key.
+        long bottom = SectionPos.asLong(x, 0, z);
+        long top = SectionPos.asLong(x, bounds.max().getY() >> 4, z);
+        for (long key : sections.subMap(bottom, true, top, true).keySet()) {
+            visit.accept(SectionPos.y(key));
+        }
     }
 
-    /** A tall or very wide plot can be almost empty. Skip whole sections when seeking a page. */
     Iterable<BlockPos> matching(BlockBox area, long offset) {
         return () -> new Iterator<>() {
             private final Iterator<Map.Entry<Long, Page>> pages = sections.entrySet().iterator();

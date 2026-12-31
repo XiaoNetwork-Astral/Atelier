@@ -83,7 +83,7 @@ tasks.withType(JavaCompile).configureEach {
 
 def packagedVersion = project.version.toString()
 processResources {
-    inputs.properties([version: packagedVersion, game: minecraftVersion, java: javaRelease])
+    inputs.property('version', packagedVersion)
     filteringCharset = 'UTF-8'
     filesMatching(['fabric.mod.json', 'atelier.version']) {
         expand version: packagedVersion
@@ -181,8 +181,12 @@ tasks.named('check') {
 // The verification mod and the disposable game worlds must not ship with Atelier.
 sourceSets {
     smoke {
-        compileClasspath = sourceSets.client.compileClasspath + sourceSets.main.output + sourceSets.client.output
+        compileClasspath += sourceSets.client.compileClasspath + sourceSets.main.output + sourceSets.client.output
     }
+}
+
+dependencies {
+    smokeImplementation('me.lucko:fabric-permissions-api:0.7.2') { transitive = false }
 }
 
 def smokeJar = tasks.register('smokeJar', Jar) {
@@ -190,13 +194,12 @@ def smokeJar = tasks.register('smokeJar', Jar) {
     destinationDirectory = layout.buildDirectory.dir('smoke/support')
     from sourceSets.smoke.output
 }
-def runtimeSmoke = smokeJar
 
 tasks.register('smokeClient', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
     group = 'verification'
     description = 'Exercise the packaged mod inside a new, isolated flat single-player world.'
     runDir = layout.buildDirectory.dir("smoke/client-$axiomVersion")
-    mods.from(runtimeSmoke.flatMap { it.archiveFile })
+    mods.from(smokeJar.flatMap { it.archiveFile }, configurations.smokeRuntimeClasspath)
     jvmArgs.addAll('-Datelier.portSmoke=true', '-Djava.awt.headless=true')
     if (project.hasProperty('improvedTransparency')) {
         jvmArgs.add('-Datelier.improvedTransparency=true')

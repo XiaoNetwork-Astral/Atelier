@@ -1,7 +1,6 @@
 package me.bluefunny.atelier.edit;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,6 +12,8 @@ import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
@@ -32,16 +33,9 @@ public final class BuildMaterials {
             this(image, leafProperties, null);
         }
 
-        BlockImage place(BlockPos pos, BlockState before, Map<BlockPos, Set<String>> pins) {
+        private BlockImage place(BlockPos pos, BlockState before, Map<BlockPos, Set<String>> pins) {
             if (pinned != null) {
                 pins.put(pos, pinned);
-            }
-            if (image.data() != null && before.hasBlockEntity()) {
-                if (before.is(image.state().getBlock())) {
-                    return BlockImage.of(before);
-                }
-
-                throw new IllegalArgumentException("Placement rules cannot overwrite an existing block entity");
             }
             return on(before);
         }
@@ -64,7 +58,7 @@ public final class BuildMaterials {
     }
 
     static Material direct(ServerLevel level, String specification) {
-        return PlacementRules.resolve(level, specification, null, new JsonObject());
+        return PlacementRules.resolve(level, specification, null, new JsonObject(), false);
     }
 
     public static BiFunction<BlockPos, BlockState, BlockState> scratch(ServerLevel level, JsonObject part) {
@@ -73,18 +67,19 @@ public final class BuildMaterials {
             return (pos, before) -> state;
         }
 
-        var material = read(level, part, null, new HashMap<>());
+        var material = read(level, part, null, null);
         return (pos, before) -> material.apply(pos, before).state();
     }
 
     static BiFunction<BlockPos, BlockState, BlockImage> read(ServerLevel level, JsonObject part, JsonObject rules,
             Map<BlockPos, Set<String>> pins) {
+        boolean collectPins = pins != null;
         if (!part.has("palette")) {
             if (part.has("seed")) {
                 throw new IllegalArgumentException("seed applies only to a palette");
             }
 
-            var fixed = PlacementRules.resolve(level, Values.required(part, "block"), rules, part);
+            var fixed = PlacementRules.resolve(level, Values.required(part, "block"), rules, part, collectPins);
             return (pos, before) -> fixed.place(pos, before, pins);
         }
         if (part.has("block")) {
@@ -105,7 +100,7 @@ public final class BuildMaterials {
             }
 
             var entry = value.getAsJsonObject();
-            var material = PlacementRules.resolve(level, Values.required(entry, "block"), rules, entry);
+            var material = PlacementRules.resolve(level, Values.required(entry, "block"), rules, entry, collectPins);
             weight += Values.integer(entry, "weight", 1, 1, 1_000_000);
             entries.add(new Entry(material, weight));
         }
@@ -114,49 +109,75 @@ public final class BuildMaterials {
         return (pos, before) -> pick(entries, pos, seed).place(pos, before, pins);
     }
 
-    public static Predicate<BlockState> only(ServerLevel level, JsonElement value) {
+    public static Predicate<BlockState> shapeDestination(Level level, JsonObject cfg, boolean fusion) {
+        var only = cfg.has("only") ? only(level, cfg.get("only")) : null;
+        if (!fusion) {
+            return only;
+        }
+        // Match the terrain sampler's state-only collision test, even on a dedicated server.
+        Predicate<BlockState> open = state -> state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                .isEmpty();
+        return only == null ? open : open.and(only);
+    }
+
+    public static Predicate<BlockState> only(Level level, JsonElement value) {
         if (value == null) {
             return state -> true;
         }
         if (!value.isJsonArray()) {
-            return match(level, specification(value));
+            return match(level, Values.onlyMatch(value, "only"));
         }
 
         var list = value.getAsJsonArray();
-        if (list.isEmpty() || list.size() > MAX_ENTRIES) {
-            throw new IllegalArgumentException("only needs between 1 and " + MAX_ENTRIES + " matches");
+        if (list.isEmpty() || list.size() > Values.MAX_ONLY_MATCHES) {
+            throw new IllegalArgumentException("only needs between 1 and " + Values.MAX_ONLY_MATCHES + " matches");
         }
         Predicate<BlockState> any = state -> false;
         for (var member : list) {
-            any = any.or(match(level, specification(member)));
+            any = any.or(match(level, Values.onlyMatch(member, "only")));
         }
 
         return any;
     }
 
-    static Predicate<BlockState> match(ServerLevel level, String only) {
+    static boolean protects(List<Predicate<BlockState>> guards, BlockState live, BlockState projected) {
+        for (var guard : guards) {
+            if (guard.test(live) || live != projected && guard.test(projected)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static Predicate<BlockState> match(Level level, String only) {
         return switch (only) {
             case "all" -> state -> true;
             case "air" -> BlockState::isAir;
             case "solid" -> state -> !state.isAir() && state.getFluidState().isEmpty();
-            default -> {
-                var match = Values.parseState(level, only);
-                yield state -> state.is(match.blockState().getBlock()) && match.properties().entrySet().stream()
-                        .allMatch(e -> e.getValue().equals(state.getValue(e.getKey())));
-            }
+            default -> blockMatch(level, only);
         };
     }
 
-    private static String specification(JsonElement value) {
-        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-            throw new IllegalArgumentException("only matches must be strings");
-        }
-        String spec = value.getAsString();
-        if (spec.stripLeading().startsWith("[")) {
-            throw new IllegalArgumentException("only 需要实际数组，别包成字符串。");
+    public static Predicate<BlockState> blockMatch(Level level, String specification) {
+        var parsed = Values.parseState(level, specification);
+        var block = parsed.blockState().getBlock();
+        var properties = parsed.properties();
+        if (properties.isEmpty()) {
+            return state -> state.is(block);
         }
 
-        return spec;
+        return state -> {
+            if (!state.is(block)) {
+                return false;
+            }
+
+            for (var property : properties.entrySet()) {
+                if (!property.getValue().equals(state.getValue(property.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        };
     }
 
     private static long readSeed(JsonObject part) {
