@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonObject;
 
@@ -16,6 +17,7 @@ import me.bluefunny.atelier.protocol.Values;
 final class ManagedSelection {
     final ManagementPage.Owner owner;
     private final Runnable refreshList;
+    private final Predicate<JsonObject> ownerChanged;
     private JsonObject row;
     private long refresh;
     private int sequence;
@@ -24,14 +26,15 @@ final class ManagedSelection {
     private int queued;
     private int inspecting;
     private List<SelectionPanelData.Node> family = List.of();
-    private String seen = "";
     Anchors.Anchor anchor;
 
-    ManagedSelection(ManagementPage.Owner owner, JsonObject row, Runnable refreshList) {
+    ManagedSelection(ManagementPage.Owner owner, JsonObject row, Runnable refreshList,
+            Predicate<JsonObject> ownerChanged) {
         this.owner = owner;
         this.refreshList = refreshList;
+        this.ownerChanged = ownerChanged;
         set(row);
-        refresh = row.has("descendants") ? 0 : System.nanoTime() + 2_000_000_000L;
+        refresh = parent() != 0 || row.has("descendants") ? 0 : System.nanoTime() + 2_000_000_000L;
     }
 
     private void set(JsonObject entry) {
@@ -45,10 +48,24 @@ final class ManagedSelection {
     }
 
     boolean locked() {
-        return Values.flag(row, "locked", true);
+        return Values.flag(row, "locked", true) || dragging();
     }
 
-    int parent() {
+    private boolean dragging() {
+        return Values.flag(row, "dragging", false);
+    }
+
+    boolean persistent() {
+        return Values.flag(row, "persistent", false);
+    }
+
+    boolean canSetPermission(Anchors.Permission value) {
+        var current = permission();
+        return owner.online() && parent() == 0 && !dragging() && current != value
+                && (!locked() || current.downgradesTo(value));
+    }
+
+    private int parent() {
         return row.get("parent").getAsInt();
     }
 
@@ -71,12 +88,7 @@ final class ManagedSelection {
     }
 
     Component problem() {
-        String value = Values.text(row, "problem", "");
-        return Component.literal(seen.equals(value) ? "" : value);
-    }
-
-    void acknowledge() {
-        seen = Values.text(row, "problem", "");
+        return Component.literal(Values.text(row, "problem", ""));
     }
 
     List<SelectionPanelData.Node> family() {
@@ -104,26 +116,29 @@ final class ManagedSelection {
         }
     }
 
-    void request(SelectionDetails screen, String op, String value) {
-        request(screen, op, value, anchor.id());
+    boolean request(SelectionDetails screen, String op, String value) {
+        return request(screen, op, value, anchor.id());
     }
 
-    private void request(SelectionDetails screen, String op, String value, int id) {
-        if (writing || navigating()) {
-            return;
+    private boolean request(SelectionDetails screen, String op, String value, int id) {
+        boolean inspect = op.equals("inspect");
+        if (writing || navigating() || !owner.online() && !inspect && !op.equals("remove")) {
+            return false;
         }
         inspecting = id;
-        checking = op.equals("inspect");
+        checking = inspect;
         writing = !checking;
         boolean switching = id != anchor.id();
         queued = 0;
-        refresh = Long.MAX_VALUE;
         int version = ++sequence;
         var args = new JsonObject();
         args.addProperty("owner", owner.id().toString());
         args.addProperty("op", op);
         args.addProperty("value", value);
-        if (checking) {
+        if (!owner.online()) {
+            args.addProperty("offline", true);
+        }
+        if (checking && owner.online()) {
             var expected = new JsonObject();
             expected.addProperty("id", id);
             args.add("expected", expected);
@@ -132,10 +147,10 @@ final class ManagedSelection {
         }
 
         AtelierClient.management(args).whenComplete((result, failure) -> Minecraft.getInstance().execute(() -> {
-            if (!op.equals("inspect")) {
+            if (!inspect) {
                 refreshList.run();
             }
-            if (version != sequence || !screen.showing(this)) {
+            if (version != sequence || !screen.showing(this) || ownerChanged.test(result)) {
                 return;
             }
 
@@ -148,6 +163,15 @@ final class ManagedSelection {
             }
 
             refresh = System.nanoTime() + 2_000_000_000L;
+            if (op.equals("visit")) {
+                String problem = SelectionDetails.visitProblem(failure == null ? result : null);
+                if (problem.isEmpty()) {
+                    screen.onClose();
+                } else {
+                    screen.failed(problem);
+                }
+                return;
+            }
             if (failure != null || result == null || result.has("allowed")) {
                 screen.onClose();
                 return;
@@ -156,13 +180,11 @@ final class ManagedSelection {
             try {
                 switch (Values.text(result, "error", "")) {
                     case "removed" -> screen.onClose();
-                    case "permission" -> screen.failed("atelier.no_permission");
-                    case "unsafe", "bounds", "dimension" -> screen.failed("atelier.no_landing");
                     case "children" -> screen.failed("atelier.management.children");
                     case "name" -> screen.failed("atelier.name_error");
                     case "" -> {
                         switch (op) {
-                            case "visit", "remove" -> screen.onClose();
+                            case "remove" -> screen.onClose();
                             default -> {
                                 var next = result.getAsJsonObject("entry");
                                 var diagram = op.equals("inspect") ? SelectionPanelData.nodes(result, id) : family;
@@ -177,7 +199,6 @@ final class ManagedSelection {
                                     anchor = selected;
                                     row = next;
                                     family = diagram;
-                                    seen = "";
                                     screen.switched(id);
                                     return;
                                 }
@@ -211,5 +232,6 @@ final class ManagedSelection {
                 screen.onClose();
             }
         }));
+        return true;
     }
 }

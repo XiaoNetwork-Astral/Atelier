@@ -34,13 +34,16 @@ final class ScratchInput {
         }
     }
 
+    private record Action(BlockPos pos, String kind, BiConsumer<ServerLevel, BlockPos> apply) {
+    }
+
     private final Set<BlockPos> starts = new LinkedHashSet<>();
-    private final Map<Integer, List<BiConsumer<ServerLevel, BlockPos>>> actions = new HashMap<>();
+    private final Map<Integer, List<Action>> actions = new HashMap<>();
 
     ScratchInput(JsonObject args, BlockBox box, int ticks) {
         if (args.has("press")) {
             var pos = Values.point(args, "press");
-            add(0, box, pos, (world, p) -> use(world, p, Direction.UP, ItemStack.EMPTY));
+            add(0, box, pos, "script interaction", (world, p) -> use(world, p, Direction.UP, ItemStack.EMPTY));
         }
 
         if (args.has("presses")) {
@@ -53,7 +56,7 @@ final class ScratchInput {
 
                 var held = action.has("item") ? stack(action) : ItemStack.EMPTY;
                 add(Values.integer(action, "tick", 0, 0, ticks - 1), box, Values.point(action, "at"),
-                        (world, p) -> use(world, p, face, held));
+                        "script interaction", (world, p) -> use(world, p, face, held));
             }
         }
 
@@ -67,13 +70,13 @@ final class ScratchInput {
                 }
                 if (action.has("item")) {
                     var item = stack(action);
-                    add(frame, box, pos, (world, p) -> world.addFreshEntity(new ItemEntity(world, p.getX() + .5,
-                            p.getY() + .25, p.getZ() + .5, item, 0, 0, 0)));
+                    add(frame, box, pos, "script item spawn", (world, p) -> world.addFreshEntity(
+                            new ItemEntity(world, p.getX() + .5, p.getY() + .25, p.getZ() + .5, item, 0, 0, 0)));
                 } else {
                     var type = BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.parse(
                             Values.required(action, "type")))
                             .orElseThrow(() -> new IllegalArgumentException("Unknown entity type"));
-                    add(frame, box, pos, (world, p) -> {
+                    add(frame, box, pos, "script entity spawn", (world, p) -> {
                         var entity = type.create(world, EntitySpawnReason.COMMAND);
                         if (entity == null) {
                             throw new Invalid("Entity cannot be created from its type alone");
@@ -108,22 +111,32 @@ final class ScratchInput {
         }
     }
 
-    private void add(int tick, BlockBox box, BlockPos pos, BiConsumer<ServerLevel, BlockPos> action) {
+    private void add(int tick, BlockBox box, BlockPos pos, String kind, BiConsumer<ServerLevel, BlockPos> action) {
         if (!box.contains(pos)) {
             throw new IllegalArgumentException("Interaction or spawn outside the scratch area");
         }
         starts.add(pos);
-        actions.computeIfAbsent(tick, key -> new ArrayList<>())
-                .add((world, base) -> action.accept(world, base.offset(pos)));
+        actions.computeIfAbsent(tick, key -> new ArrayList<>()).add(new Action(pos, kind, action));
     }
 
     void prepare(Consumer<BlockPos> hold) {
         starts.forEach(hold);
     }
 
-    void apply(ServerLevel world, BlockPos base, int frame) {
-        for (var action : actions.getOrDefault(frame, List.of())) {
-            action.accept(world, base);
+    void apply(ScratchTrial trial, int frame) {
+        var scheduled = actions.get(frame);
+        if (scheduled == null) {
+            return;
+        }
+        for (var action : scheduled) {
+            var pos = trial.base.offset(action.pos());
+            if (!trial.beginCallback(pos, action.kind())) {
+                return;
+            }
+            action.apply().accept(trial.world, pos);
+            if (!trial.endCallback()) {
+                return;
+            }
         }
     }
 }

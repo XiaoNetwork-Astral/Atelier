@@ -24,6 +24,11 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
     private HistoryStorage storage;
     private ByteBuffer current;
     private int length;
+    private boolean linked;
+
+    boolean hasLinkedChanges() {
+        return linked;
+    }
 
     void storage(HistoryStorage storage) {
         this.storage = storage;
@@ -69,6 +74,9 @@ final class ChangeLog extends AbstractList<Change> implements RandomAccess {
         });
         current.putLong(change.pos().asLong()).putLong(id)
                 .putLong(change.before().revision()).putLong(change.after().revision());
+        if (!linked) {
+            linked = BlockLinks.linked(change);
+        }
         length++;
         modCount++;
         return true;

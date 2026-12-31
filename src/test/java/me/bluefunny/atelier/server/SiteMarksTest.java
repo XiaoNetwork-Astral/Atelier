@@ -20,6 +20,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.util.ExtraCodecs;
 
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.edit.SectionCells;
 
 final class SiteMarksTest {
@@ -127,6 +128,8 @@ final class SiteMarksTest {
         first.add(other);
         var tail = new SectionCells();
         tail.add(other.east());
+        inspection.source(first, Fields.STATE);
+        inspection.source(tail, Fields.STATE);
         var slices = new WorkSlices();
         var grant = ledger.observe(scope, "one", inspection, List.of(first, tail), slices, () -> false);
 
@@ -135,9 +138,11 @@ final class SiteMarksTest {
         grant.join();
         inspection.close();
         var saved = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
-        assertFalse(ledger.stale(scope, "one", cell));
-        assertTrue(ledger.stale(scope, "two", cell));
-        assertTrue(ledger.stale(scope, "one", cell.east()));
+        assertFalse(ledger.stale(scope, "one", cell, Fields.STATE));
+        assertTrue(ledger.stale(scope, "one", cell, Fields.CONTENTS));
+        assertTrue(ledger.stale(scope, "one", cell, Fields.BIOME));
+        assertTrue(ledger.stale(scope, "two", cell, Fields.STATE));
+        assertTrue(ledger.stale(scope, "one", cell.east(), Fields.STATE));
 
         var restored = SiteMarks.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow();
         assertTrue(restored.stale(scope, "one", cell));
@@ -167,6 +172,7 @@ final class SiteMarksTest {
             var inspection = ledger.new Inspection();
             var known = new SectionCells();
             known.add(cell);
+            inspection.source(known, Fields.STATE);
             var slices = new WorkSlices();
             var grant = ledger.observe(scope, "reader", inspection, List.of(known), slices, () -> cancel);
             if (!cancel) {
@@ -175,7 +181,60 @@ final class SiteMarksTest {
             slices.tick(Long.MAX_VALUE);
             assertTrue(grant.isCompletedExceptionally());
             inspection.close();
-            assertTrue(ledger.stale(scope, "reader", cell));
+            assertTrue(ledger.stale(scope, "reader", cell, Fields.STATE));
+        }
+    }
+
+    @Test
+    void readOnlyUndoEvidenceSurvivesWithoutAnOwnershipLayerAndExpiresPerCell() {
+        var data = new JsonObject();
+        data.add("layers", new JsonArray());
+        var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
+        var companion = new BlockPos(16, 67, 0);
+        var other = companion.east();
+        var staleCompanion = new BlockPos(15, 67, 0);
+        long section = SectionPos.asLong(companion);
+
+        ledger.undo().remember(companion, 41, true);
+        ledger.undo().remember(other, 42, true);
+        ledger.undo().remember(staleCompanion, 43, false);
+
+        var saved = SiteMarks.CODEC.encodeStart(JsonOps.INSTANCE, ledger).getOrThrow();
+        assertTrue(saved.getAsJsonObject().getAsJsonArray("layers").isEmpty());
+        var restored = SiteMarks.CODEC.parse(JsonOps.INSTANCE, saved).getOrThrow().undo();
+        assertFalse(restored.hasSection(SectionPos.asLong(staleCompanion)));
+        assertEquals(43, restored.through());
+        assertTrue(restored.invalidate(section, SectionPos.sectionRelativePos(companion)));
+        assertTrue(restored.hasSection(section));
+        assertTrue(restored.invalidate(section, SectionPos.sectionRelativePos(other)));
+        assertFalse(restored.hasSection(section));
+    }
+
+    @Test
+    void aPartialMeasurementDoesNotAcknowledgeAnUnmeasuredCell() {
+        var id = UUID.randomUUID();
+        var scope = new SiteMarks.Scope(id, "site");
+        var cell = new BlockPos(0, 64, 0);
+        var remote = cell.east(64);
+        var data = new JsonObject();
+        var layers = new JsonArray();
+        layers.add(layer(id, "project", id, cell));
+        layers.add(layer(id, "project", id, remote));
+        data.add("layers", layers);
+        var ledger = SiteMarks.CODEC.parse(JsonOps.INSTANCE, data).getOrThrow();
+
+        try (var inspection = ledger.new Inspection()) {
+            var measured = new SectionCells();
+            measured.add(cell);
+            inspection.source(measured, Fields.STATE);
+            measured.add(remote);
+
+            var slices = new WorkSlices();
+            var grant = ledger.observe(scope, "reader", inspection, List.of(measured), slices, () -> false);
+            slices.tick(Long.MAX_VALUE);
+            assertTrue(grant.isCompletedExceptionally());
+            assertTrue(ledger.stale(scope, "reader", cell, Fields.STATE));
+            assertTrue(ledger.stale(scope, "reader", remote, Fields.STATE));
         }
     }
 }

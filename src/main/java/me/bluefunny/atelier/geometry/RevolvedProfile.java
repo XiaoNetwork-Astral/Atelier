@@ -95,14 +95,17 @@ final class RevolvedProfile {
         var geometry = prepare(center, axis, points, shell, tolerance, sink);
         var grid = geometry.grid;
         var profile = geometry.profile;
-        var surfaces = new Surfaces();
-        boolean measure = report != null || tolerance < HALF_BLOCK_DIAGONAL + ROUNDING_MARGIN + MAX_DISTANCE_ERROR;
+        var surfaces = report == null ? null : new Surfaces();
+        var checks = report != null || tolerance < HALF_BLOCK_DIAGONAL + ROUNDING_MARGIN + MAX_DISTANCE_ERROR
+                ? new FaceChecks(tolerance)
+                : null;
         // Match the immediate raster's X, Z, Y traversal for deterministic ties in the deviation report.
         var positions = Shapes.positions(BlockBox.of(new BlockPos(grid.minX, grid.minZ, grid.minY),
                 new BlockPos(grid.maxX, grid.maxZ, grid.maxY)));
         return new BooleanSupplier() {
             private final ArrayDeque<FacePatch> patches = new ArrayDeque<>();
             private boolean finished;
+            private int count;
             private int x;
             private int y;
             private int z;
@@ -119,11 +122,15 @@ final class RevolvedProfile {
                 if (sample == null) {
                     if (!positions.hasNext()) {
                         if (!finished) {
-                            var result = surfaces.report();
-                            finished = true;
-                            if (report != null) {
-                                report.accept(result);
+                            if (checks != null) {
+                                checks.requireCertified();
                             }
+                            if (report == null) {
+                                requireCells(count);
+                            } else {
+                                report.accept(surfaces.report(count));
+                            }
+                            finished = true;
                         }
                         return false;
                     }
@@ -156,22 +163,23 @@ final class RevolvedProfile {
                             neighbor();
                         } else {
                             cavity = other == CAVITY;
-                            largest = 0;
+                            if (surfaces != null) {
+                                largest = 0;
+                            }
                             patches.addFirst(FacePatch.root(x, y, z, FACES[face]));
                             startPatch();
                         }
                     }
                     case FACE -> {
-                        var patch = patches.removeFirst();
-                        double upper = patch.bound(depth, cavity ? shell : 0, tolerance);
-                        if (upper > tolerance) {
-                            patch.divide(patches);
-                        } else {
+                        double upper = checks.assess(patches.removeFirst(), depth, cavity ? shell : 0, patches);
+                        if (surfaces != null) {
                             largest = Math.max(largest, upper);
                         }
 
                         if (patches.isEmpty()) {
-                            (cavity ? surfaces.inner : surfaces.outer).accept(largest, x, y, z);
+                            if (surfaces != null) {
+                                (cavity ? surfaces.inner : surfaces.outer).accept(largest, x, y, z);
+                            }
                             face++;
                             neighbor();
                         } else {
@@ -183,8 +191,11 @@ final class RevolvedProfile {
             }
 
             private void neighbor() {
-                if (!measure || face == FACES.length) {
-                    surfaces.include(x, y, z);
+                if (checks == null || face == FACES.length) {
+                    count = Math.incrementExact(count);
+                    if (surfaces != null) {
+                        surfaces.include(x, y, z);
+                    }
                     sink.accept(new BlockPos(x, y, z));
                     sample = null;
                     return;
@@ -236,19 +247,23 @@ final class RevolvedProfile {
         }
 
         var surfaces = new Surfaces();
+        var checks = new FaceChecks(tolerance);
+        int count = 0;
         for (int y = grid.minY; y <= grid.maxY; y++) {
             for (int z = grid.minZ; z <= grid.maxZ; z++) {
                 for (int x = grid.minX; x <= grid.maxX; x++) {
                     if (raster.cell(x, y, z) == MATERIAL) {
+                        count = Math.incrementExact(count);
                         surfaces.include(x, y, z);
-                        checkFaces(profile, raster, x, y, z, shell, tolerance, surfaces);
+                        checkFaces(profile, raster, x, y, z, shell, checks, surfaces);
                     }
                 }
             }
         }
 
         // Finish all face checks before invoking the sink. A rejected shell must emit no partial geometry.
-        var report = surfaces.report();
+        checks.requireCertified();
+        var report = surfaces.report(count);
         for (int y = report.min().getY(); y <= report.max().getY(); y++) {
             for (int z = report.min().getZ(); z <= report.max().getZ(); z++) {
                 for (int x = report.min().getX(); x <= report.max().getX(); x++) {
@@ -298,7 +313,7 @@ final class RevolvedProfile {
     }
 
     private static void checkFaces(DistanceProfile profile, Cells raster, int x, int y, int z,
-            int shell, double tolerance, Surfaces surfaces) {
+            int shell, FaceChecks checks, Surfaces surfaces) {
         for (Direction face : FACES) {
             int dx = face.getStepX();
             int dy = face.getStepY();
@@ -315,12 +330,7 @@ final class RevolvedProfile {
             while (!patches.isEmpty()) {
                 var patch = patches.removeFirst();
                 double depth = profile.depth(patch.x, patch.y, patch.z);
-                double upper = patch.bound(depth, cavity ? shell : 0, tolerance);
-                if (upper > tolerance) {
-                    patch.divide(patches);
-                } else {
-                    largest = Math.max(largest, upper);
-                }
+                largest = Math.max(largest, checks.assess(patch, depth, cavity ? shell : 0, patches));
             }
             (cavity ? surfaces.inner : surfaces.outer).accept(largest, x, y, z);
         }
@@ -335,31 +345,9 @@ final class RevolvedProfile {
                     dx == 0 ? 0 : 1, dz == 0 ? 2 : 1, 0.5, FACE_REFINEMENTS);
         }
 
-        double bound(double depth, double level, double tolerance) {
-            double deviation = Math.abs(depth - level);
-            if (refinements == FACE_REFINEMENTS) {
-                // Neighboring centers straddle the threshold. The farthest point on their shared
-                // face is within half a block diagonal of that crossing.
-                double upper = Math.min(deviation + Math.sqrt(0.5), HALF_BLOCK_DIAGONAL + ROUNDING_MARGIN)
-                        + MAX_DISTANCE_ERROR;
-                if (upper <= tolerance) {
-                    return upper;
-                }
-            }
-
-            double high = deviation + MAX_DISTANCE_ERROR + Math.sqrt(2) * halfSide;
-            if (high <= tolerance) {
-                return high;
-            }
-            double low = Math.max(0, deviation - MAX_DISTANCE_ERROR);
-            if (low > tolerance || refinements == 0) {
-                throw new IllegalArgumentException(String.format(Locale.ROOT,
-                        "Revolution %s face at (%.4f, %.4f, %.4f): %s %.6f blocks against tolerance %.6f",
-                        level == 0 ? "outer" : "inner", x, y, z,
-                        low > tolerance ? "deviation is at least" : "could not certify deviation, upper bound is",
-                        low > tolerance ? low : high, tolerance));
-            }
-            return high;
+        String location(double level) {
+            return String.format(Locale.ROOT, "Revolution %s face at (%.5f, %.5f, %.5f)",
+                    level == 0 ? "outer" : "inner", x, y, z);
         }
 
         void divide(ArrayDeque<FacePatch> patches) {
@@ -373,6 +361,51 @@ final class RevolvedProfile {
                     patches.addFirst(new FacePatch(x + offsetX, y + offsetY, z + offsetZ,
                             u, v, half, refinements - 1));
                 }
+            }
+        }
+    }
+
+    private record Uncertified(FacePatch patch, double level, double low, double high) {
+    }
+
+    private static final class FaceChecks {
+        private final double tolerance;
+        private Uncertified unresolved;
+
+        FaceChecks(double tolerance) {
+            this.tolerance = tolerance;
+        }
+
+        double assess(FacePatch patch, double depth, double level, ArrayDeque<FacePatch> patches) {
+            double deviation = Math.abs(depth - level);
+            double low = Math.max(0, deviation - MAX_DISTANCE_ERROR);
+            if (low > tolerance) {
+                throw new IllegalArgumentException(patch.location(level) + ": deviation exceeds tolerance "
+                        + tolerance + " blocks (proven lower bound " + low + ")");
+            }
+
+            double high = deviation + MAX_DISTANCE_ERROR + Math.sqrt(2) * patch.halfSide;
+            if (patch.refinements == FACE_REFINEMENTS) {
+                // The centers straddle the threshold, so the face is within half a diagonal of a crossing.
+                high = Math.min(high, HALF_BLOCK_DIAGONAL + ROUNDING_MARGIN + MAX_DISTANCE_ERROR);
+            }
+            if (high <= tolerance) {
+                return high;
+            }
+            if (patch.refinements > 0) {
+                patch.divide(patches);
+            } else if (unresolved == null) {
+                // Keep looking for a proved violation; an inconclusive patch cannot rule one out elsewhere.
+                unresolved = new Uncertified(patch, level, low, high);
+            }
+            return 0;
+        }
+
+        void requireCertified() {
+            if (unresolved != null) {
+                throw new IllegalArgumentException(unresolved.patch.location(unresolved.level)
+                        + ": cannot certify tolerance " + tolerance + " blocks (sample lower bound "
+                        + unresolved.low + ", patch upper bound " + unresolved.high + ")");
             }
         }
     }
@@ -569,10 +602,15 @@ final class RevolvedProfile {
         }
     }
 
+    private static void requireCells(int count) {
+        if (count == 0) {
+            throw new IllegalArgumentException("The revolution contains no block centers in its requested shell");
+        }
+    }
+
     private static final class Surfaces {
         final Deviation outer = new Deviation();
         final Deviation inner = new Deviation();
-        private int count;
         private int minX = Integer.MAX_VALUE;
         private int minY = Integer.MAX_VALUE;
         private int minZ = Integer.MAX_VALUE;
@@ -581,7 +619,6 @@ final class RevolvedProfile {
         private int maxZ = Integer.MIN_VALUE;
 
         void include(int x, int y, int z) {
-            count = Math.incrementExact(count);
             minX = Math.min(minX, x);
             minY = Math.min(minY, y);
             minZ = Math.min(minZ, z);
@@ -590,10 +627,8 @@ final class RevolvedProfile {
             maxZ = Math.max(maxZ, z);
         }
 
-        Shapes.RevolutionReport report() {
-            if (count == 0) {
-                throw new IllegalArgumentException("The revolution contains no block centers in its requested shell");
-            }
+        Shapes.RevolutionReport report(int count) {
+            requireCells(count);
 
             // Solid or fully filled shells have no cavity. Keep the inner location and bound absent together.
             Double innerBound = inner.pos == null ? null : inner.bound;

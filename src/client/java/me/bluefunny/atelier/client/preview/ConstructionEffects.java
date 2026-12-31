@@ -75,8 +75,8 @@ final class ConstructionEffects {
         }
         var cells = ready.subList(0, available);
         AABB bounds = cells.getFirst().box;
-        for (var cell : cells) {
-            bounds = bounds.minmax(cell.box);
+        for (int i = 1; i < cells.size(); i++) {
+            bounds = bounds.minmax(cells.get(i).box);
         }
 
         var wave = new AssemblyWave(cells, bounds, now);

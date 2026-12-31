@@ -15,7 +15,7 @@ import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.StairBlock;
@@ -26,6 +26,8 @@ import net.minecraft.world.level.block.state.properties.StairsShape;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.SelectionAccess;
+import me.bluefunny.atelier.server.WorkOrigin;
 
 /** Bounded connectivity of dry, one-cell-wide standing positions. */
 final class Walkability {
@@ -39,8 +41,7 @@ final class Walkability {
         CLEAR,
         FULL,
         STAIR,
-        PARTIAL,
-        FLUID
+        BLOCKED
     }
 
     private record Cell(Kind kind, BlockState state) {
@@ -52,12 +53,35 @@ final class Walkability {
         }
     }
 
+    record Scope(BlockBox requested, BlockBox bounds) {
+        JsonObject describe(JsonObject result) {
+            if (!requested.equals(bounds)) {
+                var original = new JsonObject();
+                original.add("min", Values.point(requested.min()));
+                original.add("max", Values.point(requested.max()));
+                result.add("requestedBounds", original);
+                if (result.has("searchLimits")) {
+                    result.getAsJsonArray("searchLimits").add("authorization");
+                }
+            }
+            return result;
+        }
+    }
+
+    private static final class SearchLimit extends RuntimeException {
+        private SearchLimit() {
+            super(null, null, false, false);
+        }
+    }
+
     private final BlockBox bounds;
     private final Function<BlockPos, BlockState> read;
     private final Long2ObjectOpenHashMap<Page> pages = new Long2ObjectOpenHashMap<>();
     private int bytes;
     private int reached;
+    private int checkedCells;
     private int unknownCells;
+    private boolean unsupportedCollision;
 
     private Walkability(BlockBox bounds, Function<BlockPos, BlockState> read) {
         this.bounds = bounds;
@@ -78,8 +102,7 @@ final class Walkability {
 
     private void reserve(int amount) {
         if (amount > ExactSurvey.SNAPSHOT_BYTES - bytes) {
-            throw new IllegalArgumentException("The walk needs more than 32 MiB of live search state. "
-                    + "Discarding earlier cells or predecessors could change the shortest path.");
+            throw new SearchLimit();
         }
         bytes += amount;
     }
@@ -138,32 +161,42 @@ final class Walkability {
         };
     }
 
-    static BlockBox bounds(ServerLevel level, JsonObject options) {
+    static Scope scope(ServerPlayer player, JsonObject options) {
+        WorldSurvey.requireRead(player);
         var from = Values.point(options, "from");
         var to = Values.point(options, "to");
-        BlockBox area;
         if (options.has("area")) {
             if (!options.get("area").isJsonObject()) {
                 throw new IllegalArgumentException("Walk options.area must be an object with from and to coordinates");
             }
 
-            area = Values.box(options.getAsJsonObject("area"));
-        } else {
-            var endpoints = BlockBox.of(from, to);
-            var min = endpoints.min();
-            var max = endpoints.max();
-            var border = level.getWorldBorder();
-            area = BlockBox.of(
-                    border.clampToBounds((double) min.getX() - HORIZONTAL_MARGIN,
-                            Math.max(level.getMinY(), (long) min.getY() - VERTICAL_MARGIN),
-                            (double) min.getZ() - HORIZONTAL_MARGIN),
-                    border.clampToBounds((double) max.getX() + HORIZONTAL_MARGIN,
-                            Math.min(level.getMaxY(), (long) max.getY() + VERTICAL_MARGIN + HEADROOM),
-                            (double) max.getZ() + HORIZONTAL_MARGIN));
+            var area = Values.box(options.getAsJsonObject("area"));
+            validateEndpoints(area, from, to);
+            return new Scope(area, area);
         }
 
+        var level = WorkOrigin.level(player);
+        var endpoints = BlockBox.of(from, to);
+        var min = endpoints.min();
+        var max = endpoints.max();
+        var border = level.getWorldBorder();
+        var area = BlockBox.of(
+                border.clampToBounds((double) min.getX() - HORIZONTAL_MARGIN,
+                        Math.max(level.getMinY(), (long) min.getY() - VERTICAL_MARGIN),
+                        (double) min.getZ() - HORIZONTAL_MARGIN),
+                border.clampToBounds((double) max.getX() + HORIZONTAL_MARGIN,
+                        Math.min(level.getMaxY(), (long) max.getY() + VERTICAL_MARGIN + HEADROOM),
+                        (double) max.getZ() + HORIZONTAL_MARGIN));
         validateEndpoints(area, from, to);
-        return area;
+
+        var access = SelectionAccess.current(player);
+        if (access.hidden().stream().anyMatch(hidden -> hidden.aabb().intersects(area.aabb()))) {
+            // Drop only the automatic margin; do not expose the shape of the private selection.
+            var core = BlockBox.of(min, max.above(HEADROOM));
+            access.checkRead(core);
+            return new Scope(area, core);
+        }
+        return new Scope(area, area);
     }
 
     static JsonObject measure(BlockBox bounds, Function<BlockPos, BlockState> read, JsonObject options) {
@@ -229,6 +262,20 @@ final class Walkability {
         }
 
         boolean advance() {
+            try {
+                return advanceSlice();
+            } catch (SearchLimit exhausted) {
+                if (trace != null) {
+                    connected(true);
+                } else {
+                    result = noRoute(true);
+                    addCoverage(result, true);
+                }
+                return false;
+            }
+        }
+
+        private boolean advanceSlice() {
             if (!started) {
                 originIssue = standingIssue(from);
                 targetIssue = standingIssue(to);
@@ -308,27 +355,41 @@ final class Walkability {
                 return;
             }
 
+            connected(false);
+        }
+
+        private void connected(boolean budgetExhausted) {
             result = report(from, to, "connected");
+            addCoverage(result, budgetExhausted);
             result.addProperty("steps", distance);
             int direct = Math.abs(from.getX() - to.getX()) + Math.abs(from.getZ() - to.getZ());
             result.addProperty("directXZ", direct);
             result.addProperty("extraSteps", distance - direct);
             result.addProperty("pinchedSteps", pinches);
+            if (budgetExhausted) {
+                result.addProperty("pinchedStepsIncomplete", true);
+            }
+            result.addProperty("pinchSamplesTruncated", budgetExhausted || narrow.size() < pinches);
             if (pinches > 0) {
                 result.add("pinchSamples", narrow);
             }
-            addDetail(result, detail, reached);
         }
 
-        private void unreachable() {
+        private JsonObject noRoute(boolean budgetExhausted) {
             boolean knownEndpointBlocked = blocked(originIssue) || blocked(targetIssue);
-            boolean unknown = !knownEndpointBlocked && (unknownFrontier || originIssue != null);
+            boolean unknown = budgetExhausted || !knownEndpointBlocked && (unknownFrontier || originIssue != null);
             var report = report(from, to, unknown ? "unknown" : "disconnected");
             if (nearest != null) {
                 report.add("nearest", Values.point(nearest));
             }
+            return report;
+        }
+
+        private void unreachable() {
+            var report = noRoute(false);
             addObstacles(report, nearest, to, originIssue, targetIssue, detail ? 12 : 4);
-            addDetail(report, detail, reached);
+            // Obstacle sampling may inspect more cells than the frontier itself.
+            addCoverage(report, false);
             result = report;
         }
 
@@ -386,32 +447,50 @@ final class Walkability {
         result.addProperty("obstacleSamplesTruncated", samples.size() < issues.size());
     }
 
-    private static JsonObject report(BlockPos from, BlockPos to, String status) {
+    private JsonObject report(BlockPos from, BlockPos to, String status) {
         var result = new JsonObject();
         result.addProperty("ok", true);
         result.addProperty("mode", "walk");
         result.add("from", Values.point(from));
         result.add("to", Values.point(to));
         result.addProperty("status", status);
+        result.addProperty("reachablePositions", reached);
         if (status.equals("unknown")) {
             result.add("connected", JsonNull.INSTANCE);
+            result.addProperty("conclusion", "No route verified; the bounded search is inconclusive.");
         } else {
-            result.addProperty("connected", status.equals("connected"));
+            boolean connected = status.equals("connected");
+            result.addProperty("connected", connected);
+            result.addProperty("conclusion", connected
+                    ? "A route was found under the stated assumptions."
+                    : "No route found within these bounds under the stated assumptions; not proof of impassability.");
         }
 
-        result.addProperty("definition",
-                "Four directions within bounds. Dry full blocks and straight stairs, one-cell width, two clear cells, one-level steps"
-                        +
-                        " with jump clearance. Partial or dynamic shapes are conservative; no climbing, swimming or" +
-                        " opening blocks.");
+        result.addProperty("definition", "Four horizontal neighbors with up to one level of rise or drop. "
+                + "Dry full floors and straight stairs, one-cell width, two clear cells, and extra jump clearance. "
+                + "Other partial or dynamic collision shapes are conservatively excluded; no opening blocks, climbing, "
+                + "or swimming. The search reads endpoints, frontier cells, and local samples, not every cell.");
         return result;
     }
 
-    private void addDetail(JsonObject result, boolean detail, int reached) {
-        if (detail) {
-            result.addProperty("reachablePositions", reached);
-            result.addProperty("unknownCells", unknownCells);
+    private void addCoverage(JsonObject result, boolean budgetExhausted) {
+        long volume = (long) bounds.sizeX() * bounds.sizeY() * bounds.sizeZ();
+        Survey.addVolume(result, volume, checkedCells - unknownCells, unknownCells);
+        result.getAsJsonObject("volume").addProperty("unexamined", volume - checkedCells);
+        result.addProperty("unknownCells", unknownCells);
+        result.addProperty("searchStateBudgetBytes", ExactSurvey.SNAPSHOT_BYTES);
+        var limits = new JsonArray();
+        limits.add("outside_bounds");
+        if (unknownCells != 0) {
+            limits.add("unread_cells");
         }
+        if (unsupportedCollision) {
+            limits.add("unsupported_collision");
+        }
+        if (budgetExhausted) {
+            limits.add("search_state_budget");
+        }
+        result.add("searchLimits", limits);
     }
 
     private Issue movementIssue(BlockPos from, BlockPos to) {
@@ -479,23 +558,26 @@ final class Walkability {
 
     private Cell readCell(BlockPos pos) {
         var state = read.apply(pos);
+        checkedCells++;
         if (state == null) {
             unknownCells++;
             return new Cell(Kind.UNREAD, null);
         }
 
         if (!state.getFluidState().isEmpty()) {
-            return new Cell(Kind.FLUID, state);
+            return new Cell(Kind.BLOCKED, state);
         }
         if (state.getBlock() instanceof StairBlock && state.getValue(StairBlock.SHAPE) == StairsShape.STRAIGHT) {
             return new Cell(state.getValue(StairBlock.HALF) == Half.TOP ? Kind.FULL : Kind.STAIR, state);
         }
 
         if (state.getBlock().hasDynamicShape()) {
-            return new Cell(Kind.PARTIAL, state);
+            unsupportedCollision = true;
+            return new Cell(Kind.BLOCKED, state);
         }
         var shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, pos);
-        Kind kind = shape.isEmpty() ? Kind.CLEAR : Block.isShapeFullBlock(shape) ? Kind.FULL : Kind.PARTIAL;
+        Kind kind = shape.isEmpty() ? Kind.CLEAR : Block.isShapeFullBlock(shape) ? Kind.FULL : Kind.BLOCKED;
+        unsupportedCollision |= kind == Kind.BLOCKED;
         return new Cell(kind, state);
     }
 

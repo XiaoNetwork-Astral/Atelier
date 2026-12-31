@@ -16,6 +16,7 @@ final class SettingsPrompt extends Screen {
     private final String saveKey;
     private final Runnable save;
     private final Runnable discard;
+    private boolean resolved;
     private int x;
     private int y;
     private int w;
@@ -97,6 +98,10 @@ final class SettingsPrompt extends Screen {
 
     private Panel.Action action(String key, int left, int top, int width, Runnable run) {
         return addRenderableWidget(Panel.button(left, top, width, Component.translatable(key), () -> {
+            if (resolved) {
+                return;
+            }
+
             onClose();
             run.run();
         }));
@@ -104,8 +109,18 @@ final class SettingsPrompt extends Screen {
 
     @Override
     public void onClose() {
+        if (resolved) {
+            return;
+        }
+
+        resolved = true;
         editor.closeDialog(x, y, w, h, origin, opened);
         minecraft.gui.setScreen(editor);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
     }
 
     @Override

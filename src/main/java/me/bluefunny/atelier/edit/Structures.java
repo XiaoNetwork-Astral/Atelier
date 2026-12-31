@@ -4,12 +4,10 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -18,9 +16,13 @@ import com.google.gson.JsonObject;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 
 import net.minecraft.SharedConstants;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
@@ -29,15 +31,25 @@ import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.storage.TagValueOutput;
 
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
+import me.bluefunny.atelier.server.SelectionAccess;
 import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
 
@@ -45,117 +57,158 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 public final class Structures {
     private static final int MAX_BYTES = AtelierPackets.MAX_STRUCTURE_BYTES;
     private static final int MAX_NBT_MEMORY = 16 * 1024 * 1024;
+    private static final int MAX_EXPORT_DATA = MAX_NBT_MEMORY / 2;
+    private static final int MAX_PALETTE_REPORT_LENGTH = 100_000;
 
     private Structures() {
     }
 
     public static CompletableFuture<JsonObject> export(ServerPlayer player, JsonObject args) {
+        requireExportAccess(player, args);
         var bounds = Values.box(args);
         boolean preview = Values.flag(args, "preview", false);
         boolean contents = Values.flag(args, "contents", false);
-        authorize(player, false, preview ? false : contents);
-        try {
-            WorldSurvey.validateVolume(bounds, BuildPlan.MAX_BLOCKS);
-        } catch (IllegalArgumentException e) {
-            if (!preview) {
-                throw e;
-            }
-
-            var result = previewBase(bounds, contents, canReadContents(player));
-            result.addProperty("ready", false);
-            result.addProperty("reason", "Region exceeds the 32768 block limit; no world data was inspected");
-            result.add("suggestedParts", split(bounds));
-            result.addProperty("sliceInstructions",
-                    "Preview each inclusive part again; split further if it exceeds a limit, then export each part" +
-                            " separately with a distinct name.");
-            return CompletableFuture.completedFuture(result);
+        boolean load = !preview || Values.flag(args, "load", true);
+        var initialContents = contentsDecision(player);
+        if (contents && initialContents == Decision.UNAVAILABLE) {
+            throw new AccessFailure(initialContents, "Block entity contents access changed.");
+        }
+        String format = Values.text(args, "format", "");
+        boolean legacyPalette = preview && (format.equals("schem") || format.equals("schematic"));
+        if (!WorldSurvey.fitsWindow(bounds, BuildPlan.MAX_BLOCKS)) {
+            var report = new ExportReport(bounds, preview, contents, initialContents == Decision.ALLOWED);
+            return CompletableFuture.completedFuture(report.fail(
+                    "Region exceeds the block or chunk limit; no world data was inspected", true));
         }
 
         var level = WorkOrigin.level(player);
-        return WorldSurvey.read(player, bounds, true).thenApply(view -> {
-            authorize(player, false, preview ? false : contents);
+        var reading = WorldSurvey.read(player, bounds, false);
+        return reading.thenCompose(view -> {
+            if (load && missingChunks(view, bounds) > 0) {
+                var request = WorkOrigin.axiomDecision(player, AxiomPermission.CHUNK_REQUEST);
+                if (request == Decision.UNAVAILABLE) {
+                    throw new AccessFailure(request, "Axiom chunk request permission changed.");
+                }
+                if (request == Decision.ALLOWED) {
+                    return WorldSurvey.read(player, bounds, true);
+                }
+            }
+            return CompletableFuture.completedFuture(view);
+        }).thenApply(view -> {
+            requireExportAccess(player, args);
             if (WorkOrigin.level(player) != level) {
                 throw new IllegalStateException("Player changed worlds");
             }
 
+            SelectionAccess.current(player).checkRead(bounds);
+            var currentContents = contentsDecision(player);
+            if (contents && currentContents != initialContents) {
+                String changed = "Block entity contents access changed.";
+                throw currentContents == Decision.ALLOWED
+                        ? new AccessFailure("access_changed", changed)
+                        : new AccessFailure(currentContents, changed);
+            }
+            var report = new ExportReport(bounds, preview, contents, currentContents == Decision.ALLOWED);
+            int missing = missingChunks(view, bounds);
+            if (missing != 0) {
+                report.result.addProperty("missingChunks", missing);
+                return report.fail("Structure page contains unloaded chunks", false);
+            }
             var palette = new ListTag();
             var indices = new LinkedHashMap<BlockState, Integer>();
+            var stateCounts = legacyPalette ? new LinkedHashMap<BlockState, Integer>() : null;
             var blocks = new ListTag();
-            int entities = 0;
-            int omitted = 0;
-            int unsupported = 0;
-            boolean allowedContents = canReadContents(player);
-            var omittedTypes = new JsonObject();
             long dataSize = 0;
+            String issue = null;
 
             for (var pos : bounds) {
                 var chunk = view.chunk(pos);
-                if (chunk == null || !NativeBatch.mayEdit(player, pos)) {
-                    throw new IllegalArgumentException("Region unavailable or inaccessible: " + pos.toShortString());
+                report.blocks++;
+                var state = chunk.getBlockState(pos);
+                if (restricted(state.getBlock())) {
+                    report.unsupportedBlocks++;
+                    count(report.unsupportedBlockTypes, state);
+                    if (issue == null) {
+                        issue = "Restricted structure block at " + pos.toShortString();
+                    }
+                    continue;
                 }
 
-                var state = chunk.getBlockState(pos);
-                checkState(state);
-                int index = indices.computeIfAbsent(state, key -> {
-                    palette.add(NbtUtils.writeBlockState(key));
-                    return palette.size() - 1;
-                });
+                if (stateCounts != null) {
+                    stateCounts.merge(state, 1, Integer::sum);
+                }
                 var block = new CompoundTag();
                 block.put("pos", vector(pos.subtract(bounds.min())));
-                block.putInt("state", index);
-                if (state.hasBlockEntity()) {
-                    entities++;
-                    var entity = chunk.getBlockEntity(pos);
-                    if (entity == null) {
-                        throw new IllegalArgumentException("Missing block entity at " + pos.toShortString());
-                    }
-                    if (contents && (!preview || allowedContents)) {
-                        if (preview) {
-                            try {
-                                checkContainer(state);
-                                checkData(entity.saveWithoutMetadata(level.registryAccess()));
-                            } catch (IllegalArgumentException e) {
-                                unsupported++;
-
-                                String type = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-                                omittedTypes.addProperty(type,
-                                        omittedTypes.has(type) ? omittedTypes.get(type).getAsInt() + 1 : 1);
-                                continue;
+                block.putInt("state", indices.computeIfAbsent(state, key -> {
+                    palette.add(NbtUtils.writeBlockState(key));
+                    return palette.size() - 1;
+                }));
+                try {
+                    var entity = BlockImage.liveEntity(chunk, pos, state);
+                    if (entity != null) {
+                        report.entities++;
+                        if (contents && report.allowedContents) {
+                            String type = requireContainer(state);
+                            if (!type.equals(String.valueOf(
+                                    BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(entity.getType())))) {
+                                throw new IllegalArgumentException("Unexpected block entity type");
                             }
-                        }
+                            var problems = new ProblemReporter.Collector();
+                            var output = TagValueOutput.createWithContext(problems, level.registryAccess());
+                            try {
+                                entity.saveWithoutMetadata(output);
+                            } catch (RuntimeException failure) {
+                                throw new IllegalArgumentException("Could not serialize block entity contents");
+                            }
+                            if (!problems.isEmpty()) {
+                                throw new IllegalArgumentException("Could not serialize block entity contents");
+                            }
 
-                        checkContainer(state);
-                        var data = entity.saveWithoutMetadata(level.registryAccess());
-                        checkData(data);
-                        dataSize += data.sizeInBytes();
-                        if (dataSize > MAX_NBT_MEMORY / 2) {
-                            throw new IllegalArgumentException("Block entity data exceeds the export memory limit");
+                            var data = output.buildResult();
+                            data.putString("id", type);
+                            validateBlockData(state, data);
+                            dataSize += data.sizeInBytes();
+                            if (dataSize <= MAX_EXPORT_DATA) {
+                                block.put("nbt", data);
+                            }
+                        } else {
+                            report.omitted++;
+                            count(report.omittedTypes, state);
                         }
-
-                        var metadata = entity.saveWithFullMetadata(level.registryAccess());
-                        metadata.getString("id").ifPresent(id -> data.putString("id", id));
-                        block.put("nbt", data);
-                    } else {
-                        omitted++;
-                        String type = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-                        omittedTypes.addProperty(type,
-                                omittedTypes.has(type) ? omittedTypes.get(type).getAsInt() + 1 : 1);
+                    }
+                } catch (IllegalArgumentException failure) {
+                    report.unsupported++;
+                    count(report.unsupportedTypes, state);
+                    if (issue == null) {
+                        issue = failure instanceof BlockImage.EntityUnavailable
+                                ? failure.getMessage()
+                                : failure.getMessage() + " at " + pos.toShortString();
                     }
                 }
 
                 blocks.add(block);
             }
-            if (preview && (unsupported > 0 || contents && !allowedContents)) {
-                var result = previewBase(bounds, contents, allowedContents);
-                result.addProperty("ready", false);
-                result.addProperty("blockEntities", entities);
-                result.add("omittedBlockEntityTypes", omittedTypes);
-                result.addProperty("unsupportedBlockEntities", unsupported);
-                result.addProperty("reason",
-                        unsupported > 0
-                                ? "Some block entity data is unsupported; compressed size is unavailable"
-                                : "Contents permission unavailable; compressed size is unavailable");
-                return result;
+
+            report.result.addProperty("blockEntityDataBytes", dataSize);
+            if (stateCounts != null) {
+                var encoded = new JsonObject();
+                long length = 0;
+                for (var entry : stateCounts.entrySet()) {
+                    String state = BlockStateParser.serialize(entry.getKey());
+                    // Budget the serialized key, JSON separators and the number of cells.
+                    length += state.length() + 10L;
+                    if (length > MAX_PALETTE_REPORT_LENGTH) {
+                        return report.fail("Palette report exceeds the response limit for one page", true);
+                    }
+                    encoded.addProperty(state, entry.getValue());
+                }
+                report.result.add("palette", encoded);
+            }
+            if (issue != null) {
+                return report.fail(issue, false);
+            }
+            if (contents && !report.allowedContents) {
+                return report.fail("Contents permission unavailable; no block entity data was inspected", false);
             }
 
             var root = new CompoundTag();
@@ -164,95 +217,162 @@ public final class Structures {
             root.put("palette", palette);
             root.put("blocks", blocks);
             root.put("entities", new ListTag());
+            if (dataSize > MAX_EXPORT_DATA) {
+                return report.fail("Block entity data exceeds the 8 MiB export limit for one page", true);
+            }
+            if (root.sizeInBytes() > MAX_NBT_MEMORY) {
+                return report.fail("Structure exceeds the NBT memory limit for one page", true);
+            }
+
+            var compressed = new CompressedPage(preview);
             try {
-                var bytes = new ByteArrayOutputStream();
-                var count = new long[1];
-                NbtIo.writeCompressed(root, new OutputStream() {
-                    @Override
-                    public void write(int value) throws IOException {
-                        count[0]++;
-                        if (count[0] <= MAX_BYTES) {
-                            bytes.write(value);
-                        } else if (!preview) {
-                            throw new IOException("Compressed structure exceeds 120000 bytes");
-                        }
-                    }
-
-                    @Override
-                    public void write(byte[] value, int offset, int length) throws IOException {
-                        long next = count[0] + length;
-                        if (next <= MAX_BYTES) {
-                            bytes.write(value, offset, length);
-                        } else if (!preview) {
-                            throw new IOException("Compressed structure exceeds 120000 bytes");
-                        }
-
-                        count[0] = next;
-                    }
-                });
-                if (preview) {
-                    var result = previewBase(bounds, contents, allowedContents);
-                    result.addProperty("ready", count[0] <= MAX_BYTES);
-                    result.addProperty("compressedBytes", count[0]);
-                    result.addProperty("blocks", blocks.size());
-                    result.addProperty("materialsOmitted", 0);
-                    result.addProperty("blockEntities", entities);
-                    result.addProperty("blockEntityContentsOmitted", omitted);
-                    result.add("omittedBlockEntityTypes", omittedTypes);
-                    if (count[0] > MAX_BYTES) {
-                        result.addProperty("reason", "Compressed structure exceeds 120000 bytes");
-                        result.add("suggestedParts", split(bounds));
-                        result.addProperty("sliceInstructions",
-                                "Preview each inclusive part again; split further if it exceeds a limit, then export" +
-                                        " each part separately with a distinct name. A single oversized block" +
-                                        " cannot be split.");
-                    }
-
-                    return result;
-                }
-                var result = new JsonObject();
-                result.addProperty("data", Base64.getEncoder().encodeToString(bytes.toByteArray()));
-                result.addProperty("blocks", blocks.size());
-                result.addProperty("blockEntities", entities);
-                result.addProperty("blockEntityContentsOmitted", omitted);
-                result.addProperty("entitiesOmitted", true);
-                result.addProperty("contents", contents);
-                result.addProperty("dataVersion", currentVersion());
-                result.addProperty("limitations",
-                        "Entities are omitted; block entity data supports chests and barrels only; same data version" +
-                                " required");
-                return result;
+                NbtIo.writeCompressed(root, compressed);
             } catch (IOException e) {
                 throw new IllegalArgumentException("Could not encode structure", e);
             }
+            if (compressed.count > MAX_BYTES) {
+                report.result.addProperty("compressedBytes", compressed.count);
+                return report.fail("Compressed structure exceeds 120000 bytes", true);
+            }
+
+            report.result.addProperty("compressedBytes", compressed.count);
+            if (compressed.bytes != null) {
+                report.result.addProperty("data", Base64.getEncoder().encodeToString(compressed.bytes.toByteArray()));
+            }
+            report.result.addProperty("ready", true);
+            return report.summary();
         });
     }
 
+    private static int missingChunks(WorldSurvey view, BlockBox bounds) {
+        var min = bounds.min();
+        var max = bounds.max();
+        var cell = new BlockPos.MutableBlockPos();
+        int missing = 0;
+        for (int x = min.getX() >> 4; x <= max.getX() >> 4; x++) {
+            for (int z = min.getZ() >> 4; z <= max.getZ() >> 4; z++) {
+                cell.set(Math.max(x << 4, min.getX()), min.getY(), Math.max(z << 4, min.getZ()));
+                if (view.chunk(cell) == null) {
+                    missing++;
+                }
+            }
+        }
+        return missing;
+    }
+
+    private static final class CompressedPage extends OutputStream {
+        final ByteArrayOutputStream bytes;
+        long count;
+
+        CompressedPage(boolean preview) {
+            bytes = preview ? null : new ByteArrayOutputStream();
+        }
+
+        @Override
+        public void write(int value) {
+            if (++count <= MAX_BYTES && bytes != null) {
+                bytes.write(value);
+            }
+        }
+
+        @Override
+        public void write(byte[] value, int offset, int length) {
+            count += length;
+            if (count <= MAX_BYTES && bytes != null) {
+                bytes.write(value, offset, length);
+            }
+        }
+    }
+
+    private static final class ExportReport {
+        final BlockBox bounds;
+        final boolean preview;
+        final boolean allowedContents;
+        final JsonObject result = new JsonObject();
+        final JsonObject omittedTypes = new JsonObject();
+        final JsonObject unsupportedTypes = new JsonObject();
+        final JsonObject unsupportedBlockTypes = new JsonObject();
+        int blocks;
+        int entities;
+        int omitted;
+        int unsupported;
+        int unsupportedBlocks;
+
+        ExportReport(BlockBox bounds, boolean preview, boolean contents, boolean allowedContents) {
+            this.bounds = bounds;
+            this.preview = preview;
+            this.allowedContents = allowedContents;
+            result.addProperty("preview", preview);
+            result.add("bounds", Values.box(bounds));
+            result.addProperty("contents", contents);
+            result.addProperty("contentsPermission", allowedContents);
+            result.addProperty("entitiesOmitted", true);
+            result.addProperty("entityCount", "not inspected");
+            result.addProperty("dataVersion", currentVersion());
+            result.addProperty("limitations",
+                    "Entities are omitted. Only chest, trapped chest and barrel item data is supported."
+                            + " Import needs the same data version and skips air unless enabled.");
+        }
+
+        JsonObject fail(String issue, boolean splittable) {
+            result.addProperty("ready", false);
+            result.addProperty("reason", issue);
+            if (!preview) {
+                result.addProperty("error", issue);
+            }
+            if (splittable) {
+                var parts = split(bounds);
+                if (!parts.isEmpty()) {
+                    result.add("suggestedParts", parts);
+                }
+            }
+            return summary();
+        }
+
+        JsonObject summary() {
+            result.addProperty("blocks", blocks);
+            result.addProperty("materialsOmitted", unsupportedBlocks);
+            result.addProperty("blockEntities", entities);
+            result.addProperty("blockEntityContentsOmitted", omitted);
+            result.add("omittedBlockEntityTypes", omittedTypes);
+            result.addProperty("unsupportedBlockEntities", unsupported);
+            result.add("unsupportedBlockEntityTypes", unsupportedTypes);
+            result.addProperty("unsupportedBlocks", unsupportedBlocks);
+            result.add("unsupportedBlockTypes", unsupportedBlockTypes);
+            return result;
+        }
+    }
+
+    private static void count(JsonObject types, BlockState state) {
+        String type = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        types.addProperty(type, types.has(type) ? types.get(type).getAsInt() + 1 : 1);
+    }
+
+    public static void requireExportAccess(ServerPlayer player, JsonObject args) {
+        require(transferDecision(player, false), "Atelier or Axiom structure export access is unavailable.");
+        if (!Values.flag(args, "preview", false) && Values.flag(args, "contents", false)) {
+            require(contentsDecision(player), "Block entity contents require structure contents and Axiom chunk data"
+                    + " permission");
+        }
+    }
+
     public static boolean canReadContents(ServerPlayer player) {
-        return WorkOrigin.creative(player) && hasContentsPermission(player);
+        return contentsDecision(player) == Decision.ALLOWED;
+    }
+
+    public static Decision contentsDecision(ServerPlayer player) {
+        return contentsDecision(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);
+    }
+
+    private static Decision contentsDecision(ServerPlayer player, AxiomPermission permission) {
+        var contents = AtelierPermission.STRUCTURE_CONTENTS.decision(player);
+        return contents == Decision.DENIED
+                ? contents
+                : contents.and(WorkOrigin.axiomPermissionDecision(player, permission));
     }
 
     public static boolean hasContentsPermission(ServerPlayer player) {
-        return AtelierPermission.STRUCTURE_CONTENTS.allowed(player)
-                && WorkOrigin.hasPermission(player, AxiomPermission.BUILD_NBT)
-                && WorkOrigin.hasPermission(player, AxiomPermission.CHUNK_REQUESTBLOCKENTITY);
-    }
-
-    private static JsonObject previewBase(BlockBox bounds, boolean contents, boolean allowedContents) {
-        var result = new JsonObject();
-        result.addProperty("preview", true);
-        result.add("bounds", Values.box(bounds));
-        result.addProperty("contents", contents);
-        result.addProperty("contentsPermission", allowedContents);
-        result.addProperty("entitiesOmitted", true);
-        result.addProperty("entityCount", "not inspected");
-        result.addProperty("dataVersion", currentVersion());
-        result.addProperty("limitations",
-                "Block states and orientation are stored; entities are omitted; only chest, trapped chest and barrel" +
-                        " item data is supported with permissions and contents enabled on both export and import;" +
-                        " import skips air unless enabled; same data version required. World changes after preview" +
-                        " can change the result.");
-        return result;
+        return AtelierPermission.STRUCTURE_CONTENTS.allowed(player);
     }
 
     private static JsonArray split(BlockBox bounds) {
@@ -288,13 +408,30 @@ public final class Structures {
     }
 
     public static BuildPlan importPlan(ServerPlayer player, JsonObject args) {
-        return BuildPlan.imported(decode(player, args), args);
+        var page = decode(player, args, Values.point(args, "at"));
+        return BuildPlan.imported(page.blocks(), importOptions(args, page.contents()));
     }
 
-    static Map<BlockPos, BlockImage> decode(ServerPlayer player, JsonObject args) {
+    record DecodedPage(Map<BlockPos, BlockImage> blocks, boolean contents, int compressedBytes) {
+    }
+
+    static JsonObject importOptions(JsonObject args, boolean contents) {
+        if (contents || !Values.flag(args, "contents", false)) {
+            return args;
+        }
+        var options = args.deepCopy();
+        options.remove("contents");
+        return options;
+    }
+
+    static DecodedPage decode(ServerPlayer player, JsonObject args, BlockPos at) {
+        return decode(player, args, at, false);
+    }
+
+    static DecodedPage decode(ServerPlayer player, JsonObject args, BlockPos at, boolean sharing) {
         boolean contents = Values.flag(args, "contents", false);
-        boolean air = Values.flag(args, "air", false);
-        authorize(player, true, contents);
+        boolean air = sharing || Values.flag(args, "air", false);
+        ImportAccess.BLOCKS.require(player);
         String encoded = Values.required(args, "data");
         if (encoded.length() > ((MAX_BYTES + 2) / 3) * 4) {
             throw new IllegalArgumentException("Compressed structure exceeds 120000 bytes");
@@ -316,108 +453,134 @@ public final class Structures {
         } catch (IOException | RuntimeException e) {
             throw new IllegalArgumentException("Invalid or oversized structure NBT", e);
         }
-        if (root.getIntOr("DataVersion", -1) != currentVersion()) {
-            throw new IllegalArgumentException("Structure data version must match this server");
-        }
-        if (root.contains("palettes")) {
-            throw new IllegalArgumentException("Multiple palettes are unsupported");
+        var size = validateTemplate(root);
+        if (size.getX() > BuildPlan.MAX_BLOCKS / (long) size.getY() / size.getZ()) {
+            throw new IllegalArgumentException("Structure page exceeds 32768 positions");
         }
 
-        var size = readVector(root.getList("size").orElseThrow(() -> new IllegalArgumentException("Missing size")));
-        if (size.getX() <= 0 || size.getY() <= 0 || size.getZ() <= 0
-                || size.getX() > BuildPlan.MAX_BLOCKS / (long) size.getY() / size.getZ()) {
-            throw new IllegalArgumentException("Invalid or oversized structure dimensions");
-        }
-
-        var paletteTag = root.getList("palette").orElseThrow(() -> new IllegalArgumentException("Missing palette"));
-        if (paletteTag.isEmpty() || paletteTag.size() > BuildPlan.MAX_BLOCKS) {
-            throw new IllegalArgumentException("Invalid palette size");
-        }
-        var palette = new ArrayList<BlockState>();
-        for (var tag : paletteTag) {
-            if (!(tag instanceof CompoundTag entry)) {
-                throw new IllegalArgumentException("Invalid palette entry");
-            }
-
-            var name = entry.getString("Name").orElseThrow(() -> new IllegalArgumentException("Missing block name"));
-            var spec = new StringBuilder(name);
-            if (entry.contains("Properties")) {
-                var properties = entry.getCompound("Properties")
-                        .orElseThrow(() -> new IllegalArgumentException("Invalid properties"));
-                spec.append('[');
-                boolean first = true;
-
-                for (var key : properties.keySet()) {
-                    if (!first) {
-                        spec.append(',');
-                    }
-                    first = false;
-                    spec.append(key).append('=').append(properties.getString(key).orElseThrow(
-                            () -> new IllegalArgumentException("Invalid property value")));
-                }
-
-                spec.append(']');
-            }
-            var state = Values.state(WorkOrigin.level(player), spec.toString());
-            checkState(state);
-            palette.add(state);
-        }
-
-        var list = root.getList("blocks").orElseThrow(() -> new IllegalArgumentException("Missing blocks"));
+        var list = root.getListOrEmpty("blocks");
         if (list.size() > BuildPlan.MAX_BLOCKS) {
-            throw new IllegalArgumentException("Too many blocks");
+            throw new IllegalArgumentException("Structure page exceeds 32768 blocks");
         }
-        var at = Values.point(args, "at");
+        var paletteTag = root.getListOrEmpty("palette");
+        if (paletteTag.size() > BuildPlan.MAX_BLOCKS) {
+            throw new IllegalArgumentException("Structure page exceeds 32768 palette entries");
+        }
+        var palette = new BlockState[paletteTag.size()];
+        var registry = WorkOrigin.level(player).registryAccess().lookupOrThrow(Registries.BLOCK);
         Map<BlockPos, BlockImage> blocks = new LinkedHashMap<>();
         var seen = new HashSet<BlockPos>();
+        boolean carriesContents = false;
 
         for (var tag : list) {
             if (!(tag instanceof CompoundTag block)) {
                 throw new IllegalArgumentException("Invalid block entry");
             }
-            var relative = readVector(
-                    block.getList("pos").orElseThrow(() -> new IllegalArgumentException("Missing block position")));
-            if (relative.getX() < 0 || relative.getY() < 0 || relative.getZ() < 0
-                    || relative.getX() >= size.getX() || relative.getY() >= size.getY()
-                    || relative.getZ() >= size.getZ()) {
-                throw new IllegalArgumentException("Block position outside structure");
-            }
-
+            var relative = validateBlock(block, size, palette.length);
             int index = block.getIntOr("state", -1);
-            if (index < 0 || index >= palette.size()) {
-                throw new IllegalArgumentException("Invalid palette index");
+            BlockPos pos;
+            try {
+                pos = new BlockPos(Math.addExact(at.getX(), relative.getX()),
+                        Math.addExact(at.getY(), relative.getY()), Math.addExact(at.getZ(), relative.getZ()));
+            } catch (ArithmeticException overflow) {
+                throw new IllegalArgumentException("Structure page position is outside the integer coordinate range",
+                        overflow);
             }
-            var pos = new BlockPos(Math.addExact(at.getX(), relative.getX()), Math.addExact(at.getY(), relative.getY()),
-                    Math.addExact(at.getZ(), relative.getZ()));
             if (!seen.add(pos)) {
                 throw new IllegalArgumentException("Duplicate block position");
             }
 
-            var state = palette.get(index);
-            CompoundTag data = null;
-            if (block.contains("nbt")) {
-                var input = block.getCompound("nbt")
-                        .orElseThrow(() -> new IllegalArgumentException("Invalid block data"));
-                if (contents) {
-                    checkContainer(state);
-                    data = input.copy();
-                    data.remove("id");
-                    data.remove("x");
-                    data.remove("y");
-                    data.remove("z");
-                    checkData(data);
+            var state = palette[index];
+            if (state == null) {
+                if (!(paletteTag.get(index) instanceof CompoundTag entry)) {
+                    throw new IllegalArgumentException("Invalid palette entry at " + pos.toShortString());
                 }
+                try {
+                    state = readPaletteEntry(registry, entry);
+                    validateState(state);
+                } catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException(failure.getMessage() + " at " + pos.toShortString());
+                }
+                palette[index] = state;
+            }
+
+            CompoundTag data = null;
+            if (block.get("nbt") instanceof CompoundTag input) {
+                if (!contents) {
+                    throw new IllegalArgumentException("Structure page carries unrequested block entity contents at "
+                            + pos.toShortString());
+                }
+                if (!carriesContents) {
+                    ImportAccess.CONTENTS.require(player);
+                }
+                try {
+                    validateBlockData(state, input);
+                } catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException(failure.getMessage() + " at " + pos.toShortString());
+                }
+                carriesContents = true;
+                data = input;
+                if (sharing) {
+                    // Shared pages retain the validated payload, including empty codec fields.
+                    data.putString("id", requireContainer(state));
+                } else {
+                    data.remove("id");
+                }
+                data.remove("x");
+                data.remove("y");
+                data.remove("z");
             }
 
             if (air || !state.isAir()) {
                 blocks.put(pos, new BlockImage(state, data));
             }
         }
+        if (sharing) {
+            return new DecodedPage(blocks, carriesContents, bytes.length);
+        }
         // Template storage order alternates chunks on every row. Keep local order within each chunk.
         var ordered = new LinkedHashMap<BlockPos, BlockImage>();
         blocks.entrySet().stream().sorted(Comparator.comparingLong(entry -> ChunkPos.pack(entry.getKey())))
                 .forEachOrdered(entry -> ordered.put(entry.getKey(), entry.getValue()));
-        return ordered;
+        return new DecodedPage(ordered, carriesContents, bytes.length);
+    }
+
+    static byte[] encodeSharedPage(DecodedPage page, BlockPos origin, BlockPos size) {
+        var palette = new ListTag();
+        var indices = new LinkedHashMap<BlockState, Integer>();
+        var blocks = new ListTag();
+        page.blocks().entrySet().stream().sorted(Comparator.comparingLong(entry -> entry.getKey().asLong()))
+                .forEachOrdered(entry -> {
+                    var image = entry.getValue();
+                    var block = new CompoundTag();
+                    block.put("pos", vector(entry.getKey().subtract(origin)));
+                    block.putInt("state", indices.computeIfAbsent(image.state(), state -> {
+                        palette.add(NbtUtils.writeBlockState(state));
+                        return palette.size() - 1;
+                    }));
+                    if (image.data() != null) {
+                        block.put("nbt", image.data());
+                    }
+                    blocks.add(block);
+                });
+        var root = new CompoundTag();
+        root.putInt("DataVersion", currentVersion());
+        root.put("size", vector(size));
+        root.put("palette", palette);
+        root.put("blocks", blocks);
+        if (root.sizeInBytes() > MAX_NBT_MEMORY) {
+            throw new IllegalArgumentException("Normalized blueprint page exceeds the NBT memory limit");
+        }
+        var compressed = new CompressedPage(false);
+        try {
+            NbtIo.writeCompressed(root, compressed);
+        } catch (IOException failure) {
+            throw new IllegalArgumentException("Could not encode blueprint page", failure);
+        }
+        if (compressed.count > MAX_BYTES) {
+            throw new IllegalArgumentException("Normalized blueprint page exceeds 120000 compressed bytes");
+        }
+        return compressed.bytes.toByteArray();
     }
 
     public enum ImportAccess {
@@ -430,77 +593,305 @@ public final class Structures {
         }
 
         public boolean allowed(ServerPlayer player) {
-            return this == NONE || (canTransfer(player, true) && (this != CONTENTS || canReadContents(player)));
+            return decision(player) == Decision.ALLOWED;
+        }
+
+        public Decision decision(ServerPlayer player) {
+            if (this == NONE) {
+                return Decision.ALLOWED;
+            }
+            var transfer = transferDecision(player, true);
+            return this == CONTENTS && transfer != Decision.DENIED
+                    ? transfer.and(contentsDecision(player, AxiomPermission.BUILD_NBT))
+                    : transfer;
         }
 
         public void require(ServerPlayer player) {
-            if (!allowed(player)) {
-                throw new IllegalStateException("Structure import permission changed");
+            Structures.require(decision(player), this == CONTENTS
+                    ? "Importing block entity contents requires structure contents and Axiom NBT write permissions."
+                    : "Atelier or Axiom structure import access is unavailable.");
+        }
+    }
+
+    private static Decision transferDecision(ServerPlayer player, boolean importing) {
+        var transfer = (importing ? AtelierPermission.STRUCTURE_IMPORT : AtelierPermission.STRUCTURE_EXPORT)
+                .decision(player);
+        if (transfer != Decision.DENIED) {
+            transfer = transfer.and(importing ? NativeBatch.buildDecision(player) : WorldSurvey.readDecision(player));
+        }
+        return transfer == Decision.DENIED
+                ? transfer
+                : transfer.and(WorkOrigin.axiomDecision(player,
+                        importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS));
+    }
+
+    static void require(Decision decision, String denied) {
+        if (decision != Decision.ALLOWED) {
+            throw new AccessFailure(decision, denied);
+        }
+    }
+
+    public static final class AccessFailure extends IllegalArgumentException {
+        private final String code;
+
+        private AccessFailure(Decision decision, String denied) {
+            this(decision == Decision.UNAVAILABLE ? "access_pending" : "access_revoked",
+                    decision == Decision.UNAVAILABLE ? "Structure permissions are temporarily unverifiable." : denied);
+        }
+
+        private AccessFailure(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String code() {
+            return code;
+        }
+    }
+
+    public static BlockPos validateTemplate(CompoundTag root) {
+        if (!(root.get("DataVersion") instanceof IntTag version)) {
+            throw new IllegalArgumentException("Structure is missing an integer DataVersion");
+        }
+        if (version.value() != currentVersion()) {
+            throw new IllegalArgumentException("Structure DataVersion " + version.value()
+                    + " cannot be imported into world DataVersion " + currentVersion());
+        }
+        if (root.contains("palettes")) {
+            throw new IllegalArgumentException("Multiple palettes are unsupported");
+        }
+        for (var key : root.keySet()) {
+            switch (key) {
+                case "DataVersion", "size", "palette", "blocks", "entities" -> {
+                }
+                default -> throw new IllegalArgumentException("Unsupported structure field: " + key);
             }
         }
-    }
-
-    private static boolean canTransfer(ServerPlayer player, boolean importing) {
-        return (importing ? AtelierPermission.STRUCTURE_IMPORT : AtelierPermission.STRUCTURE_EXPORT).allowed(player)
-                && (importing ? NativeBatch.canBuild(player) : WorldSurvey.canRead(player))
-                && WorkOrigin.canUseAxiom(player,
-                        importing ? AxiomPermission.CAN_IMPORT_BLOCKS : AxiomPermission.CAN_EXPORT_BLOCKS);
-    }
-
-    private static void authorize(ServerPlayer player, boolean importing, boolean contents) {
-        if (!canTransfer(player, importing)) {
-            throw new IllegalArgumentException("Atelier or Axiom structure access is unavailable for this player");
+        if (root.contains("entities")
+                && (!(root.get("entities") instanceof ListTag entities) || !entities.isEmpty())) {
+            throw new IllegalArgumentException("Ordinary entities cannot be imported from structures");
         }
-        if (contents && !canReadContents(player)) {
-            throw new IllegalArgumentException(
-                    "Block entity contents require creative mode, structure contents and Axiom NBT permissions");
+
+        var size = readVector(root.getList("size").orElseThrow(() -> new IllegalArgumentException("Missing size")));
+        if (size.getX() <= 0 || size.getY() <= 0 || size.getZ() <= 0) {
+            throw new IllegalArgumentException("Invalid structure dimensions");
         }
+        int paletteSize = root.getList("palette").orElseThrow(() -> new IllegalArgumentException("Missing palette"))
+                .size();
+        var blocks = root.getList("blocks").orElseThrow(() -> new IllegalArgumentException("Missing blocks"));
+        if (paletteSize == 0 && !blocks.isEmpty()) {
+            throw new IllegalArgumentException("Missing states for structure blocks");
+        }
+        return size;
     }
 
-    private static void checkState(BlockState state) {
-        if (state.getBlock() instanceof GameMasterBlock || state.is(Blocks.JIGSAW) || state.is(Blocks.STRUCTURE_VOID)) {
+    public static BlockPos validateBlock(CompoundTag block, BlockPos size, int paletteSize) {
+        for (var key : block.keySet()) {
+            if (!key.equals("pos") && !key.equals("state") && !key.equals("nbt")) {
+                throw new IllegalArgumentException("Unsupported structure block field: " + key);
+            }
+        }
+        var pos = readVector(block.getList("pos").orElseThrow(() -> new IllegalArgumentException(
+                "Missing block position")));
+        if (pos.getX() < 0 || pos.getY() < 0 || pos.getZ() < 0
+                || pos.getX() >= size.getX() || pos.getY() >= size.getY() || pos.getZ() >= size.getZ()) {
+            throw new IllegalArgumentException("Block position outside structure");
+        }
+        if (!(block.get("state") instanceof IntTag index) || index.value() < 0 || index.value() >= paletteSize) {
+            throw new IllegalArgumentException("Invalid palette index");
+        }
+        if (block.contains("nbt") && !(block.get("nbt") instanceof CompoundTag)) {
+            throw new IllegalArgumentException("Invalid block data");
+        }
+        return pos;
+    }
+
+    public static BlockState readPaletteEntry(HolderLookup<Block> registry, CompoundTag entry) {
+        for (var key : entry.keySet()) {
+            if (!key.equals("Name") && !key.equals("Properties")) {
+                throw new IllegalArgumentException("Unsupported palette field: " + key);
+            }
+        }
+        var id = readId(entry, "Name");
+        var block = registry.get(ResourceKey.create(Registries.BLOCK, id))
+                .orElseThrow(() -> new IllegalArgumentException("Unknown structure block: " + id)).value();
+        var state = block.defaultBlockState();
+        if (entry.contains("Properties")) {
+            var properties = entry.getCompound("Properties")
+                    .orElseThrow(() -> new IllegalArgumentException("Invalid block properties"));
+            for (var key : properties.keySet()) {
+                var property = block.getStateDefinition().getProperty(key);
+                if (property == null) {
+                    throw new IllegalArgumentException("Unknown property " + key + " for " + id);
+                }
+                String value = properties.getString(key)
+                        .orElseThrow(() -> new IllegalArgumentException("Invalid property value: " + key));
+                state = withProperty(state, property, value);
+            }
+        }
+        return state;
+    }
+
+    private static <T extends Comparable<T>> BlockState withProperty(BlockState state, Property<T> property,
+            String value) {
+        return state.setValue(property, property.getValue(value)
+                .orElseThrow(() -> new IllegalArgumentException("Invalid property value: " + property.getName())));
+    }
+
+    public static void validateState(BlockState state) {
+        if (restricted(state.getBlock())) {
             throw new IllegalArgumentException("Restricted structure block");
         }
     }
 
-    private static void checkContainer(BlockState state) {
-        if (!state.is(Blocks.CHEST) && !state.is(Blocks.TRAPPED_CHEST) && !state.is(Blocks.BARREL)) {
-            throw new IllegalArgumentException("Only chest and barrel contents are supported");
+    private static boolean restricted(Block block) {
+        return block instanceof GameMasterBlock || block == Blocks.JIGSAW || block == Blocks.STRUCTURE_VOID;
+    }
+
+    private static String requireContainer(BlockState state) {
+        if (state.is(Blocks.CHEST)) {
+            return "minecraft:chest";
+        }
+        if (state.is(Blocks.TRAPPED_CHEST)) {
+            return "minecraft:trapped_chest";
+        }
+        if (state.is(Blocks.BARREL)) {
+            return "minecraft:barrel";
+        }
+        throw new IllegalArgumentException("Only chest, trapped chest and barrel contents are supported");
+    }
+
+    public static void validateBlockData(BlockState state, CompoundTag data) {
+        String type = requireContainer(state);
+        for (var entry : data.entrySet()) {
+            var value = entry.getValue();
+            boolean supported = switch (entry.getKey()) {
+                case "id" -> value instanceof StringTag id && type.equals(id.value());
+                case "x", "y", "z" -> value instanceof IntTag;
+                case "components" -> value instanceof CompoundTag components && components.isEmpty();
+                case "Items" -> value instanceof ListTag;
+                default -> false;
+            };
+            if (!supported) {
+                throw new IllegalArgumentException("Unsupported block entity field: " + entry.getKey());
+            }
+        }
+
+        int slots = 0;
+        for (var value : data.getListOrEmpty("Items")) {
+            if (!(value instanceof CompoundTag item) || !(item.get("Slot") instanceof ByteTag slot)
+                    || slot.value() < 0 || slot.value() >= 27) {
+                throw new IllegalArgumentException("Invalid inventory slot");
+            }
+            int mask = 1 << slot.value();
+            if ((slots & mask) != 0) {
+                throw new IllegalArgumentException("Duplicate inventory slot");
+            }
+            slots |= mask;
+            validateItem(item);
         }
     }
 
-    private static void checkData(CompoundTag data) {
-        for (var key : data.keySet()) {
-            if (key.equals("components") && data.getCompound(key).filter(CompoundTag::isEmpty).isPresent()) {
-                continue;
-            }
-            if (!key.equals("Items")) {
-                throw new IllegalArgumentException("Unsupported or privileged block entity data: " + key);
-            }
+    private static Identifier readId(CompoundTag entry, String key) {
+        var id = Identifier.tryParse(entry.getStringOr(key, ""));
+        if (id == null || id.getPath().isEmpty()) {
+            throw new IllegalArgumentException("Invalid resource identifier: " + key);
         }
-
-        rejectCommands(data);
+        return id;
     }
 
-    private static void rejectCommands(Tag tag) {
-        if (tag instanceof CompoundTag compound) {
-            for (var entry : compound.entrySet()) {
-                String key = entry.getKey().toLowerCase(Locale.ROOT);
-                if (key.contains("command") || key.contains("click_event") || key.contains("clickevent")
-                        || key.contains("block_entity_data") || key.contains("entity_data")) {
-                    throw new IllegalArgumentException("Privileged data is not supported");
-                }
-
-                rejectCommands(entry.getValue());
-            }
-        } else if (tag instanceof ListTag list) {
-            list.forEach(Structures::rejectCommands);
-        } else if (tag instanceof StringTag value) {
-            String text = value.value().toLowerCase(Locale.ROOT);
-            if (text.contains("command_block") || text.contains("structure_block") || text.contains("jigsaw")) {
-                throw new IllegalArgumentException("Privileged item data is not supported");
+    private static void validateItem(CompoundTag stack) {
+        var id = readId(stack, "id");
+        var item = BuiltInRegistries.ITEM.getOptional(id)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown inventory item: " + id));
+        if (item == Items.AIR || item == Items.COMMAND_BLOCK_MINECART || item == Items.DEBUG_STICK
+                || item instanceof BlockItem block && restricted(block.getBlock())) {
+            throw new IllegalArgumentException("Restricted inventory item: " + id);
+        }
+        for (var entry : stack.entrySet()) {
+            var value = entry.getValue();
+            boolean supported = switch (entry.getKey()) {
+                case "Slot", "id" -> true;
+                case "count" -> value instanceof IntTag count && count.value() > 0 && count.value() <= 99;
+                case "components" -> value instanceof CompoundTag;
+                default -> false;
+            };
+            if (!supported) {
+                throw new IllegalArgumentException("Unsupported inventory field: " + entry.getKey());
             }
         }
+        for (var entry : stack.getCompoundOrEmpty("components").entrySet()) {
+            var value = entry.getValue();
+            boolean supported = switch (entry.getKey()) {
+                case "minecraft:custom_name", "minecraft:item_name" -> plainText(value, 0);
+                case "minecraft:lore" -> value instanceof ListTag lines && plainTextList(lines, 0);
+                case "minecraft:damage", "minecraft:max_damage", "minecraft:max_stack_size",
+                        "minecraft:repair_cost", "minecraft:dyed_color" ->
+                    value instanceof IntTag;
+                case "minecraft:enchantment_glint_override" -> value instanceof ByteTag;
+                case "minecraft:unbreakable" -> value instanceof CompoundTag unit && unit.isEmpty();
+                case "minecraft:enchantments", "minecraft:stored_enchantments" -> value instanceof CompoundTag levels
+                        && levels.entrySet().stream()
+                                .allMatch(level -> Identifier.tryParse(level.getKey()) != null
+                                        && level.getValue() instanceof IntTag);
+                default -> false;
+            };
+            if (!supported) {
+                throw new IllegalArgumentException("Unsupported item component: " + entry.getKey());
+            }
+        }
+    }
+
+    private static boolean plainText(Tag value, int depth) {
+        if (depth > 128) {
+            return false;
+        }
+        if (value instanceof StringTag string) {
+            return fitsNbtString(string.value());
+        }
+        if (value instanceof ListTag list) {
+            return !list.isEmpty() && plainTextList(list, depth + 1);
+        }
+        if (!(value instanceof CompoundTag text)
+                || text.contains("text") == text.contains("translate")) {
+            return false;
+        }
+
+        for (var field : text.entrySet()) {
+            var tag = field.getValue();
+            boolean allowed = switch (field.getKey()) {
+                case "text", "translate", "fallback", "color", "font", "insertion" ->
+                    tag instanceof StringTag string && fitsNbtString(string.value());
+                case "bold", "italic", "underlined", "strikethrough", "obfuscated" -> tag instanceof ByteTag;
+                case "extra", "with" -> tag instanceof ListTag parts && plainTextList(parts, depth + 1);
+                default -> false;
+            };
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean fitsNbtString(String value) {
+        if (value.length() <= 65535 / 3) {
+            return true;
+        }
+        int bytes = 0;
+        for (int i = 0; i < value.length() && bytes <= 65535; i++) {
+            char c = value.charAt(i);
+            bytes += c > 0 && c <= 127 ? 1 : c <= 2047 ? 2 : 3;
+        }
+        return bytes <= 65535;
+    }
+
+    private static boolean plainTextList(ListTag list, int depth) {
+        for (var part : list) {
+            if (!plainText(part, depth)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static int currentVersion() {
@@ -516,9 +907,10 @@ public final class Structures {
     }
 
     public static BlockPos readVector(ListTag list) {
-        if (list.size() != 3 || list.getInt(0).isEmpty() || list.getInt(1).isEmpty() || list.getInt(2).isEmpty()) {
+        if (list.size() != 3 || !(list.get(0) instanceof IntTag x) || !(list.get(1) instanceof IntTag y)
+                || !(list.get(2) instanceof IntTag z)) {
             throw new IllegalArgumentException("Expected three integer coordinates");
         }
-        return new BlockPos(list.getIntOr(0, 0), list.getIntOr(1, 0), list.getIntOr(2, 0));
+        return new BlockPos(x.value(), y.value(), z.value());
     }
 }

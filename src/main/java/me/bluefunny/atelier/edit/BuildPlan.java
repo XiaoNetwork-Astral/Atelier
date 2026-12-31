@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -16,6 +17,7 @@ import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -25,12 +27,14 @@ import com.google.gson.JsonObject;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 
@@ -38,11 +42,12 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 
 import me.bluefunny.atelier.axiom.AxiomCanvas;
-import me.bluefunny.atelier.geometry.NativeBrush;
-import me.bluefunny.atelier.geometry.ShapeMask;
+import me.bluefunny.atelier.axiom.AxiomTool;
 import me.bluefunny.atelier.geometry.ShapeSteps;
 import me.bluefunny.atelier.geometry.Shapes;
 import me.bluefunny.atelier.protocol.Values;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
+import me.bluefunny.atelier.server.NbtTools;
 import me.bluefunny.atelier.server.SelectionAccess;
 import me.bluefunny.atelier.server.WorkOrigin;
 import me.bluefunny.atelier.survey.WorldSurvey;
@@ -53,20 +58,95 @@ public final class BuildPlan {
 
     public static final int MAX_TARGETS = 4 * MAX_BLOCKS;
     private static final int PROTECTION_SAMPLE = 4;
+    private static final int REFERENCE_WINDOW_CHUNKS = 64;
+    private static final int REFERENCE_WINDOW_POINTS = 1024;
 
     private NbtBatch nbt;
-    private boolean inheritsNbt;
+    private Function<BlockState, CompoundTag> nbtDefaults;
+    private NbtBatch.Result netNbt;
+    private boolean readLiveNbt;
+    private SectionCells liveNbtTargets = new SectionCells();
     private final SectionCells inheritedTargets = new SectionCells();
+    private SectionCells inheritedDataTargets = new SectionCells();
+    private Set<BlockImage> verifiedImports;
 
     public SectionCells inheritedTargets() {
         return inheritedTargets;
     }
 
-    public boolean requiresNbt() {
-        return nbt != null || inheritsNbt;
+    public SectionCells inheritedDataTargets() {
+        return inheritedDataTargets;
     }
 
-    public NbtBatch nbt() {
+    public boolean requiresNbt() {
+        return netNbt != null && !netNbt.targets().isEmpty();
+    }
+
+    public SectionCells netNbtTargets() {
+        return netNbt.targets();
+    }
+
+    public SectionCells netNbtReadTargets() {
+        return liveNbtTargets;
+    }
+
+    public List<NbtBatch.Sample> samples() {
+        return netNbt == null ? List.of() : netNbt.samples();
+    }
+
+    public void finishNbt(List<NativeBatch.Edit> edits) {
+        netNbt = nbt == null ? new NbtBatch.Result(new SectionCells(), List.of()) : nbt.resolve(edits);
+        nbt = null;
+        // Verified imports bypass trials, but their surviving writes can still depend on a live read.
+        liveNbtTargets = effectiveDataTargets(edits, liveNbtTargets);
+        inheritedDataTargets = effectiveDataTargets(edits, inheritedDataTargets);
+        readLiveNbt = !liveNbtTargets.isEmpty();
+    }
+
+    private static SectionCells effectiveDataTargets(List<NativeBatch.Edit> edits, SectionCells candidates) {
+        if (candidates.isEmpty()) {
+            return candidates;
+        }
+
+        var effective = new SectionCells();
+        if (edits instanceof EditPages pages) {
+            for (var pos : candidates) {
+                var edit = pages.find(pos);
+                if (edit != null && writesData(edit)) {
+                    effective.add(pos);
+                }
+            }
+        } else {
+            for (var edit : edits) {
+                if (candidates.contains(edit.pos()) && writesData(edit)) {
+                    effective.add(edit.pos());
+                }
+            }
+        }
+        return effective;
+    }
+
+    private static boolean writesData(NativeBatch.Edit edit) {
+        return edit.target().data() != null && !edit.onlyBiome() && !edit.target().matches(edit.before().image());
+    }
+
+    public void bindNbtDefaults(Function<BlockState, CompoundTag> defaults) {
+        nbtDefaults = defaults;
+    }
+
+    public Decision nbtReadDecision(ServerPlayer player) {
+        return readLiveNbt ? NbtTools.readDecision(player) : Decision.ALLOWED;
+    }
+
+    void recordNbtRead(BlockPos pos) {
+        liveNbtTargets.add(pos);
+    }
+
+    NbtBatch nbtBatch() {
+        if (nbt == null) {
+            nbt = new NbtBatch();
+            nbt.bind(nbtDefaults);
+        }
         return nbt;
     }
 
@@ -77,10 +157,6 @@ public final class BuildPlan {
         if (!part.get("nbt").isJsonObject()) {
             throw new IllegalArgumentException("Expected nbt object");
         }
-        if (nbt == null) {
-            nbt = new NbtBatch();
-        }
-
         return new NbtPatch(part.getAsJsonObject("nbt"));
     }
 
@@ -96,31 +172,68 @@ public final class BuildPlan {
         if (plan.tile != null && !plan.tile.contains(pos)) {
             throw new IllegalArgumentException("Outside requested tile");
         }
-        plan.put(pos, new Part((at, state) -> BlockImage.of(state), (at, state) -> true, patch));
+        plan.put(pos, new MaterialPart((at, state) -> BlockImage.of(state), state -> true, patch));
         plan.checkTargets();
         return plan;
     }
 
-    private record Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask,
-            NbtPatch patch) {
-        private Part(BiFunction<BlockPos, BlockState, BlockImage> material, BiPredicate<BlockPos, BlockState> mask) {
-            this(material, mask, null);
+    private interface Part {
+        BlockImage resolve(BlockPos pos, BlockState before);
+
+        default boolean allows(BlockState before) {
+            return true;
         }
 
-        private Part(BlockImage image) {
-            this((pos, before) -> image, (pos, before) -> true);
+        default NbtPatch patch() {
+            return null;
+        }
+    }
+
+    private record FixedPart(BlockImage image) implements Part {
+        @Override
+        public BlockImage resolve(BlockPos pos, BlockState before) {
+            return image;
+        }
+    }
+
+    private record MaterialPart(BiFunction<BlockPos, BlockState, BlockImage> material, Predicate<BlockState> mask,
+            NbtPatch patch) implements Part {
+        @Override
+        public BlockImage resolve(BlockPos pos, BlockState before) {
+            return material.apply(pos, before);
+        }
+
+        @Override
+        public boolean allows(BlockState before) {
+            return mask.test(before);
         }
     }
 
     public record Draft(List<NativeBatch.Edit> edits, Map<BlockPos, ObservedBlock> dependencies,
-            Map<BlockPos, String> excluded, BiPredicate<BlockPos, BlockState> protectedTarget) {
+            Map<BlockPos, String> excluded, BiPredicate<BlockPos, BlockImage> protectedTarget,
+            Predicate<BlockPos> protectedSpace) {
+        public Draft(List<NativeBatch.Edit> edits, Map<BlockPos, ObservedBlock> dependencies,
+                Map<BlockPos, String> excluded, BiPredicate<BlockPos, BlockImage> protectedTarget) {
+            this(edits, dependencies, excluded, protectedTarget, pos -> false);
+        }
+    }
+
+    public record Companion(NativeBatch.Edit guard, LevelChunk chunk, boolean projected) {
+    }
+
+    private Map<BlockPos, Companion> companions;
+
+    public Collection<Companion> companions() {
+        return companions == null ? List.of() : companions.values();
     }
 
     private final Map<BlockPos, Set<String>> pins = new HashMap<>();
     private final Map<BlockPos, Part> targets = new LinkedHashMap<>();
     private final Map<BlockPos, NativeBatch.Support> supports = new HashMap<>();
     private final Map<BlockPos, NativeBatch.Support> stampAnchors = new HashMap<>();
-    private final List<BlockPos> references = new ArrayList<>();
+    private final Map<BlockPos, Stamp.Source> stampSources = new HashMap<>();
+    private final Set<BlockPos> references = new LinkedHashSet<>();
+    private final Set<BlockPos> withdrawals = new HashSet<>();
     private final BuildSelection protectedAreas = new BuildSelection();
     private final List<String> protectedMaterials = new ArrayList<>();
     private List<Predicate<BlockState>> materialGuards;
@@ -131,30 +244,26 @@ public final class BuildPlan {
     private BlockBox tile;
     private BlockBox bounds;
     private BlockBox inside;
-    private int emitted;
     private ShapePages<Part> raster;
     private Terrain.Pages terrain;
     private boolean validationPage;
     private boolean workspace;
+    private boolean stateOnlyWorkspace;
+    private boolean groupedWorkspace;
     private Rasterizer selectors;
     private int proposed;
     private final Set<String> protectedRecords = new LinkedHashSet<>();
     private boolean checkStampTargets;
+    private boolean groundedStamp;
+    private boolean stateOnlyStamp;
     private Stamp.Footprint stampFootprint;
     private Stamp.Tiles stampTiles;
-    private final SectionCells stampWrites = new SectionCells();
     private final Set<BlockPos> groundSupports = new HashSet<>();
 
-    /** A requested cadence is an upper bound. Without one the server schedules by load. */
+    /** Explicit cadence is an upper bound; an interval of zero alone still uses load-based scheduling. */
     public static int pace(JsonObject args) {
-        return args.has("pace") || args.has("interval") ? Values.integer(args, "pace", 32, 1, 2048) : 4096;
-    }
-
-    public static BuildPlan parse(ServerLevel level, JsonObject args) {
-        var plan = new BuildPlan();
-        plan.parts(level, args, null);
-        plan.checkTargets();
-        return plan;
+        int interval = Values.integer(args, "interval", 0, 0, 200);
+        return args.has("pace") || interval > 0 ? Values.integer(args, "pace", 32, 1, 2048) : BuildAction.AUTO_PACE;
     }
 
     public static BuildPlan request(ServerLevel level, JsonObject args) {
@@ -214,27 +323,21 @@ public final class BuildPlan {
     }
 
     private void parts(ServerLevel level, JsonObject args, Rasterizer task) {
-        constraints(args, task == null ? null : task.pending::add);
+        constraints(args, task.pending::add);
         var parts = args.getAsJsonArray("parts");
         if (parts == null || parts.isEmpty() || parts.size() > 128) {
             throw new IllegalArgumentException("Provide between 1 and 128 parts");
         }
 
-        int pace = pace(args);
-        boolean fastBoxBatches = pace > 32 && Values.integer(args, "interval", 0, 0, 200) == 0;
+        pace(args);
         batchMask = BuildMaterials.only(level, args.get("only"));
         int index = 0;
         for (var item : parts) {
             var part = item.getAsJsonObject();
             var materials = BuildMaterials.read(level, part, args.getAsJsonObject("placementRules"), pins);
-            var mask = part.has("only") ? batchMask.and(BuildMaterials.only(level, part.get("only"))) : batchMask;
-            var target = new Part(materials, (pos, state) -> mask.test(state), patch(part));
+            var mask = BuildMaterials.only(level, part.get("only"));
+            var target = new MaterialPart(materials, mask, patch(part));
             int number = index++;
-            if (task == null) {
-                emit(part, number, fastBoxBatches, pos -> put(pos, target));
-                continue;
-            }
-
             String shape = Values.text(part, "shape", part.has("width") ? "line" : "box");
             if (shape.equals("box")) {
                 var from = Values.point(part, "from");
@@ -285,13 +388,7 @@ public final class BuildPlan {
 
     public BiConsumer<BlockPos, BlockImage> scratchWriter() {
         var palette = new HashMap<BlockImage, Part>();
-        return (pos, image) -> {
-            if (image.data() != null && nbt == null) {
-                nbt = new NbtBatch();
-            }
-
-            raster.add(palette.computeIfAbsent(image, Part::new), pos);
-        };
+        return (pos, image) -> raster.add(palette.computeIfAbsent(image, FixedPart::new), pos);
     }
 
     public boolean paged() {
@@ -325,34 +422,35 @@ public final class BuildPlan {
 
     /** Only the current section owns expanded geometry and per-position material rules. */
     public boolean nextPage() {
+        if (terrain != null) {
+            throw new IllegalStateException("Terrain pages require cancellable preparation");
+        }
+        return nextPage(() -> false).join();
+    }
+
+    public CompletableFuture<Boolean> nextPage(BooleanSupplier cancelled) {
         targets.clear();
         pins.clear();
-        emitted = 0;
         bounds = null;
-        references.forEach(this::include);
         initialExcluded.clear();
         supports.clear();
         stampAnchors.clear();
+        stampSources.clear();
         if (selecting()) {
-            return true;
+            return CompletableFuture.completedFuture(true);
         }
-        if (scanningGround()) {
-            stampFootprint.advance(feedback);
-            return true;
+        if (terrain != null) {
+            return terrain.next(this, cancelled).thenApply(this::finishPage);
         }
 
-        boolean hasData;
-        if (stampTiles != null) {
-            hasData = stampTiles.next(this);
-            stampAnchors.values().forEach(support -> include(support.pos()));
-        } else if (terrain != null) {
-            hasData = terrain.next(this);
-        } else {
-            hasData = raster.hasNext();
-        }
+        boolean hasData = stampTiles != null ? stampTiles.next(this) : raster.hasNext();
+        return CompletableFuture.completedFuture(finishPage(hasData));
+    }
+
+    private boolean finishPage(boolean hasData) {
         if (!hasData) {
             if (terrain != null && !terrain.proposed() && !validationPage) {
-                // Even an unchanged surface must validate materials and all explicit dependencies.
+                // An unchanged surface still validates its material specification.
                 validationPage = true;
                 include(terrain.bounds().min());
                 include(terrain.bounds().max());
@@ -385,14 +483,29 @@ public final class BuildPlan {
         private final Map<BlockImage, Part> palette = new HashMap<>();
         private final ResourceKey<Biome> biome;
 
-        public Workspace(JsonObject args) {
-            plan = stamping(args, false, null);
+        public Workspace(ServerLevel level, JsonObject args) {
+            plan = stamping(args, false, null, false);
             plan.raster = new ShapePages<>();
             plan.workspace = true;
-            biome = switch (Values.required(args, "op")) {
+            String operation = Values.required(args, "op");
+            if (operation.equals("shape")) {
+                var config = args.getAsJsonObject("config");
+                if (config != null) {
+                    var destination = BuildMaterials.shapeDestination(level, config,
+                            AxiomTool.metaballRange(config) != 0);
+                    if (destination != null) {
+                        plan.batchMask = destination;
+                    }
+                }
+            }
+            biome = switch (operation) {
                 case "biome_painter", "set_biome" -> BiomePatch.key(args);
                 default -> null;
             };
+            var tool = AxiomTool.find(operation);
+            plan.stateOnlyWorkspace = biome == null && tool.stateOnlyTransform(args);
+            // A page may hold only one side of a coupled edit. Never trim it cell by cell.
+            plan.groupedWorkspace = tool.groupedEdit(args);
             if (biome != null) {
                 plan.feedback.addProperty("biome", biome.identifier().toString());
             }
@@ -400,7 +513,7 @@ public final class BuildPlan {
 
         public void append(BlockBox page, String data) {
             var changes = biome == null ? AxiomCanvas.decode(page, data) : BiomePatch.decode(page, data, biome);
-            changes.forEach((pos, image) -> plan.raster.add(palette.computeIfAbsent(image, Part::new), pos));
+            changes.forEach((pos, image) -> plan.raster.add(palette.computeIfAbsent(image, FixedPart::new), pos));
         }
 
         public BuildPlan finish() {
@@ -412,9 +525,12 @@ public final class BuildPlan {
     }
 
     private Structures.ImportAccess importAccess = Structures.ImportAccess.NONE;
+    private boolean writesImportedData;
 
     public Structures.ImportAccess importAccess() {
-        return importAccess;
+        return importAccess == Structures.ImportAccess.CONTENTS && !writesImportedData
+                ? Structures.ImportAccess.BLOCKS
+                : importAccess;
     }
 
     static BuildPlan imported(Map<BlockPos, BlockImage> blocks, JsonObject args) {
@@ -424,14 +540,14 @@ public final class BuildPlan {
     }
 
     private static BuildPlan stamp(Map<BlockPos, BlockImage> blocks, JsonObject args) {
-        var plan = stamping(args, false, null);
+        var plan = stamping(args, false, null, false);
         if (!plan.selectors.pending.isEmpty()) {
             // Apply masks before expanding even a one-cell clipboard. The selector itself can span many pages.
             var input = new Import();
             input.append(blocks);
             plan.raster = input.raster;
         } else {
-            blocks.forEach((pos, image) -> plan.put(pos, new Part(image)));
+            blocks.forEach((pos, image) -> plan.put(pos, new FixedPart(image)));
             plan.checkTargets();
         }
         return plan;
@@ -449,16 +565,18 @@ public final class BuildPlan {
                 if (!seen.add(at)) {
                     throw new IllegalArgumentException("Duplicate position in imported structure");
                 }
-                if (image.data() != null && (dataBytes += image.data().sizeInBytes()) > 16 * 1024 * 1024) {
-                    throw new IllegalArgumentException("Imported block entity data exceeds available memory");
-                }
-
-                raster.add(palette.computeIfAbsent(image, Part::new), at);
+                var part = palette.computeIfAbsent(image, key -> {
+                    if (key.data() != null && (dataBytes += key.data().sizeInBytes()) > 16L * 1024 * 1024) {
+                        throw new IllegalArgumentException("Imported block entity data exceeds available memory");
+                    }
+                    return new FixedPart(key);
+                });
+                raster.add(part, at);
             });
         }
 
         BuildPlan finish(JsonObject args) {
-            var plan = stamping(args, false, null);
+            var plan = stamping(args, false, null, false);
             plan.importAccess = Structures.ImportAccess.of(args);
             if (raster.large() || !plan.selectors.pending.isEmpty()) {
                 plan.raster = raster;
@@ -473,13 +591,14 @@ public final class BuildPlan {
         }
     }
 
-    static BuildPlan stamping(JsonObject args, boolean placed, Stamp.Footprint footprint) {
+    static BuildPlan stamping(JsonObject args, boolean placed, Stamp.Footprint footprint, boolean grounded) {
         var task = new Rasterizer();
         var plan = task.plan;
         plan.constraints(args, task.pending::add);
         plan.selectors = task;
         plan.checkStampTargets = placed;
         plan.stampFootprint = footprint;
+        plan.groundedStamp = grounded;
         return plan;
     }
 
@@ -487,15 +606,25 @@ public final class BuildPlan {
         stampTiles = tiles;
     }
 
-    void putStamp(BlockPos pos, BlockImage image, NativeBatch.Support anchor) {
-        putTarget(pos, new Part(image));
-        if (anchor != null && !protectedAreas.contains(pos)) {
+    void putStamp(BlockPos pos, BlockImage image, NativeBatch.Support anchor, Stamp.Source source) {
+        stateOnlyStamp = true;
+        pos = pos.immutable();
+        putTarget(pos, new FixedPart(image));
+        if (anchor != null && !protectedCell(pos)) {
             stampAnchors.put(pos, anchor);
+        }
+        if (source != null) {
+            stampSources.put(pos, source);
+        } else {
+            stampSources.remove(pos);
         }
     }
 
+    boolean protectedCell(BlockPos pos) {
+        return protectedAreas.contains(pos);
+    }
+
     void finishStamp() {
-        stampAnchors.values().forEach(support -> include(support.pos()));
         checkTargets();
     }
 
@@ -512,7 +641,7 @@ public final class BuildPlan {
         initialExcluded.putAll(excluded);
         excluded.keySet().forEach(this::include);
         changes.blocks.forEach((pos, material) -> {
-            put(pos, new Part((cell, before) -> material.on(before), (cell, before) -> true));
+            put(pos, new MaterialPart((cell, before) -> material.on(before), state -> true, null));
             var support = changes.supports.get(pos);
             if (support != null && targets.containsKey(pos)) {
                 supports.put(pos, support);
@@ -520,37 +649,12 @@ public final class BuildPlan {
         });
     }
 
-    static BuildPlan terrain(Map<BlockPos, BuildMaterials.Material> blocks, Map<BlockPos, NativeBatch.Support> supports,
-            BlockBox area, JsonObject args) {
-        return terrain(blocks, supports, area, args, Map.of());
-    }
-
-    static BuildPlan terrain(Map<BlockPos, BuildMaterials.Material> blocks, Map<BlockPos, NativeBatch.Support> supports,
-            BlockBox area, JsonObject args, Map<BlockPos, String> omitted) {
-        var plan = new BuildPlan();
-        plan.initialExcluded.putAll(omitted);
-        plan.constraints(args);
-        blocks.forEach((pos, material) -> plan.put(pos,
-                new Part((cell, before) -> material.on(before), (cell, before) -> true)));
-        supports.forEach((pos, support) -> {
-            if (pos.getX() != support.pos().getX() || pos.getZ() != support.pos().getZ()) {
-                throw new IllegalArgumentException("Terrain support must be in the same column");
-            }
-
-            plan.supports.put(pos, support);
-        });
-        if (blocks.isEmpty()) {
-            plan.include(area.min());
-            plan.include(area.max());
-        } else {
-            plan.checkTargets();
-        }
-
-        return plan;
-    }
-
     public JsonObject feedback() {
         return feedback;
+    }
+
+    public boolean paintsBiome() {
+        return feedback.has("biome");
     }
 
     private void constraints(JsonObject args) {
@@ -588,14 +692,12 @@ public final class BuildPlan {
         }
 
         if (args.has("depends")) {
-            for (var value : args.getAsJsonArray("depends")) {
-                var pos = Values.point(value, "depends");
-                references.add(pos);
-                include(pos);
+            var points = args.get("depends");
+            if (!points.isJsonArray()) {
+                throw new IllegalArgumentException("depends requires an array of points");
             }
-
-            if (references.size() > 64) {
-                throw new IllegalArgumentException("Use at most 64 connection points");
+            for (var value : points.getAsJsonArray()) {
+                references.add(Values.point(value, "depends"));
             }
         }
     }
@@ -607,57 +709,6 @@ public final class BuildPlan {
         }
 
         return value.getAsJsonArray();
-    }
-
-    private void emit(JsonObject part, int index, boolean fastBoxBatches, Consumer<BlockPos> sink) {
-        int shell = Values.integer(part, "shell", 0, 0, 128);
-        int width = Values.integer(part, "width", 1, 1, 256);
-        int height = Values.integer(part, "height", 1, 1, 512);
-        var shape = Values.text(part, "shape", part.has("width") ? "line" : "box");
-        switch (shape) {
-            case "brush" -> NativeBrush.emit(part, sink);
-            case "native" -> ShapeMask.emit(part.getAsJsonObject("mask"), sink);
-            case "box" -> {
-                var from = Values.point(part, "from");
-                var to = part.has("to") ? Values.point(part, "to") : from;
-                Shapes.boxForBuild(from, to, shell, tile, MAX_BLOCKS, fastBoxBatches, sink);
-            }
-
-            case "line" -> Shapes.line(Values.point(part, "from"), Values.point(part, "to"), width, height, sink);
-            case "sweep" -> Shapes.sweep(Values.points(part, "points"), Values.points(part, "section"),
-                    Values.flag(part, "bezier", false), sink);
-            case "bezier" -> Shapes.bezier(Values.points(part, "points"), width, height, sink);
-            case "revolve" -> {
-                var center = Values.point(part, "center");
-                var controls = Values.points(part, "points");
-                if (part.has("axisDirection") || part.has("tolerance")) {
-                    var axis = part.has("axisDirection") ? Values.point(part, "axisDirection") : new BlockPos(0, 1, 0);
-                    if (part.has("tolerance") && (!part.get("tolerance").isJsonPrimitive()
-                            || !part.getAsJsonPrimitive("tolerance").isNumber())) {
-                        throw new IllegalArgumentException("tolerance must be a number");
-                    }
-
-                    double tolerance = part.has("tolerance")
-                            ? part.get("tolerance").getAsDouble()
-                            : Shapes.DEFAULT_REVOLUTION_TOLERANCE;
-                    var report = Shapes.revolve(center, axis, controls, shell, tolerance, sink);
-                    profile(index, report);
-                } else {
-                    Shapes.revolve(center, controls, shell, sink);
-                }
-            }
-
-            case "dome", "ellipsoid" -> {
-                var radius = Values.point(part, "radii");
-                if (radius.getX() > 128 || radius.getY() > 128 || radius.getZ() > 128) {
-                    throw new IllegalArgumentException("A radius cannot exceed 128 blocks in a single action");
-                }
-
-                Shapes.ellipsoid(Values.point(part, "center"), radius.getX(), radius.getY(), radius.getZ(),
-                        shell, shape.equals("dome"), sink);
-            }
-            default -> throw new IllegalArgumentException("Unknown shape: " + shape);
-        }
     }
 
     private void profile(int index, Shapes.RevolutionReport report) {
@@ -682,13 +733,10 @@ public final class BuildPlan {
     }
 
     private void put(BlockPos pos, Part part) {
-        if (tile != null && !tile.contains(pos)) {
-            return;
-        }
-        if (++emitted > 8 * MAX_TARGETS) {
-            throw new IllegalArgumentException("Too much overlapping geometry in one action");
-        }
-        if (selected != null && !selected.contains(pos)) {
+        if (tile != null && !tile.contains(pos) || selected != null && !selected.contains(pos)) {
+            if (groupedWorkspace) {
+                throw splitProtection();
+            }
             return;
         }
 
@@ -700,11 +748,6 @@ public final class BuildPlan {
             throw new IllegalArgumentException("Geometry exceeds the explicit boundary at " + pos.toShortString());
         }
         if (targets.put(pos.immutable(), part) == null) {
-            if (targets.size() > MAX_TARGETS) {
-                throw new IllegalArgumentException("Use inclusive options.tile from/to bounds to partition the same "
-                        + "parts into regions of at most " + MAX_TARGETS + " blocks");
-            }
-
             include(pos);
         }
     }
@@ -738,32 +781,24 @@ public final class BuildPlan {
                     : "The geometry does not intersect the requested tile and selection");
         }
 
-        for (var pos : references) {
-            if (targets.containsKey(pos)) {
-                throw new IllegalArgumentException("A connection point cannot also be written: " + pos.toShortString());
-            }
-        }
-
         if (tile != null) {
             feedback.add("tile", Values.box(tile));
             feedback.addProperty("targets", targets.size());
         }
     }
 
-    public boolean allowsNeighbor(ServerLevel level, BlockPos pos,
-            BlockState state) {
+    public boolean allowsNeighbor(ServerLevel level, BlockPos pos, BlockState state) {
+        return allowsNeighborPosition(pos) && batchMask.test(state) && !protectsMaterial(level, state);
+    }
+
+    private boolean allowsNeighborPosition(BlockPos pos) {
         return (inside == null || inside.contains(pos)) && (tile == null || tile.contains(pos))
                 && (selected == null || selected.contains(pos)) && !references.contains(pos)
-                && !protectedAreas.contains(pos) && batchMask.test(state) && !protectsMaterial(level, state);
+                && !groundSupports.contains(pos) && !protectedAreas.contains(pos);
     }
 
     public boolean protectsMaterial(ServerLevel level, BlockState state) {
-        for (var guard : materialGuards(level)) {
-            if (guard.test(state)) {
-                return true;
-            }
-        }
-        return false;
+        return BuildMaterials.protects(materialGuards(level), state, state);
     }
 
     private List<Predicate<BlockState>> materialGuards(ServerLevel level) {
@@ -774,8 +809,10 @@ public final class BuildPlan {
     }
 
     public Set<BlockPos> proposedPositions(Draft draft) {
-        var positions = new HashSet<>(targets.keySet());
-        positions.removeAll(draft.excluded().keySet());
+        var positions = new HashSet<BlockPos>(withdrawals);
+        for (var edit : draft.edits()) {
+            positions.add(edit.pos());
+        }
         return positions;
     }
 
@@ -787,32 +824,23 @@ public final class BuildPlan {
         return targets.keySet();
     }
 
-    public Collection<BlockPos> observedTargets() {
-        return checkStampTargets
-                ? targets.keySet().stream().filter(pos -> !protectedAreas.contains(pos)).toList()
-                : targets.keySet();
-    }
-
-    public Set<BlockPos> observedReferences() {
-        var points = new LinkedHashSet<>(references);
-        supports.values().forEach(s -> points.add(s.pos()));
-        stampAnchors.values().forEach(s -> points.add(s.pos()));
-        return points;
-    }
-
     public CompletableFuture<WorldSurvey> survey(ServerPlayer player) {
-        return survey(player, () -> false);
+        return survey(player, () -> false, Map.of());
     }
 
-    public CompletableFuture<WorldSurvey> survey(ServerPlayer player, BooleanSupplier cancelled) {
-        var cells = observedTargets();
-        var anchors = stampAnchors.values().stream().map(NativeBatch.Support::pos).distinct().toList();
+    public CompletableFuture<WorldSurvey> survey(ServerPlayer player, BooleanSupplier cancelled,
+            Map<String, BlockBox> projectProtections) {
+        var mask = SelectionAccess.current(player);
+        var excluded = spatialExclusions(projectProtections, null, mask);
+        Collection<BlockPos> cells = excluded.isEmpty()
+                ? targets.keySet()
+                : targets.keySet().stream().filter(pos -> !excluded.containsKey(pos)).toList();
+        var area = !excluded.isEmpty() && !cells.isEmpty() ? boundsOf(cells) : bounds;
         if (checkStampTargets || cells.isEmpty()) {
-            return WorldSurvey.readForBuild(player, bounds, cancelled, cells, references, anchors);
+            return WorldSurvey.readForBuild(player, area, cancelled, cells);
         }
 
         var fringe = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BlockPos>();
-        var mask = SelectionAccess.current(player);
         // Load the first cell over each boundary. The cell behind a readable neighbor may be private.
         for (var pos : cells) {
             int x = pos.getX() & 15;
@@ -829,8 +857,8 @@ public final class BuildPlan {
             }
         }
 
-        return WorldSurvey.readWindow(player, bounds, cancelled, raster == null ? null : raster::upcoming,
-                cells, references, anchors, fringe.values());
+        return WorldSurvey.readWindow(player, area, cancelled, raster == null ? null : raster::upcoming,
+                cells, fringe.values());
     }
 
     private static void addMargin(it.unimi.dsi.fastutil.longs.Long2ObjectMap<BlockPos> fringe,
@@ -842,14 +870,101 @@ public final class BuildPlan {
         }
     }
 
+    private Map<BlockPos, String> spatialExclusions(Map<String, BlockBox> protections, Set<String> matched,
+            SelectionAccess access) {
+        if (protectedAreas.isEmpty() && protections.isEmpty() && !paintsBiome()) {
+            return Map.of();
+        }
+
+        var excluded = new LinkedHashMap<BlockPos, String>();
+        for (var pos : targets.keySet()) {
+            if (protectedCell(pos)) {
+                excluded.put(pos, "protected");
+                continue;
+            }
+            for (var protection : protections.entrySet()) {
+                if (protection.getValue().contains(pos)) {
+                    excluded.put(pos, "project protection");
+                    if (matched != null && !matched.contains(protection.getKey()) && access.hidden().stream()
+                            .noneMatch(box -> box.aabb().intersects(protection.getValue().aabb()))) {
+                        matched.add(protection.getKey());
+                    }
+                }
+            }
+        }
+        if (paintsBiome()) {
+            var coverage = new HashMap<BlockPos, Integer>();
+            for (var pos : targets.keySet()) {
+                if (!excluded.containsKey(pos)) {
+                    coverage.merge(BiomePatch.origin(pos), 1, Integer::sum);
+                }
+            }
+            for (var pos : targets.keySet()) {
+                if (coverage.getOrDefault(BiomePatch.origin(pos), 0) != 64) {
+                    excluded.putIfAbsent(pos, "incomplete biome cell");
+                }
+            }
+        }
+        return excluded;
+    }
+
+    private BlockImage targetImage(ServerPlayer player, LevelChunk chunk, BlockPos pos, BlockState state,
+            boolean compareData) {
+        if (!NativeBatch.mayEdit(player, pos)) {
+            throw new IllegalArgumentException("Server disallows editing " + pos.toShortString());
+        }
+        if (compareData && state.hasBlockEntity() && BlockImage.liveEntity(chunk, pos, state) != null) {
+            NbtTools.requireRead(player);
+            readLiveNbt = true;
+        }
+
+        var before = BlockImage.read(chunk, pos);
+        before.requireValidEntity(pos);
+        if (checkSource != null) {
+            checkSource.accept(pos, before);
+        }
+        return before;
+    }
+
     public Draft prepare(ServerPlayer player, WorldSurvey view) {
         return prepare(player, view, Map.of());
     }
 
     public Draft prepare(ServerPlayer player, WorldSurvey view, Map<String, BlockBox> projectProtections) {
-        feedback.remove("alreadyMatched");
+        if (!paged()) {
+            protectedRecords.clear();
+        }
+        var draft = preparePage(player, view, projectProtections, pos -> false);
+        checkDependencies(draft);
+        var inputs = pageReferences(draft);
         var level = WorkOrigin.level(player);
-        if (feedback.has("biome") && !level.registryAccess()
+        var checked = new LongOpenHashSet();
+        for (var pos : inputs.points()) {
+            observePageReference(level, loadedReference(player, view, pos), inputs, pos, checked);
+        }
+        if (!references.isEmpty() && hasWrites(draft)) {
+            checked.clear();
+            for (var pos : references) {
+                draft.dependencies().put(pos, readReference(level, loadedReference(player, view, pos), pos, checked));
+            }
+        }
+        return draft;
+    }
+
+    private static WorldSurvey loadedReference(ServerPlayer player, WorldSurvey view, BlockPos pos) {
+        return view.chunk(pos) != null ? view : WorldSurvey.read(player, BlockBox.of(pos), false).join();
+    }
+
+    public Draft preparePage(ServerPlayer player, WorldSurvey view, Map<String, BlockBox> projectProtections,
+            Predicate<BlockPos> authorizedCompanion) {
+        WorldSurvey.requireRead(player);
+        feedback.remove("alreadyMatched");
+        withdrawals.clear();
+        if (companions != null) {
+            companions.clear();
+        }
+        var level = WorkOrigin.level(player);
+        if (paintsBiome() && !level.registryAccess()
                 .lookupOrThrow(Registries.BIOME)
                 .containsKey(Identifier.parse(feedback.get("biome").getAsString()))) {
             throw new IllegalArgumentException("Unknown biome");
@@ -858,151 +973,179 @@ public final class BuildPlan {
         var keep = materialGuards(level);
         var checkedChunks = new LongOpenHashSet();
         var edits = new ArrayList<NativeBatch.Edit>();
-        var excluded = new LinkedHashMap<>(initialExcluded);
-        var dependencies = new HashMap<BlockPos, ObservedBlock>();
-        var matchedProtections = protectedRecords;
-        var targetBounds = bounds.aabb();
-        var nearbyProtections = projectProtections.entrySet().stream()
-                .filter(protection -> protection.getValue().aabb().intersects(targetBounds)).toList();
-
-        for (var pos : references) {
-            dependencies.put(pos, ObservedBlock.read(currentChunk(level, view, pos, checkedChunks), pos));
+        var excluded = new LinkedHashMap<BlockPos, String>();
+        var access = SelectionAccess.current(player);
+        initialExcluded.forEach((pos, reason) -> {
+            if (!access.hiddenCell(pos)) {
+                excluded.put(pos, reason);
+            }
+        });
+        boolean stateOnly = stateOnlyStamp || stateOnlyWorkspace || terrain != null;
+        var spatial = spatialExclusions(projectProtections, protectedRecords, access);
+        boolean biome = paintsBiome();
+        if (groupedWorkspace && !spatial.isEmpty()) {
+            throw splitProtection();
+        }
+        if (biome && !keep.isEmpty()) {
+            excludeProtectedBiomes(level, view, spatial, checkedChunks, keep);
         }
         for (var entry : targets.entrySet()) {
             var pos = entry.getKey();
             var part = entry.getValue();
-            if (protectedAreas.contains(pos)) {
-                excluded.put(pos, "protected");
+            var spatialReason = spatial.get(pos);
+            if (spatialReason != null) {
+                if (!access.hiddenCell(pos)) {
+                    excluded.put(pos, spatialReason);
+                }
                 continue;
-            }
-            if (!NativeBatch.mayEdit(player, pos)) {
-                throw new IllegalArgumentException("Server disallows editing " + pos.toShortString());
             }
 
             var chunk = currentChunk(level, view, pos, checkedChunks);
-            var before = BlockImage.read(chunk, pos);
-            if (checkSource != null) {
-                checkSource.accept(pos, before);
-            }
-
+            var state = chunk.getBlockState(pos);
             var visible = view.state(pos);
-            if (keep.stream().anyMatch(test -> test.test(before.state()) || test.test(visible))) {
+            if (!biome && BuildMaterials.protects(keep, state, visible)) {
+                if (groupedWorkspace) {
+                    throw splitProtection();
+                }
                 excluded.put(pos, "protected material");
                 continue;
             }
-
-            var target = part.material.apply(pos, visible);
-            var prior = view.planned(pos);
-            var inherited = target.biome() == null ? null : prior;
-            boolean guarded = prior != null && prior.target().data() != null && !prior.onlyBiome()
-                    && view.plannedNbt(pos);
-            boolean carry = false;
-            if (target.biome() != null) {
-                if (before.biome() == null) {
-                    throw new IllegalArgumentException("No biome at this position");
+            if (!batchMask.test(visible) || !part.allows(visible)) {
+                if (groupedWorkspace) {
+                    throw new IllegalArgumentException(
+                            "The destination filter would split a grouped Axiom edit. No changes staged.");
                 }
-
-                target = (prior == null ? before : prior.target()).withBiome(target.biome());
-                if (prior == null && target.matches(before)) {
-                    continue;
-                }
-                // This action takes over the prior write, including its authorization through redo.
-                inheritsNbt |= guarded;
-            } else if (prior != null) {
-                if (prior.changesBiome()) {
-                    target = target.withBiome(prior.target().biome());
-                }
-
-                carry = guarded && part.patch == null && target.data() == null
-                        && target.state().getBlock() == prior.target().state().getBlock();
-            }
-            if (!carry && part.patch == null && target.matches(before) && part.mask.test(pos, visible)
-                    && BlockLinks.partner(pos, target.state()) == null && !pins.containsKey(pos)
-                    && (inherited == null || inherited.pinned() == null)) {
-                continue;
-            }
-            if (!part.mask.test(pos, visible)) {
                 excluded.put(pos, "filtered by only");
                 continue;
             }
 
-            boolean projectProtected = false;
-            for (var protection : nearbyProtections) {
-                if (protection.getValue().contains(pos)) {
-                    projectProtected = true;
-                    matchedProtections.add(protection.getKey());
-                }
-            }
-
-            if (projectProtected) {
-                excluded.put(pos, "project protection");
+            var target = part.resolve(pos, visible);
+            var patch = part.patch();
+            var prior = view.planned(pos);
+            var support = checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
+            var properties = pins.get(pos);
+            boolean paints = target.biome() != null;
+            if (paints && (prior == null || !prior.changesBiome())
+                    && chunk.getNoiseBiome(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2)
+                            .unwrapKey().orElse(null) == target.biome()) {
                 continue;
             }
-            if (checkStampTargets && !Stamp.safeTarget(pos, before.state())) {
-                throw new IllegalArgumentException(
-                        "Placement would replace a sensitive block at " + pos.toShortString());
+            if (!paints && patch == null && target.data() == null && target.state() == state
+                    && !BlockLinks.linked(state) && properties == null && checkSource == null
+                    && (prior == null || !prior.changesBiome() && prior.target().data() == null)) {
+                if (state.hasBlockEntity() || chunk.getBlockEntities().containsKey(pos)
+                        || chunk.getBlockEntityNbt(pos) != null) {
+                    BlockImage.liveEntity(chunk, pos, state);
+                }
+                if (prior != null) {
+                    withdrawals.add(pos);
+                }
+                continue;
+            }
+            if (groundedStamp && target.state() != state && unsafeGroundedTarget(view, pos, state)) {
+                excluded.put(pos, "placement would replace a sensitive block");
+                continue;
+            }
+            boolean sameBlock = prior != null && target.state().getBlock() == prior.target().state().getBlock();
+            boolean stagedData = prior != null && !prior.onlyBiome() && prior.target().data() != null;
+            boolean carry = !stateOnly && sameBlock && stagedData && !paints && patch == null && target.data() == null
+                    && (prior.target().state() == target.state()
+                            || BlockImage.createEntity(pos, target.state()) != null);
+            boolean inheritedData = stagedData && (paints || carry || patch != null && sameBlock);
+            boolean importedData = importAccess == Structures.ImportAccess.CONTENTS && target.data() != null;
+            if (importedData) {
+                importAccess.require(player);
             }
 
-            if (part.patch != null) {
-                var previous = prior == null ? before : prior.target();
-                if (previous.state().getBlock() == before.state().getBlock() && previous.data() == null) {
-                    previous = before;
+            boolean compareData = patch != null && state.getBlock() == target.state().getBlock()
+                    || target.data() != null && state == target.state() || inheritedData;
+            var before = targetImage(player, chunk, pos, state, compareData);
+            if (paints) {
+                if (before.biome() == null) {
+                    throw new IllegalArgumentException("No biome at this position");
                 }
 
-                var next = nbt.apply(target.state(), previous, part.patch);
-                target = target.biome() == null ? next : next.withBiome(target.biome());
-                if (target.matches(before) && prior == null) {
-                    continue;
+                var block = prior == null
+                        ? BlockImage.of(before.state())
+                        : prior.onlyBiome() ? BlockImage.of(prior.target().state()) : prior.target();
+                target = block.withBiome(target.biome());
+            } else {
+                if (prior != null && prior.changesBiome()) {
+                    target = target.withBiome(prior.target().biome());
                 }
-            } else if (fromScratch() && target.data() != null) {
-                target = nbt.track(target);
-            } else if (carry) {
-                // Resample a changed state before it can replace a staged block entity.
-                if (nbt == null) {
-                    nbt = new NbtBatch();
+                if (patch != null) {
+                    var next = nbtBatch().apply(pos, target.state(), inheritedData ? prior.target() : before, patch);
+                    target = target.biome() == null ? next : next.withBiome(target.biome());
+                } else if (carry) {
+                    target = new BlockImage(target.state(), prior.target().data(), target.biome());
                 }
-                target = nbt.track(new BlockImage(target.state(), prior.target().data(), target.biome()));
             }
 
-            boolean layered = inherited != null || carry || prior != null && prior.changesBiome();
-            if (layered) {
+            boolean layeredBlock = prior != null && (paints || carry || patch != null && sameBlock);
+            boolean layered = layeredBlock || prior != null && prior.changesBiome();
+            if (support == null && layeredBlock) {
+                support = prior.support();
+            }
+            if (properties == null && layeredBlock && target.state() == prior.target().state()) {
+                properties = prior.pinned();
+            }
+            boolean unchanged = target.matches(layered ? prior.before().image() : before);
+            if (unchanged && !BlockLinks.linked(target.state()) && properties == null) {
+                if (prior != null) {
+                    withdrawals.add(pos);
+                }
+                continue;
+            }
+
+            // Keep the original observation when layering over a preview.
+            var observed = layered ? prior.before() : new ObservedBlock(before, BlockRevisions.at(chunk, pos));
+            var edit = new NativeBatch.Edit(pos, observed, target, unchanged && properties == null ? null : support,
+                    properties);
+            boolean writesBlock = !unchanged && !edit.onlyBiome();
+            if (writesBlock && !safeStateOnlyTarget(before, checkStampTargets, stateOnly)) {
+                throw new IllegalArgumentException("Placement would replace a sensitive block at "
+                        + pos.toShortString());
+            }
+            if (writesBlock && target.data() != null) {
+                if (inheritedData && (!prior.before().image().sameBlock(before)
+                        || !BlockRevisions.unchanged(chunk, pos, prior.before().revision(),
+                                ObservedBlock.Fields.BLOCK))) {
+                    throw new IllegalStateException("Projected block entity source changed at " + pos.toShortString());
+                }
+
+                boolean trialSource = inheritedData && view.plannedNbt(pos);
+                if (inheritedData && prior.target().sameBlock(target)) {
+                    if (trialSource) {
+                        nbtBatch().inheritTrial(pos, target);
+                    } else {
+                        nbtBatch().inheritVerified(pos, target);
+                    }
+                } else if (patch != null || fromScratch() || trialSource) {
+                    nbtBatch().track(pos, target);
+                } else {
+                    verifyImport(player, pos, target);
+                    nbtBatch().inheritVerified(pos, target);
+                }
+                writesImportedData |= importedData;
+                if (compareData && before.data() != null) {
+                    recordNbtRead(pos);
+                }
+                if (inheritedData) {
+                    inheritedDataTargets.add(pos);
+                }
+
+                if (target.state().getBlock() instanceof ChestBlock && observed.image().state() == target.state()
+                        && !Objects.equals(observed.image().data(), target.data())) {
+                    observeCompanion(player, view, edit, checkedChunks, projectProtections, authorizedCompanion);
+                }
+            }
+
+            if (layered && !target.matches(observed.image())) {
                 inheritedTargets.add(pos);
             }
-            // Re-reading a changed cell acknowledges the survey, not an overwrite of the old
-            // placement. Keep its original observation for approval and material protection.
-            var observed = layered ? prior.before() : new ObservedBlock(before, BlockRevisions.at(chunk, pos));
-            var support = inherited != null
-                    ? inherited.support()
-                    : checkStampTargets ? stampAnchors.get(pos) : supports.get(pos);
-            edits.add(new NativeBatch.Edit(pos, observed, target, support,
-                    inherited != null ? inherited.pinned() : pins.get(pos)));
-        }
-        if (checkStampTargets) {
-            for (var edit : edits) {
-                if (groundSupports.contains(edit.pos())) {
-                    throw new IllegalArgumentException("Placement overlaps ground support at "
-                            + edit.pos().toShortString());
-                }
-                stampWrites.add(edit.pos());
-            }
-            var anchors = new HashMap<BlockPos, ObservedBlock>();
-
-            for (var edit : edits) {
-                var support = edit.support();
-                if (support == null) {
-                    continue;
-                }
-
-                var pos = support.pos();
-                groundSupports.add(pos);
-                if (stampWrites.contains(pos)) {
-                    throw new IllegalArgumentException("Placement overlaps ground support at " + pos.toShortString());
-                }
-                var current = anchors.computeIfAbsent(pos, point -> ObservedBlock.read(
-                        currentChunk(level, view, point, checkedChunks), point));
-                if (!current.equals(support.observed())) {
-                    throw new IllegalStateException("Support changed at " + pos.toShortString() + ". Survey it again.");
-                }
+            edits.add(edit);
+            if (edit.support() != null) {
+                groundSupports.add(edit.support().pos());
             }
         }
 
@@ -1011,8 +1154,8 @@ public final class BuildPlan {
             // Include unchanged blocks that already match the structure.
             for (var entry : targets.entrySet()) {
                 var pos = entry.getKey();
-                if (!excluded.containsKey(pos)
-                        && !entry.getValue().material.apply(pos, view.state(pos)).state().isAir()) {
+                if (!spatial.containsKey(pos) && !excluded.containsKey(pos)
+                        && !((FixedPart) entry.getValue()).image().state().isAir()) {
                     columns.merge(new BlockPos(pos.getX(), 0, pos.getZ()), pos.getY(), Math::min);
                 }
             }
@@ -1022,14 +1165,307 @@ public final class BuildPlan {
                 stampFootprint.advance(feedback);
             }
         }
-        reportProjectProtections(matchedProtections, projectProtections);
-        if (!targets.isEmpty() && edits.isEmpty() && excluded.isEmpty()) {
+        reportProjectProtections(protectedRecords, projectProtections);
+        if (!targets.isEmpty() && edits.isEmpty() && excluded.isEmpty() && spatial.isEmpty()) {
             feedback.addProperty("alreadyMatched", "规划时所有目标均已是指定状态。");
         }
         // Keep only the material tests, never the plan's entire target map.
-        boolean stamp = checkStampTargets;
-        return new Draft(edits, dependencies, excluded, (pos, state) -> stamp && !Stamp.safeTarget(pos, state)
-                || keep.stream().anyMatch(test -> test.test(state)));
+        boolean checkShape = checkStampTargets;
+        return new Draft(edits, new HashMap<>(), excluded,
+                (pos, image) -> !safeStateOnlyTarget(image, checkShape, stateOnly)
+                        || BuildMaterials.protects(keep, image.state(), image.state()),
+                spatialProtection(projectProtections));
+    }
+
+    private static IllegalArgumentException splitProtection() {
+        return new IllegalArgumentException("Protection would split a grouped Axiom edit. No changes staged.");
+    }
+
+    Predicate<BlockPos> spatialProtection(Map<String, BlockBox> projectProtections) {
+        // Keep the approved geometry, not its (possibly redacted) intersection with this page's targets.
+        var selection = protectedAreas;
+        if (selection.isEmpty() && projectProtections.isEmpty()) {
+            return pos -> false;
+        }
+        var regions = List.copyOf(projectProtections.values());
+        return pos -> {
+            if (selection.contains(pos)) {
+                return true;
+            }
+            for (var box : regions) {
+                if (box.contains(pos)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+
+    private void excludeProtectedBiomes(ServerLevel level, WorldSurvey view, Map<BlockPos, String> excluded,
+            LongSet checkedChunks, List<Predicate<BlockState>> guards) {
+        var rejected = new HashSet<BlockPos>();
+        for (var pos : targets.keySet()) {
+            if (!excluded.containsKey(pos)) {
+                var origin = BiomePatch.origin(pos);
+                if (!rejected.contains(origin)) {
+                    var chunk = currentChunk(level, view, pos, checkedChunks);
+                    if (BuildMaterials.protects(guards, chunk.getBlockState(pos), view.state(pos))) {
+                        rejected.add(origin);
+                    }
+                }
+            }
+        }
+        for (var pos : targets.keySet()) {
+            if (rejected.contains(BiomePatch.origin(pos))) {
+                excluded.put(pos, "biome cell contains protected material");
+            }
+        }
+    }
+
+    private static boolean unsafeGroundedTarget(WorldSurvey view, BlockPos pos, BlockState state) {
+        if (!Stamp.safeShape(state)) {
+            return true;
+        }
+
+        try {
+            return Stamp.hasEntity(view, pos, state);
+        } catch (BlockImage.EntityUnavailable unavailable) {
+            return true;
+        }
+    }
+
+    public void checkDependencies(Draft draft) {
+        if (draft.edits() instanceof EditPages pages) {
+            for (var pos : references) {
+                if (writes(pages.find(pos))) {
+                    throw writtenReference(pos);
+                }
+            }
+            for (var pos : pages.supports()) {
+                if (writes(pages.find(pos))) {
+                    throw supportOverlap(pos);
+                }
+            }
+            return;
+        }
+        Set<BlockPos> actualSupports = null;
+        for (var edit : draft.edits()) {
+            if (edit.support() != null) {
+                if (actualSupports == null) {
+                    actualSupports = new HashSet<>();
+                }
+                actualSupports.add(edit.support().pos());
+            }
+        }
+        if (references.isEmpty() && actualSupports == null) {
+            return;
+        }
+        for (var edit : draft.edits()) {
+            if (writes(edit)) {
+                if (references.contains(edit.pos())) {
+                    throw writtenReference(edit.pos());
+                }
+                if (actualSupports != null && actualSupports.contains(edit.pos())) {
+                    throw supportOverlap(edit.pos());
+                }
+            }
+        }
+    }
+
+    private static boolean writes(NativeBatch.Edit edit) {
+        return edit != null && !edit.target().matches(edit.before().image());
+    }
+
+    private static boolean hasWrites(Draft draft) {
+        return draft.edits().stream().anyMatch(BuildPlan::writes);
+    }
+
+    private static IllegalArgumentException writtenReference(BlockPos pos) {
+        return new IllegalArgumentException("A connection point cannot also be written: " + pos.toShortString());
+    }
+
+    private static IllegalArgumentException supportOverlap(BlockPos pos) {
+        return new IllegalArgumentException("Placement overlaps ground support at " + pos.toShortString());
+    }
+
+    private record PageReferences(Set<BlockPos> points, Map<BlockPos, NativeBatch.Support> supports,
+            Map<BlockPos, Stamp.Source> sources) {
+        private static final PageReferences EMPTY = new PageReferences(Set.of(), Map.of(), Map.of());
+    }
+
+    private PageReferences pageReferences(Draft draft) {
+        if (draft.edits().isEmpty() || groundSupports.isEmpty() && stampSources.isEmpty()) {
+            return PageReferences.EMPTY;
+        }
+
+        var points = new LinkedHashSet<BlockPos>();
+        var expected = new HashMap<BlockPos, NativeBatch.Support>();
+        var sources = new HashMap<BlockPos, Stamp.Source>();
+        for (var edit : draft.edits()) {
+            var support = edit.support();
+            if (support != null) {
+                points.add(support.pos());
+                var prior = expected.putIfAbsent(support.pos(), support);
+                if (prior != null && !prior.equals(support)) {
+                    throw new IllegalStateException("Inconsistent support at " + support.pos().toShortString());
+                }
+            }
+            var source = stampSources.get(edit.pos());
+            if (source != null && !edit.onlyBiome() && writes(edit)) {
+                points.add(source.pos());
+                sources.put(source.pos(), source);
+            }
+        }
+        return new PageReferences(points, expected, sources);
+    }
+
+    public CompletableFuture<Boolean> surveyReferences(ServerPlayer player, BooleanSupplier cancelled, Draft draft,
+            BiFunction<WorldSurvey, Collection<BlockPos>, Set<BlockPos>> watch) {
+        var inputs = pageReferences(draft);
+        var level = WorkOrigin.level(player);
+        return surveyReferences(player, cancelled, inputs.points(), watch, (view, window) -> {
+            var checked = new LongOpenHashSet();
+            for (var pos : window) {
+                observePageReference(level, view, inputs, pos, checked);
+            }
+        });
+    }
+
+    public CompletableFuture<Boolean> surveyDependencies(ServerPlayer player, BooleanSupplier cancelled, Draft draft,
+            BiFunction<WorldSurvey, Collection<BlockPos>, Set<BlockPos>> watch) {
+        if (references.isEmpty() || !hasWrites(draft)) {
+            return CompletableFuture.completedFuture(true);
+        }
+
+        var level = WorkOrigin.level(player);
+        return surveyReferences(player, cancelled, references, watch, (view, window) -> {
+            var checked = new LongOpenHashSet();
+            for (var pos : window) {
+                draft.dependencies().put(pos, readReference(level, view, pos, checked));
+            }
+        });
+    }
+
+    private static CompletableFuture<Boolean> surveyReferences(ServerPlayer player, BooleanSupplier cancelled,
+            Set<BlockPos> points, BiFunction<WorldSurvey, Collection<BlockPos>, Set<BlockPos>> watch,
+            BiConsumer<WorldSurvey, List<BlockPos>> observe) {
+        if (points.isEmpty()) {
+            return CompletableFuture.completedFuture(true);
+        }
+
+        var completion = CompletableFuture.completedFuture(true);
+        var columns = new LongOpenHashSet();
+        var window = new ArrayList<BlockPos>();
+        for (var pos : points) {
+            long column = ChunkPos.pack(pos);
+            if (window.size() == REFERENCE_WINDOW_POINTS
+                    || columns.size() == REFERENCE_WINDOW_CHUNKS && !columns.contains(column)) {
+                completion = referenceWindow(completion, player, cancelled, window, watch, observe);
+                columns.clear();
+                window = new ArrayList<>();
+            }
+            columns.add(column);
+            window.add(pos);
+        }
+        return referenceWindow(completion, player, cancelled, window, watch, observe);
+    }
+
+    private static CompletableFuture<Boolean> referenceWindow(CompletableFuture<Boolean> prior,
+            ServerPlayer player, BooleanSupplier cancelled, List<BlockPos> window,
+            BiFunction<WorldSurvey, Collection<BlockPos>, Set<BlockPos>> watch,
+            BiConsumer<WorldSurvey, List<BlockPos>> observe) {
+        return prior.thenCompose(ok -> {
+            if (!ok) {
+                return CompletableFuture.completedFuture(false);
+            }
+            if (cancelled.getAsBoolean()) {
+                throw new IllegalStateException("Stopped before checking references");
+            }
+            return WorldSurvey.readForBuild(player, boundsOf(window), cancelled, window).thenApply(view -> {
+                if (!watch.apply(view, window).isEmpty()) {
+                    return false;
+                }
+                observe.accept(view, window);
+                return true;
+            });
+        });
+    }
+
+    private static BlockBox boundsOf(Collection<BlockPos> points) {
+        var positions = points.iterator();
+        var area = BlockBox.of(positions.next());
+        while (positions.hasNext()) {
+            area = area.include(positions.next());
+        }
+        return area;
+    }
+
+    private static void observePageReference(ServerLevel level, WorldSurvey view, PageReferences inputs, BlockPos pos,
+            LongSet checked) {
+        var expected = inputs.supports().get(pos);
+        if (expected != null && !expected.observed().equals(readReference(level, view, pos, checked))) {
+            throw new IllegalStateException("Support changed at " + pos.toShortString() + ". Survey it again.");
+        }
+        var source = inputs.sources().get(pos);
+        if (source != null) {
+            if (expected == null) {
+                currentChunk(level, view, pos, checked);
+            }
+            Stamp.checkSource(view, source);
+        }
+    }
+
+    private static ObservedBlock readReference(ServerLevel level, WorldSurvey view, BlockPos pos, LongSet checked) {
+        var actual = ObservedBlock.read(currentChunk(level, view, pos, checked), pos);
+        actual.image().requireValidEntity(pos);
+        return actual;
+    }
+
+    private static boolean safeStateOnlyTarget(BlockImage image, boolean placed, boolean stateOnly) {
+        return placed ? Stamp.safeTarget(image) : !stateOnly || Stamp.safeEntityTarget(image);
+    }
+
+    private void verifyImport(ServerPlayer player, BlockPos pos, BlockImage target) {
+        if (verifiedImports == null) {
+            verifiedImports = new HashSet<>();
+        }
+        var block = target.biome() == null ? target : new BlockImage(target.state(), target.data());
+        if (verifiedImports.add(block)) {
+            NativeBatch.verifyTargetData(player, pos, block);
+        }
+    }
+
+    private void observeCompanion(ServerPlayer player, WorldSurvey view, NativeBatch.Edit edit,
+            LongSet checkedChunks, Map<String, BlockBox> projectProtections, Predicate<BlockPos> authorized) {
+        var state = edit.target().state();
+        var pos = BlockLinks.partner(edit.pos(), state);
+        if (pos == null) {
+            return;
+        }
+        var level = WorkOrigin.level(player);
+        if (!allowsNeighborPosition(pos) || !authorized.test(pos) || !NativeBatch.mayEdit(player, pos)
+                || projectProtections.values().stream().anyMatch(area -> area.contains(pos))) {
+            throw new IllegalStateException("The linked container needs both halves in the authorized area");
+        }
+        var chunk = currentChunk(level, view, pos, checkedChunks);
+        var otherState = chunk.getBlockState(pos);
+        var projected = view.planned(pos);
+        if (!BlockLinks.paired(edit.pos(), state, pos, otherState) || !allowsNeighbor(level, pos, otherState)
+                || projected != null && !BlockLinks.paired(edit.pos(), state, pos, projected.target().state())) {
+            throw new IllegalStateException("The linked container changed or its other half is unavailable");
+        }
+        NbtTools.requireRead(player);
+        readLiveNbt = true;
+        var before = ObservedBlock.read(chunk, pos);
+        before.image().requireValidEntity(pos);
+        if (before.image().data() == null || projected != null && !before.equals(projected.before())) {
+            throw new IllegalStateException("The linked container changed or its other half is unavailable");
+        }
+        if (companions == null) {
+            companions = new HashMap<>();
+        }
+        companions.put(pos, new Companion(new NativeBatch.Edit(pos, before, before.image()), chunk, projected != null));
+        recordNbtRead(edit.pos());
     }
 
     private void reportProjectProtections(Set<String> matched, Map<String, BlockBox> protections) {

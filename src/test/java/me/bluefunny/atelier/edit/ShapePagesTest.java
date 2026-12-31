@@ -1,20 +1,27 @@
 package me.bluefunny.atelier.edit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 
+import me.bluefunny.atelier.geometry.ShapeSteps;
+import me.bluefunny.atelier.protocol.Values;
+
 final class ShapePagesTest {
     @Test
-    void spansOldTargetLimitWithoutSplittingOverlapsIntoDifferentActions() {
+    void resolvesOverlapsWithinOneLargeAction() {
         var pages = new ShapePages<String>();
         var bounds = BlockBox.of(new BlockPos(-65, -2, -65), new BlockPos(64, 5, 64));
         var fill = pages.box("base", bounds);
@@ -60,6 +67,33 @@ final class ShapePagesTest {
         }
         assertEquals(8208, cells.size());
         assertTrue(cells.values().stream().allMatch(value -> value == 127));
+    }
+
+    @Test
+    void scheduledBrushKeepsTheWholePathAcrossSectionsPastImmediateLimits() {
+        var points = new JsonArray();
+        for (int i = 0; i <= 65; i++) {
+            points.add(Values.point(new BlockPos(512 * i, 300, 4)));
+        }
+        var part = new JsonObject();
+        part.addProperty("shape", "brush");
+        part.addProperty("brush", "disk");
+        part.addProperty("radius", 0);
+        part.add("points", points);
+
+        var pages = new ShapePages<String>();
+        var raster = ShapeSteps.plan(part, pos -> pages.overlay("stroke", pos), null);
+        while (raster.getAsBoolean()) {
+        }
+
+        var result = new HashMap<BlockPos, String>();
+        while (pages.hasNext()) {
+            pages.next((pos, material) -> assertNull(result.put(pos, material)));
+        }
+        assertEquals(33_281, result.size());
+        for (int x = 0; x <= 33_280; x++) {
+            assertEquals("stroke", result.get(new BlockPos(x, 300, 4)));
+        }
     }
 
     @Test

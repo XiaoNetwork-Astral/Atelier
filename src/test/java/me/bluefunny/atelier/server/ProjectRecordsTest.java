@@ -9,14 +9,81 @@ import java.util.UUID;
 
 import com.google.gson.JsonObject;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.server.Bootstrap;
+
+import me.bluefunny.atelier.edit.BuildHistory;
+import me.bluefunny.atelier.edit.TestReceipts;
 
 class ProjectRecordsTest {
+    @BeforeAll
+    static void initializeBlocks() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void onlineChangesDoNotClaimPersistenceBeforeTheJournalIsReadBack() {
+        var initial = new CompoundTag();
+        initial.put("records", new CompoundTag());
+        var book = ProjectBook.CODEC.parse(NbtOps.INSTANCE, initial).getOrThrow();
+        var revisions = new UndoRevisions();
+        book.undo().retain(revisions);
+        var owner = UUID.randomUUID();
+        var history = new BuildHistory(owner);
+        var action = history.add(ProjectBookTest.chestAction(owner, new BlockPos(0, 64, 0)));
+        var access = new SelectionAccess(List.of(), List.of());
+        book.accept(action, new JsonObject());
+        TestReceipts.confirm(action, 2);
+        book.undo().progress(history, action);
+        book.progress(null, action);
+
+        var live = book.historySummary(action.id(), history, access, action.conversation());
+        assertTrue(live.get("undoAvailable").getAsBoolean());
+        assertTrue(live.get("changesAvailable").getAsBoolean());
+        assertEquals("verified", live.get("changesState").getAsString());
+        assertFalse(live.get("archived").getAsBoolean());
+        assertFalse(live.get("persistentUndo").getAsBoolean());
+        assertTrue(live.get("persistenceUnconfirmed").getAsBoolean());
+
+        var encoded = ProjectBook.CODEC.encodeStart(NbtOps.INSTANCE, book).getOrThrow();
+        var reloaded = ProjectBook.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow();
+        var closed = reloaded.historySummary(action.id(), null, access, "");
+        assertTrue(closed.get("archived").getAsBoolean());
+        assertFalse(closed.get("undoAvailable").getAsBoolean());
+        assertFalse(closed.get("persistentUndo").getAsBoolean());
+        assertFalse(closed.get("changesAvailable").getAsBoolean());
+        assertEquals("receiptOnly", closed.get("changesState").getAsString());
+        reloaded.undo().retain(revisions);
+        var retained = reloaded.historySummary(action.id(), null, access, "");
+        assertTrue(retained.get("persistentUndo").getAsBoolean());
+        assertTrue(retained.get("changesAvailable").getAsBoolean());
+        assertEquals("onDemand", retained.get("changesState").getAsString());
+        assertFalse(retained.get("undoAvailable").getAsBoolean());
+        assertFalse(retained.has("persistenceUnconfirmed"));
+        for (String key : List.of("source", "phase", "planned", "processed", "changed", "lastChanged")) {
+            assertEquals(live.get(key), retained.get(key));
+        }
+
+        var broken = ((CompoundTag) encoded).copy();
+        broken.getCompound("records").orElseThrow().remove("undo/" + action.id() + "/0");
+        var missingPage = ProjectBook.CODEC.parse(NbtOps.INSTANCE, broken).getOrThrow();
+        missingPage.undo().retain(revisions);
+        var incomplete = missingPage.historySummary(action.id(), null, access, "");
+        assertFalse(incomplete.get("persistentUndo").getAsBoolean());
+        assertFalse(incomplete.get("undoAvailable").getAsBoolean());
+        assertFalse(incomplete.get("changesAvailable").getAsBoolean());
+        assertEquals("damaged", incomplete.get("changesState").getAsString());
+        assertFalse(incomplete.has("persistenceUnconfirmed"));
+    }
+
     @Test
     void legacyStringMapSurvivesSelectionRestoreAndSaveIncludingUnknownKeys() {
         var tag = new CompoundTag();

@@ -8,14 +8,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashSet;
 import java.util.NoSuchElementException;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.Bootstrap;
 
 import me.bluefunny.atelier.geometry.Shapes;
 
 final class ScratchImportTest {
+    @BeforeAll
+    static void initializeBlocks() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
+    @Test
+    void scratchReadUsesWholePlotOnlyWhenBothRangeEndpointsAreAbsent() {
+        var plot = BlockBox.of(BlockPos.ZERO, new BlockPos(7, 8, 9));
+        var whole = ScratchSpace.readBounds(new JsonObject(), plot);
+        assertEquals(plot.min(), whole.min());
+        assertEquals(plot.max(), whole.max());
+        assertThrows(IllegalArgumentException.class, () -> ScratchSpace.readBounds(
+                JsonParser.parseString("{\"to\":[1,2,3]}").getAsJsonObject(), plot));
+        assertThrows(IllegalArgumentException.class, () -> ScratchSpace.readBounds(
+                JsonParser.parseString("{\"from\":[1,2,3]}").getAsJsonObject(), plot));
+        var request = JsonParser.parseString("""
+                {"from":[2,3,4],"to":[4,6,8],"at":[5,6,7]}
+                """).getAsJsonObject();
+        var bounded = ScratchSpace.readBounds(request, plot);
+        assertEquals(new BlockPos(2, 3, 4), bounded.min());
+        assertEquals(new BlockPos(4, 6, 8), bounded.max());
+    }
+
     @Test
     void pagesCoverMisalignedNegativeCoordinatesExactlyOnce() {
         var area = BlockBox.of(new BlockPos(-147, 85, -33), new BlockPos(2, 87, 35));

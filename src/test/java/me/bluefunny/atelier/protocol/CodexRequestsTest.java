@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -87,6 +88,104 @@ class CodexRequestsTest {
     }
 
     @Test
+    void rejectsAnUnsupportedLaterPageBeforePresentingAnyOfTheForm() {
+        var shown = new ArrayList<CodexRequests.Prompt>();
+        var reasons = new ArrayList<String>();
+        var test = new CodexRequests(p -> {
+            shown.add(p);
+            return new CompletableFuture<>();
+        }, (id, result) -> replies.put(id.getAsString(), result), reasons::add);
+        var req = JsonParser.parseString("""
+                {method:'item/tool/requestUserInput',id:1,params:{threadId:'A',turnId:'T',questions:[
+                    {id:'first',question:'Which material?'},
+                    {id:'second',question:'%s'}
+                ]}}
+                """.formatted("x".repeat(2401))).getAsJsonObject();
+        test.event(req, "A", "T");
+        assertTrue(shown.isEmpty());
+        assertTrue(reasons.getFirst().contains("2400"));
+        assertEquals(0, replies.get("1").getAsJsonObject("answers").size());
+    }
+
+    @Test
+    void duplicateRequestsAndResolutionsCannotReopenAnAnswer() {
+        var prompts = new ArrayList<CompletableFuture<CodexRequests.Answer>>();
+        var sent = new ArrayList<String>();
+        var test = new CodexRequests(p -> {
+            var answer = new CompletableFuture<CodexRequests.Answer>();
+            prompts.add(answer);
+            return answer;
+        }, (id, result) -> sent.add(result.get("decision").getAsString()));
+        var req = JsonParser.parseString("""
+                {method:'item/commandExecution/requestApproval',id:1,
+                    params:{threadId:'A',turnId:'T',command:'pwd'}}
+                """).getAsJsonObject();
+        test.event(req, "A", "T");
+        test.event(req, "A", "T");
+        prompts.getFirst().complete(new CodexRequests.Answer(1, ""));
+        test.event(req, "A", "T");
+        assertEquals(1, prompts.size());
+        assertEquals(List.of("decline"), sent);
+        req.addProperty("id", 2);
+        test.decline(req);
+        test.event(req, "A", "T");
+        assertEquals(1, prompts.size());
+        assertEquals(List.of("decline", "decline"), sent);
+    }
+
+    private static JsonObject question(String thread, int id, String turn) {
+        return JsonParser.parseString("""
+                {method:'item/tool/requestUserInput',id:%d,params:{threadId:'%s',turnId:'%s',
+                    questions:[{id:'q',question:'Which approach?',options:[{label:'North'}]}]}}
+                """.formatted(id, thread, turn)).getAsJsonObject();
+    }
+
+    @Test
+    void revealsOnlyUnresolvedQuestionsForTheVerifiedTurn() {
+        inbox.awaitTurn(question("child", 1, "live"), "child");
+        inbox.awaitTurn(question("child", 2, "old"), "child");
+        inbox.awaitTurn(question("child", 3, "live"), "child");
+        inbox.awaitTurn(question("another", 4, "live"), "child");
+        inbox.event(JsonParser.parseString("""
+                {method:'serverRequest/resolved',params:{threadId:'another',requestId:1}}
+                """).getAsJsonObject(), "child", null);
+        inbox.event(JsonParser.parseString("""
+                {method:'serverRequest/resolved',params:{threadId:'child',requestId:3}}
+                """).getAsJsonObject(), "child", null);
+        inbox.awaitTurn(question("child", 3, "live"), "child");
+        assertTrue(replies.isEmpty());
+        assertNull(active);
+
+        inbox.verifiedTurn("live");
+        assertEquals(List.of("2"), List.copyOf(replies.keySet()));
+        assertTrue(replies.get("2").getAsJsonObject("answers").isEmpty());
+        answer(0);
+        assertEquals(List.of("2", "1"), List.copyOf(replies.keySet()));
+        assertEquals("North", replies.get("1").getAsJsonObject("answers").getAsJsonObject("q")
+                .getAsJsonArray("answers").get(0).getAsString());
+    }
+
+    @Test
+    void limitsUnverifiedQuestionsAndNeverRevivesTimedOutOrWithdrawnOnes() {
+        for (int id = 1; id <= CodexRequests.MAX_PENDING; id++) {
+            inbox.awaitTurn(question("child", id, "live"), "child");
+        }
+        int overflow = CodexRequests.MAX_PENDING + 1;
+        inbox.awaitTurn(question("child", overflow, "live"), "child");
+        assertEquals(List.of(Integer.toString(overflow)), List.copyOf(replies.keySet()));
+        inbox.verifiedTurn(null);
+        inbox.verifiedTurn("live");
+        assertEquals(overflow, replies.size());
+        assertTrue(replies.values().stream().allMatch(reply -> reply.getAsJsonObject("answers").isEmpty()));
+
+        inbox.awaitTurn(question("child", overflow + 1, "live"), "child");
+        inbox.expireAll();
+        inbox.verifiedTurn("live");
+        assertEquals(overflow, replies.size());
+        assertNull(active);
+    }
+
+    @Test
     void withdrawAndDoNotLeakAcrossTurns() {
         send(1, "item/tool/requestUserInput",
                 "{questions:[{id:'a',question:'where?'},{id:'b',question:'how?',options:[{label:'ok'}]}]}");
@@ -97,10 +196,18 @@ class CodexRequestsTest {
         send(3, "serverRequest/resolved", "{requestId:2}");
         assertTrue(active.isCancelled());
         send(4, "item/commandExecution/requestApproval", "{command:'pwd'}");
-        inbox.expireExcept("new");
+        var expired = active;
+        send(5, "item/commandExecution/requestApproval", "{command:'ls'}");
+        inbox.expireAll();
+        assertTrue(expired.isCancelled());
         assertTrue(active.isCancelled());
         assertEquals(1, replies.size());
-        send(5, "item/commandExecution/requestApproval", "{turnId:'old',command:'pwd'}");
-        assertEquals("decline", replies.get("5").get("decision").getAsString());
+        send(6, "item/commandExecution/requestApproval", "{turnId:'old',command:'pwd'}");
+        assertEquals("decline", replies.get("6").get("decision").getAsString());
+        send(4, "item/commandExecution/requestApproval", "{turnId:'T',command:'pwd'}");
+        expired.complete(new CodexRequests.Answer(0, ""));
+        assertEquals(List.of("1", "6"), List.copyOf(replies.keySet()));
+        answer(0);
+        assertEquals("accept", replies.get("4").get("decision").getAsString());
     }
 }

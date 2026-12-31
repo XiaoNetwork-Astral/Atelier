@@ -18,18 +18,24 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockBox;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
 import me.bluefunny.atelier.edit.BlockImage;
+import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.BuildAction;
 import me.bluefunny.atelier.edit.BuildHistory;
 import me.bluefunny.atelier.edit.EditPages;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.edit.NativeBatch.Edit;
 import me.bluefunny.atelier.edit.ObservedBlock;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.network.AtelierPackets;
 import me.bluefunny.atelier.server.RepairProbe;
 import me.bluefunny.atelier.server.StreamProbe;
@@ -39,6 +45,7 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 final class RoundTrip {
     private static final Logger LOGGER = LoggerFactory.getLogger("AtelierRoundTrip");
     int stage;
+    private RepairProbe repair;
     private BlockPos west;
     private BuildHistory history;
     private BuildAction action;
@@ -50,11 +57,17 @@ final class RoundTrip {
             return interrupted.tick(level, player);
         }
         if (stage == 0) {
-            require(WorldSurvey.canRead(player) && NativeBatch.canEdit(player), "Missing Axiom access");
             var point = player.blockPosition().offset(0, 1, 5);
-            checkOrder();
-            StreamProbe.run(level, player);
-            RepairProbe.run(level, player);
+            if (repair == null) {
+                require(WorldSurvey.canRead(player) && NativeBatch.canEdit(player), "Missing Axiom access");
+                checkOrder();
+                checkBiomeRevisions(level, point);
+                StreamProbe.run(level, player);
+                repair = new RepairProbe();
+            }
+            if (!repair.step(level, player)) {
+                return false;
+            }
             sendProjection(player, point);
             west = target != null ? target : new BlockPos((point.getX() & ~15) + 15, 140, point.getZ());
             history = new BuildHistory(player.getUUID());
@@ -107,6 +120,37 @@ final class RoundTrip {
         require(actual.equals(redo ? expected : expected.reversed()), "Restoration reordered the receipts");
         stage++;
         return false;
+    }
+
+    private static void checkBiomeRevisions(ServerLevel level, BlockPos point) {
+        var chunk = level.getChunkAt(point);
+        var source = chunk.getSection(chunk.getSectionIndex(point.getY()));
+        var section = source.copy();
+        var revisions = (BlockRevisions) section;
+        var initial = source.getNoiseBiome(0, 0, 0);
+        var replacement = level.registryAccess().lookupOrThrow(Registries.BIOME)
+                .getOrThrow(initial.is(Biomes.PLAINS) ? Biomes.DESERT : Biomes.PLAINS);
+        short cell = SectionPos.sectionRelativePos(new BlockPos(3, 3, 3));
+        short neighborCell = SectionPos.sectionRelativePos(new BlockPos(4, 3, 3));
+        long before = revisions.atelier$revision(cell, Fields.BIOME);
+        long neighbor = revisions.atelier$revision(neighborCell, Fields.ALL);
+        BiomeResolver original = (x, y, z, sampler) -> source.getNoiseBiome(x, y, z);
+        section.fillBiomesFromNoise((x, y, z, sampler) -> x == 0 && y == 0 && z == 0
+                ? replacement
+                : source.getNoiseBiome(x, y, z), null, 0, 0, 0);
+        long changed = revisions.atelier$revision(cell, Fields.BIOME);
+        require(changed != before && section.getNoiseBiome(0, 0, 0).equals(replacement),
+                "Biome change missed the last block of the affected cell");
+
+        section.fillBiomesFromNoise(original, null, 0, 0, 0);
+        long restored = revisions.atelier$revision(cell, Fields.BIOME);
+        require(restored != changed && restored != before && section.getNoiseBiome(0, 0, 0).equals(initial),
+                "Restoring the biome lost the intervening change");
+        section.fillBiomesFromNoise(original, null, 0, 0, 0);
+        require(revisions.atelier$revision(cell, Fields.BIOME) == restored
+                && revisions.atelier$revision(neighborCell, Fields.ALL) == neighbor,
+                "An unchanged biome caused a spurious conflict");
+        LOGGER.info("Biome fill, restoration and unchanged neighbor revisions passed");
     }
 
     private static void checkOrder() {

@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.List;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 /** Only look up metadata on the configured origin. Never probe using a player's images. */
@@ -17,17 +18,28 @@ final class ModelImages {
     private ModelImages() {
     }
 
-    static JsonObject detect(HttpClient client, URI endpoint, String key, ApiOptions options)
+    enum ImageSupport {
+        UNKNOWN,
+        UNSUPPORTED,
+        SUPPORTED
+    }
+
+    record Metadata(ImageSupport images, int contextWindow) {
+    }
+
+    private static final Metadata UNKNOWN = new Metadata(ImageSupport.UNKNOWN, 0);
+
+    // A failed probe is not a capability claim and must not be cached as one.
+    static Metadata detect(HttpClient client, URI endpoint, String key, ApiOptions options)
             throws InterruptedException {
         String path = endpoint.getRawPath();
         String suffix = "/" + options.format().path;
         if (!path.endsWith(suffix)) {
-            return new JsonObject();
+            return UNKNOWN;
         }
 
         try {
-            URI models = URI.create(endpoint.getScheme() + "://" + endpoint.getRawAuthority()
-                    + path.substring(0, path.length() - suffix.length()) + "/models");
+            URI models = ApiProfile.withPath(endpoint, path.substring(0, path.length() - suffix.length()) + "/models");
             var get = HttpRequest.newBuilder(models).timeout(Duration.ofSeconds(4)).GET();
             boolean messages = options.format() == ApiOptions.Format.MESSAGES;
             if (messages) {
@@ -40,45 +52,49 @@ final class ModelImages {
             var response = client.send(get.build(), HttpResponse.BodyHandlers.ofInputStream());
             try (var stream = response.body()) {
                 if (response.statusCode() != 200) {
-                    return new JsonObject();
+                    return null;
                 }
 
-                byte[] data = stream.readNBytes(2_097_153);
-                if (data.length > 2_097_152) {
-                    return new JsonObject();
+                int limit = 2 * 1024 * 1024;
+                byte[] data = stream.readNBytes(limit + 1);
+                if (data.length > limit) {
+                    return null;
                 }
-                return find(JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject(),
-                        options.model());
+
+                var catalog = JsonParser.parseString(new String(data, StandardCharsets.UTF_8));
+                return catalog.isJsonObject() ? metadata(catalog.getAsJsonObject(), options.model()) : null;
             }
-        } catch (IOException | RuntimeException unavailable) {
-            return new JsonObject();
+        } catch (IOException | JsonParseException unavailable) {
+            return null;
         }
     }
 
-    static boolean supports(JsonObject list, String id) {
-        return supports(find(list, id));
-    }
-
-    private static JsonObject find(JsonObject list, String id) {
-        if (!list.has("data") || !list.get("data").isJsonArray()) {
-            return new JsonObject();
+    static Metadata metadata(JsonObject catalog, String id) {
+        var data = catalog.get("data");
+        if (data == null || !data.isJsonArray()) {
+            return null;
         }
-        for (var element : list.getAsJsonArray("data")) {
+        for (var element : data.getAsJsonArray()) {
             if (!element.isJsonObject()) {
                 continue;
             }
 
             var model = element.getAsJsonObject();
-            if (!model.has("id") || !model.get("id").isJsonPrimitive() || !id.equals(model.get("id").getAsString())) {
-                continue;
+            var advertised = model.get("id");
+            if (advertised != null && advertised.isJsonPrimitive() && advertised.getAsJsonPrimitive().isString()
+                    && id.equals(advertised.getAsString())) {
+                return new Metadata(imageSupport(model), ModelChoice.contextWindow(model));
             }
-            return model;
         }
 
-        return new JsonObject();
+        return UNKNOWN;
     }
 
     static boolean supports(JsonObject model) {
+        return imageSupport(model) == ImageSupport.SUPPORTED;
+    }
+
+    private static ImageSupport imageSupport(JsonObject model) {
         for (String key : List.of("capabilities", "architecture", "")) {
             if (!key.isEmpty() && (!model.has(key) || !model.get(key).isJsonObject())) {
                 continue;
@@ -92,17 +108,31 @@ final class ModelImages {
                 }
 
                 if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
-                    return value.getAsBoolean();
+                    return value.getAsBoolean() ? ImageSupport.SUPPORTED : ImageSupport.UNSUPPORTED;
                 }
             }
             for (String field : List.of("inputModalities", "input_modalities")) {
-                if (info.has(field) && info.get(field).isJsonArray()) {
-                    return info.getAsJsonArray(field).asList().stream()
-                            .anyMatch(v -> v.isJsonPrimitive() && "image".equals(v.getAsString()));
+                var modalities = info.get(field);
+                if (modalities == null || !modalities.isJsonArray()) {
+                    continue;
+                }
+
+                var inputs = modalities.getAsJsonArray();
+                boolean known = !inputs.isEmpty();
+                for (var input : inputs) {
+                    if (!input.isJsonPrimitive() || !input.getAsJsonPrimitive().isString()
+                            || input.getAsString().isBlank()) {
+                        known = false;
+                    } else if ("image".equals(input.getAsString())) {
+                        return ImageSupport.SUPPORTED;
+                    }
+                }
+                if (known) {
+                    return ImageSupport.UNSUPPORTED;
                 }
             }
         }
 
-        return false;
+        return ImageSupport.UNKNOWN;
     }
 }

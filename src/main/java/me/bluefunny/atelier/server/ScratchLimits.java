@@ -1,44 +1,63 @@
 package me.bluefunny.atelier.server;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
-import java.util.Map;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 
 import com.google.gson.JsonObject;
 
-import org.slf4j.LoggerFactory;
-
 import net.minecraft.core.BlockPos;
 
+import me.bluefunny.atelier.config.Toml;
+import me.bluefunny.atelier.protocol.ToolArguments;
 import me.bluefunny.atelier.protocol.Values;
 
-record ScratchLimits(int perPlayer, int lifetimeMinutes, int requestsPer100Ticks, int maxEdge, long maxVolume,
-        boolean nbtEdit, boolean acknowledged, int maxUpdates, int cpuMillis, int maxDiskMiB) {
+record ScratchLimits(int perPlayer, int lifetimeMinutes, int queueMinutes, int requestsPer100Ticks, long maxChunks,
+        boolean nbtEdit, boolean acknowledged, int cpuMillis, int maxDiskMiB) {
 
-    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 0, 0);
-    private static final Map<String, Integer> PRESETS = Map.of(
-            "small", 8, "medium", 16, "large", 32, "huge", 64,
-            "128", 128, "256", 256, "512", 512, "1024", 1024);
+    static final int DEFAULT_CPU_MILLIS = 4;
 
-    ScratchLimits(int perPlayer, int maxEdge, long maxVolume) {
-        this(perPlayer, 10, 20, maxEdge, maxVolume, false, false, 2048, 4, 256);
+    private static final ScratchLimits DEFAULT = new ScratchLimits(4, 0);
+    private static final Set<String> CONFIG_KEYS = Set.of("perPlayer", "lifetimeMinutes", "queueMinutes",
+            "requestsPer100Ticks", "maxChunks", "maxDiskMiB", "cpuMillis", "nbtEdit", "nbtRiskAcknowledged");
+
+    static final class InvalidConfiguration extends IllegalStateException {
+        final ScratchLimits sizeReviewSettings;
+
+        private InvalidConfiguration(Exception cause, ScratchLimits sizeReviewSettings) {
+            super("Scratch configuration is unavailable. Ask the administrator to review the instance settings.",
+                    cause);
+            this.sizeReviewSettings = sizeReviewSettings;
+        }
+    }
+
+    ScratchLimits(int perPlayer, long maxChunks) {
+        this(perPlayer, 10, 10, 20, maxChunks, false, false, DEFAULT_CPU_MILLIS, 256);
     }
 
     ScratchLimits {
-        if (perPlayer < 0 || perPlayer > 20 || lifetimeMinutes < 1 || requestsPer100Ticks < 1
-                || maxEdge < 0 || maxVolume < 0 || nbtEdit && !acknowledged || maxUpdates < 1
+        if (perPlayer < 0 || perPlayer > 20 || lifetimeMinutes < 1 || queueMinutes < 1 || requestsPer100Ticks < 1
+                || maxChunks < 0 || nbtEdit && !acknowledged
                 || cpuMillis < 1 || cpuMillis > 50 || maxDiskMiB < 1) {
             throw new IllegalArgumentException("Invalid scratch limits");
         }
     }
 
+    boolean enabled() {
+        return perPlayer > 0;
+    }
+
     long deadline(long now) {
         return now + lifetimeMinutes * 1200L;
+    }
+
+    long queueDeadline(long now) {
+        return now + queueMinutes * 1200L;
     }
 
     void request(ArrayDeque<Long> recent, long now) {
@@ -53,21 +72,21 @@ record ScratchLimits(int perPlayer, int lifetimeMinutes, int requestsPer100Ticks
     }
 
     JsonObject data() {
-        var json = new JsonObject();
-        json.addProperty("perPlayer", perPlayer);
+        var json = sharedData();
         json.addProperty("lifetimeMinutes", lifetimeMinutes);
-        json.addProperty("requestsPer100Ticks", requestsPer100Ticks);
-        json.addProperty("maxEdge", maxEdge);
-        json.addProperty("maxVolume", maxVolume);
+        json.addProperty("queueMinutes", queueMinutes);
         json.addProperty("nbtEdit", nbtEdit);
-        json.addProperty("maxUpdates", maxUpdates);
-        json.addProperty("maxDiskMiB", maxDiskMiB);
-        json.addProperty("cpuMillis", cpuMillis);
         return json;
     }
 
-    static ScratchLimits parse(JsonObject request) {
-        return DEFAULT.update(request, false);
+    private JsonObject sharedData() {
+        var json = new JsonObject();
+        json.addProperty("perPlayer", perPlayer);
+        json.addProperty("requestsPer100Ticks", requestsPer100Ticks);
+        json.addProperty("maxChunks", maxChunks);
+        json.addProperty("maxDiskMiB", maxDiskMiB);
+        json.addProperty("cpuMillis", cpuMillis);
+        return json;
     }
 
     ScratchLimits update(JsonObject request, boolean mayConfigureNbt) {
@@ -81,136 +100,172 @@ record ScratchLimits(int perPlayer, int lifetimeMinutes, int requestsPer100Ticks
 
         return new ScratchLimits(Values.integer(request, "perPlayer", -1, 0, 20),
                 Values.integer(request, "lifetimeMinutes", lifetimeMinutes, 1, Integer.MAX_VALUE),
+                Values.integer(request, "queueMinutes", queueMinutes, 1, Integer.MAX_VALUE),
                 Values.integer(request, "requestsPer100Ticks", requestsPer100Ticks, 1, Integer.MAX_VALUE),
-                Values.integer(request, "maxEdge", maxEdge, 0, Integer.MAX_VALUE),
-                Values.whole(request, "maxVolume", maxVolume), enable, acknowledged || enable,
-                Values.integer(request, "maxUpdates", maxUpdates, 1, Integer.MAX_VALUE),
+                Values.whole(request, "maxChunks", maxChunks), enable, acknowledged || enable,
                 Values.integer(request, "cpuMillis", cpuMillis, 1, 50),
                 Values.integer(request, "maxDiskMiB", maxDiskMiB, 1, Integer.MAX_VALUE));
     }
 
-    private boolean allowed(int x, int y, int z) {
-        return x > 0 && y > 0 && z > 0
-                && (maxEdge == 0 || x <= maxEdge && y <= maxEdge && z <= maxEdge)
-                && (maxVolume == 0 || (long) x * y <= maxVolume / z);
-    }
-
-    void check(int x, int y, int z) {
-        if (!allowed(x, y, z)) {
-            throw new IllegalArgumentException("Use positive dimensions within the administrator's scratch limits");
-        }
+    private boolean allowsFootprint(int x, int z) {
+        return maxChunks == 0 || (long) x * z <= maxChunks;
     }
 
     JsonObject options(int height) {
-        var result = data();
-        result.remove("nbtEdit");
+        var result = sharedData();
         result.addProperty("usableHeight", height);
-        result.addProperty("enabled", perPlayer > 0);
+        result.addProperty("enabled", enabled());
         var available = new JsonObject();
-        PRESETS.entrySet().stream().sorted(Map.Entry.comparingByValue()).forEach(entry -> {
-            int edge = entry.getValue();
-            int tall = Math.min(edge, height);
-            if (perPlayer > 0 && allowed(edge, tall, edge)) {
-                available.add(entry.getKey(), Values.point(new BlockPos(edge, tall, edge)));
+        if (enabled() && height > 0) {
+            for (var preset : ToolArguments.SCRATCH_PRESETS) {
+                int chunks = preset.chunks();
+                if (allowsFootprint(chunks, chunks)) {
+                    available.add(preset.name(), Values.point(blockSize(chunks, chunks, height)));
+                }
             }
-        });
+        }
 
         result.add("presets", available);
         return result;
     }
 
     BlockPos size(JsonObject request, int height) {
-        if (request.has("size") == request.has("preset")) {
-            throw new IllegalArgumentException("Choose one preset or exact size [x,y,z]");
+        var size = allocation(request, height);
+        if (!allowsFootprint(size.getX() / ToolArguments.SCRATCH_CHUNK_SIZE,
+                size.getZ() / ToolArguments.SCRATCH_CHUNK_SIZE)) {
+            throw new IllegalArgumentException("Use a footprint within the administrator's scratch limits");
         }
-        BlockPos size;
-        if (request.has("size")) {
-            size = Values.point(request, "size");
-        } else {
-            var edge = PRESETS.get(Values.required(request, "preset"));
-            if (edge == null) {
-                throw new IllegalArgumentException("Unknown scratch preset, check limits");
-            }
-
-            size = new BlockPos(edge, Math.min(edge, height), edge);
-        }
-        check(size.getX(), size.getY(), size.getZ());
-        if (size.getY() > height) {
-            throw new IllegalArgumentException("This dimension has " + height + " usable layers between barriers");
-        }
-
         return size;
     }
 
-    void store(Path file) throws IOException {
-        Files.createDirectories(file.getParent());
-        var temporary = Files.createTempFile(file.getParent(), "atelier-scratch-", ".tmp");
-        try {
-            Files.writeString(temporary,
-                    """
-                            # Each player may have this many occupied plots and as many waiting drafts.
-                            # Set to zero to stop new allocations.
-                            perPlayer=%d
-                            # Queueing and allocation each start a fresh lifetime in game minutes.
-                            lifetimeMinutes=%d
-                            requestsPer100Ticks=%d
-                            # Zero disables the optional dimension or volume cap. Keep this marker on explicit settings.
-                            sizePolicy=2
-                            maxEdge=%d
-                            maxVolume=%d
-                            # Total temporary directory size per player, in MiB.
-                            maxDiskMiB=%d
-                            # Per simulation tick. Loading is sliced separately.
-                            maxUpdates=%d
-                            cpuMillis=%d
-                            # Use the admin panel for initial consent. Edits require atelier.nbt.edit too.
-                            nbtEdit=%s
-                            nbtRiskAcknowledged=%s
-                            """
-                            .formatted(perPlayer, lifetimeMinutes, requestsPer100Ticks, maxEdge, maxVolume,
-                                    maxDiskMiB, maxUpdates, cpuMillis, nbtEdit, acknowledged));
-            try {
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temporary);
+    static BlockPos allocation(JsonObject request, int height) {
+        var footprint = ToolArguments.scratchFootprint(request);
+        if (height <= 0) {
+            throw new IllegalArgumentException("This dimension has no usable building height");
         }
+        return blockSize(footprint.x(), footprint.z(), height);
+    }
+
+    private static BlockPos blockSize(int x, int z, int height) {
+        return new BlockPos(x * ToolArguments.SCRATCH_CHUNK_SIZE, height, z * ToolArguments.SCRATCH_CHUNK_SIZE);
+    }
+
+    void store(Path file) throws IOException {
+        Toml.write(file, String.format(Locale.ROOT, """
+                # Each player may have this many occupied plots and as many waiting drafts.
+                # Set to zero to stop new allocations.
+                perPlayer = %d
+                # Separate time limits for allocated plots and waiting drafts, in game minutes.
+                lifetimeMinutes = %d
+                queueMinutes = %d
+                requestsPer100Ticks = %d
+                # Horizontal chunks per draft. Zero means unlimited.
+                maxChunks = %d
+                # Total temporary directory size per player, in MiB.
+                maxDiskMiB = %d
+                # CPU budget in milliseconds per simulation frame. Loading is sliced separately.
+                cpuMillis = %d
+                # Use the admin panel for initial consent. Edits require atelier.nbt.edit too.
+                nbtEdit = %s
+                nbtRiskAcknowledged = %s
+                """, perPlayer, lifetimeMinutes, queueMinutes, requestsPer100Ticks, maxChunks,
+                maxDiskMiB, cpuMillis, nbtEdit, acknowledged));
     }
 
     static ScratchLimits read(Path file) {
-        var properties = new Properties();
+        return read(file, null);
+    }
+
+    static ScratchLimits read(Path file, Path legacyFile) {
         try {
-            if (!Files.exists(file)) {
-                DEFAULT.store(file);
-                return DEFAULT;
+            var config = Toml.read(file);
+            if (config != null) {
+                return readToml(config);
             }
 
-            try (var reader = Files.newBufferedReader(file)) {
-                properties.load(reader);
-            }
-            boolean acknowledged = "true".equals(properties.getProperty("nbtRiskAcknowledged", "false").strip());
-            int edge = Integer.parseInt(properties.getProperty("maxEdge", "0").strip());
-            long volume = Long.parseLong(properties.getProperty("maxVolume", "0").strip());
-            // Old servers automatically wrote this pair. Keep every other combination, including partial overrides.
-            if (!properties.containsKey("sizePolicy") && edge == 64 && volume == 262144) {
-                edge = 0;
-                volume = 0;
-            }
-            // The old global zero was also the administrator's off switch.
-            boolean disabled = properties.getProperty("maxAreas", "").strip().matches("[+-]?0+");
-            int perPlayer = disabled ? 0 : Integer.parseInt(properties.getProperty("perPlayer", "4").strip());
-            return new ScratchLimits(perPlayer,
-                    Integer.parseInt(properties.getProperty("lifetimeMinutes", "10").strip()),
-                    Integer.parseInt(properties.getProperty("requestsPer100Ticks", "20").strip()), edge, volume,
-                    acknowledged && "true".equals(properties.getProperty("nbtEdit", "false").strip()), acknowledged,
-                    Integer.parseInt(properties.getProperty("maxUpdates", "2048").strip()),
-                    Integer.parseInt(properties.getProperty("cpuMillis", "4").strip()),
-                    Integer.parseInt(properties.getProperty("maxDiskMiB", "256").strip()));
-        } catch (IOException | IllegalArgumentException failure) {
-            LoggerFactory.getLogger("Atelier").warn("Invalid scratch configuration, disabling trials", failure);
-            return new ScratchLimits(0, 0, 0);
+            var limits = legacyFile == null || Files.notExists(legacyFile, LinkOption.NOFOLLOW_LINKS)
+                    ? DEFAULT
+                    : readLegacy(legacyFile);
+            limits.store(file);
+            return limits;
+        } catch (IOException | IllegalArgumentException | ArithmeticException | SecurityException failure) {
+            throw new InvalidConfiguration(failure, null);
         }
+    }
+
+    private static ScratchLimits readToml(JsonObject config) {
+        if (config.size() == 0 || !CONFIG_KEYS.containsAll(config.keySet())) {
+            throw new IllegalArgumentException("Missing or unrecognized scratch settings");
+        }
+        boolean acknowledged = Values.flag(config, "nbtRiskAcknowledged", false);
+        boolean nbtEdit = Values.flag(config, "nbtEdit", false);
+        return new ScratchLimits(Math.toIntExact(readInteger(config, "perPlayer", DEFAULT.perPlayer)),
+                Math.toIntExact(readInteger(config, "lifetimeMinutes", DEFAULT.lifetimeMinutes)),
+                Math.toIntExact(readInteger(config, "queueMinutes", DEFAULT.queueMinutes)),
+                Math.toIntExact(readInteger(config, "requestsPer100Ticks", DEFAULT.requestsPer100Ticks)),
+                readInteger(config, "maxChunks", DEFAULT.maxChunks), acknowledged && nbtEdit, acknowledged,
+                Math.toIntExact(readInteger(config, "cpuMillis", DEFAULT.cpuMillis)),
+                Math.toIntExact(readInteger(config, "maxDiskMiB", DEFAULT.maxDiskMiB)));
+    }
+
+    private static long readInteger(JsonObject config, String key, long fallback) {
+        var value = config.get(key);
+        if (value == null) {
+            return fallback;
+        }
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()
+                && value.getAsNumber() instanceof Long number) {
+            return number;
+        }
+        throw new IllegalArgumentException("Expected a TOML integer for " + key);
+    }
+
+    private static ScratchLimits readLegacy(Path file) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid legacy scratch settings file");
+        }
+        var properties = new Properties();
+        try (var reader = Files.newBufferedReader(file)) {
+            properties.load(reader);
+        }
+        boolean acknowledged = readFlag(properties, "nbtRiskAcknowledged");
+        boolean nbtEdit = readFlag(properties, "nbtEdit");
+        String chunks = properties.getProperty("maxChunks");
+        // The old global zero was also the administrator's off switch.
+        boolean disabled = properties.getProperty("maxAreas", "").strip().matches("[+-]?0+");
+        int perPlayer = Integer.parseInt(properties.getProperty("perPlayer", "4").strip());
+        if (perPlayer < 0 || perPlayer > 20) {
+            throw new IllegalArgumentException("Invalid legacy perPlayer limit");
+        }
+        var result = new ScratchLimits(disabled ? 0 : perPlayer,
+                Integer.parseInt(properties.getProperty("lifetimeMinutes", "10").strip()),
+                Integer.parseInt(properties.getProperty("queueMinutes", "10").strip()),
+                Integer.parseInt(properties.getProperty("requestsPer100Ticks", "20").strip()),
+                chunks == null ? 0 : Long.parseLong(chunks.strip()), acknowledged && nbtEdit, acknowledged,
+                Integer.parseInt(properties.getProperty("cpuMillis", Integer.toString(DEFAULT_CPU_MILLIS)).strip()),
+                Integer.parseInt(properties.getProperty("maxDiskMiB", "256").strip()));
+        if (chunks == null && needsSizeReview(properties)) {
+            throw new InvalidConfiguration(null, result);
+        }
+        return result;
+    }
+
+    private static boolean needsSizeReview(Properties properties) {
+        int edge = Integer.parseInt(properties.getProperty("maxEdge", "0").strip());
+        long volume = Long.parseLong(properties.getProperty("maxVolume", "0").strip());
+        if (edge < 0 || volume < 0) {
+            throw new IllegalArgumentException("Invalid legacy scratch limits");
+        }
+        // Old servers wrote this unmarked pair automatically. Custom caps have no equivalent footprint.
+        return (edge != 0 || volume != 0)
+                && (properties.containsKey("sizePolicy") || edge != 64 || volume != 262144);
+    }
+
+    private static boolean readFlag(Properties properties, String key) {
+        return switch (properties.getProperty(key, "false").strip()) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalArgumentException("Expected true or false for " + key);
+        };
     }
 }

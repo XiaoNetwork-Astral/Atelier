@@ -30,7 +30,7 @@ import me.bluefunny.atelier.protocol.ModelConnection;
 import me.bluefunny.atelier.protocol.ServiceError;
 import me.bluefunny.atelier.subscription.SignInPage.Result;
 
-/** User-initiated Sign in with ChatGPT for the local game client. */
+/** The local game client's ChatGPT login and user-initiated authorization. */
 public final class SignIn implements AutoCloseable {
     private static final String CALLBACK_PATH = "/auth/callback";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -93,6 +93,7 @@ public final class SignIn implements AutoCloseable {
             throw new Failure(Reason.ACCOUNT_MISMATCH);
         }
 
+        registrations.requireNotSigningOut();
         var selected = accountId == null
                 ? null
                 : registrations.accounts().stream()
@@ -114,8 +115,8 @@ public final class SignIn implements AutoCloseable {
                 server.createContext(CALLBACK_PATH, exchange -> receive(attempt, exchange));
                 server.createContext(attempt.resultPath, exchange -> result(attempt, exchange));
                 server.start();
-                attempt.timeout = timer.schedule(() -> fail(attempt, new Failure(Reason.TIMEOUT)), timeout.toMillis(),
-                        TimeUnit.MILLISECONDS);
+                attempt.timeout = timer.schedule(() -> fail(attempt, new Failure(Reason.TIMEOUT)),
+                        attempt.deadlineNanos - System.nanoTime(), TimeUnit.NANOSECONDS);
                 retryClientId = null;
                 return new Attempt(authorize, attempt.completion.copy());
             } catch (RuntimeException failed) {
@@ -139,22 +140,39 @@ public final class SignIn implements AutoCloseable {
         cancel(attempt);
     }
 
+    /** Loads the one saved login without starting authorization or making a network request. */
+    public synchronized Account restore() {
+        if (closed) {
+            throw new Failure(Reason.CLOSED);
+        }
+        if (pending != null || ending != null) {
+            throw new Failure(Reason.BUSY);
+        }
+        if (active != null) {
+            return active.account;
+        }
+
+        var saved = registrations.restore(clock.instant());
+        if (saved == null) {
+            return null;
+        }
+        active = new Session(saved);
+        return active.account;
+    }
+
     public synchronized Account activeAccount() {
         return active == null ? null : active.account;
     }
 
     public synchronized boolean hasPlanAccess() {
-        if (active == null || active.credentials == null || active.disabled != null
-                || !active.credentials.planGranted()) {
-            return false;
-        }
-
-        return active.credentials.refreshToken() != null || active.credentials.expiresAt().isAfter(clock.instant());
+        var credentials = active == null ? null : active.login.credentials();
+        return credentials != null && credentials.planGranted()
+                && (credentials.refreshToken() != null || credentials.expiresAt().isAfter(clock.instant()));
     }
 
     /** True only when the verified grant lacks ChatGPT plan usage permission. */
     public synchronized boolean needsPlanConsent() {
-        return active != null && active.credentials != null && !active.credentials.planGranted();
+        return active != null && active.login.credentials() != null && !active.login.credentials().planGranted();
     }
 
     /** Captures the selected session so existing model requests cannot silently switch accounts. */
@@ -171,14 +189,14 @@ public final class SignIn implements AutoCloseable {
         if (closed) {
             return CompletableFuture.failedFuture(new Failure(Reason.CLOSED));
         }
-        if (session == null || session != active || session.credentials == null) {
+        if (session == null || session != active) {
             return CompletableFuture.failedFuture(new Failure(Reason.SIGN_IN_REQUIRED));
         }
 
         if (session.disabled != null) {
             return CompletableFuture.failedFuture(new Failure(session.disabled));
         }
-        var credentials = session.credentials;
+        var credentials = session.login.credentials();
         if (!credentials.planGranted()) {
             return CompletableFuture.failedFuture(new Failure(Reason.PLAN_REQUIRED));
         }
@@ -190,13 +208,19 @@ public final class SignIn implements AutoCloseable {
         }
 
         if (credentials.refreshToken() == null) {
-            session.credentials = null;
+            try {
+                registrations.removeLogin(session.login, false);
+            } catch (Failure failure) {
+                session.invalidate(failure.reason());
+                return CompletableFuture.failedFuture(failure);
+            }
+            session.invalidate(Reason.SIGN_IN_REQUIRED);
             return CompletableFuture.failedFuture(new Failure(Reason.SIGN_IN_REQUIRED));
         }
-        var refresh = session.refresh == null ? startRefresh(session, credentials) : session.refresh;
+        var refresh = session.refresh == null ? startRefresh(session) : session.refresh;
         return refresh.thenApply(updated -> {
             synchronized (this) {
-                if (session != active || session.credentials == null || !updated.expiresAt().isAfter(clock.instant())) {
+                if (session != active || session.disabled != null || !updated.expiresAt().isAfter(clock.instant())) {
                     throw new Failure(Reason.SIGN_IN_REQUIRED);
                 }
                 if (!updated.planGranted()) {
@@ -208,41 +232,45 @@ public final class SignIn implements AutoCloseable {
         });
     }
 
-    private CompletableFuture<OpenAiOAuth.Credentials> startRefresh(Session session, OpenAiOAuth.Credentials previous) {
+    private CompletableFuture<OpenAiOAuth.Credentials> startRefresh(Session session) {
         var completion = new CompletableFuture<OpenAiOAuth.Credentials>();
         session.refresh = completion;
-        oauth.refresh(session.registration.clientId(), previous, session.nonce,
-                subject -> session.registration.matches(session.hostId, subject)).whenComplete((updated, error) -> {
-                    Failure failure = error == null ? null : safeFailure(error);
-                    synchronized (this) {
-                        if (session == active || session.revoking) {
-                            if (failure == null) {
-                                session.credentials = updated;
-                            } else if (failure.reason() == Reason.SIGN_IN_REQUIRED) {
-                                session.credentials = null;
-                            } else if (failure.reason() == Reason.INVALID_CLIENT
-                                    || failure.reason() == Reason.INVALID_IDENTITY
-                                    || failure.reason() == Reason.ACCOUNT_MISMATCH) {
-                                session.disabled = failure.reason();
-                            }
-                        }
+        CompletableFuture<SubscriptionRegistrations.RefreshResult> refresh;
+        try {
+            refresh = registrations.refresh(session.login, previous -> oauth.refresh(previous.registration().clientId(),
+                    previous.credentials(), previous.nonce(),
+                    subject -> previous.registration().matches(previous.hostId(), subject)));
+        } catch (Failure failure) {
+            refresh = CompletableFuture.failedFuture(failure);
+        }
 
-                        session.refresh = null;
-                    }
+        refresh.whenComplete((updated, error) -> {
+            Failure failure = error == null
+                    ? updated.current() ? null : new Failure(Reason.SIGN_IN_REQUIRED)
+                    : safeFailure(error);
+            synchronized (this) {
+                if (session == active) {
                     if (failure == null) {
-                        completion.complete(updated);
-                    } else {
-                        completion.completeExceptionally(failure);
+                        session.login = updated.login();
+                    } else if (SubscriptionRegistrations.terminal(failure.reason())) {
+                        session.invalidate(failure.reason());
                     }
-                });
+                }
+                session.refresh = null;
+            }
+            if (failure == null) {
+                completion.complete(updated.login().credentials());
+            } else {
+                completion.completeExceptionally(failure);
+            }
+        });
         return completion;
     }
 
-    /** Stops using the current session. False means remote revocation was not confirmed. */
+    /** Deletes the local login before attempting remote revocation. */
     public CompletableFuture<Boolean> signOut() {
         Pending attempt;
-        Session session;
-        CompletableFuture<OpenAiOAuth.Credentials> refresh;
+        SubscriptionRegistrations.RemovedLogin removed;
         CompletableFuture<Boolean> completion;
         synchronized (this) {
             if (closed) {
@@ -252,49 +280,51 @@ public final class SignIn implements AutoCloseable {
             if (ending != null) {
                 return ending.copy();
             }
+            try {
+                removed = active == null ? null : registrations.removeLogin(active.login, true);
+            } catch (Failure failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+
             attempt = pending;
             pending = null;
             retryClientId = null;
-            session = active;
-            active = null;
-            refresh = session == null ? null : session.refresh;
+            if (active != null) {
+                active.invalidate(Reason.SIGN_IN_REQUIRED);
+                active = null;
+            }
             completion = new CompletableFuture<>();
             ending = completion;
-            if (session != null) {
-                session.revoking = true;
-            }
         }
 
         cancel(attempt);
-        var ready = refresh == null
-                ? CompletableFuture.completedFuture(null)
-                : refresh.handle((updated, error) -> null);
-        ready.thenCompose(ignored -> revoke(session)).whenComplete((confirmed, error) -> {
-            boolean revoked;
+        revoke(removed).whenComplete((confirmed, error) -> {
+            if (removed != null) {
+                registrations.finishSignOut();
+            }
             synchronized (this) {
                 ending = null;
-                revoked = !closed && error == null && Boolean.TRUE.equals(confirmed);
             }
 
-            completion.complete(revoked);
+            completion.complete(error == null && Boolean.TRUE.equals(confirmed));
         });
         return completion.copy();
     }
 
-    private CompletableFuture<Boolean> revoke(Session session) {
-        if (session == null) {
+    private CompletableFuture<Boolean> revoke(SubscriptionRegistrations.RemovedLogin removed) {
+        if (removed == null) {
             return CompletableFuture.completedFuture(true);
         }
-        String refreshToken;
-        synchronized (this) {
-            refreshToken = session.credentials == null ? null : session.credentials.refreshToken();
-            session.credentials = null;
-            session.revoking = false;
-        }
 
-        return refreshToken == null
-                ? CompletableFuture.completedFuture(true)
-                : oauth.revoke(session.registration.clientId(), refreshToken);
+        var ready = removed.refresh() == null
+                ? CompletableFuture.completedFuture(removed.login())
+                : removed.refresh().handle((updated, error) -> error == null ? updated.login() : removed.login());
+        return ready.thenCompose(login -> {
+            String refreshToken = login.credentials().refreshToken();
+            return refreshToken == null
+                    ? CompletableFuture.completedFuture(true)
+                    : oauth.revoke(login.registration().clientId(), refreshToken);
+        });
     }
 
     private static boolean valid(Pending attempt, HttpExchange exchange, String path) {
@@ -341,7 +371,7 @@ public final class SignIn implements AutoCloseable {
     }
 
     private synchronized boolean claim(Pending attempt) {
-        if (pending != attempt || attempt.callbackReceived) {
+        if (pending != attempt || attempt.callbackReceived || attempt.expired()) {
             return false;
         }
         attempt.callbackReceived = true;
@@ -391,14 +421,14 @@ public final class SignIn implements AutoCloseable {
     }
 
     private synchronized boolean isPending(Pending attempt) {
-        return pending == attempt;
+        return pending == attempt && !attempt.expired();
     }
 
     private void accept(Pending attempt, String clientId, OpenAiOAuth.Authorization authorization) {
         Account account;
         try {
             synchronized (this) {
-                if (pending != attempt) {
+                if (pending != attempt || attempt.expired()) {
                     return;
                 }
                 if (attempt.selected != null
@@ -406,17 +436,14 @@ public final class SignIn implements AutoCloseable {
                     throw new Failure(Reason.ACCOUNT_MISMATCH);
                 }
 
-                var registration = registrations.register(attempt.hostId, clientId, authorization.profile().subject());
+                var profile = authorization.profile();
+                var saved = registrations.save(attempt.hostId, clientId, profile.subject(), attempt.nonce,
+                        profile.displayName(), authorization.credentials());
                 if (active != null) {
-                    active.credentials = null;
+                    active.invalidate(Reason.SIGN_IN_REQUIRED);
                 }
-                account = registration.account();
-                var name = authorization.profile().displayName();
-                if (name != null && !name.isBlank()) {
-                    account = new Account(account.id(), name);
-                }
-
-                active = new Session(registration, authorization.credentials(), account, attempt.hostId, attempt.nonce);
+                active = new Session(saved);
+                account = active.account;
                 pending = null;
             }
         } catch (RuntimeException invalid) {
@@ -436,6 +463,10 @@ public final class SignIn implements AutoCloseable {
         synchronized (this) {
             if (pending != attempt) {
                 return;
+            }
+            if (attempt.expired() && failure.reason() != Reason.TIMEOUT) {
+                failure = new Failure(Reason.TIMEOUT);
+                retryClient = null;
             }
 
             pending = null;
@@ -483,7 +514,7 @@ public final class SignIn implements AutoCloseable {
         return OpenAiIdentity.base64(bytes);
     }
 
-    private static Failure safeFailure(Throwable error) {
+    static Failure safeFailure(Throwable error) {
         Throwable cause = error instanceof CompletionException completion ? completion.getCause() : error;
         return cause instanceof Failure failure ? failure : new Failure(Reason.UNAVAILABLE);
     }
@@ -491,7 +522,7 @@ public final class SignIn implements AutoCloseable {
     @Override
     public void close() {
         Pending attempt;
-        CompletableFuture<Boolean> signOut;
+        CompletableFuture<?> finishing;
         synchronized (this) {
             if (closed) {
                 return;
@@ -501,19 +532,21 @@ public final class SignIn implements AutoCloseable {
             attempt = pending;
             pending = null;
             retryClientId = null;
+            finishing = ending != null ? ending : active == null ? null : active.refresh;
             if (active != null) {
-                active.credentials = null;
+                active.invalidate(Reason.CLOSED);
                 active = null;
             }
-
-            signOut = ending;
         }
         cancel(attempt);
-        oauth.close();
         timer.shutdownNow();
         listeners.forEach(Pending::stopListener);
-        if (signOut != null) {
-            signOut.complete(false);
+
+        // Let an already-started refresh save its rotated token, or sign-out revoke it.
+        if (finishing == null) {
+            oauth.close();
+        } else {
+            finishing.whenComplete((ignored, error) -> oauth.close());
         }
     }
 
@@ -555,7 +588,7 @@ public final class SignIn implements AutoCloseable {
         LOOPBACK_UNAVAILABLE(
                 "Could not start the local ChatGPT callback listener"),
         LOCAL_STORAGE(
-                "Could not read or save local ChatGPT registrations"),
+                "Could not read or save local ChatGPT sign-in data"),
         BUSY(
                 "Another ChatGPT authorization operation is in progress"),
         CLOSED(
@@ -598,6 +631,7 @@ public final class SignIn implements AutoCloseable {
     }
 
     private final class Pending {
+        private final long deadlineNanos = System.nanoTime() + SignIn.this.timeout.toNanos();
         private final String resultPath = "/auth/result/" + randomValue(24);
         private volatile Result result = Result.VERIFYING;
         private final boolean chinese;
@@ -622,6 +656,10 @@ public final class SignIn implements AutoCloseable {
             this.hostId = hostId;
             this.clientId = clientId;
             this.redirect = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + CALLBACK_PATH);
+        }
+
+        private boolean expired() {
+            return deadlineNanos - System.nanoTime() <= 0;
         }
 
         private void stopListener() {
@@ -649,22 +687,19 @@ public final class SignIn implements AutoCloseable {
     }
 
     private static final class Session {
-        private final SubscriptionRegistrations.Registration registration;
         private final Account account;
-        private final String hostId;
-        private final String nonce;
-        private OpenAiOAuth.Credentials credentials;
+        private SubscriptionLogin login;
         private CompletableFuture<OpenAiOAuth.Credentials> refresh;
         private Reason disabled;
-        private boolean revoking;
 
-        private Session(SubscriptionRegistrations.Registration registration, OpenAiOAuth.Credentials credentials,
-                Account account, String hostId, String nonce) {
-            this.hostId = hostId;
-            this.nonce = nonce;
-            this.account = account;
-            this.registration = registration;
-            this.credentials = credentials;
+        private Session(SubscriptionLogin login) {
+            this.login = login;
+            this.account = login.account();
+        }
+
+        private void invalidate(Reason reason) {
+            disabled = reason;
+            login = login.withCredentials(null);
         }
     }
 }

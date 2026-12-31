@@ -6,8 +6,6 @@ import com.google.gson.JsonObject;
 import com.moulberry.axiom.Axiom;
 import com.moulberry.axiom.AxiomClient;
 import com.moulberry.axiom.ClientEvents;
-import com.moulberry.axiom.buildertools.BuilderToolManager;
-import com.moulberry.axiom.capabilities.Capability;
 
 import org.lwjgl.glfw.GLFW;
 
@@ -16,17 +14,14 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.core.BlockPos;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.level.ClipContext;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.client.Anchors;
 import me.bluefunny.atelier.client.AtelierClient;
@@ -52,6 +47,7 @@ public final class AtelierControls {
 
     private boolean replayIntro;
     private boolean openConfig;
+    private ManagementPage scratchChatFrom;
 
     public void register(PreviewRenderer previews) {
         if (registered) {
@@ -94,10 +90,31 @@ public final class AtelierControls {
             }));
         });
 
+        ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
+            if (screen instanceof ManagementPage list && client.level != null
+                    && ScratchSpace.isScratch(client.level.dimension())) {
+                ScreenKeyboardEvents.allowKeyPress(list).register((view, event) -> {
+                    if (client.gui.screen() != view || client.gui.hud.isHidden()
+                            || !focus.matches(event)
+                            || list.guiding() || list.menuOpen()
+                            || list.getFocused() instanceof EditBox field && field.canConsumeInput()) {
+                        return true;
+                    }
+
+                    // Switch after the key's character event so it cannot reach the chat draft.
+                    scratchChatFrom = list;
+                    return false;
+                });
+            }
+        });
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            SelectionTool.updateInput(client);
+            var chatFrom = scratchChatFrom;
+            scratchChatFrom = null;
             if (client.gui.hud.isHidden()) {
                 if (anchors.dragging()) {
-                    anchors.cancelDrag();
+                    stopDrag(client, anchors, true);
                 }
 
                 openConfig = replayIntro = false;
@@ -116,25 +133,15 @@ public final class AtelierControls {
                 openConfig = replayIntro = false;
             } else if (openConfig) {
                 openConfig = false;
-                var current = client.gui.screen() instanceof Window window
-                        ? window
-                        : client.gui.screen() == null ? session.workspace().focus() : null;
-                if (current == null) {
-                    client.gui.setScreen(new ConnectionScreen(client.gui.screen(), session));
-                } else {
-                    if (client.gui.screen() != current) {
-                        client.gui.setScreen(current);
-                    }
-
-                    current.open(new ConnectionScreen(current, session));
-                }
+                session.workspace().open(client, ConnectionScreen.class,
+                        () -> new ConnectionScreen(client.gui.screen(), session));
             } else if (replayIntro && client.gui.screen() == null) {
                 replayIntro = false;
                 session.workspace().resetTips();
-                client.gui.setScreen(GuideScreen.setup(null, session));
+                session.workspace().open(client, GuideScreen.class, () -> new GuideScreen(session));
             }
 
-            if (client.level != null && ScratchSpace.isScratch(client.level.dimension())) {
+            if (client.player != null && client.level != null && ScratchSpace.isScratch(client.level.dimension())) {
                 while (manager.consumeClick()) {
                     if (client.gui.screen() == null) {
                         var back = new JsonObject();
@@ -145,10 +152,13 @@ public final class AtelierControls {
 
                 while (open.consumeClick()) {
                     if (client.gui.screen() == null) {
-                        client.gui.setScreen(new ScratchScreen(null));
+                        session.workspace().open(client, ScratchScreen.class, () -> new ScratchScreen(null));
                     }
                 }
 
+                if (chatFrom != null && client.gui.screen() == chatFrom) {
+                    session.workspace().openChat(session, false);
+                }
                 while (focus.consumeClick()) {
                     if (client.gui.screen() == null) {
                         session.workspace().openChat(session, false);
@@ -174,17 +184,7 @@ public final class AtelierControls {
                     && AxiomClient.serverConfig != null && ClientEvents.allowedOnServer
                     && ClientEvents.serverSupportsAxiom
                     && Axiom.configuration.internal.shownIntroduction) {
-                client.gui.setScreen(GuideScreen.setup(null, session));
-            }
-
-            if (anchors.dragging()) {
-                if (client.player == null || client.level == null || client.gui.screen() != null
-                        || !client.options.keyAttack.isDown() || !BuilderToolManager.isToolSlotActive()
-                        || !BuilderToolManager.selectedToolIs(SelectionTool.class)) {
-                    anchors.finishDrag();
-                } else {
-                    anchors.drag(SelectionTool.target(client));
-                }
+                session.workspace().open(client, GuideScreen.class, () -> new GuideScreen(session));
             }
 
             while (regions.consumeClick()) {
@@ -194,48 +194,34 @@ public final class AtelierControls {
                 session.workspace().set("hideCards", session.workspace().showCards());
             }
 
-            var design = session.conversations().active().design();
             while (show.consumeClick()) {
+                var design = session.conversations().active().design();
                 design.projectionVisible(!design.projectionVisible());
             }
             while (up.consumeClick()) {
-                previews.layer(1, design);
+                previews.layer(1);
             }
 
             while (down.consumeClick()) {
-                previews.layer(-1, design);
+                previews.layer(-1);
             }
             while (all.consumeClick()) {
-                previews.layer(0, design);
+                previews.layer(0);
             }
 
             while (focus.consumeClick()) {
-                if (client.gui.screen() == null && client.level != null && client.player != null
-                        && session.workspace().hasPassive()) {
-                    client.gui.setScreen(session.workspace().focus());
+                if (client.gui.screen() == null && client.level != null && client.player != null) {
+                    var window = session.workspace().focus();
+                    if (window != null) {
+                        window.raise();
+                    }
                 }
             }
 
             while (details.consumeClick()) {
-                if (client.gui.screen() == null && client.player != null && client.level != null
-                        && session.workspace().showRegions()) {
-                    Vec3 eye = client.player.getEyePosition();
-                    var pointed = anchors.pointed(eye,
-                            eye.add(client.player.getViewVector(1f).scale(Anchors.HOVER_DISTANCE)));
-                    if (pointed != null) {
-                        var previous = session.workspace().focus();
-                        if (previous == null) {
-                            client.gui.setScreen(new SelectionDetails(null, anchors, pointed.id()));
-                        } else {
-                            client.gui.setScreen(previous);
-                            var dialog = previous.find(SelectionDetails.class);
-                            if (dialog != null) {
-                                dialog.select(pointed.id(), null);
-                            }
-
-                            previous.open(new SelectionDetails(previous, anchors, pointed.id()));
-                        }
-                    }
+                var pointed = SelectionTool.pointed(client);
+                if (pointed != null) {
+                    SelectionDetails.openLocal(session.workspace().windows(client), anchors, pointed.id(), null);
                 }
             }
 
@@ -244,7 +230,34 @@ public final class AtelierControls {
                     session.workspace().openChat(session, false);
                 }
             }
+
+            updateDrag(client);
         });
+    }
+
+    private void updateDrag(Minecraft client) {
+        if (!anchors.dragging()) {
+            return;
+        }
+        if (!SelectionTool.active(client)) {
+            stopDrag(client, anchors, true);
+        } else if (!client.options.keyAttack.isDown()) {
+            stopDrag(client, anchors, false);
+        } else {
+            var point = SelectionTool.target(client);
+            if (point != null) {
+                anchors.drag(point);
+            }
+        }
+    }
+
+    private static void stopDrag(Minecraft client, Anchors anchors, boolean cancel) {
+        if (cancel) {
+            anchors.cancelDrag();
+        } else {
+            anchors.finishDrag();
+        }
+        SelectionTool.updateInput(client);
     }
 
     private static final KeyMapping.Category CATEGORY = KeyMapping.Category.register(
@@ -256,108 +269,55 @@ public final class AtelierControls {
     }
 
     static void manage(Minecraft client, Anchors anchors) {
-        var previous = AtelierClient.session().workspace().focus();
-        if (previous == null) {
-            client.gui.setScreen(new SelectionScreen(null, anchors, null));
-        } else {
-            client.gui.setScreen(previous);
-            previous.open(new SelectionScreen(previous, anchors, null));
-        }
+        AtelierClient.session().workspace().open(client, SelectionScreen.class,
+                () -> new SelectionScreen(null, anchors, null));
     }
 
-    static void corner(boolean second, HitResult hit) {
-        Minecraft client = Minecraft.getInstance();
-        if (client.gui.hud.isHidden() || client.level == null || client.player == null || client.gui.screen() != null) {
+    static void corner(boolean second) {
+        var client = Minecraft.getInstance();
+        if (!SelectionTool.active(client)) {
             return;
         }
 
         var anchors = AtelierClient.session().anchors();
+        boolean attack = client.options.keyAttack.isDown();
         SelectionTool.feedback(null);
         if (anchors.dragging()) {
             if (!second) {
                 return;
             }
-            if (client.options.keyAttack.isDown()) {
-                anchors.cancelDrag();
+            stopDrag(client, anchors, attack);
+            if (attack) {
                 return;
             }
-
-            anchors.finishDrag();
         }
-        if (!second && client.options.keyAttack.isDown() && SelectionTool.grab(client)) {
+        if (!second && attack && SelectionTool.grab(client)) {
             return;
         }
 
-        target(client, anchors, second, hit);
-    }
-
-    static double reach(Minecraft client) {
-        return Capability.INFINITE_REACH.isEnabled()
-                ? Math.max(128, client.options.getEffectiveRenderDistance() * 16)
-                : client.player.blockInteractionRange() + 2;
-    }
-
-    static boolean inReach(BlockPos pos) {
-        var client = Minecraft.getInstance();
-        return client.player != null && new AABB(pos)
-                .distanceToSqr(client.player.getEyePosition()) <= Math.pow(reach(client), 2);
-    }
-
-    static BlockPos aim(Minecraft client, boolean air) {
-        return aim(client, air, client.hitResult);
-    }
-
-    private static BlockPos aim(Minecraft client, boolean air, HitResult target) {
-        Vec3 eye = client.player.getEyePosition();
-        Vec3 ray = client.player.getViewVector(1f);
-        if (!air) {
-            // Axiom starts its search one cell past the world entry point when flying below the floor.
-            boolean outside = eye.y < client.level.getMinY() || eye.y >= client.level.getMaxY() + 1;
-            double reach = reach(client);
-            BlockPos selected = target instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK
-                    && block.getLocation().distanceToSqr(eye) <= reach * reach && inReach(block.getBlockPos())
-                            ? block.getBlockPos()
-                            : null;
-            if (selected != null && !outside) {
-                return selected;
-            }
-
-            var hit = client.level.clip(new ClipContext(eye, eye.add(ray.scale(reach)), ClipContext.Block.OUTLINE,
-                    client.player.isUnderWater() ? ClipContext.Fluid.NONE : ClipContext.Fluid.WATER, client.player));
-            return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : selected;
-        }
-        return BlockPos.containing(eye.add(ray.scale(SelectionTool.distance())));
-    }
-
-    private static void target(Minecraft client, Anchors anchors, boolean second, HitResult hit) {
-        BlockPos point = aim(client, Minecraft.getInstance().hasAltDown(), hit);
+        boolean air = client.hasAltDown();
+        var point = SelectionTool.aim(client, air);
         if (point == null) {
             return;
         }
         if (!Anchors.selectable(point)) {
-            feedback(client, "atelier.hint.out_of_bounds");
+            SelectionTool.feedback("atelier.hint.out_of_bounds");
             return;
         }
         if (second) {
             if (!anchors.extend(point)) {
-                feedback(client, "message.atelier.no_point");
+                SelectionTool.feedback(anchors.extendablePoint() == null
+                        ? "message.atelier.no_point"
+                        : "atelier.hint.selection_blocked");
             }
-        } else if (client.options.keyAttack.isDown()) {
-            anchors.begin(point);
-            if (Minecraft.getInstance().hasAltDown()) {
+        } else if (attack) {
+            if (!anchors.begin(point)) {
+                SelectionTool.feedback("atelier.hint.selection_blocked");
+            } else if (air) {
                 anchors.holdAir();
             }
-        } else {
-            anchors.add(point);
-        }
-    }
-
-    private static void feedback(Minecraft client, String key) {
-        if (SelectionTool.active(client)
-                && !ScratchSpace.isScratch(client.level.dimension())) {
-            SelectionTool.feedback(key);
-        } else {
-            client.gui.hud.setOverlayMessage(Component.translatable(key).withColor(Panel.AQUA & 0xffffff), false);
+        } else if (!anchors.add(point)) {
+            SelectionTool.feedback("atelier.hint.selection_blocked");
         }
     }
 }

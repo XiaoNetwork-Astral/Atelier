@@ -1,5 +1,6 @@
 package me.bluefunny.atelier.client.ui;
 
+import java.util.Objects;
 import java.util.UUID;
 
 import com.google.gson.JsonObject;
@@ -7,13 +8,28 @@ import com.google.gson.JsonObject;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
 
+import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.DraftLabel;
+import me.bluefunny.atelier.protocol.Values;
 
 abstract class ManagementPage extends Window {
-    record Owner(UUID id, String name) {
+    private static final long CONFIRM_DELAY = 300_000_000L;
+    private static final long CONFIRM_TIMEOUT = 10_000_000_000L;
+
+    record Owner(UUID id, String name, boolean online) {
+        Owner(UUID id, String name) {
+            this(id, name, true);
+        }
+
+        int color() {
+            return online ? Panel.GREEN : 0xffa0a0a0;
+        }
     }
 
     protected ManagementSearch search = new ManagementSearch();
@@ -103,6 +119,10 @@ abstract class ManagementPage extends Window {
         statusColumn = Math.max(statusColumn, Math.max(font.width(primary), font.width(secondary)));
     }
 
+    protected final int statusLeft(Button row, String primary) {
+        return row.getX() + row.getWidth() - 28 - Math.max(statusColumn, font.width(primary));
+    }
+
     protected final int metadata(GuiGraphicsExtractor g, Button row, int mx, int my,
             int accent, String primary, String secondary, String link, JsonObject draft) {
         int left = row.getX();
@@ -114,7 +134,8 @@ abstract class ManagementPage extends Window {
             Panel.Icon.NEXT.draw(g, right - 10, center, row.isHoveredOrFocused() ? tint(Panel.AQUA) : muted);
         }
 
-        int width = Math.max(statusColumn, font.width(primary));
+        int end = statusLeft(row, primary);
+        int width = right - 28 - end;
         int middle = right - 23 - width / 2;
         Panel.Shape.PANE.fill(g, middle - width / 2 - 5, center - (secondary.isEmpty() ? 7 : 12),
                 width + 10, secondary.isEmpty() ? 14 : 24, tint(Panel.CANVAS));
@@ -124,7 +145,6 @@ abstract class ManagementPage extends Window {
             g.text(font, secondary, middle - font.width(secondary) / 2, center + 2, muted, false);
         }
 
-        int end = right - 28 - width;
         if (link.isEmpty()) {
             return end;
         }
@@ -154,6 +174,13 @@ abstract class ManagementPage extends Window {
     protected boolean admin;
     private final String kind;
     private Owner owner;
+    private int ownerVersion;
+
+    protected record Scope(ClientPacketListener connection, ClientLevel world, UUID player, int ownerVersion) {
+    }
+
+    protected record Confirmation<T>(Scope scope, T target, long readyAt, long deadline) {
+    }
 
     ManagementPage(String title, Screen parent, String kind) {
         super(Component.translatable(title), parent);
@@ -167,14 +194,77 @@ abstract class ManagementPage extends Window {
     protected final void target(JsonObject request) {
         if (owner != null) {
             request.addProperty("owner", owner.id().toString());
+            if (!owner.online()) {
+                request.addProperty("offline", true);
+            }
+        }
+    }
+
+    protected final boolean updateOwnerPresence(JsonObject reply) {
+        if (owner == null || reply == null) {
+            return false;
+        }
+
+        boolean online = Values.flag(reply, "online", owner.online());
+        if (owner.online() == online) {
+            return false;
+        }
+
+        changeOwner(new Owner(owner.id(), owner.name(), online));
+        return true;
+    }
+
+    protected final Scope scope() {
+        var player = minecraft.player;
+        return player == null
+                ? null
+                : new Scope(minecraft.getConnection(), AtelierClient.workLevel(), player.getUUID(), ownerVersion);
+    }
+
+    protected final boolean current(Scope scope) {
+        var player = minecraft.player;
+        return scope != null && player != null && scope.connection() == minecraft.getConnection()
+                && scope.player().equals(player.getUUID()) && AtelierClient.inWorkLevel(scope.world())
+                && scope.ownerVersion() == ownerVersion && present();
+    }
+
+    protected final <T> Confirmation<T> confirm(T target) {
+        long now = System.nanoTime();
+        return new Confirmation<>(scope(), target, now + CONFIRM_DELAY, now + CONFIRM_TIMEOUT);
+    }
+
+    protected final boolean valid(Confirmation<?> confirmation) {
+        return confirmation != null && System.nanoTime() - confirmation.deadline() < 0
+                && current(confirmation.scope());
+    }
+
+    protected final Panel.Action removal(String label, Confirmation<?> armed, boolean locked, Runnable action) {
+        if (armed == null || locked) {
+            return Panel.removal(label, false, locked, action);
+        }
+
+        // A list redraw must not start the confirmation's click guard over.
+        return Panel.icon(0, 0, label, Panel.Icon.CHECK, () -> {
+            if (minecraft.hasShiftDown() || System.nanoTime() - armed.readyAt() >= 0) {
+                action.run();
+            }
+        }).tonal().danger(true);
+    }
+
+    protected final void rebuildList() {
+        var focused = getFocused();
+        rebuildWidgets();
+        if (focused instanceof ManagementSearch.Input && children().contains(focused)) {
+            setFocused(focused);
         }
     }
 
     protected final void changeOwner(Owner next) {
-        if (!present()) {
+        if (!present() || Objects.equals(owner, next)) {
             return;
         }
         owner = next;
+        ownerVersion++;
         search = new ManagementSearch();
         page = 0;
         pages = 1;
@@ -223,6 +313,7 @@ abstract class ManagementPage extends Window {
         addRenderableWidget(
                 search.field(this, font, x + w / 2, y + Panel.HEADER_Y, w - w / 2 - Panel.ICON_END - Panel.GAP, () -> {
                     page = 0;
+                    pages = 1;
                     resetPage(false);
                     rebuildWidgets();
                 }));
@@ -263,8 +354,9 @@ abstract class ManagementPage extends Window {
             Panel.divisions(g, x, y, w, h, opacity);
         }
 
-        if (delegated()) {
-            ownerFrame(g, font, x, y, w, h, owner.name(), opacity);
+        var decoration = decoration();
+        if (decoration != null) {
+            decoration.render(g, opacity);
             return;
         }
         var icon = kind.equals("scratch") ? Panel.Icon.LAYERS : Panel.Icon.BOX;
@@ -285,12 +377,43 @@ abstract class ManagementPage extends Window {
         return delegated() ? OWNER_TOP : super.topMargin();
     }
 
-    static void ownerFrame(GuiGraphicsExtractor g, Font font, int left, int top, int width, int height, String owner,
-            float opacity) {
-        int color = Panel.alpha(OWNER_COLOR, opacity);
-        String label = Panel.fit(font, owner, width - 8);
-        Panel.outline(g, left - 3, top - 3, width + 6, height + 6, color);
-        Panel.surface(g, left - 3, top - 13, font.width(label) + 10, 11, color, true, false);
-        g.text(font, label, left + 2, top - 11, Panel.alpha(0xff221709, opacity), false);
+    @Override
+    protected final OwnerFrame decoration() {
+        return delegated() ? OwnerFrame.of(font, x, y, w, h, owner, kind.equals("selection")) : null;
+    }
+
+    record OwnerFrame(Font font, String label, int left, int top, int width, int height, int tabWidth, int ink,
+            int tab)
+            implements
+                Decoration {
+
+        private static final int TAB_RISE = 10;
+        private static final int TAB_HEIGHT = 11;
+
+        static OwnerFrame of(Font font, int left, int top, int width, int height, Owner owner, boolean presence) {
+            String label = Panel.fit(font, owner.name(), width - 8);
+            int ink = presence ? owner.color() : 0xff221709;
+            int tab = presence ? Panel.SURFACE : OWNER_COLOR;
+            return new OwnerFrame(font, label, left - 3, top - 3, width + 6, height + 6, font.width(label) + 10,
+                    ink, tab);
+        }
+
+        @Override
+        public ScreenRectangle bounds() {
+            return new ScreenRectangle(left, top - TAB_RISE, Math.max(width, tabWidth), height + TAB_RISE);
+        }
+
+        @Override
+        public void rectangles(Panel.Rects rects) {
+            Panel.outline(left, top, width, height, rects);
+            Panel.surfaceShape(tabWidth, TAB_HEIGHT).bands(left, top - TAB_RISE, tabWidth, TAB_HEIGHT,
+                    true, false, rects);
+        }
+
+        void render(GuiGraphicsExtractor g, float opacity) {
+            Panel.outline(g, left, top, width, height, Panel.alpha(OWNER_COLOR, opacity));
+            Panel.surface(g, left, top - TAB_RISE, tabWidth, TAB_HEIGHT, Panel.alpha(tab, opacity), true, false);
+            g.text(font, label, left + 5, top - TAB_RISE + 2, Panel.alpha(ink, opacity), false);
+        }
     }
 }

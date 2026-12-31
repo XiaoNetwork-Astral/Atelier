@@ -1,6 +1,7 @@
 package me.bluefunny.atelier.client.ui;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
@@ -21,7 +22,13 @@ import me.bluefunny.atelier.client.AtelierClient;
 
 /** The front window is Minecraft's screen. Other windows keep their widgets and drafts. */
 abstract class Window extends Screen {
-    private List<Window> windows = new ArrayList<>();
+    private static final class Group {
+        final List<Window> windows = new ArrayList<>();
+        Screen fallback;
+        Screen modal;
+    }
+
+    private Group group = new Group();
     private Window dragParent;
     private long opened;
     private long refreshed;
@@ -30,12 +37,12 @@ abstract class Window extends Screen {
     private Motion.Origin origin = Motion.Origin.CENTER;
     private Motion.Origin trigger;
     private boolean framed;
+    private boolean presented;
+    private ScreenRectangle openingSurface;
     private WindowTips tips;
 
-    final void replacePage(Window next) {
-        var chat = find(AtelierScreen.class);
-        dismiss(false);
-        chat.open(next);
+    private List<Window> windows() {
+        return group.windows;
     }
 
     protected float opacity = 1;
@@ -54,14 +61,20 @@ abstract class Window extends Screen {
     }
 
     final void hideForHud() {
+        if (minecraft.gui.screen() != this) {
+            return;
+        }
+
         var workspace = AtelierClient.session().workspace();
-        for (var window : windows) {
-            window.blurred = System.nanoTime();
+        long now = System.nanoTime();
+        for (var window : windows()) {
+            window.blurred = now;
             window.dragging = false;
             window.dragParent = null;
             window.closeMenu();
             if (window instanceof AtelierScreen chat) {
                 chat.cancelQueueEdit();
+                window.refreshOnRaise = true;
             }
         }
 
@@ -70,38 +83,175 @@ abstract class Window extends Screen {
     }
 
     final void discard() {
-        for (var window : windows) {
+        for (var window : windows()) {
             window.dispose();
         }
-        windows.clear();
+        windows().clear();
+        group.modal = null;
+        AtelierClient.session().workspace().dismissed(this, null);
     }
 
     final void hud(GuiGraphicsExtractor g) {
-        var page = activePage();
-        boolean covered = !minecraft.gui.hud.isHidden() && page != null;
-        var stack = new ArrayList<Window>();
-        for (var window : windows) {
-            if (minecraft.gui.hud.isHidden() && !(window instanceof AtelierScreen)
-                    || window.embedded() && window != page) {
+        long now = System.nanoTime();
+        boolean hidden = minecraft.gui.hud.isHidden();
+        var exit = hidden ? null : AtelierClient.session().workspace().exit();
+        var exitBounds = exit == null ? null : exit.bounds(now);
+        drawStack(g, null, hidden ? null : activePage(), hidden, null, exitBounds, 0f, now);
+        if (exitBounds != null) {
+            exit.render(g, exitBounds, now);
+        }
+    }
+
+    private boolean visible(Window page, boolean hidden) {
+        return hidden ? this instanceof AtelierScreen : !embedded() || this == page;
+    }
+
+    protected interface Decoration {
+        ScreenRectangle bounds();
+
+        void rectangles(Panel.Rects rects);
+    }
+
+    protected Decoration decoration() {
+        return null;
+    }
+
+    private Geometry geometry(ScreenRectangle opening) {
+        if (opening != null) {
+            return Geometry.of(opening, Panel.Shape.WINDOW, opening, null);
+        }
+        var frame = frameBounds();
+        boolean pane = embedded();
+        var body = pane
+                ? new ScreenRectangle(frameX + Panel.GAP, frameY, frameWidth - 2 * Panel.GAP,
+                        frameHeight - Panel.GAP)
+                : frame;
+        return Geometry.of(body, pane ? Panel.Shape.PANE : Panel.Shape.WINDOW, frame, decoration());
+    }
+
+    private record Geometry(ScreenRectangle body, Panel.Shape shape, ScreenRectangle bounds, Decoration decoration) {
+        static Geometry of(ScreenRectangle body, Panel.Shape shape, ScreenRectangle frame, Decoration decoration) {
+            int left = frame.left();
+            int top = frame.top();
+            int right = frame.right();
+            int bottom = frame.bottom() + shadowOffset(shape);
+            if (decoration != null) {
+                var extra = decoration.bounds();
+                left = Math.min(left, extra.left());
+                top = Math.min(top, extra.top());
+                right = Math.max(right, extra.right());
+                bottom = Math.max(bottom, extra.bottom());
+            }
+            return new Geometry(body, shape, new ScreenRectangle(left, top, right - left, bottom - top), decoration);
+        }
+
+        private static int shadowOffset(Panel.Shape shape) {
+            return shape == Panel.Shape.WINDOW ? Panel.SHADOW_OFFSET : 0;
+        }
+
+        void cover(Mask mask) {
+            if (!mask.intersects(bounds)) {
+                return;
+            }
+            int shadow = shadowOffset(shape);
+            shape.bands(body.left(), body.top(), body.width(), body.height(), true, true, mask);
+            if (shadow != 0) {
+                shape.bands(body.left(), body.top() + shadow, body.width(), body.height(), true, true, mask);
+            }
+            if (decoration != null) {
+                decoration.rectangles(mask);
+            }
+        }
+
+        boolean interactiveAt(int x, int y) {
+            return shape.contains(body, x, y);
+        }
+
+        boolean blocksAt(int x, int y) {
+            if (!Panel.Shape.RECT.contains(bounds, x, y)) {
+                return false;
+            }
+            int shadow = shadowOffset(shape);
+            if (shadow != 0 && shape.contains(body, x, y - shadow)) {
+                return true;
+            }
+            if (decoration == null) {
+                return false;
+            }
+            var point = new Point(x, y);
+            decoration.rectangles(point);
+            return point.covered;
+        }
+
+        static boolean surfaceAt(ScreenRectangle body, Panel.Shape shape, int x, int y) {
+            int shadow = shadowOffset(shape);
+            return shape.contains(body, x, y) || shadow != 0 && shape.contains(body, x, y - shadow);
+        }
+    }
+
+    private static final class Point implements Panel.Rects {
+        final int x;
+        final int y;
+        boolean covered;
+
+        Point(int x, int y) {
+            this.x = x;
+            this.y = y;
+        }
+
+        @Override
+        public void add(int left, int top, int right, int bottom) {
+            covered |= x >= left && x < right && y >= top && y < bottom;
+        }
+    }
+
+    private void syncStack(int width, int height, Window page, boolean hidden) {
+        for (var window : windows()) {
+            if (window.visible(page, hidden)) {
+                window.syncSize(width, height);
+            }
+        }
+
+        if (!hidden && page != null) {
+            page.syncEmbeddedLayout();
+        }
+    }
+
+    private void drawStack(GuiGraphicsExtractor g, Window front, Window page, boolean hidden, ScreenRectangle opening,
+            ScreenRectangle exit, float delta, long now) {
+        syncStack(g.guiWidth(), g.guiHeight(), page, hidden);
+        var stack = windows();
+        var layers = new Geometry[stack.size()];
+        for (int i = 0; i < layers.length; i++) {
+            var window = stack.get(i);
+            if (window.visible(page, hidden)) {
+                layers[i] = window.geometry(window == front ? opening : null);
+            }
+        }
+        var outgoing = exit == null ? null : Geometry.of(exit, Panel.Shape.WINDOW, exit, null);
+        for (int i = 0; i < layers.length; i++) {
+            var lower = stack.get(i);
+            if (lower == front || layers[i] == null) {
                 continue;
             }
 
-            window.syncSize(g.guiWidth(), g.guiHeight());
-            stack.add(window);
-        }
-        for (int i = 0; i < stack.size(); i++) {
-            var window = stack.get(i);
-            var area = new ScreenRectangle(window.frameX, window.frameY, window.frameWidth,
-                    window.frameHeight + Panel.SHADOW_OFFSET);
-            var clips = visibleParts(area, stack, i + 1);
+            var mask = new Mask(layers[i].bounds());
+            for (int j = i + 1; j < layers.length; j++) {
+                if (layers[j] != null) {
+                    layers[j].cover(mask);
+                }
+            }
+            if (outgoing != null) {
+                outgoing.cover(mask);
+            }
+            var clips = mask.retain(null);
             if (clips == null) {
-                window.drawHud(g, covered);
+                lower.paintBelow(g, front, page, delta, now);
             } else {
                 for (var clip : clips) {
-                    g.enableScissor(clip.left(), clip.top(), clip.left() + clip.width(), clip.top() + clip.height());
-
+                    g.enableScissor(clip.left(), clip.top(), clip.right(), clip.bottom());
                     try {
-                        window.drawHud(g, covered);
+                        lower.paintBelow(g, front, page, delta, now);
                     } finally {
                         g.disableScissor();
                     }
@@ -112,106 +262,145 @@ abstract class Window extends Screen {
         }
     }
 
-    private void drawHud(GuiGraphicsExtractor g, boolean covered) {
-        if (this instanceof AtelierScreen chat) {
-            chat.hudChat(g, covered);
-        } else {
-            dim(g, 0f);
-        }
+    static List<ScreenRectangle> cutLayer(ScreenRectangle area, List<ScreenRectangle> clips,
+            ScreenRectangle cover, Panel.Shape shape) {
+        var mask = new Mask(area);
+        Geometry.of(cover, shape, cover, null).cover(mask);
+        return mask.retain(clips);
     }
 
-    // Cut holes in the lower layer. An opaque fill over the overlap would also hide the world.
-    static List<ScreenRectangle> visibleParts(ScreenRectangle frame, List<Window> stack, int next) {
-        List<ScreenRectangle> parts = null;
-        for (int i = next; i < stack.size(); i++) {
-            var upper = stack.get(i);
-            if (upper.embedded()) {
-                continue;
-            }
+    // Sweep the union by rectangle edges; identical gaps in successive bands share one scissor.
+    private static final class Mask implements Panel.Rects {
+        private static final Comparator<ScreenRectangle> FROM_LEFT = Comparator.comparingInt(ScreenRectangle::left);
 
-            var cover = upper.frameBounds();
-            if (frame.intersection(cover) == null) {
-                continue;
+        private final ScreenRectangle area;
+        private final List<ScreenRectangle> covered = new ArrayList<>();
+
+        Mask(ScreenRectangle area) {
+            this.area = area;
+        }
+
+        boolean intersects(ScreenRectangle bounds) {
+            return area.left() < bounds.right() && bounds.left() < area.right()
+                    && area.top() < bounds.bottom() && bounds.top() < area.bottom();
+        }
+
+        @Override
+        public void add(int left, int top, int right, int bottom) {
+            left = Math.max(left, area.left());
+            top = Math.max(top, area.top());
+            right = Math.min(right, area.right());
+            bottom = Math.min(bottom, area.bottom());
+            if (left < right && top < bottom) {
+                covered.add(new ScreenRectangle(left, top, right - left, bottom - top));
             }
-            var retained = new ArrayList<ScreenRectangle>();
-            for (var part : parts == null ? List.of(frame) : parts) {
-                var cut = part.intersection(cover);
-                if (cut == null) {
-                    retained.add(part);
-                    continue;
+        }
+
+        List<ScreenRectangle> retain(List<ScreenRectangle> clips) {
+            if (covered.isEmpty() || clips != null && clips.isEmpty()) {
+                return clips;
+            }
+            covered.sort(FROM_LEFT);
+            var spans = new ArrayList<Span>();
+            var previous = new Span[covered.size() + 1];
+            var current = new Span[previous.length];
+            if (clips == null) {
+                retain(area, spans, previous, current);
+            } else {
+                for (var clip : clips) {
+                    retain(clip, spans, previous, current);
                 }
+            }
+            var retained = new ArrayList<ScreenRectangle>(spans.size());
+            for (var span : spans) {
+                retained.add(new ScreenRectangle(span.left, span.top, span.right - span.left,
+                        span.bottom - span.top));
+            }
+            return retained;
+        }
 
+        private void retain(ScreenRectangle part, List<Span> spans, Span[] previous, Span[] current) {
+            int count = 0;
+            int size = covered.size();
+            for (int y = part.top(); y < part.bottom();) {
+                int next = part.bottom();
+                for (int i = 0; i < size; i++) {
+                    var box = covered.get(i);
+                    if (box.right() > part.left() && box.left() < part.right() && box.bottom() > y) {
+                        next = Math.min(next, box.top() > y ? box.top() : box.bottom());
+                    }
+                }
                 int left = part.left();
-                int top = part.top();
-                int right = left + part.width();
-                int bottom = top + part.height();
-                int x = cut.left() + cut.width();
-                int y = cut.top() + cut.height();
-                if (top < cut.top()) {
-                    retained.add(new ScreenRectangle(left, top, part.width(), cut.top() - top));
+                int matched = 0;
+                int updated = 0;
+                for (int i = 0; i <= size; i++) {
+                    var box = i < size ? covered.get(i) : null;
+                    if (box != null && (box.top() > y || box.bottom() <= y || box.right() <= left)) {
+                        continue;
+                    }
+                    int right = box == null ? part.right() : Math.min(part.right(), box.left());
+                    if (left < right) {
+                        while (matched < count && previous[matched].left < left) {
+                            matched++;
+                        }
+                        Span span;
+                        if (matched < count && previous[matched].left == left && previous[matched].right == right) {
+                            span = previous[matched];
+                            span.bottom = next;
+                        } else {
+                            span = new Span(left, y, right, next);
+                            spans.add(span);
+                        }
+                        current[updated++] = span;
+                    }
+                    if (box == null) {
+                        break;
+                    }
+                    left = box.right();
+                    if (left >= part.right()) {
+                        break;
+                    }
                 }
-
-                if (y < bottom) {
-                    retained.add(new ScreenRectangle(left, y, part.width(), bottom - y));
-                }
-                if (left < cut.left()) {
-                    retained.add(new ScreenRectangle(left, cut.top(), cut.left() - left, cut.height()));
-                }
-
-                if (x < right) {
-                    retained.add(new ScreenRectangle(x, cut.top(), right - x, cut.height()));
-                }
-
-                Panel.Shape.WINDOW.retainCorners(cover, cut, retained);
+                var swap = previous;
+                previous = current;
+                current = swap;
+                count = updated;
+                y = next;
             }
-            parts = retained;
         }
 
-        return parts;
+        private static final class Span {
+            final int left;
+            final int top;
+            final int right;
+            int bottom;
+
+            Span(int left, int top, int right, int bottom) {
+                this.left = left;
+                this.top = top;
+                this.right = right;
+                this.bottom = bottom;
+            }
+        }
     }
 
-    // Preserve the world through faded panels, but never show text from two stacked windows at once.
-    private void coverBelow(GuiGraphicsExtractor g) {
-        if (embedded() || minecraft.gui.hud.isHidden()) {
+    private void paintBelow(GuiGraphicsExtractor g, Window front, Window page, float delta, long now) {
+        if (front == null && this instanceof AtelierScreen chat) {
+            chat.hudChat(g, page != null);
             return;
         }
-        var background = AtelierClient.session().workspace().hudWindows(minecraft);
-        if (background != null && background.windows != windows) {
-            coverBelow(g, background.windows);
-        }
 
-        coverBelow(g, windows);
-    }
-
-    private void coverBelow(GuiGraphicsExtractor g, List<Window> stack) {
-        for (var lower : stack) {
-            if (lower == this) {
-                break;
-            }
-            if (lower.embedded() && lower != lower.activePage()) {
-                continue;
-            }
-
-            int left = Math.max(frameX, lower.frameX);
-            int top = Math.max(frameY, lower.frameY);
-            int right = Math.min(frameX + frameWidth, lower.frameX + lower.frameWidth);
-            int bottom = Math.min(frameY + frameHeight, lower.frameY + lower.frameHeight);
-            if (left < right && top < bottom) {
-                g.enableScissor(left, top, right, bottom);
-                Panel.Shape.WINDOW.fill(g, frameX, frameY, frameWidth, frameHeight, Panel.CANVAS);
-                g.disableScissor();
-            }
-        }
-    }
-
-    private void dim(GuiGraphicsExtractor g, float delta) {
-        float progress = Math.clamp((System.nanoTime() - blurred) / 260_000_000f, 0f, 1f);
-        opacity = 1 - .55f * progress * (2 - progress);
+        opacity = front != null && front == page && this instanceof AtelierScreen ? 1 : 1 - dimAmount(now);
         try {
             paint(g, -1, -1, delta);
         } finally {
             opacity = 1;
         }
+    }
+
+    private float dimAmount(long now) {
+        float progress = Math.clamp((now - blurred) / 260_000_000f, 0f, 1f);
+        return .55f * progress * (2 - progress);
     }
 
     protected final void refreshContent() {
@@ -229,17 +418,18 @@ abstract class Window extends Screen {
     // Keep outgoing content visual only. Never keep credential forms for the exit transition.
     record Exit(int x, int y, int w, int h, long start, Motion.Origin origin, float extent, float alpha,
             BiConsumer<GuiGraphicsExtractor, Float> outgoing) {
-        boolean render(GuiGraphicsExtractor g) {
-            float t = Motion.progress(System.nanoTime() - start, Motion.CLOSE);
-            if (t >= 1) {
-                return false;
-            }
+        ScreenRectangle bounds(long now) {
+            float t = Motion.progress(now - start, Motion.CLOSE);
+            return alpha <= 0 || t >= 1 ? null : origin.bounds(x, y, w, h, extent * (1 - t * t));
+        }
 
-            float opacity = alpha * (1 - Motion.fade(t));
+        void render(GuiGraphicsExtractor g, ScreenRectangle box, long now) {
+            float opacity = alpha * (1 - Motion.fade(Motion.progress(now - start, Motion.CLOSE)));
             g.nextStratum();
-            origin.panel(g, x, y, w, h, extent * (1 - t * t), opacity,
-                    outgoing == null ? null : () -> outgoing.accept(g, opacity));
-            return true;
+            paintSurface(g, box, opacity);
+            if (outgoing != null && opacity >= .02f) {
+                clipSurface(g, box, () -> outgoing.accept(g, opacity));
+            }
         }
     }
 
@@ -264,10 +454,6 @@ abstract class Window extends Screen {
         tooltipY = y;
     }
 
-    final int noticeTop(int left, int stackHeight) {
-        return noticeTop(left, stackHeight, 7);
-    }
-
     final int noticeTop(int left, int stackHeight, int top) {
         if (guiding() || menuOpen() || !closingMenu.isEmpty()) {
             return -1;
@@ -276,8 +462,8 @@ abstract class Window extends Screen {
         while (top + stackHeight <= height) {
             int next = top;
 
-            for (var window : windows) {
-                if (!window.embedded() || window == page) {
+            for (var window : windows()) {
+                if (window.visible(page, false)) {
                     next = Math.max(next, window.afterObstacles(left, top, stackHeight));
                 }
             }
@@ -318,16 +504,14 @@ abstract class Window extends Screen {
         return top;
     }
 
-    private Screen fallback;
-
     Window(Component title, Screen parent) {
         super(title);
-        windows.add(this);
-        fallback = parent;
+        windows().add(this);
+        group.fallback = parent;
     }
 
     final <T extends Window> T find(Class<T> type) {
-        for (var window : windows) {
+        for (var window : windows()) {
             if (type.isInstance(window)) {
                 return type.cast(window);
             }
@@ -337,30 +521,69 @@ abstract class Window extends Screen {
     }
 
     protected final void resumeWindow() {
-        if (windows.isEmpty()) {
-            windows.add(this);
-        }
         opened = System.nanoTime() - Motion.OPEN;
         refreshed = 0;
     }
 
+    private Window matchingWindow(Window requested) {
+        var type = requested.getClass();
+        var target = requested.windowTarget();
+        for (var window : windows()) {
+            if (window.getClass() == type && window.windowTarget() == target) {
+                return window;
+            }
+        }
+        return null;
+    }
+
+    protected Object windowTarget() {
+        return null;
+    }
+
+    protected void reuse(Window request) {
+    }
+
     final void open(Window next) {
-        var existing = find(next.getClass());
+        var existing = matchingWindow(next);
         if (existing != null) {
+            if (existing != next) {
+                existing.reuse(next);
+            }
             existing.raise();
             return;
         }
 
-        AtelierClient.session().workspace().exit(null);
         next.origin = trigger();
-        next.windows = windows;
-        next.fallback = null;
+        next.join(this);
         next.raise();
+    }
+
+    final void join(Window previous) {
+        if (previous.group == group) {
+            return;
+        }
+
+        var replaced = previous.matchingWindow(this);
+        if (replaced != null) {
+            replaced.dismiss(false);
+        }
+        var incoming = group;
+        var earlier = previous.group;
+        for (var window : incoming.windows) {
+            earlier.windows.add(window);
+            window.group = earlier;
+        }
+        var fallback = incoming.fallback;
+        if (fallback != null && !(fallback instanceof Window owner && owner.group == earlier)) {
+            earlier.fallback = fallback;
+        }
     }
 
     // A page replaces the chat body even while a separate floating window has focus.
     final Window activePage() {
-        for (var candidate : windows.reversed()) {
+        var stack = windows();
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            var candidate = stack.get(i);
             if (candidate.embedded()) {
                 return candidate;
             }
@@ -377,26 +600,34 @@ abstract class Window extends Screen {
                 && widget.getY() < frameY + frameHeight && widget.getY() + widget.getHeight() > frameY;
     }
 
-    private void raise() {
-        if (this instanceof AtelierScreen) {
-            for (var window : List.copyOf(windows)) {
-                if (window.embedded()) {
-                    window.dismiss(false);
-                }
-            }
-        }
-
-        if (this == Minecraft.getInstance().gui.screen()) {
+    final void raise() {
+        var client = Minecraft.getInstance();
+        var current = client.gui.screen();
+        if (current == this) {
             return;
         }
-        var current = windows.getLast();
-        current.blurred = System.nanoTime();
-        windows.remove(this);
-        windows.add(this);
-        current.switchTo(this);
+
+        // Keep widget focus, selections and scroll positions on a focus-only change.
+        var size = client.getWindow();
+        reusing = !refreshOnRaise && width == size.getGuiScaledWidth() && height == size.getGuiScaledHeight();
+        try {
+            if (current instanceof Window window && window.group == group) {
+                window.blurred = System.nanoTime();
+                window.switchTo(this);
+            } else {
+                client.gui.setScreen(this);
+            }
+        } finally {
+            reusing = false;
+        }
+
+        if (embedded()) {
+            syncEmbeddedLayout();
+        }
     }
 
     final void switchTo(Screen next) {
+        group.modal = next instanceof Window || next == group.fallback ? null : next;
         switching = true;
         try {
             minecraft.gui.setScreen(next);
@@ -411,8 +642,10 @@ abstract class Window extends Screen {
     }
 
     protected final boolean present() {
-        return !windows.isEmpty() && (minecraft.gui.screen() == windows.getLast()
-                || AtelierClient.session().workspace().suspended(windows.getLast())) && windows.contains(this);
+        var stack = windows();
+        var current = minecraft.gui.screen();
+        return !stack.isEmpty() && (current == stack.getLast() || group.modal != null && current == group.modal
+                || AtelierClient.session().workspace().suspended(stack.getLast())) && stack.contains(this);
     }
 
     @Override
@@ -428,41 +661,63 @@ abstract class Window extends Screen {
     }
 
     protected final void dismiss(boolean animate) {
-        if (!windows.remove(this)) {
+        var stack = windows();
+        if (!stack.remove(this)) {
             return;
         }
-        if (animate && !embedded() && minecraft.gui.screen() == this && frameWidth > 0) {
+        if (animate && presented && !embedded() && minecraft.gui.screen() == this && frameWidth > 0) {
             refreshed = 0;
             long now = System.nanoTime();
-            float t = Motion.progress(now - opened, Motion.OPEN);
+            float t = openingProgress(now);
             AtelierClient.session().workspace().exit(new Exit(frameX, frameY, frameWidth, frameHeight, now,
-                    origin, Motion.spring(t), Motion.fade(t * 2),
+                    origin, Motion.spring(t), focusOpacity(now) * Motion.fade(t * 2),
                     this instanceof ConnectionScreen settings && settings.form != null
                             ? null
                             : (g, alpha) -> paintContents(g, -1, -1, 0f, alpha)));
         }
 
+        if (this instanceof AtelierScreen) {
+            for (int i = stack.size() - 1; i >= 0; i--) {
+                if (stack.get(i).embedded()) {
+                    stack.remove(i).dispose();
+                }
+            }
+        }
+
         dispose();
+        var remaining = stack.isEmpty() ? null : stack.getLast();
+        AtelierClient.session().workspace().dismissed(this, remaining);
         if (minecraft.gui.screen() == this) {
-            switchTo(windows.isEmpty() ? fallback : windows.getLast());
+            if (remaining == null) {
+                switchTo(group.fallback);
+            } else {
+                // A closed child may have changed the data behind its parent's controls.
+                remaining.refreshOnRaise = true;
+                remaining.raise();
+            }
         }
     }
 
     @Override
     public final void added() {
-        if (this instanceof AtelierScreen) {
-            AtelierClient.session().workspace().suspend(null);
-        }
-
-        if (windows.isEmpty()) {
-            windows.add(this);
-        }
+        tips = null;
+        AtelierClient.session().workspace().activate(this);
+        var stack = windows();
+        stack.remove(this);
+        stack.add(this);
+        group.modal = null;
+        openingSurface = null;
+        refreshOnRaise = false;
         if (opened == 0) {
+            AtelierClient.session().workspace().exit(null);
             opened = System.nanoTime();
-        } else if (blurred != 0 && !(this instanceof AtelierScreen)) {
-            raised = System.nanoTime();
-            float t = Math.clamp((raised - blurred) / 260_000_000f, 0f, 1f);
-            raisedFrom = .55f * t * (2 - t);
+        } else if (blurred != 0) {
+            if (this instanceof AtelierScreen chat) {
+                chat.resume();
+            } else {
+                raised = System.nanoTime();
+                raisedFrom = dimAmount(raised);
+            }
             blurred = 0;
         }
     }
@@ -472,11 +727,7 @@ abstract class Window extends Screen {
         dragging = false;
         dragParent = null;
         if (!switching) {
-            for (var window : windows) {
-                window.dispose();
-            }
-
-            windows.clear();
+            discard();
         }
     }
 
@@ -486,8 +737,9 @@ abstract class Window extends Screen {
     protected final void place(int w, int h) {
         int left = (width - w) / 2;
         int top = (height - h) / 2;
-        if (windows.size() > 1) {
-            var previous = windows.get(Math.max(0, windows.indexOf(this) - 1));
+        var stack = windows();
+        if (stack.size() > 1) {
+            var previous = stack.get(Math.max(0, stack.indexOf(this) - 1));
             int after = previous.frameX + previous.frameWidth + 8;
             int before = previous.frameX - w - 8;
             if (after + w <= width - 4) {
@@ -507,7 +759,7 @@ abstract class Window extends Screen {
     }
 
     protected final void place(int w, int h, int x, int y) {
-        menu = null;
+        releaseMenu();
         frameWidth = w;
         frameHeight = h;
         if (preferredX < 0 || embedded()) {
@@ -516,9 +768,45 @@ abstract class Window extends Screen {
         }
 
         move(preferredX, preferredY);
+        if (embedded()) {
+            var chat = find(AtelierScreen.class);
+            var body = chat.detailBounds();
+            embeddedBody = body;
+            embeddedSpan = embeddedSpan(chat, body);
+        }
+    }
+
+    private ScreenRectangle embeddedBody;
+    private int embeddedSpan;
+
+    private int embeddedSpan(Window chat, ScreenRectangle body) {
+        return chat.frameX + chat.frameWidth - body.left();
+    }
+
+    private void syncEmbeddedLayout() {
+        var chat = find(AtelierScreen.class);
+        var body = chat.detailBounds(width, height);
+        int span = embeddedSpan(chat, body);
+        if (body == embeddedBody && span == embeddedSpan) {
+            return;
+        }
+
+        // Keep the live widgets when only the container's position changed.
+        var previous = embeddedBody;
+        int x = body.left();
+        int y = body.top();
+        if (previous != null && body.width() == previous.width() && body.height() == previous.height()
+                && span == embeddedSpan && x + frameWidth <= width - 4 && y + frameHeight <= height - 4) {
+            dragTo(x, y);
+            embeddedBody = body;
+            embeddedSpan = span;
+        } else {
+            rebuildWidgets();
+        }
     }
 
     private void move(int x, int y) {
+        openingSurface = null;
         frameX = Math.clamp(x, 4, Math.max(4, width - frameWidth - 4));
         int margin = topMargin();
         frameY = Math.clamp(y, margin, Math.max(margin, height - frameHeight - 4));
@@ -544,8 +832,35 @@ abstract class Window extends Screen {
         return false;
     }
 
-    private boolean contains(double x, double y) {
-        return x >= frameX && x < frameX + frameWidth && y >= frameY && y < frameY + frameHeight;
+    private record Hit(Window target) {
+        private static final Hit BLOCKED = new Hit(null);
+    }
+
+    private Hit hit(double x, double y) {
+        int px = (int) Math.floor(x);
+        int py = (int) Math.floor(y);
+        var exit = AtelierClient.session().workspace().exit();
+        var bounds = exit == null ? null : exit.bounds(System.nanoTime());
+        if (bounds != null && Geometry.surfaceAt(bounds, Panel.Shape.WINDOW, px, py)) {
+            return Hit.BLOCKED;
+        }
+
+        var page = activePage();
+        syncStack(width, height, page, false);
+        var stack = windows();
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            var window = stack.get(i);
+            if (window.visible(page, false)) {
+                var geometry = window.geometry(window == this ? openingSurface : null);
+                if (geometry.interactiveAt(px, py)) {
+                    return new Hit(window);
+                }
+                if (geometry.blocksAt(px, py)) {
+                    return Hit.BLOCKED;
+                }
+            }
+        }
+        return null;
     }
 
     protected void outside() {
@@ -568,9 +883,22 @@ abstract class Window extends Screen {
         closingMenu = menu.stream().filter(item -> item.visible).toList();
         closingProgress = menuProgress();
         menuChanged = System.nanoTime();
+        releaseMenu();
+    }
+
+    private void releaseMenu() {
+        if (menu == null) {
+            return;
+        }
+        // A rebuild may reuse fields instead of creating fresh controls.
+        for (var widget : disabledByMenu) {
+            widget.active = true;
+        }
+        disabledByMenu = null;
         menu = null;
     }
 
+    private List<AbstractWidget> disabledByMenu;
     private List<Panel.Action> menu;
     private int menuStart;
     private int menuRows;
@@ -578,10 +906,13 @@ abstract class Window extends Screen {
     private int menuWidth;
     private int menuHeight;
 
+    private boolean reusing;
+    private boolean refreshOnRaise;
+
     @Override
     protected void repositionElements() {
-        // LoadingOverlay reinitializes the screen after a resource reload, even at the same size.
-        if (menu == null || width != menuWidth || height != menuHeight) {
+        // A resource reload still reinitializes the screen when the size does not change.
+        if (!reusing && (menu == null || width != menuWidth || height != menuHeight)) {
             super.repositionElements();
         }
     }
@@ -625,8 +956,11 @@ abstract class Window extends Screen {
         int width = Math.min(frameWidth - 14, Math.max(108, widest));
         int left = Math.clamp(right - width, frameX + 7, frameX + frameWidth - width - 7);
 
+        releaseMenu();
+        disabledByMenu = new ArrayList<>();
         for (var child : children()) {
-            if (child instanceof AbstractWidget widget) {
+            if (child instanceof AbstractWidget widget && widget.active) {
+                disabledByMenu.add(widget);
                 widget.active = false;
             }
         }
@@ -673,7 +1007,8 @@ abstract class Window extends Screen {
     public boolean keyPressed(KeyEvent event) {
         int key = event.key();
         int mods = event.modifiers();
-        if (guiding() && tips.key(key)) {
+        if (guiding()) {
+            tips.key(key);
             return true;
         }
         if (menu == null && key == GLFW.GLFW_KEY_F
@@ -719,9 +1054,11 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        double x = event.x();
-        double y = event.y();
-        trigger = new Motion.Origin((int) x, (int) y);
+        if (minecraft.gui.hud.isHidden()) {
+            return true;
+        }
+
+        trigger = new Motion.Origin((int) event.x(), (int) event.y());
         try {
             return clickWindow(event, doubleClick);
         } finally {
@@ -730,12 +1067,70 @@ abstract class Window extends Screen {
     }
 
     private boolean clickWindow(MouseButtonEvent event, boolean doubleClick) {
+        if (guiding()) {
+            return clickFrame(event, doubleClick);
+        }
+
         double x = event.x();
         double y = event.y();
         int button = event.button();
-        if (guiding() && tips.click(event)) {
+
+        var hit = hit(x, y);
+        if (hit == Hit.BLOCKED) {
             return true;
         }
+        if (menu != null) {
+            return clickFrame(event, doubleClick);
+        }
+        if (hit == null) {
+            if (button == 0) {
+                outside();
+            }
+            return true;
+        }
+        var target = hit.target();
+        if (target != this) {
+            if (embedded() && target instanceof AtelierScreen && target.startDrag(x, y, button)) {
+                dragParent = target;
+                return true;
+            }
+            if (button == 0 && this instanceof ConversationManager manager
+                    && target instanceof AtelierScreen chat && chat.clickManager(manager, x, y)) {
+                return true;
+            }
+
+            target.raise();
+            target.trigger = trigger;
+            try {
+                return target.clickFrame(event, doubleClick);
+            } finally {
+                target.trigger = null;
+            }
+        }
+        return clickFrame(event, doubleClick);
+    }
+
+    private boolean startDrag(double x, double y, int button) {
+        if (button != 0 || embedded()
+                || y >= frameY + grip() || getChildAt(x, y).isPresent()) {
+            return false;
+        }
+
+        dragging = true;
+        grabX = x - frameX;
+        grabY = y - frameY;
+        return true;
+    }
+
+    private boolean clickFrame(MouseButtonEvent event, boolean doubleClick) {
+        if (guiding()) {
+            tips.click(event);
+            return true;
+        }
+
+        double x = event.x();
+        double y = event.y();
+        int button = event.button();
         if (menu != null) {
             for (var entry : menu) {
                 if (entry.isMouseOver(x, y)) {
@@ -745,40 +1140,7 @@ abstract class Window extends Screen {
 
             return closeMenu();
         }
-        if (!contains(x, y)) {
-            var page = activePage();
-            for (int i = windows.size() - 2; i >= 0; i--) {
-                var target = windows.get(i);
-                if ((!target.embedded() || target == page) && target.contains(x, y)) {
-                    if (embedded() && target instanceof AtelierScreen && button == 0
-                            && y < target.frameY + target.grip() && target.getChildAt(x, y).isEmpty()) {
-                        dragParent = target;
-                        return target.mouseClicked(event, doubleClick);
-                    }
-
-                    if (button == 0 && this instanceof ConversationManager manager
-                            && target instanceof AtelierScreen chat
-                            && chat.clickManager(manager, x, y)) {
-                        return true;
-                    }
-                    if (embedded()) {
-                        dismiss(true);
-                    }
-
-                    target.raise();
-                    return target.mouseClicked(event, doubleClick);
-                }
-            }
-            if (button == 0) {
-                outside();
-            }
-
-            return true;
-        }
-        if (button == 0 && !embedded() && y < frameY + grip() && getChildAt(x, y).isEmpty()) {
-            dragging = true;
-            grabX = x - frameX;
-            grabY = y - frameY;
+        if (startDrag(x, y, button)) {
             return true;
         }
 
@@ -799,10 +1161,8 @@ abstract class Window extends Screen {
         double x = event.x();
         double y = event.y();
         if (dragParent != null) {
-            int oldX = dragParent.frameX;
-            int oldY = dragParent.frameY;
             dragParent.mouseDragged(event, dx, dy);
-            dragTo(frameX + dragParent.frameX - oldX, frameY + dragParent.frameY - oldY);
+            syncEmbeddedLayout();
             return true;
         }
         if (!dragging) {
@@ -819,10 +1179,20 @@ abstract class Window extends Screen {
         move(x, y);
         preferredX = frameX;
         preferredY = frameY;
+        int dx = frameX - oldX;
+        int dy = frameY - oldY;
+        if (dx == 0 && dy == 0) {
+            return;
+        }
+
+        menuY += dy;
         for (var child : children()) {
             if (child instanceof AbstractWidget widget) {
-                widget.setPosition(widget.getX() + frameX - oldX, widget.getY() + frameY - oldY);
+                widget.setPosition(widget.getX() + dx, widget.getY() + dy);
             }
+        }
+        for (var item : closingMenu) {
+            item.setPosition(item.getX() + dx, item.getY() + dy);
         }
     }
 
@@ -843,22 +1213,22 @@ abstract class Window extends Screen {
 
     @Override
     public final boolean mouseScrolled(double x, double y, double dx, double dy) {
-        if (guiding() && tips.scroll(dy)) {
+        if (minecraft.gui.hud.isHidden()) {
+            return true;
+        }
+        if (guiding()) {
+            tips.scroll(dy);
+            return true;
+        }
+        var hit = hit(x, y);
+        if (hit == Hit.BLOCKED) {
             return true;
         }
         if (menu != null) {
             moveMenu(menuStart - (int) Math.signum(dy));
             return true;
         }
-
-        for (int i = windows.size() - 1; i >= 0; i--) {
-            var window = windows.get(i);
-            if ((!window.embedded() || window == activePage()) && window.contains(x, y)) {
-                return window.scroll(x, y, dx, dy);
-            }
-        }
-
-        return false;
+        return hit != null && hit.target().scroll(x, y, dx, dy);
     }
 
     protected boolean scroll(double x, double y, double dx, double dy) {
@@ -867,7 +1237,7 @@ abstract class Window extends Screen {
 
     @Override
     public final void tick() {
-        for (var window : List.copyOf(windows)) {
+        for (var window : List.copyOf(windows())) {
             if (minecraft.gui.screen() != this) {
                 break;
             }
@@ -900,37 +1270,48 @@ abstract class Window extends Screen {
 
     @Override
     public final void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
-        // Minecraft resizes only the current screen, which may be a dialog above this window.
-        if (minecraft.gui.screen() != this) {
-            syncSize(g.guiWidth(), g.guiHeight());
+        if (minecraft.gui.hud.isHidden()) {
+            return;
         }
-        var page = activePage();
-        for (var window : windows) {
-            if (window != this && (!window.embedded() || window == page)) {
-                window.syncSize(width, height);
-                window.coverBelow(g);
-                if (embedded() && window instanceof AtelierScreen) {
-                    window.paint(g, -1, -1, delta);
-                } else {
-                    window.dim(g, delta);
-                }
 
-                g.nextStratum();
-            }
-        }
-        float fade = Motion.progress(System.nanoTime() - raised, Motion.OPEN);
-        opacity = 1 - raisedFrom * (1 - fade) * (1 - fade);
+        // Minecraft resizes only the current screen, which may be a dialog above this window.
+        syncSize(g.guiWidth(), g.guiHeight());
+        var workspace = AtelierClient.session().workspace();
+        long now = System.nanoTime();
+        float progress = openingProgress(now);
+        var opening = openingBounds(progress);
+        openingSurface = opening;
+        var exit = workspace.exit();
+        var exitBounds = exit == null ? null : exit.bounds(now);
+        opacity = focusOpacity(now);
+        backdrop(g, opacity * Motion.fade(progress * 2));
+        drawStack(g, this, activePage(), false, opening, exitBounds, delta, now);
+
         tooltip = null;
-        if (guiding()) {
-            reveal(g, -1, -1, delta);
+        boolean noHover = guiding() || exitBounds != null && Geometry.surfaceAt(exitBounds, Panel.Shape.WINDOW, mx, my);
+        int paintX = noHover ? -1 : mx;
+        int paintY = noHover ? -1 : my;
+        if (exitBounds == null) {
+            reveal(g, paintX, paintY, delta, progress, opening);
         } else {
-            reveal(g, mx, my, delta);
+            var clips = cutLayer(geometry(opening).bounds(), null, exitBounds, Panel.Shape.WINDOW);
+            if (clips == null) {
+                reveal(g, paintX, paintY, delta, progress, opening);
+            } else {
+                for (var clip : clips) {
+                    g.enableScissor(clip.left(), clip.top(), clip.right(), clip.bottom());
+                    try {
+                        reveal(g, paintX, paintY, delta, progress, opening);
+                    } finally {
+                        g.disableScissor();
+                    }
+                }
+            }
+            exit.render(g, exitBounds, now);
         }
 
         opacity = 1;
-        var workspace = AtelierClient.session().workspace();
-        workspace.renderExit(g);
-        if (menu == null && !dragging && !minecraft.gui.hud.isHidden() && System.nanoTime() - opened >= Motion.OPEN
+        if (menu == null && !dragging && now - opened >= Motion.OPEN
                 && workspace.flag("intro") && !workspace.flag("tips.off") && find(GuideScreen.class) == null) {
             if (tips == null) {
                 tips = WindowTips.forWindow(this, workspace);
@@ -938,26 +1319,58 @@ abstract class Window extends Screen {
 
             tips.render(this, g, font, mx, my, delta);
         }
-        if (tooltip != null && !guiding() && !dragging && !minecraft.gui.hud.isHidden()) {
+        if (tooltip != null && !guiding() && !dragging) {
             Panel.drawTooltip(g, font, tooltip, tooltipX, tooltipY);
         }
 
         tooltip = null;
     }
 
-    private void reveal(GuiGraphicsExtractor g, int mx, int my, float delta) {
-        float t = Motion.progress(System.nanoTime() - opened, Motion.OPEN);
-        backdrop(g, opacity * Motion.fade(t * 2));
-        if (dragging || t >= 1) {
-            coverBelow(g);
-            paint(g, mx, my, delta);
-        } else if (embedded()) {
-            paint(g, mx, my, delta);
-            Motion.veil(g, frameX, frameY, frameWidth, frameHeight, 1 - Motion.fade(t * 1.6f));
-        } else {
-            float alpha = opacity * Motion.fade(t * 2);
-            origin.panel(g, frameX, frameY, frameWidth, frameHeight, Motion.spring(t), alpha,
-                    () -> paintContents(g, mx, my, delta, alpha));
+    private float openingProgress(long now) {
+        return dragging ? 1 : Motion.progress(now - opened, Motion.OPEN);
+    }
+
+    private ScreenRectangle openingBounds(float progress) {
+        return progress < 1 && !embedded()
+                ? origin.bounds(frameX, frameY, frameWidth, frameHeight, Motion.spring(progress))
+                : null;
+    }
+
+    private float focusOpacity(long now) {
+        float fade = Motion.progress(now - raised, Motion.OPEN);
+        return 1 - raisedFrom * (1 - fade) * (1 - fade);
+    }
+
+    private void reveal(GuiGraphicsExtractor g, int mx, int my, float delta, float progress, ScreenRectangle opening) {
+        presented = true;
+        if (opening == null) {
+            float previous = opacity;
+            opacity *= Motion.fade(progress * 2);
+            try {
+                paint(g, mx, my, delta);
+            } finally {
+                opacity = previous;
+            }
+            return;
+        }
+
+        float alpha = opacity * Motion.fade(progress * 2);
+        paintSurface(g, opening, alpha);
+        if (alpha >= .02f) {
+            clipSurface(g, opening, () -> paintContents(g, mx, my, delta, alpha));
+        }
+    }
+
+    private static void paintSurface(GuiGraphicsExtractor g, ScreenRectangle box, float alpha) {
+        Panel.frame(g, box.left(), box.top(), box.width(), box.height(), alpha);
+    }
+
+    private static void clipSurface(GuiGraphicsExtractor g, ScreenRectangle box, Runnable content) {
+        g.enableScissor(box.left() + 2, box.top() + 2, box.right() - 2, box.bottom() - 2);
+        try {
+            content.run();
+        } finally {
+            g.disableScissor();
         }
     }
 
@@ -966,8 +1379,6 @@ abstract class Window extends Screen {
         framed = true;
         opacity = alpha;
         try {
-            // Hide the text of overlapped windows inside the moving clip from the first frame.
-            coverBelow(g);
             paint(g, mx, my, delta);
         } finally {
             framed = false;

@@ -2,13 +2,12 @@ package me.bluefunny.atelier.protocol;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.BiFunction;
@@ -50,10 +49,9 @@ final class CodexChatTest {
         var h = new Harness();
         var events = new ArrayList<String>();
         h.chat.onCompacted(() -> events.add("compacted"));
-        h.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        h.chat.event(turnEvent("turn/started", turn("turn-1")));
         var item = object("{\"type\":\"contextCompaction\",\"id\":\"c1\"}");
-        var start = itemEvent(THREAD, item);
-        start.addProperty("method", "item/started");
+        var start = itemEvent("item/started", THREAD, item, "turn-1");
         h.chat.event(start);
         assertTrue(h.chat.compacting());
         h.chat.event(itemEvent("other", item));
@@ -81,10 +79,9 @@ final class CodexChatTest {
         var h = new Harness();
         var events = new ArrayList<String>();
         h.chat.onCompacted(() -> events.add("compacted"));
-        h.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        h.chat.event(turnEvent("turn/started", turn("turn-1")));
         var item = object("{\"type\":\"contextCompaction\",\"id\":\"c1\"}");
-        var start = itemEvent(THREAD, item);
-        start.addProperty("method", "item/started");
+        var start = itemEvent("item/started", THREAD, item, "turn-1");
         h.chat.event(start);
         var failure = item.deepCopy();
         failure.addProperty("status", "failed");
@@ -117,12 +114,12 @@ final class CodexChatTest {
     void distinguishesUpstreamFailuresFromAuthenticationWithoutEchoingErrorDetails() {
         for (int status : List.of(401, 429, 503)) {
             var h = new Harness();
-            h.chat.event(event("turn/started", THREAD, turn("a")));
+            h.chat.event(turnEvent("turn/started", turn("a")));
             var failed = object("""
                     {"id":"a","status":"failed","error":{"message":"private error",
                     "codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":%d}}}}
                     """.formatted(status));
-            h.chat.event(event("turn/completed", THREAD, failed));
+            h.chat.event(turnEvent("turn/completed", failed));
             assertEquals("failed", h.chat.pollCompletion(true));
             assertEquals("atelier.codex.turn." + (status == 401 ? "auth" : status == 429 ? "limit" : "upstream"),
                     h.chat.failureKey());
@@ -176,17 +173,28 @@ final class CodexChatTest {
         assertEquals("initial  medium", models.label("default"));
         models.refresh((method, params) -> {
             assertEquals("model/list", method);
-            return CompletableFuture.completedFuture(object(params.has("cursor")
-                    ? """
-                            {"data":[{"model":"next","displayName":"Next","defaultReasoningEffort":"low","serviceTiers":[{"id":"priority","name":"Fast"}],
-                                "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}
-                            """
-                    : """
-                            {"data":[{"model":"initial"},{"model":"hidden","hidden":true}],"nextCursor":"more"}
-                            """));
-        }, Runnable::run);
+            String cursor = params.has("cursor") ? params.get("cursor").getAsString() : "";
+            return CompletableFuture.completedFuture(object(switch (cursor) {
+                case "" -> """
+                        {"data":[{"model":"initial"},{"model":"hidden","hidden":true}],"nextCursor":"filtered"}
+                        """;
+                case "filtered" -> """
+                        {"data":[{"model":"initial"},{"model":"another","hidden":true}],"nextCursor":"more"}
+                        """;
+                case "more" -> """
+                        {"data":[{"model":"next","displayName":"Next","defaultReasoningEffort":"low",
+                          "serviceTiers":[{"id":"priority","name":"Fast"}],
+                          "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}
+                        """;
+                default -> throw new AssertionError("Unexpected model cursor");
+            }));
+        }, Runnable::run).join();
         assertFalse(models.loading());
-        assertEquals(2, models.catalog().size());
+        assertEquals(List.of("initial", "next"), models.catalog().stream().map(ModelChoice::id).toList());
+        models.refresh((method, params) -> CompletableFuture.completedFuture(object("""
+                {"data":[{"model":"incomplete"}],"nextCursor":"loop"}
+                """)), Runnable::run).join();
+        assertEquals(List.of("initial", "next"), models.catalog().stream().map(ModelChoice::id).toList());
         var next = models.catalog().getLast();
         assertThrows(IllegalArgumentException.class, () -> models.select(next, "unknown"));
         models.select(next, "high");
@@ -253,11 +261,11 @@ final class CodexChatTest {
     @Test
     void tracksChangesFromAnotherClientInTheSameThread() {
         var harness = new Harness();
-        var event = event("thread/settings/updated", THREAD, new JsonObject());
-        var params = event.getAsJsonObject("params");
+        var params = new JsonObject();
         params.add("threadSettings", object("""
                 {"model":"remote","effort":"high"}
                 """));
+        var event = event("thread/settings/updated", THREAD, params);
         harness.chat.event(event);
         assertEquals("remote  high", harness.chat.models().label("default"));
         params.addProperty("threadId", "another");
@@ -281,17 +289,104 @@ final class CodexChatTest {
     }
 
     @Test
-    void classifiesAttachmentErrorsWithoutIncludingPrivateDetails() {
-        var error = new CodexSocket.RpcException(-32600, "no rollout found for private thread");
-        var failed = CodexThreads.stage(CompletableFuture.failedFuture(error), "resume");
-        var thrown = assertThrows(CompletionException.class, failed::join);
-        assertEquals("atelier.codex.failure.missing", CodexThreads.failureKey(thrown));
-        assertFalse(thrown.toString().contains("private"));
+    void seeksTheArchivedBoundaryBeyondFourPagesWithoutLoadingOlderTurns() {
+        var turns = CodexThreads.history((method, params) -> {
+            assertEquals("thread/turns/list", method);
+            assertEquals(THREAD, params.get("threadId").getAsString());
+            int page = params.has("cursor") ? params.get("cursor").getAsInt() : 0;
+            if (page > 5) {
+                throw new AssertionError("The recovery boundary already ended the scan");
+            }
+            var turn = object("""
+                    {"id":"turn-%d","status":"completed","items":[]}
+                    """.formatted(page));
+            var entries = new JsonArray();
+            entries.add(turn);
+            if (page == 5) {
+                entries.add(object("""
+                        {"id":"old","status":"completed","items":[]}
+                        """));
+            }
+            var result = new JsonObject();
+            result.add("data", entries);
+            result.addProperty("nextCursor", Integer.toString(page + 1));
+            return CompletableFuture.completedFuture(result);
+        }, THREAD, "turn-5", false).join();
+        assertEquals(List.of("turn-5", "turn-4", "turn-3", "turn-2", "turn-1", "turn-0"),
+                turns.asList().stream().map(turn -> turn.getAsJsonObject().get("id").getAsString()).toList());
+    }
+
+    @Test
+    void loadsAnOversizedTurnThroughItemPagesWithoutLosingItsAnswer() {
+        var h = new Harness();
+        var turns = CodexThreads.history((method, params) -> {
+            if ("thread/turns/list".equals(method)) {
+                if ("summary".equals(params.get("itemsView").getAsString())) {
+                    return CompletableFuture.failedFuture(new CodexSocket.OversizedResponse());
+                }
+                assertEquals(1, params.get("limit").getAsInt());
+                return CompletableFuture.completedFuture(object("""
+                        {"data":[{"id":"long","status":"completed","items":[]}]}
+                        """));
+            }
+            assertEquals("thread/items/list", method);
+            assertEquals("long", params.get("turnId").getAsString());
+            if (params.get("limit").getAsInt() > 1) {
+                return CompletableFuture.failedFuture(new CodexSocket.OversizedResponse());
+            }
+            return CompletableFuture.completedFuture(object(params.has("cursor") ? """
+                    {"data":[{"turnId":"long","item":{"type":"agentMessage","id":"reply","text":"Roof complete"}}]}
+                    """ : """
+                    {"data":[{"turnId":"long","item":{"type":"commandExecution","id":"tool"}}],"nextCursor":"reply"}
+                    """));
+        }, THREAD, "", false).join();
+        var history = new JsonObject();
+        history.add("turns", turns);
+        h.chat.history(history);
+
+        assertEquals("long", h.chat.checkpoint());
+        assertEquals(List.of("Roof complete"), h.displayed.stream().map(CodexTranscript.Entry::text).toList());
+    }
+
+    @Test
+    void refusesToMergeWhenTheArchivedBoundaryCannotBeVerified() {
+        for (String tail : List.of("null", "\"same\"")) {
+            var history = CodexThreads.history((method, params) -> CompletableFuture.completedFuture(object("""
+                    {"data":[{"id":"different","items":[]}],"nextCursor":%s}
+                    """.formatted(tail))), THREAD, "checkpoint", false);
+            assertThrows(CompletionException.class, history::join);
+        }
+    }
+
+    @Test
+    void bufferedStartForACompletedTurnDoesNotDisplaceTheRecoveredActiveTurn() {
+        var h = new Harness();
+        var answered = new ArrayList<String>();
+        h.chat.answered((turn, item) -> answered.add(turn + "/" + item));
+        h.chat.history(object("""
+                {"turns":[{"id":"completed","status":"completed","items":[]},
+                          {"id":"working","status":"inProgress","items":[
+                           {"id":"reply","type":"agentMessage","text":"The latest answer"}]}]}
+                """));
+        h.chat.event(turnEvent("turn/started", turn("completed")));
+        assertEquals("completed", h.chat.checkpoint());
+        assertEquals("", h.chat.throughTurn());
+        assertTrue(answered.isEmpty());
+
+        var latest = turn("working");
+        latest.addProperty("status", "completed");
+        h.chat.event(turnEvent("turn/completed", latest));
+        assertEquals("completed", h.chat.pollCompletion(false));
+        assertEquals("working", h.chat.checkpoint());
+        assertEquals(List.of("working/reply"), answered);
     }
 
     @Test
     void onlyRevertsCompleteCodexTurnsAndWaitsForServerAcceptance() {
         var h = new Harness();
+        h.chat.history(object("""
+                {"turns":[{"id":"prior","status":"completed","items":[]}]}
+                """));
         var message = h.mailbox.submit("Test", null);
         h.chat.deliver();
         h.onlyRequest("turn/start").reply().complete(object("{\"turn\":{\"id\":\"first\"}}"));
@@ -299,7 +394,7 @@ final class CodexChatTest {
         var steer = h.mailbox.submit("Change", null);
         h.chat.deliver();
         h.requestAt(1, "turn/steer").reply().complete(new JsonObject());
-        h.chat.event(event("turn/completed", THREAD, turn("first")));
+        h.chat.event(turnEvent("turn/completed", turn("first")));
         assertTrue(h.chat.canRewind(message.id()));
         assertFalse(h.chat.canRewind(steer.id()));
 
@@ -310,32 +405,73 @@ final class CodexChatTest {
         revert.reply().complete(new JsonObject());
         result.join();
         assertFalse(h.chat.canRewind(message.id()));
+        h.chat.event(turnEvent("turn/started", turn("first")));
+        h.chat.event(itemEvent(THREAD, object("""
+                {"id":"late-withdrawn","type":"agentMessage","text":"Already withdrawn"}
+                """), "first"));
+        assertFalse(h.chat.busy());
+        assertTrue(h.displayed.isEmpty());
+        assertEquals("prior", h.chat.checkpoint());
     }
 
     @Test
-    void editingSkipsTheAwaitingReceiptAndKeepsTheQueuedSteer() {
+    void withdrawingSkipsTheClaimedMessageAndDeliversOnlyTheRemainingSteer() {
         var harness = new Harness();
         var first = harness.mailbox.submit("same", null);
         harness.chat.deliver();
         var start = harness.onlyRequest("turn/start");
+        assertFalse(harness.mailbox.withdraw(first.id()));
+        assertNull(harness.mailbox.appendQueued(first.id(), "late", null, null));
+
         var second = harness.mailbox.submit("same", null);
-        assertEquals(Set.of(second.id()), harness.mailbox.hold(Set.of(first.id(), second.id())));
-        start.reply().complete(turn("turn-1"));
+        var third = harness.mailbox.submit("next", null);
+        assertTrue(harness.mailbox.withdraw(second.id()));
+        assertEquals("next\nnew", harness.mailbox.appendQueued(third.id(), "new", null, null));
         harness.chat.deliver();
         assertEquals("same", inputText(harness.onlyRequest("turn/start").params()));
-        harness.mailbox.release(Map.of(first.id(), "missed", second.id(), "new"));
-        harness.chat.deliver();
+        assertTrue(harness.receipts.isEmpty());
+
+        start.reply().complete(object("{\"turn\":{\"id\":\"turn-1\"}}"));
         var steer = harness.requestAt(1, "turn/steer");
-        assertEquals("new", inputText(steer.params()));
+        assertEquals("turn-1", steer.params().get("expectedTurnId").getAsString());
+        assertEquals("next\nnew", inputText(steer.params()));
+        assertFalse(harness.mailbox.withdraw(third.id()));
         steer.reply().complete(new JsonObject());
+        assertEquals(2, harness.requests.size());
         assertEquals(List.of(new Receipt(first.id(), CodexChat.Delivery.ACCEPTED),
-                new Receipt(second.id(), CodexChat.Delivery.ACCEPTED)), harness.receipts);
+                new Receipt(third.id(), CodexChat.Delivery.ACCEPTED)), harness.receipts);
+    }
+
+    @Test
+    void immediateInputSteersOnceWithoutAnsweringOrRetiringThePendingTool() {
+        var h = new Harness();
+        h.chat.event(turnEvent("turn/started", turn("turn-1")));
+        long barrier = h.mailbox.beginTool();
+        var held = h.mailbox.submit("north", null, "codex");
+        assertEquals("north\nkeep the roof", h.mailbox.appendQueued(held.id(), "keep the roof", null, "codex"));
+        h.chat.deliver();
+        assertTrue(h.requests.isEmpty());
+        assertTrue(h.chat.canDeliver());
+        h.mailbox.expedite("codex", java.util.Set.of(held.id()));
+        h.chat.deliver();
+        var steer = h.onlyRequest("turn/steer");
+        assertEquals("north\nkeep the roof", inputText(steer.params()));
+        assertEquals("turn-1", steer.params().get("expectedTurnId").getAsString());
+        assertFalse(h.chat.canDeliver());
+        h.chat.deliver();
+        steer.reply().complete(new JsonObject());
+        assertTrue(h.chat.canDeliver());
+        assertTrue(h.mailbox.executing());
+        h.mailbox.finishTool(barrier);
+        h.chat.deliver();
+        assertEquals(1, h.requests.size());
+        assertEquals(List.of(new Receipt(held.id(), CodexChat.Delivery.ACCEPTED)), h.receipts);
     }
 
     @Test
     void steersTheCurrentThinkingTurn() {
         Harness harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.mailbox.submit("Add a covered walkway", null);
 
         harness.chat.deliver();
@@ -350,18 +486,18 @@ final class CodexChatTest {
     @Test
     void steeringDoesNotEndTheActiveTurnOrStartANewOne() {
         var harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("active")));
+        harness.chat.event(turnEvent("turn/started", turn("active")));
         for (int i = 0; i < 2; i++) {
             harness.mailbox.submit("Keep working " + i, null);
             harness.chat.deliver();
             var request = harness.requestAt(i, "turn/steer");
             assertEquals("active", request.params().get("expectedTurnId").getAsString());
             request.reply().complete(new JsonObject());
-            harness.chat.event(event("turn/completed", THREAD, turn("older")));
+            harness.chat.event(turnEvent("turn/completed", turn("older")));
             assertTrue(harness.chat.busy());
         }
 
-        harness.chat.event(event("turn/completed", THREAD, turn("active")));
+        harness.chat.event(turnEvent("turn/completed", turn("active")));
         assertFalse(harness.chat.busy());
         assertEquals(2, harness.requests.size());
     }
@@ -369,12 +505,12 @@ final class CodexChatTest {
     @Test
     void completesOnceEvenIfTheLastSteerAcknowledgementArrivesLate() {
         var h = new Harness();
-        h.chat.event(event("turn/started", THREAD, turn("current")));
+        h.chat.event(turnEvent("turn/started", turn("current")));
         h.mailbox.submit("Keep the arch", null);
         h.chat.deliver();
         var ended = turn("current");
         ended.addProperty("status", "completed");
-        h.chat.event(event("turn/completed", THREAD, ended));
+        h.chat.event(turnEvent("turn/completed", ended));
         Assertions.assertNull(h.chat.pollCompletion(false));
         h.onlyRequest("turn/steer").reply().complete(new JsonObject());
         Assertions.assertNull(h.chat.pollCompletion(true));
@@ -427,7 +563,7 @@ final class CodexChatTest {
     @Test
     void twoSubmissionsKeepTheirOwnSnapshotsAndAnExternalMessageHasNoDefault() {
         var harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.mailbox.submit("Build at the north point", object("{\"x\":10}"));
         harness.chat.deliver();
         harness.mailbox.submit("Build at the south point", object("{\"x\":20}"));
@@ -485,12 +621,15 @@ final class CodexChatTest {
         var context = new JsonObject();
         reconnected.addSelection(context, "received-after-loss");
         assertEquals(10, context.getAsJsonObject("submitted").get("x").getAsInt());
+        var current = new JsonObject();
+        reconnected.addSelection(current);
+        assertFalse(current.has("submitted"));
     }
 
     @Test
     void aLateAcknowledgementDoesNotRestoreASelectionAfterExternalInput() {
         var harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.mailbox.submit("Place it here", object("{\"x\":10}"));
         harness.chat.deliver();
         var steer = harness.onlyRequest("turn/steer");
@@ -509,7 +648,7 @@ final class CodexChatTest {
     @Test
     void waitsForOnlyToolsThatWereRunningWhenTheMessageWasSubmitted() {
         Harness harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.chat.event(toolStarted("tool-a", "turn-1"));
         harness.chat.event(toolStarted("tool-b", "turn-1"));
         harness.mailbox.submit("Change the bridge material", null);
@@ -530,7 +669,7 @@ final class CodexChatTest {
     @Test
     void interruptExpeditesOnePendingMessageExactlyOnce() {
         Harness harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.chat.event(toolStarted("tool-a", "turn-1"));
         Mailbox.Message message = harness.mailbox.submit("Stop and rebuild the arch", null);
         harness.chat.deliver();
@@ -538,9 +677,7 @@ final class CodexChatTest {
         harness.chat.interrupt();
         harness.chat.interrupt();
         Request interrupt = harness.onlyRequest("turn/interrupt");
-        assertEquals(1, harness.requests.size());
         assertEquals("turn-1", interrupt.params().get("turnId").getAsString());
-
         interrupt.reply().complete(new JsonObject());
         Request delivery = harness.requestAt(1, "turn/start");
         assertEquals("Stop and rebuild the arch", inputText(delivery.params()));
@@ -553,13 +690,13 @@ final class CodexChatTest {
     @Test
     void newTurnCanContinueWhileThePreviousInterruptReplyIsPending() {
         var harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         harness.chat.event(toolStarted("tool-a", "turn-1"));
         var first = harness.mailbox.submit("Resolve the latest correction", null);
         harness.chat.interrupt();
         var previousInterrupt = harness.onlyRequest("turn/interrupt");
 
-        harness.chat.event(event("turn/started", THREAD, turn("turn-2")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-2")));
         var steer = harness.requestAt(1, "turn/steer");
         assertEquals("turn-2", steer.params().get("expectedTurnId").getAsString());
         steer.reply().complete(new JsonObject());
@@ -583,7 +720,7 @@ final class CodexChatTest {
     @Test
     void rejectedSteerAfterTurnEndedStartsANewTurnOnce() {
         Harness harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         Mailbox.Message message = harness.mailbox.submit("Continue with the roof", null);
         harness.chat.deliver();
         Request steer = harness.onlyRequest("turn/steer");
@@ -612,7 +749,7 @@ final class CodexChatTest {
     @Test
     void disconnectDuringSteerDoesNotReconcileOrResend() {
         Harness harness = new Harness();
-        harness.chat.event(event("turn/started", THREAD, turn("turn-1")));
+        harness.chat.event(turnEvent("turn/started", turn("turn-1")));
         Mailbox.Message message = harness.mailbox.submit("Do not resend after disconnect", null);
         harness.chat.deliver();
         Request steer = harness.onlyRequest("turn/steer");
@@ -633,18 +770,19 @@ final class CodexChatTest {
             var pending = new CompletableFuture<CodexRequests.Answer>();
             var replies = new ArrayList<JsonObject>();
             h.chat.prompts(new CodexRequests(p -> pending, (id, reply) -> replies.add(reply)));
-            h.chat.event(event("turn/started", THREAD, turn("a")));
-            var req = event("item/commandExecution/requestApproval", THREAD, turn("a"));
+            h.chat.event(turnEvent("turn/started", turn("a")));
+            var params = new JsonObject();
+            params.addProperty("turnId", "a");
+            params.addProperty("command", "test");
+            var req = event("item/commandExecution/requestApproval", THREAD, params);
             req.addProperty("id", 11);
-            req.getAsJsonObject("params").addProperty("turnId", "a");
-            req.getAsJsonObject("params").addProperty("command", "test");
             h.chat.event(req);
             assertFalse(pending.isDone());
 
             switch (end) {
                 case "interrupt" -> h.chat.interrupt();
                 case "close" -> h.chat.close();
-                default -> h.chat.event(event("turn/started", THREAD, turn("b")));
+                default -> h.chat.event(turnEvent("turn/started", turn("b")));
             }
 
             assertTrue(pending.isCancelled());
@@ -653,10 +791,14 @@ final class CodexChatTest {
         }
     }
 
-    private static JsonObject event(String method, String thread, JsonObject payload) {
+    private static JsonObject turnEvent(String method, JsonObject turn) {
         JsonObject params = new JsonObject();
+        params.add("turn", turn);
+        return event(method, THREAD, params);
+    }
+
+    private static JsonObject event(String method, String thread, JsonObject params) {
         params.addProperty("threadId", thread);
-        params.add("turn", payload);
         JsonObject event = new JsonObject();
         event.addProperty("method", method);
         event.add("params", params);
@@ -668,26 +810,18 @@ final class CodexChatTest {
     }
 
     private static JsonObject itemEvent(String thread, JsonObject item, String turnId) {
+        return itemEvent("item/completed", thread, item, turnId);
+    }
+
+    private static JsonObject itemEvent(String method, String thread, JsonObject item, String turnId) {
         JsonObject params = new JsonObject();
-        params.addProperty("threadId", thread);
         params.addProperty("turnId", turnId);
-        params.addProperty("completedAtMs", 10);
         params.add("item", item);
-        JsonObject event = new JsonObject();
-        event.addProperty("method", "item/completed");
-        event.add("params", params);
-        return event;
+        return event(method, thread, params);
     }
 
     private static JsonObject toolStarted(String id, String turnId) {
-        JsonObject params = new JsonObject();
-        params.addProperty("threadId", THREAD);
-        params.addProperty("turnId", turnId);
-        params.add("item", tool(id));
-        JsonObject event = new JsonObject();
-        event.addProperty("method", "item/started");
-        event.add("params", params);
-        return event;
+        return itemEvent("item/started", THREAD, tool(id), turnId);
     }
 
     private static JsonObject tool(String id) {

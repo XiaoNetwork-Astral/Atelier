@@ -59,10 +59,9 @@ final class ScratchPlayers {
 
     private static final class Route {
         final Vec3 target;
-        int start;
-        int end;
+        final int start;
+        final int end;
         Vec3 feet;
-        Vec3 velocity = Vec3.ZERO;
         Probe probe;
         double low;
         double high;
@@ -95,8 +94,6 @@ final class ScratchPlayers {
                 if (!world.noCollision(probe, probe.getBoundingBox())) {
                     throw new ScratchInput.Invalid("Player starts inside a solid block");
                 }
-
-                probe.setDeltaMovement(velocity);
             }
             var direction = target == null ? Vec3.ZERO : target.subtract(feet).multiply(1, 0, 1);
             var step = direction.scale(1 / Math.max(1, direction.length() / 0.2));
@@ -114,7 +111,6 @@ final class ScratchPlayers {
             feet = probe.position().subtract(origin);
             low = Math.min(low, feet.y);
             high = Math.max(high, feet.y);
-            velocity = probe.getDeltaMovement();
             var bounds = probe.getBoundingBox().move(origin.scale(-1));
             if (bounds.minX < 0 || bounds.minY < 0 || bounds.minZ < 0 ||
                     bounds.maxX > box.sizeX() || bounds.maxY > box.sizeY() || bounds.maxZ > box.sizeZ()) {
@@ -123,14 +119,17 @@ final class ScratchPlayers {
             }
         }
 
+        JsonArray position() {
+            var pos = new JsonArray();
+            pos.add(Math.round(feet.x * 1000) / 1000.0);
+            pos.add(Math.round(feet.y * 1000) / 1000.0);
+            pos.add(Math.round(feet.z * 1000) / 1000.0);
+            return pos;
+        }
+
         JsonObject result() {
             var item = new JsonObject();
-            var pos = new JsonArray();
-            for (var n : new double[]{feet.x, feet.y, feet.z}) {
-                pos.add(Math.round(n * 1000) / 1000.0);
-            }
-
-            item.add("feet", pos);
+            item.add("feet", position());
             item.addProperty("minY", low);
             item.addProperty("maxY", high);
             item.addProperty("blocked", blocked);
@@ -145,12 +144,9 @@ final class ScratchPlayers {
     private final List<Route> routes = new ArrayList<>();
     private final BlockBox box;
 
-    ScratchPlayers(JsonObject args, BlockBox box, int ticks) {
+    ScratchPlayers(JsonArray players, BlockBox box, int ticks) {
         this.box = box;
-        if (args.has("players")) {
-            var list = args.getAsJsonArray("players");
-            list.forEach(v -> routes.add(new Route(v.getAsJsonObject(), box, ticks)));
-        }
+        players.forEach(v -> routes.add(new Route(v.getAsJsonObject(), box, ticks)));
     }
 
     void prepare(Consumer<BlockPos> hold) {
@@ -180,11 +176,9 @@ final class ScratchPlayers {
         }
     }
 
-    void detach(int frames) {
+    void detach() {
         for (var r : routes) {
             r.probe = null;
-            r.start -= frames;
-            r.end -= frames;
         }
     }
 
@@ -200,10 +194,9 @@ final class ScratchPlayers {
         var result = new JsonArray();
         for (var route : routes) {
             if (route.probe != null) {
-                result.add(route.result().get("feet"));
+                result.add(route.position());
             }
         }
-
         return result;
     }
 

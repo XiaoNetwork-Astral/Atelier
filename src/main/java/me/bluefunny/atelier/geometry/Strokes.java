@@ -121,7 +121,6 @@ final class Strokes {
 
         int minX = points.stream().mapToInt(BlockPos::getX).min().orElseThrow();
         int maxX = points.stream().mapToInt(BlockPos::getX).max().orElseThrow();
-        int minY = points.stream().mapToInt(BlockPos::getY).min().orElseThrow();
         int maxY = points.stream().mapToInt(BlockPos::getY).max().orElseThrow();
         int minZ = points.stream().mapToInt(BlockPos::getZ).min().orElseThrow();
         int maxZ = points.stream().mapToInt(BlockPos::getZ).max().orElseThrow();
@@ -174,6 +173,85 @@ final class Strokes {
                 return line.next();
             }
         };
+    }
+
+    static Iterator<BlockPos> brushPath(List<BlockPos> points) {
+        var controls = points.iterator();
+        if (!controls.hasNext()) {
+            return Collections.emptyIterator();
+        }
+
+        var first = controls.next().immutable();
+        return new Iterator<>() {
+            private int x = first.getX();
+            private int y = first.getY();
+            private int z = first.getZ();
+            private int toX = x;
+            private int toY = y;
+            private int toZ = z;
+            private long dx;
+            private long dy;
+            private long dz;
+            private long edgeX;
+            private long edgeY;
+            private long edgeZ;
+            private boolean initial = true;
+
+            @Override
+            public boolean hasNext() {
+                if (initial) {
+                    return true;
+                }
+                while (x == toX && y == toY && z == toZ) {
+                    if (!controls.hasNext()) {
+                        return false;
+                    }
+                    var end = controls.next();
+                    toX = end.getX();
+                    toY = end.getY();
+                    toZ = end.getZ();
+                    dx = Math.abs((long) toX - x);
+                    dy = Math.abs((long) toY - y);
+                    dz = Math.abs((long) toZ - z);
+                    edgeX = edgeY = edgeZ = 1;
+                }
+                return true;
+            }
+
+            @Override
+            public BlockPos next() {
+                if (initial) {
+                    initial = false;
+                    return first;
+                }
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+
+                // From cell centers, boundary times on an axis are 1, 3, 5, ... divided by twice its length.
+                if (x != toX && (y == toY || crossesFirst(edgeX, dx, edgeY, dy))
+                        && (z == toZ || crossesFirst(edgeX, dx, edgeZ, dz))) {
+                    x += Integer.compare(toX, x);
+                    edgeX += 2;
+                } else if (y != toY && (z == toZ || crossesFirst(edgeY, dy, edgeZ, dz))) {
+                    y += Integer.compare(toY, y);
+                    edgeY += 2;
+                } else {
+                    z += Integer.compare(toZ, z);
+                    edgeZ += 2;
+                }
+                return new BlockPos(x, y, z);
+            }
+        };
+    }
+
+    private static boolean crossesFirst(long edgeA, long distanceA, long edgeB, long distanceB) {
+        // Exact cross products preserve ties, including paths spanning the full signed int coordinate range.
+        long highA = Math.multiplyHigh(edgeA, distanceB);
+        long highB = Math.multiplyHigh(edgeB, distanceA);
+        return highA == highB
+                ? Long.compareUnsigned(edgeA * distanceB, edgeB * distanceA) <= 0
+                : highA < highB;
     }
 
     static Iterator<BlockPos> polyline(List<BlockPos> points) {

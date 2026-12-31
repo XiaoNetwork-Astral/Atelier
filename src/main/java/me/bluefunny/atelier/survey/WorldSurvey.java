@@ -10,6 +10,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -36,14 +37,22 @@ import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import me.bluefunny.atelier.Atelier;
+import me.bluefunny.atelier.edit.BuildMaterials;
 import me.bluefunny.atelier.edit.NativeBatch;
 import me.bluefunny.atelier.protocol.Values;
 import me.bluefunny.atelier.server.AtelierPermission;
+import me.bluefunny.atelier.server.AtelierPermission.Decision;
 import me.bluefunny.atelier.server.SelectionAccess;
 import me.bluefunny.atelier.server.WorkOrigin;
 
 /** A short-lived view of authorized chunks, used only on the server thread. */
 public final class WorldSurvey {
+    public static final class ChunkQueueFull extends IllegalStateException {
+        private ChunkQueueFull() {
+            super("Axiom chunk queue is full");
+        }
+    }
+
     static final int MAX_CHUNKS = 64;
     private static final int MAX_BUILD_CHUNKS = 256;
     private static final int MAX_WAIT_TICKS = 1200;
@@ -98,8 +107,51 @@ public final class WorldSurvey {
     }
 
     public static boolean canRead(ServerPlayer player) {
-        return Atelier.canUse(player) && AtelierPermission.READ.allowed(player)
-                && WorkOrigin.canUseAxiom(player, AxiomPermission.CHUNK_REQUEST);
+        return readDecision(player) == Decision.ALLOWED;
+    }
+
+    public static Decision readDecision(ServerPlayer player) {
+        var use = Atelier.useDecision(player);
+        return use == Decision.DENIED ? use : use.and(AtelierPermission.READ.decision(player));
+    }
+
+    public static boolean canRequestChunks(ServerPlayer player) {
+        return chunkRequestDecision(player) == Decision.ALLOWED;
+    }
+
+    public static Decision chunkRequestDecision(ServerPlayer player) {
+        var read = readDecision(player);
+        return read == Decision.DENIED
+                ? read
+                : read.and(WorkOrigin.axiomDecision(player, AxiomPermission.CHUNK_REQUEST));
+    }
+
+    public static String readDenial(ServerPlayer player) {
+        var use = Atelier.useDecision(player);
+        if (use != Decision.ALLOWED) {
+            if (AtelierPermission.USE.decision(player) == Decision.DENIED) {
+                return "Atelier permission atelier.use is required";
+            }
+            if (use == Decision.UNAVAILABLE) {
+                return "Could not verify Atelier or Axiom use permission";
+            }
+            if (!WorkOrigin.hasPermission(player, AxiomPermission.USE)) {
+                return "Axiom USE permission is required";
+            }
+            return "Activate Axiom in the work world before reading";
+        }
+        return switch (AtelierPermission.READ.decision(player)) {
+            case ALLOWED -> null;
+            case DENIED -> "Atelier permission atelier.read is required";
+            case UNAVAILABLE -> "Could not verify Atelier permission atelier.read";
+        };
+    }
+
+    public static void requireRead(ServerPlayer player) {
+        var denial = readDenial(player);
+        if (denial != null) {
+            throw new IllegalArgumentException(denial);
+        }
     }
 
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args) {
@@ -114,19 +166,40 @@ public final class WorldSurvey {
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, JsonObject args,
             BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed, Map<BlockPos, BlockState> projection) {
         String mode = Values.text(args, "mode", "summary");
-        var bounds = mode.equals("walk") ? Walkability.bounds(WorkOrigin.level(player), args) : Values.box(args);
+        var walk = mode.equals("walk") ? Walkability.scope(player, args) : null;
+        var bounds = walk == null ? Values.box(args) : walk.bounds();
         boolean load = Values.flag(args, "load", true);
         boolean match = mode.equals("match");
         int step = match ? 1 : Values.integer(args, "step", 1, 1, Survey.MAX_STEP);
-        return measure(player, bounds, mode, step, load, args, observed, match, projection);
+        var result = measure(player, bounds, mode, step, load, args, observed, match, projection);
+        return walk == null ? result : result.thenApply(walk::describe);
     }
 
     private static CompletableFuture<JsonObject> measure(ServerPlayer player, BlockBox bounds, String mode, int step,
             boolean load, JsonObject args, BiConsumer<WorldSurvey, Long2ObjectMap<BitSet>> observed, boolean match,
             Map<BlockPos, BlockState> projection) {
-        var size = new Dimensions(bounds);
-        var sampling = Survey.sampling(bounds, size, mode, step);
-        var sizeError = Survey.checkSize(bounds, size, mode, step, sampling);
+        boolean worldMode = switch (mode) {
+            case "summary", "map", "heightmap", "clearance", "corridor", "terrain", "connectivity", "cavities",
+                    "walk" ->
+                true;
+            case "match" -> match;
+            default -> false;
+        };
+        if (!worldMode) {
+            var error = Values.error("invalid_mode");
+            error.addProperty("message", "World survey mode must be summary, map, heightmap, clearance, corridor, "
+                    + "terrain, connectivity, cavities, walk, or match.");
+            return CompletableFuture.completedFuture(error);
+        }
+
+        var page = Survey.mapPage(bounds, mode, step, args);
+        if (page != null) {
+            checkRegion(player, bounds);
+        }
+        var area = page == null ? bounds : page.bounds();
+        var size = new Dimensions(area);
+        var sampling = Survey.sampling(area, size, mode, step);
+        var sizeError = Survey.checkSize(area, size, mode, step, sampling);
         if (sizeError != null) {
             if (!inBounds(WorkOrigin.level(player), bounds.min())
                     || !inBounds(WorkOrigin.level(player), bounds.max())) {
@@ -136,10 +209,10 @@ public final class WorldSurvey {
             return CompletableFuture.completedFuture(sizeError);
         }
         String spec = match ? Values.required(args, "block") : null;
-        var target = match ? Values.state(WorkOrigin.level(player), spec) : null;
-        return read(player, bounds, load, sampling).thenApply(view -> {
+        var target = match ? BuildMaterials.blockMatch(WorkOrigin.level(player), spec) : null;
+        return read(player, area, load, sampling).thenApply(view -> {
             view.withProjection(projection);
-            var cells = new Long2ObjectOpenHashMap<BitSet>();
+            var cells = observed == null ? null : new Long2ObjectOpenHashMap<BitSet>();
             Consumer<BlockPos> known = observed == null
                     ? null
                     : pos -> {
@@ -149,9 +222,18 @@ public final class WorldSurvey {
                         }
                     };
 
-            var result = match
-                    ? match(bounds, spec, target, Survey.observing(view::state, known))
-                    : Survey.measure(bounds, size, mode, sampling, view::state, args, known);
+            JsonObject result;
+            if (target != null) {
+                var count = new MatchCount(spec, target);
+                count.add(area, Survey.observing(view::state, known));
+                long volume = size.x() * size.y() * size.z();
+                result = Survey.finish(count.report(volume), area, size, null, volume);
+            } else {
+                result = Survey.measure(area, size, mode, sampling, view::state, args, known);
+            }
+            if (page != null) {
+                result = page.finish(result);
+            }
             if (observed != null && !result.has("error")) {
                 observed.accept(view, cells);
             }
@@ -160,39 +242,60 @@ public final class WorldSurvey {
         });
     }
 
-    static JsonObject match(BlockBox bounds, String spec, BlockState target,
-            Function<BlockPos, BlockState> read) {
-        var result = new JsonObject();
-        var samples = new JsonArray();
-        boolean exact = spec.contains("[");
-        int matched = 0;
-        int unknown = 0;
-        int different = 0;
+    static final class MatchCount {
+        private static final int MAX_SAMPLES = 32;
+        private final String spec;
+        private final Predicate<BlockState> target;
+        private final JsonArray samples = new JsonArray();
+        private long matched;
+        private long unknown;
+        private long different;
+        private int sampleCharacters = 2;
+        private boolean samplesFull;
 
-        for (var pos : bounds) {
-            var actual = read.apply(pos);
-            if (actual == null) {
-                unknown++;
-            } else if (exact ? actual == target : actual.is(target.getBlock())) {
-                matched++;
-            } else {
-                different++;
-                if (samples.size() < 32) {
-                    var cell = new JsonObject();
-                    cell.add("at", Values.point(pos));
-                    cell.addProperty("block", BlockStateParser.serialize(actual));
-                    samples.add(cell);
+        MatchCount(String spec, Predicate<BlockState> target) {
+            this.spec = spec;
+            this.target = target;
+        }
+
+        void add(BlockBox bounds, Function<BlockPos, BlockState> read) {
+            for (var pos : bounds) {
+                var actual = read.apply(pos);
+                if (actual == null) {
+                    unknown++;
+                } else if (target.test(actual)) {
+                    matched++;
+                } else {
+                    different++;
+                    if (!samplesFull && samples.size() < MAX_SAMPLES) {
+                        var cell = new JsonObject();
+                        cell.add("at", Values.point(pos));
+                        cell.addProperty("block", BlockStateParser.serialize(actual));
+                        int added = cell.toString().length() + (samples.isEmpty() ? 0 : 1);
+                        samplesFull = added > Survey.MAX_RESPONSE_CHARS - sampleCharacters;
+                        if (!samplesFull) {
+                            samples.add(cell);
+                            sampleCharacters += added;
+                        }
+                    }
                 }
             }
         }
 
-        result.addProperty("ok", true);
-        result.addProperty("block", spec);
-        result.addProperty("matched", matched);
-        result.addProperty("unknown", unknown);
-        result.addProperty("different", different);
-        result.add("differences", samples);
-        return result;
+        JsonObject report(long volume) {
+            var result = new JsonObject();
+            result.addProperty("ok", true);
+            result.addProperty("mode", "match");
+            result.addProperty("block", spec);
+            result.addProperty("matched", matched);
+            result.addProperty("unknown", unknown);
+            result.addProperty("different", different);
+            result.addProperty("samplingRate", 1.0);
+            Survey.addVolume(result, volume, matched + different, unknown);
+            result.add("differences", samples);
+            result.addProperty("differencesTruncated", different > samples.size());
+            return result;
+        }
     }
 
     public static CompletableFuture<JsonObject> measure(ServerPlayer player, BlockBox bounds, String mode, int step,
@@ -219,11 +322,9 @@ public final class WorldSurvey {
     public static CompletableFuture<WorldSurvey> readWindow(ServerPlayer player, BlockBox bounds,
             BooleanSupplier cancelled, Supplier<List<BlockPos>> upcoming,
             Collection<BlockPos>... parts) {
+        requireRead(player);
         var level = WorkOrigin.level(player);
-        if (!canRead(player) || !inBounds(level, bounds.min()) || !inBounds(level, bounds.max())) {
-            throw new IllegalArgumentException("Check the requested bounds and Axiom chunk permissions");
-        }
-
+        checkBounds(level, bounds);
         var access = SelectionAccess.current(player);
         var chunks = new LongOpenHashSet();
         for (var part : parts) {
@@ -286,6 +387,14 @@ public final class WorldSurvey {
 
     private static CompletableFuture<WorldSurvey> loadWindow(ServerPlayer player, WorldSurvey view,
             LongArrayList missing, BooleanSupplier cancelled) {
+        var request = chunkRequestDecision(player);
+        if (request != Decision.ALLOWED) {
+            requireRead(player);
+            throw new IllegalStateException(request == Decision.UNAVAILABLE
+                    ? "Could not verify Axiom CHUNK_REQUEST permission"
+                    : "Axiom CHUNK_REQUEST permission is required to load missing chunks");
+        }
+
         // A precise reread may mix nearby, already-loaded columns with remote ones.
         // Hold both until the last delivery, including when earlier native work is queued.
         var retention = new Retention(view, cancelled);
@@ -328,15 +437,15 @@ public final class WorldSurvey {
     }
 
     public static void checkRegion(ServerPlayer player, BlockBox bounds) {
-        if (!canRead(player)) {
-            throw new IllegalArgumentException("Axiom chunk access is unavailable for this player");
-        }
+        requireRead(player);
+        checkBounds(WorkOrigin.level(player), bounds);
+        SelectionAccess.current(player).checkRead(bounds);
+    }
 
-        var level = WorkOrigin.level(player);
+    private static void checkBounds(ServerLevel level, BlockBox bounds) {
         if (!inBounds(level, bounds.min()) || !inBounds(level, bounds.max())) {
             throw new IllegalArgumentException("Requested region exceeds the world border or build height");
         }
-        SelectionAccess.current(player).checkRead(bounds);
     }
 
     public static boolean fitsWindow(BlockBox bounds, int blocks) {
@@ -391,7 +500,7 @@ public final class WorldSurvey {
     private static CompletableFuture<WorldSurvey> load(ServerPlayer player, WorldSurvey view, LongCollection missing,
             Retention retention) {
         var level = view.level;
-        if (WorkOrigin.level(player) != level || !canRead(player)) {
+        if (WorkOrigin.level(player) != level || !canRequestChunks(player)) {
             throw new IllegalStateException("Player, world or chunk permission changed");
         }
 
@@ -449,7 +558,7 @@ public final class WorldSurvey {
                 }
 
                 try {
-                    if (resolve(source) == null || !canRead(player)) {
+                    if (resolve(source) == null || !canRequestChunks(player)) {
                         throw new IllegalStateException("Player, world or chunk permission changed");
                     }
                     retention.check();
@@ -463,7 +572,7 @@ public final class WorldSurvey {
         });
 
         if (!accepted) {
-            result.completeExceptionally(new IllegalStateException("Axiom chunk queue is full"));
+            result.completeExceptionally(new ChunkQueueFull());
         }
         return result;
     }
@@ -505,6 +614,13 @@ public final class WorldSurvey {
 
     public static boolean inBounds(ServerLevel level, BlockPos pos) {
         return level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos);
+    }
+
+    /** Optional observations neither request chunks nor grant a survey receipt. */
+    public static LevelChunk readableLoadedChunk(ServerLevel level, SelectionAccess access, BlockPos pos) {
+        return access.hiddenCell(pos) || !inBounds(level, pos)
+                ? null
+                : level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     public BlockState state(BlockPos pos) {

@@ -150,7 +150,7 @@ def run(config, folder):
             raise RuntimeError("Server did not report the designated loopback address")
         for role in ROLES:
             processes[role] = launch(config, folder, port, world, role)
-            wait_for(lambda: (folder / role / "ready").is_file(), role + " login and camera")
+        wait_for(lambda: all((folder / role / "ready").is_file() for role in ROLES), "both logins and cameras")
         wait_for(lambda: all(processes[r].poll() is not None for r in ROLES), "clients to finish")
     finally:
         try:

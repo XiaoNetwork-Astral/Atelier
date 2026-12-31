@@ -1,8 +1,12 @@
 package me.bluefunny.atelier.edit;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeSet;
+import java.util.function.BiPredicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -17,6 +21,15 @@ import me.bluefunny.atelier.protocol.Values;
 
 public final class ActionReport {
     private static final int WINDOW = 2048;
+    private static final int NBT_FIELDS = 12;
+    private static final int NBT_FIELD_LENGTH = 48;
+    private static final List<String> RECEIPT_FIELDS = List.of("action", "request", "phase", "lastKnownPhase",
+            "planned", "processed", "changed", "unconfirmed", "skipped", "excludedTotal", "conflictsTotal",
+            "remaining", "conflict", "revisions", "replaced", "reason", "reasonCode", "code", "error", "submission",
+            "version", "design", "ticket", "draftTicket", "restoredDraft", "compensatable", "presented", "started",
+            "ok", "archived", "changesAvailable", "changesState", "undoAvailable", "persistentUndo",
+            "persistenceUnconfirmed", "nextOffset", "excludedNextOffset", "conflictsNextOffset", "nextNbtCursor",
+            "planning");
 
     private ActionReport() {
     }
@@ -26,11 +39,11 @@ public final class ActionReport {
         result.addProperty("action", action.id().toString());
         result.addProperty("label", action.label());
         result.addProperty("phase", action.phase().name().toLowerCase(Locale.ROOT));
-        result.addProperty("planned", action.edits().size());
-        result.addProperty("processed", action.processed());
+        result.addProperty("planned", action.plannedWrites());
+        result.addProperty("processed", action.processedWrites());
         result.addProperty("changed", action.changes().size());
-        result.addProperty("unconfirmed", action.unconfirmed());
-        result.addProperty("skipped", action.skipped().size());
+        result.addProperty("unconfirmed", action.pendingWrites());
+        result.addProperty("skipped", action.writeConflicts().size());
         if (!action.excluded().isEmpty()) {
             result.addProperty("excludedTotal", action.excluded().size());
         }
@@ -46,12 +59,7 @@ public final class ActionReport {
                 result.addProperty("referenceUnloaded", issue.unloaded());
             }
         } else if (action.edits().isEmpty() && !action.excluded().isEmpty()) {
-            String reason = action.excluded().values().iterator().next();
-            if (action.feedback().has("projectProtection") && !reason.equals("project protection")) {
-                reason += "、project protection";
-            }
-
-            result.addProperty("reason", "0 格可写，排除原因包括 " + reason + "。");
+            result.addProperty("reason", "0 格可写，排除原因包括 " + HistoryExceptions.reasons(action.excluded()) + "。");
         }
         if (!action.edits().isEmpty()) {
             result.add("bounds", Values.box(action.bounds()));
@@ -65,46 +73,111 @@ public final class ActionReport {
         return result;
     }
 
-    public static JsonObject details(BuildAction action, int offset, int limit) {
+    public static JsonObject historySummary(BuildAction action) {
         var result = summary(action);
+        if (action.rewindRemaining() >= 0) {
+            var interruption = action.rewindInterruption();
+            if (interruption != null) {
+                result.addProperty("reasonCode", interruption.code());
+            }
+            if (action.rewindConflicts() > 0) {
+                result.addProperty("conflict", action.rewindConflicts());
+            }
+            result.addProperty("remaining", action.rewindRemaining());
+        }
+
+        return result;
+    }
+
+    public static JsonObject compactReceipt(JsonObject receipt) {
+        var result = new JsonObject();
+        for (var field : RECEIPT_FIELDS) {
+            var entry = receipt.get(field);
+            if (entry != null && entry.isJsonPrimitive()
+                    && (!entry.getAsJsonPrimitive().isString() || entry.getAsString().length() <= 4096)) {
+                result.add(field, entry);
+            }
+        }
+        if (receipt.has("referencePoint")) {
+            boolean unloaded = Values.flag(receipt, "referenceUnloaded", false);
+            result.addProperty("referenceUnloaded", unloaded);
+            result.addProperty("reason", unloaded ? "A reference point is unloaded." : "A reference point changed.");
+        }
+        return result;
+    }
+
+    public static void addChanges(JsonObject result, BuildAction action, int offset, int limit,
+            BiPredicate<BlockImage, BlockImage> canReadContents) {
         result.addProperty("player", action.owner().toString());
-        result.addProperty("agent", action.agent());
         var entries = new JsonArray();
         boolean preview = action.phase() == BuildAction.Phase.PREVIEW;
-        int size = preview ? action.edits().size() : action.changes().size();
+        var edits = preview ? action.edits() : null;
+        var changes = preview ? null : action.changes();
+        int size = preview ? edits.size() : changes.size();
         int end = offset + Math.min(limit, Math.max(0, size - offset));
 
         for (int i = offset; i < end; i++) {
-            var entry = new JsonObject();
             if (preview) {
-                var edit = action.edits().get(i);
-                entry.add("at", Values.point(edit.pos()));
-                entry.addProperty("from", BlockStateParser.serialize(edit.before().image().state()));
-                entry.addProperty("to", BlockStateParser.serialize(edit.target().state()));
-                if (edit.changesBiome()) {
-                    entry.addProperty("biome", edit.target().biome().identifier().toString());
+                var edit = edits.get(i);
+                if (!edit.guard()) {
+                    entries.add(change(edit.pos(), edit.before().image(), edit.target(), canReadContents));
                 }
             } else {
-                var change = action.changes().get(i);
-                entry.add("at", Values.point(change.pos()));
-                entry.addProperty("from", BlockStateParser.serialize(change.before().image().state()));
-                entry.addProperty("to", BlockStateParser.serialize(change.after().image().state()));
-                if (change.before().image().biome() != change.after().image().biome()
-                        && change.after().image().biome() != null) {
-                    entry.addProperty("biome", change.after().image().biome().identifier().toString());
-                }
+                var change = changes.get(i);
+                entries.add(change(change.pos(), change.before().image(), change.after().image(), canReadContents));
             }
-
-            entries.add(entry);
         }
         result.add(preview ? "proposed" : "changes", entries);
         if (end < size) {
             result.addProperty("nextOffset", end);
         }
+    }
 
-        addExceptions(result, action.skipped(), "conflicts", offset, limit);
-        addExceptions(result, action.excluded(), "excluded", offset, limit);
-        return result;
+    private static JsonObject change(BlockPos pos, BlockImage before, BlockImage after,
+            BiPredicate<BlockImage, BlockImage> canReadContents) {
+        var item = new JsonObject();
+        item.add("at", Values.point(pos));
+        item.addProperty("from", BlockStateParser.serialize(before.state()));
+        item.addProperty("to", BlockStateParser.serialize(after.state()));
+        if (after.biome() != null && after.biome() != before.biome()) {
+            item.addProperty("biome", after.biome().identifier().toString());
+        }
+
+        // A missing image is not evidence of removed fields, and nested keys can contain user data.
+        if (before.state().getBlock() == after.state().getBlock() && before.data() != null && after.data() != null
+                && !before.data().equals(after.data()) && canReadContents.test(before, after)) {
+            var fields = new TreeSet<String>();
+            int count = 0;
+            for (var field : before.data().keySet()) {
+                if (!Objects.equals(before.data().get(field), after.data().get(field))) {
+                    count++;
+                    retainField(fields, field);
+                }
+            }
+            for (var field : after.data().keySet()) {
+                if (!before.data().contains(field)) {
+                    count++;
+                    retainField(fields, field);
+                }
+            }
+
+            var names = new JsonArray();
+            fields.forEach(names::add);
+            item.add("nbtFields", names);
+            item.addProperty("nbtFieldCount", count);
+        }
+
+        return item;
+    }
+
+    private static void retainField(TreeSet<String> fields, String field) {
+        if (field.length() <= NBT_FIELD_LENGTH && field.chars().noneMatch(Character::isISOControl)
+                && (fields.size() < NBT_FIELDS || field.compareTo(fields.last()) < 0)) {
+            fields.add(field);
+            if (fields.size() > NBT_FIELDS) {
+                fields.pollLast();
+            }
+        }
     }
 
     public static void addExceptions(JsonObject result, Map<BlockPos, String> exceptions, String key) {
@@ -118,9 +191,7 @@ public final class ActionReport {
         }
 
         var entries = new JsonArray();
-        var items = exceptions instanceof HistoryExceptions packed
-                ? packed.from(offset)
-                : exceptions.entrySet().stream().skip(Math.max(0, offset)).iterator();
+        var items = HistoryExceptions.from(exceptions, offset);
         while (items.hasNext()) {
             var item = items.next();
             var entry = new JsonObject();
@@ -141,7 +212,7 @@ public final class ActionReport {
 
     // Only the owner gets these deltas. A changed cell with a failed readback is still unresolved.
     public static void outcomes(JsonObject event, BuildAction action, int processed, int changes, boolean repairs) {
-        var rejected = action.skipped();
+        var rejected = action.writeConflicts();
         if (!rejected.isEmpty()) {
             var missed = new SectionCells();
             for (int i = processed; i < action.processed(); i++) {
@@ -171,11 +242,12 @@ public final class ActionReport {
     public static JsonArray samples(BuildAction action, int previous) {
         var samples = new JsonArray();
         var written = action.changes();
+        var rejected = action.writeConflicts();
         int count = written.size() - previous;
         int size = Math.min(count, 48);
         for (int i = 0; i < size; i++) {
             var change = written.get(previous + i * count / size);
-            if (action.skipped().containsKey(change.pos())
+            if (rejected.containsKey(change.pos())
                     || change.before().image().sameBlock(change.after().image())) {
                 continue;
             }
@@ -189,52 +261,36 @@ public final class ActionReport {
         return samples;
     }
 
-    public static JsonObject display(BuildAction action, String ownerName, boolean includeCells) {
+    public static JsonObject display(BuildAction action, boolean includeCells) {
         var result = summary(action);
-        var edits = action.edits();
-        result.addProperty("owner", ownerName);
         if (action.design() != null) {
             result.addProperty("design", action.design().toString());
         }
 
-        if (includeCells && !action.skipped().isEmpty()) {
-            var missed = new JsonArray();
-            for (int i = Math.max(0, action.processed() - WINDOW); i < action.processed(); i++) {
-                if (action.skipped().containsKey(edits.get(i).pos())) {
-                    missed.add(i);
-                }
-            }
-
-            result.add("missed", missed);
+        if (!includeCells || action.finished()) {
+            return result;
         }
-        if (!includeCells || action.finished() || edits.isEmpty()) {
+        var edits = action.edits();
+        if (edits.isEmpty()) {
             return result;
         }
 
-        var cells = new JsonArray();
         // Public animation needs only the kind of edit, never the previous block or its data.
-        var adjusted = new JsonArray();
+        var cells = new JsonArray();
         int offset = action.processed();
         int end = Math.min(edits.size(), offset + WINDOW);
-        var bounds = action.bounds();
         for (int i = offset; i < end; i++) {
             var edit = edits.get(i);
+            if (edit.guard()) {
+                continue;
+            }
             var point = Values.point(edit.pos());
             point.add(Block.getId(edit.target().state()));
-            if (!edit.target().state().isAir() && !edit.before().image().state().isAir()) {
-                adjusted.add(i);
-            }
-
             cells.add(point);
         }
-        if (!adjusted.isEmpty()) {
-            result.add("adjusted", adjusted);
-        }
 
-        result.addProperty("offset", offset);
+        result.addProperty("offset", action.processedWrites());
         result.add("cells", cells);
-        result.add("from", Values.point(bounds.min()));
-        result.add("to", Values.point(bounds.max()));
         for (var entry : action.displayOutline().entrySet()) {
             result.add(entry.getKey(), entry.getValue().deepCopy());
         }
@@ -242,13 +298,16 @@ public final class ActionReport {
         return result;
     }
 
-    public static JsonObject projection(BuildAction action, String owner, int offset) {
-        var page = display(action, owner, false);
+    public static JsonObject projection(BuildAction action, int offset) {
+        var page = display(action, false);
         var cells = new JsonArray();
         var edits = action.edits();
         int end = Math.min(edits.size(), offset + WINDOW);
         for (int i = offset; i < end; i++) {
             var edit = edits.get(i);
+            if (edit.guard()) {
+                continue;
+            }
             var point = Values.point(edit.pos());
             point.add(Block.getId(edit.target().state()));
             point.add(Block.getId(edit.before().image().state()));
@@ -259,6 +318,8 @@ public final class ActionReport {
             cells.add(point);
         }
         page.addProperty("offset", offset);
+        page.addProperty("nextOffset", end);
+        page.addProperty("slots", edits.size());
         page.add("projection", cells);
         return page;
     }
@@ -266,8 +327,6 @@ public final class ActionReport {
     static JsonObject outline(BuildAction action) {
         var event = new JsonObject();
         var edits = action.edits();
-        event.add("first", Values.point(edits.getFirst().pos()));
-        event.add("last", Values.point(edits.getLast().pos()));
         var retained = new JsonArray();
         for (var point : HistoryExceptions.retained(action.excluded())) {
             retained.add(Values.point(point));
@@ -279,30 +338,16 @@ public final class ActionReport {
         for (boolean remove : new boolean[]{false, true}) {
             var boxes = new LinkedHashMap<BlockPos, BlockBox>();
             BlockBox extent = null;
-            if (action.pages() != null && action.edits().size() > EditPages.THRESHOLD) {
-                extent = action.pages().extent(remove);
-                for (int i = action.pages().size(); i < edits.size(); i++) {
-                    var edit = edits.get(i);
-                    if (edit.target().state().isAir() == remove) {
-                        extent = extent == null ? BlockBox.of(edit.pos()) : extent.include(edit.pos());
-                    }
+            for (var edit : edits) {
+                if (edit.guard() || edit.target().state().isAir() != remove) {
+                    continue;
                 }
 
-                if (extent != null) {
-                    boxes.put(extent.min(), extent);
-                }
-            } else {
-                for (var edit : edits) {
-                    if (edit.target().state().isAir() != remove) {
-                        continue;
-                    }
-
-                    var pos = edit.pos();
-                    extent = extent == null ? BlockBox.of(pos) : extent.include(pos);
-                    if (boxes.size() <= 64) {
-                        var group = new BlockPos(pos.getX() >> 3, pos.getY() >> 3, pos.getZ() >> 3);
-                        boxes.compute(group, (key, box) -> box == null ? BlockBox.of(pos) : box.include(pos));
-                    }
+                var pos = edit.pos();
+                extent = extent == null ? BlockBox.of(pos) : extent.include(pos);
+                if (boxes.size() <= 64) {
+                    var group = new BlockPos(pos.getX() >> 3, pos.getY() >> 3, pos.getZ() >> 3);
+                    boxes.compute(group, (key, box) -> box == null ? BlockBox.of(pos) : box.include(pos));
                 }
             }
 

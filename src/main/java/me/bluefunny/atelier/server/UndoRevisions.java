@@ -16,7 +16,7 @@ import it.unimi.dsi.fastutil.shorts.Short2LongOpenHashMap;
 
 import me.bluefunny.atelier.edit.BlockRevisions;
 
-/** Only unchanged, confirmed cells can keep a revision across a restart. No block contents live here. */
+/** Keeps current undo evidence across a restart, without retaining any block contents. */
 final class UndoRevisions {
     private static final Codec<long[]> SECTION = Codec.LONG_STREAM.xmap(LongStream::toArray, LongStream::of);
     static final Codec<UndoRevisions> CODEC = RecordCodecBuilder.create(instance -> instance.group(
@@ -77,19 +77,34 @@ final class UndoRevisions {
         }).toList();
     }
 
-    void remember(BlockPos pos, long revision, boolean current) {
+    boolean remember(BlockPos pos, long revision, boolean current) {
         through = Math.max(through, revision);
-        if (current) {
-            sections.computeIfAbsent(SectionPos.asLong(pos), ignored -> new Short2LongOpenHashMap())
-                    .put(SectionPos.sectionRelativePos(pos), revision);
+        if (!current) {
+            return false;
         }
+
+        long section = SectionPos.asLong(pos);
+        var cells = sections.get(section);
+        boolean first = cells == null;
+        if (first) {
+            cells = new Short2LongOpenHashMap();
+            sections.put(section, cells);
+        }
+        cells.put(SectionPos.sectionRelativePos(pos), revision);
+        return first;
     }
 
-    void restore(long section, BlockRevisions live) {
+    boolean hasSection(long section) {
+        return sections.containsKey(section);
+    }
+
+    boolean restore(long section, BlockRevisions live) {
         var cells = sections.get(section);
-        if (cells != null) {
-            live.atelier$restoreRevisions(cells.clone());
+        if (cells == null) {
+            return false;
         }
+        live.atelier$restoreRevisions(cells.clone());
+        return true;
     }
 
     boolean invalidate(long section, int cell) {

@@ -103,7 +103,9 @@ final class AccountQuotaTest {
         worker.inherit(lead);
         assertFalse(worker.current().images());
         assertTrue(worker.tier().isEmpty());
-        var limited = new ModelChoice("gpt-5.2-sample", "", List.of("high", "xhigh"), "high");
+        var limited = ModelChoice.parse(json("""
+                {"model":"gpt-5.2-sample","supportedReasoningEfforts":["high","xhigh"],"defaultReasoningEffort":"high"}
+                """), false);
         assertTrue(limited.effortHint("high").isEmpty());
         assertFalse(limited.effortHint("xhigh").isEmpty());
     }

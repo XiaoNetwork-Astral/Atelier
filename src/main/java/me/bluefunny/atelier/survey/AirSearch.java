@@ -60,8 +60,7 @@ final class AirSearch {
         sz = box.sizeZ();
         // Global reachability needs at least the material and visitation state across every seam.
         if (new WorldSurvey.Dimensions(box).exceeds(2 * ExactSurvey.SNAPSHOT_BYTES)) {
-            throw new IllegalArgumentException("This search needs more than 32 MiB of live cell state. "
-                    + "Independent searches could miss routes and cavities crossing a window boundary.");
+            throw new IllegalArgumentException("This search needs more than 32 MiB of live cell state.");
         }
 
         cells = sx * sy * sz;
@@ -121,8 +120,7 @@ final class AirSearch {
     private void enqueue(int cell) {
         if (tail % PAGE == 0) {
             if (queue.size() >= ExactSurvey.SNAPSHOT_BYTES / (Integer.BYTES * PAGE)) {
-                throw new IllegalArgumentException("The live search frontier exceeds 32 MiB. "
-                        + "Dropping pending neighbors would change connectivity.");
+                throw new IllegalArgumentException("The live search frontier exceeds 32 MiB.");
             }
             queue.add(new int[PAGE]);
         }

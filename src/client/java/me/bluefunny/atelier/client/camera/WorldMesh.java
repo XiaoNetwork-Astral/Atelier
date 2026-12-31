@@ -42,6 +42,7 @@ import net.minecraft.world.phys.Vec3;
 
 import me.bluefunny.atelier.camera.RasterCamera;
 import me.bluefunny.atelier.camera.SurfaceQuality;
+import me.bluefunny.atelier.client.BlockTint;
 import me.bluefunny.atelier.client.mixin.SpriteContentsAccessor;
 
 public final class WorldMesh {
@@ -141,6 +142,7 @@ public final class WorldMesh {
         var box = focus.aabb().inflate(0.001);
         var selection = new ArrayList<MeshQuad>(96);
         int seen = 0;
+        // Keep the reservoir sample deterministic and compute normals only for selected quads.
         var random = new Random(42);
         for (var quad : quads) {
             var v = quad.vertices;
@@ -148,7 +150,6 @@ public final class WorldMesh {
                     (v[0].z() + v[2].z()) * 0.5)) {
                 continue;
             }
-            // Deterministic reservoir sampling avoids allocating a normal for every quad in a city block.
             seen++;
             int slot = selection.size() < 96 ? selection.size() : random.nextInt(seen);
             if (slot == selection.size() && slot < 96) {
@@ -214,7 +215,7 @@ public final class WorldMesh {
             // Opaque blocks carry no skylight inside their own cells. Sample in front of the face.
             float illumination = illumination(LightCoordsUtil.getLightCoords(level, pos.relative(quad.direction())));
             int tint = quad.materialInfo().isTinted()
-                    ? blockColors.getTintSource(state, quad.materialInfo().tintIndex()).colorInWorld(state, level, pos)
+                    ? BlockTint.color(blockColors, state, quad.materialInfo().tintIndex(), level, pos)
                     : -1;
             float shade = quad.materialInfo().shade() ? level.cardinalLighting().byFace(quad.direction()) : 1f;
             var vertices = new RasterCamera.Vertex[4];
@@ -262,7 +263,7 @@ public final class WorldMesh {
                 tangentA[2] + tangentB[2]);
         int dark = (occludes(snapshot, sideA) ? 1 : 0) + (occludes(snapshot, sideB) ? 1 : 0)
                 + (occludes(snapshot, diagonal) ? 1 : 0);
-        return Math.max(0.84f, 1.0f - dark * 0.035f);
+        return 1.0f - dark * 0.035f;
     }
 
     private static boolean occludes(Map<BlockPos, BlockState> snapshot, BlockPos pos) {
@@ -301,10 +302,7 @@ public final class WorldMesh {
                 .getAtlasOrThrow(AtlasIds.BLOCKS)
                 .getSprite(lava ? Identifier.withDefaultNamespace("block/lava_still") : WATER_STILL);
         RasterCamera.Texture texture = textures.computeIfAbsent(sprite, WorldMesh::copyTexture);
-        int tint = lava
-                ? -1
-                : blockColors.getTintSource(Blocks.WATER.defaultBlockState(), 0)
-                        .colorInWorld(Blocks.WATER.defaultBlockState(), level, pos);
+        int tint = lava ? -1 : BlockTint.color(blockColors, Blocks.WATER.defaultBlockState(), 0, level, pos);
         float illumination = lava ? 1 : illumination(LightCoordsUtil.getLightCoords(level, pos.above()));
         int red = Math.round(((tint >>> 16) & 255) * illumination);
         int green = Math.round(((tint >>> 8) & 255) * illumination);

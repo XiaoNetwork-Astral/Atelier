@@ -11,21 +11,27 @@ import me.bluefunny.atelier.survey.WorldSurvey;
 /** Transport boundaries are invisible to tools. Keep each complete biome cell on a single page. */
 public final class CanvasPages {
     public static final int OPERATIONS = 3_000_000;
+    private static final int WORKSPACE_CELLS = 3_000_000;
     // At most 8 bytes per input run or 6 bytes per output position before deflate and Base64.
     static final int CELLS = 8192;
 
     private CanvasPages() {
     }
 
-    public static List<BlockBox> split(BlockBox area) {
+    public static int workspaceCells(BlockBox area) {
         long width = (long) area.max().getX() - area.min().getX() + 1;
         long height = (long) area.max().getY() - area.min().getY() + 1;
         long depth = (long) area.max().getZ() - area.min().getZ() + 1;
-        if (width > OPERATIONS / height / depth) {
-            throw new IllegalArgumentException("The complete Axiom input exceeds its 3000000-cell processing budget. "
-                    + "Running separate tools would change boundary, selector or stroke behavior.");
+        if (width > WORKSPACE_CELLS / height / depth) {
+            throw new IllegalArgumentException("The complete Axiom input (" + width + " x " + height + " x " + depth
+                    + " cells) exceeds the " + WORKSPACE_CELLS + "-cell snapshot budget. Transfer pages do not "
+                    + "reduce this size. Separate requests can change boundary, selector or stroke behavior.");
         }
+        return (int) (width * height * depth);
+    }
 
+    public static List<BlockBox> split(BlockBox area) {
+        workspaceCells(area);
         var pages = new ArrayList<BlockBox>();
         divide(area, pages);
         return List.copyOf(pages);
@@ -43,7 +49,7 @@ public final class CanvasPages {
         int height = max.getY() - min.getY();
         int depth = max.getZ() - min.getZ();
         // Splitting vertically cannot reduce the number of chunks to load.
-        boolean vertical = WorldSurvey.fitsWindow(area, OPERATIONS) && height > Math.max(width, depth);
+        boolean vertical = height > Math.max(width, depth) && WorldSurvey.fitsWindow(area, WORKSPACE_CELLS);
         BlockPos end;
         BlockPos start;
         if (vertical) {

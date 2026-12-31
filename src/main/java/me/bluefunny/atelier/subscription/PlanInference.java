@@ -18,12 +18,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import me.bluefunny.atelier.protocol.ApiOptions;
+import me.bluefunny.atelier.protocol.EventStream;
 import me.bluefunny.atelier.protocol.LiveReply;
 import me.bluefunny.atelier.protocol.ModelChoice;
 import me.bluefunny.atelier.protocol.ModelConnection;
@@ -37,14 +37,10 @@ public final class PlanInference implements ModelConnection {
     private static final URI RESPONSES = URI.create("https://api.openai.com/v1/responses");
     private static final URI MODELS = URI.create("https://api.openai.com/v1/models");
     private static final Duration TIMEOUT = Duration.ofMinutes(3);
+    private static final Duration STREAM_IDLE = Duration.ofSeconds(90);
+    private static final Duration STREAM_LIMIT = Duration.ofMinutes(30);
     private static final int MAX_CATALOG_BYTES = 1024 * 1024;
     private static final int MAX_ERROR_BYTES = 16 * 1024;
-    private static final Pattern REQUEST_ID = Pattern.compile("req_[A-Za-z0-9_-]{1,96}");
-    private static final Pattern ERROR_PARAMETER = Pattern.compile(
-            "(?:model|input|tools|tool_choice|reasoning|service_tier|include|store|stream|instructions"
-                    + "|parallel_tool_calls|max_output_tokens|previous_response_id)"
-                    + "(?:\\[\\d{1,6}\\]|\\.(?:content|type|tools|detail|name|namespace|parameters|strict"
-                    + "|execution|effort|image_url|role|defer_loading|file_id|file_data))*");
     private static final Set<String> ERROR_CODES = Set.of(
             "subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
             "subscription_sharing_usage_unavailable", "subscription_sharing_unsupported_capability",
@@ -91,7 +87,7 @@ public final class PlanInference implements ModelConnection {
 
     @Override
     public PlanInference fork() {
-        var child = new PlanInference(token, model, vision, effort);
+        var child = new PlanInference(token, model, vision, effort, responses, firstPacket, streamIdle, streamLimit);
         child.catalog(catalog);
         return child;
     }
@@ -124,6 +120,10 @@ public final class PlanInference implements ModelConnection {
     }
 
     private final HttpClient http;
+    private final URI responses;
+    private final Duration firstPacket;
+    private final Duration streamIdle;
+    private final Duration streamLimit;
     private final Set<CompletableFuture<JsonObject>> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
 
@@ -132,6 +132,15 @@ public final class PlanInference implements ModelConnection {
     }
 
     public PlanInference(Supplier<CompletableFuture<String>> token, String model, boolean vision, String effort) {
+        this(token, model, vision, effort, RESPONSES, TIMEOUT, STREAM_IDLE, STREAM_LIMIT);
+    }
+
+    PlanInference(Supplier<CompletableFuture<String>> token, String model, boolean vision, String effort,
+            URI responses, Duration firstPacket, Duration streamIdle, Duration streamLimit) {
+        this.responses = responses;
+        this.firstPacket = firstPacket;
+        this.streamIdle = streamIdle;
+        this.streamLimit = streamLimit;
         this.effort = effort;
         this.vision = vision;
         this.token = Objects.requireNonNull(token);
@@ -161,12 +170,13 @@ public final class PlanInference implements ModelConnection {
 
     private CompletableFuture<JsonObject> send(JsonArray history, Purpose purpose) {
         var result = new CompletableFuture<JsonObject>();
-        var progress = new LiveReply();
-        live = purpose == Purpose.TURN ? progress : null;
+        boolean turn = purpose == Purpose.TURN;
+        var progress = turn ? new LiveReply() : null;
+        live = progress;
         pending.add(result);
         result.whenComplete((reply, failure) -> {
             pending.remove(result);
-            if (live == progress) {
+            if (progress != null && live == progress) {
                 live = null;
             }
         });
@@ -177,13 +187,11 @@ public final class PlanInference implements ModelConnection {
         }
         final String payload;
         boolean compact = purpose == Purpose.COMPACT;
+        var codec = purpose == Purpose.SUMMARY ? ResponsesJson.forSummary(vision) : json;
         try {
-            var body = compact ? json.compact(model, history) : json.request(model, history);
+            var body = compact ? codec.compact(model, history) : codec.request(model, history, turn);
             if (!compact) {
                 ApiOptions.reasoning(body, effort);
-            }
-            if (purpose != Purpose.TURN) {
-                body.remove("tools");
             }
             payload = body.toString();
         } catch (RuntimeException malformed) {
@@ -191,110 +199,124 @@ public final class PlanInference implements ModelConnection {
             return result;
         }
 
-        start(result, token, credential -> {
-            var endpoint = compact ? URI.create(RESPONSES + "/compact") : RESPONSES;
+        start(result, token, compact, credential -> {
+            var endpoint = compact ? URI.create(responses + "/compact") : responses;
             var request = request(endpoint, credential, compact ? "application/json" : "text/event-stream")
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                    .build();
-            var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (var body = response.body()) {
-                String id = requestId(response, credential);
-                try {
-                    checkStatus(response.statusCode(), body, id, credential);
-                } catch (Failure failure) {
-                    failure.retryAfter = ModelRequests.retryAfter(response.headers(), Instant.now());
-                    throw failure;
-                }
-                if (compact) {
-                    int limit = 16 * 1024 * 1024;
-                    byte[] data = body.readNBytes(limit + 1);
-                    if (data.length > limit) {
-                        throw responseFailure("Compaction response too large", 200, id);
-                    }
-                    try {
-                        return ResponsesJson.compacted(ResponsesJson.parse(new String(data, StandardCharsets.UTF_8)));
-                    } catch (UnsupportedOperationException unsupported) {
-                        throw new UnsupportedOperationException("Missing compacted window");
-                    }
-                }
-                String contentType = response.headers().firstValue("Content-Type").orElse("");
-                if (!"text/event-stream".equalsIgnoreCase(contentType.split(";", 2)[0].strip())) {
-                    throw responseFailure("Unexpected Responses content type", 200, id);
-                }
+                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8));
+            if (!compact) {
+                return readInference(request.build(), codec, progress, credential);
+            }
 
-                try {
-                    return ResponsesEvents.read(body, json, id, progress, credential);
-                } catch (IOException interrupted) {
-                    throw responseFailure("Responses stream was interrupted", 200, id);
+            var response = http.send(request.timeout(TIMEOUT).build(), HttpResponse.BodyHandlers.ofInputStream());
+            try (var body = response.body()) {
+                checkStatus(response, credential);
+                int limit = 16 * 1024 * 1024;
+                byte[] data = body.readNBytes(limit + 1);
+                if (data.length > limit) {
+                    throw new Failure("Compaction response too large");
                 }
+                return ResponsesJson.compacted(ResponsesJson.parse(new String(data, StandardCharsets.UTF_8)));
             }
         });
         return result;
+    }
+
+    private JsonObject readInference(HttpRequest request, ResponsesJson codec, LiveReply progress,
+            String credential) throws IOException, InterruptedException {
+        var worker = Thread.currentThread();
+        try (var deadline = new EventStream.Deadline(firstPacket, streamIdle, streamLimit,
+                expired -> worker.interrupt())) {
+            HttpResponse<InputStream> response;
+            try {
+                response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (IOException | InterruptedException failure) {
+                deadline.check();
+                throw failure;
+            }
+
+            try (var body = response.body()) {
+                checkStatus(response, credential);
+                try {
+                    JsonObject reply;
+                    try {
+                        reply = ResponsesEvents.read(body, codec, progress, deadline::progress, credential);
+                    } catch (IOException interrupted) {
+                        deadline.check();
+                        throw new Failure("Responses stream was interrupted");
+                    }
+                    deadline.check();
+                    return reply;
+                } catch (Failure failure) {
+                    failure.retryAfter = ModelRequests.retryAfter(response.headers(), Instant.now());
+                    throw failure;
+                } catch (ServiceError failure) {
+                    var after = ModelRequests.retryAfter(response.headers(), Instant.now());
+                    if (after.compareTo(failure.retryAfter()) > 0) {
+                        throw new ServiceError(failure.getMessage(), failure.detail(), after,
+                                failure.transportFailure());
+                    }
+                    throw failure;
+                }
+            }
+        }
     }
 
     public static CompletableFuture<List<ModelChoice>> models(Supplier<CompletableFuture<String>> token) {
         var result = new CompletableFuture<List<ModelChoice>>();
         var http = SubscriptionTls.client();
         result.whenComplete((models, failure) -> http.shutdownNow());
-        start(result, token, credential -> {
-            var request = request(MODELS, credential, "application/json").GET().build();
-            var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            try (var body = response.body()) {
-                String id = requestId(response, credential);
-                try {
-                    checkStatus(response.statusCode(), body, id, credential);
-                } catch (Failure failure) {
-                    failure.retryAfter = ModelRequests.retryAfter(response.headers(), Instant.now());
-                    throw failure;
-                }
-                var data = body.readNBytes(MAX_CATALOG_BYTES + 1);
-                if (data.length > MAX_CATALOG_BYTES) {
-                    throw responseFailure("ChatGPT model catalog is too large", 200, id);
-                }
-
-                try {
-                    return ResponsesJson.catalog(new String(data, StandardCharsets.UTF_8));
-                } catch (RuntimeException malformed) {
-                    throw responseFailure("Invalid ChatGPT model catalog", 200, id);
-                }
-            }
+        start(result, token, true, credential -> {
+            var request = request(MODELS, credential, "application/json").timeout(TIMEOUT).GET().build();
+            return readCatalog(http.send(request, HttpResponse.BodyHandlers.ofInputStream()), credential);
         });
         return result;
     }
 
+    private static List<ModelChoice> readCatalog(HttpResponse<InputStream> response, String credential)
+            throws IOException {
+        try (var body = response.body()) {
+            checkStatus(response, credential);
+            var data = body.readNBytes(MAX_CATALOG_BYTES + 1);
+            if (data.length > MAX_CATALOG_BYTES) {
+                throw new Failure("ChatGPT model catalog is too large");
+            }
+
+            try {
+                return ResponsesJson.catalog(new String(data, StandardCharsets.UTF_8));
+            } catch (RuntimeException malformed) {
+                throw new Failure("Invalid ChatGPT model catalog");
+            }
+        }
+    }
+
     private static HttpRequest.Builder request(URI target, String credential, String accept) {
         return HttpRequest.newBuilder(target)
-                .timeout(TIMEOUT)
                 .header("Authorization", "Bearer " + credential)
                 .header("Accept", accept);
     }
 
-    private static String requestId(HttpResponse<InputStream> response, String credential) {
-        return response.headers().firstValue("x-request-id")
-                .filter(id -> REQUEST_ID.matcher(id).matches() && !id.contains(credential))
-                .orElse(null);
+    private static void checkStatus(HttpResponse<InputStream> response, String credential) {
+        try {
+            checkStatus(response.statusCode(), response.body(), credential);
+        } catch (Failure failure) {
+            failure.retryAfter = ModelRequests.retryAfter(response.headers(), Instant.now());
+            throw failure;
+        }
     }
 
-    static void checkStatus(int status, InputStream body, String requestId, String... secrets) {
+    static void checkStatus(int status, InputStream body, String... secrets) {
         if (status == 200) {
             return;
         }
         JsonObject error = null;
-        String shape = "unknown";
         try {
             var data = body.readNBytes(MAX_ERROR_BYTES + 1);
             if (data.length <= MAX_ERROR_BYTES) {
                 var document = ResponsesJson.parse(new String(data, StandardCharsets.UTF_8));
                 if (document != null) {
                     error = ResponsesJson.object(document, "error");
-                    if (error != null) {
-                        shape = "error";
-                    } else {
-                        if (document.has("detail")) {
-                            shape = "detail";
-                        }
-
+                    if (error == null) {
                         error = document;
                     }
                 }
@@ -302,28 +324,26 @@ public final class PlanInference implements ModelConnection {
         } catch (IOException | RuntimeException ignored) {
             // An unreadable error body still leaves a usable HTTP status.
         }
-        throw remoteFailure("HTTP " + status, status, error, requestId, shape, secrets);
+        throw remoteFailure("HTTP " + status, status, error, secrets);
     }
 
-    static Failure remoteFailure(String message, int status, JsonObject error, String requestId, String bodyShape,
-            String... secrets) {
+    static Failure remoteFailure(String message, int status, JsonObject error, String... secrets) {
         String code = error == null ? "" : ResponsesJson.string(error, "code");
-        String param = error == null ? "" : ResponsesJson.string(error, "param");
-        return new Failure(message, status, ERROR_CODES.contains(code) ? code : null,
-                param.length() <= 128 && ERROR_PARAMETER.matcher(param).matches() ? param : null, requestId, bodyShape,
+        return new Failure(message, ERROR_CODES.contains(code) ? code : null,
                 ServiceError.http(status, error, secrets));
     }
 
-    static Failure responseFailure(String message, int status, String requestId) {
-        return new Failure(message, status, null, null, requestId, null);
-    }
-
     private static <T> void start(CompletableFuture<T> result, Supplier<CompletableFuture<String>> token,
-            Request<T> send) {
-        // The HTTP request timeout can expire before streaming starts. Bound body consumption too.
-        result.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            boolean boundedBody, Request<T> send) {
+        if (boundedBody) {
+            result.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        }
         try {
-            token.get().whenComplete((credential, unavailable) -> {
+            var authorization = token.get();
+            if (!boundedBody) {
+                authorization = authorization.copy().orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            }
+            authorization.whenComplete((credential, unavailable) -> {
                 if (result.isDone()) {
                     return;
                 }
@@ -331,9 +351,14 @@ public final class PlanInference implements ModelConnection {
                     var cause = unavailable instanceof CompletionException
                             ? unavailable.getCause()
                             : unavailable;
-                    result.completeExceptionally(cause instanceof SignIn.Failure
-                            ? cause
-                            : new Failure("ChatGPT plan authorization is unavailable"));
+                    if (cause instanceof TimeoutException) {
+                        result.completeExceptionally(
+                                new TimeoutException("Timed out waiting for ChatGPT plan authorization"));
+                    } else {
+                        result.completeExceptionally(cause instanceof SignIn.Failure
+                                ? cause
+                                : new Failure("ChatGPT plan authorization is unavailable"));
+                    }
                     return;
                 }
 
@@ -345,6 +370,10 @@ public final class PlanInference implements ModelConnection {
                         result.complete(send.run(credential));
                     } catch (Failure failure) {
                         result.completeExceptionally(failure.redacted(credential));
+                    } catch (ServiceError failure) {
+                        result.completeExceptionally(new ServiceError(failure.getMessage(),
+                                ServiceError.clean(failure.detail(), credential), failure.retryAfter(),
+                                failure.transportFailure()));
                     } catch (UnsupportedOperationException unsupported) {
                         result.completeExceptionally(new UnsupportedOperationException("Unsupported plan operation"));
                     } catch (InterruptedException interrupted) {
@@ -384,11 +413,7 @@ public final class PlanInference implements ModelConnection {
 
     /** Diagnostic fields are limited to recognized protocol values. */
     public static final class Failure extends IllegalStateException implements Problem {
-        private final int statusCode;
         private final String code;
-        private final String parameter;
-        private final String requestId;
-        private final String bodyShape;
         private final String detail;
         private Duration retryAfter = Duration.ZERO;
 
@@ -397,24 +422,14 @@ public final class PlanInference implements ModelConnection {
             return retryAfter;
         }
 
-        private Failure(String message) {
-            this(message, 0, null, null, null, null);
+        Failure(String message) {
+            this(message, null, message);
         }
 
-        private Failure(String message, int statusCode, String code, String parameter, String requestId,
-                String bodyShape) {
-            this(message, statusCode, code, parameter, requestId, bodyShape, message);
-        }
-
-        private Failure(String message, int statusCode, String code, String parameter, String requestId,
-                String bodyShape, String detail) {
+        private Failure(String message, String code, String detail) {
             super(message);
             this.detail = detail;
-            this.statusCode = statusCode;
             this.code = code;
-            this.parameter = parameter;
-            this.requestId = requestId;
-            this.bodyShape = bodyShape;
         }
 
         @Override
@@ -423,37 +438,14 @@ public final class PlanInference implements ModelConnection {
         }
 
         private Failure redacted(String credential) {
-            var safe = new Failure(getMessage(), statusCode, code, parameter, requestId, bodyShape,
-                    ServiceError.clean(detail, credential));
+            var safe = new Failure(getMessage(), code, ServiceError.clean(detail, credential));
             safe.retryAfter = retryAfter;
             return safe;
-        }
-
-        public int statusCode() {
-            return statusCode;
         }
 
         @Override
         public String code() {
             return code;
-        }
-
-        public String parameter() {
-            return parameter;
-        }
-
-        public String requestId() {
-            return requestId;
-        }
-
-        public String bodyShape() {
-            return bodyShape;
-        }
-
-        public boolean requiresSignIn() {
-            return statusCode == 401 || "subscription_sharing_invalid_user".equals(code)
-                    || "chatpass_v2_scope_not_authorized".equals(code)
-                    || "chatpass_v2_invalid_authorization_context".equals(code);
         }
     }
 }

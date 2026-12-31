@@ -51,6 +51,7 @@ final class Preview {
     long revision;
     JsonArray heights;
     ProjectionCoverage coverage;
+    boolean distant;
     boolean personal;
     AABB bounds;
     boolean removal;
@@ -63,13 +64,12 @@ final class Preview {
     private int offset;
     private long revealStart;
     private double sweepDistance;
-    private long frame;
 
     void apply(JsonObject event, long now) {
         label = event.has("label") ? event.get("label").getAsString() : label;
         phase = event.get("phase").getAsString();
         projection = phase.equals("preview") && event.has("design");
-        personal = event.has("personal") || projection;
+        personal = event.has("personal");
         planned = integer(event, "planned", planned);
         if (event.has("bounds")) {
             JsonObject area = event.getAsJsonObject("bounds");
@@ -77,17 +77,7 @@ final class Preview {
         }
 
         int progress = integer(event, "processed", processed);
-        int confirmed = integer(event, "changed", progress);
-        if (event.has("missed")) {
-            for (var index : event.getAsJsonArray("missed")) {
-                Cell cell = at(index.getAsInt());
-                if (cell != null) {
-                    cell.skipped = true;
-                }
-            }
-        }
-
-        changed = confirmed;
+        changed = integer(event, "changed", progress);
         processed = progress;
 
         if (event.has("heights")) {
@@ -108,10 +98,11 @@ final class Preview {
 
     private void readWindow(JsonObject event, long now) {
         int start = integer(event, "offset", 0);
-        Cell preceding = at(start - 1);
         List<Cell> window = new ArrayList<>();
         Map<BlockPos, Cell> positions = new HashMap<>();
-        if (event.has("runs")) {
+        boolean runs = event.has("runs");
+        boolean needsParts = !projection;
+        if (runs) {
             var section = SectionPos.of(event.get("section").getAsLong());
             ProjectionWire.decode(event.get("runs").getAsString(),
                     (local, target, prior) -> {
@@ -138,6 +129,8 @@ final class Preview {
                 Cell cell = new Cell(position(entry), Block.stateById(entry.get(3).getAsInt()), start + i);
                 if (entry.size() > 4) {
                     cell.before = Block.stateById(entry.get(4).getAsInt());
+                } else {
+                    needsParts = true;
                 }
 
                 if (entry.size() > 5) {
@@ -145,15 +138,6 @@ final class Preview {
                 }
                 window.add(cell);
                 positions.put(cell.pos, cell);
-            }
-        }
-
-        if (event.has("adjusted")) {
-            for (var index : event.getAsJsonArray("adjusted")) {
-                int i = index.getAsInt() - start;
-                if (i >= 0 && i < window.size()) {
-                    window.get(i).replacing = true;
-                }
             }
         }
 
@@ -167,26 +151,24 @@ final class Preview {
 
         for (int i = 0; i < window.size(); i++) {
             Cell cell = window.get(i);
-            Cell before = i == 0 ? preceding : window.get(i - 1);
+            Cell before = i == 0 ? null : window.get(i - 1);
             Cell after = i + 1 == window.size() ? null : window.get(i + 1);
             Direction incoming = before == null ? null : step(before.pos, cell.pos);
             Direction outgoing = after == null ? null : step(cell.pos, after.pos);
             cell.enter = incoming != null ? incoming : outgoing != null ? outgoing : Direction.UP;
             cell.exit = outgoing != null ? outgoing : cell.enter;
-            if (i > 0) {
+            if (before != null) {
                 sweepDistance += Math.clamp(Math.sqrt(before.pos.distSqr(cell.pos)) - 1, 0, 12);
             }
 
             cell.distance = sweepDistance++;
             cell.edges = edgeMask(cell, positions);
-            if (projection) {
+            if (projection && !cell.biomeOnly() && cell.state.canOcclude()
+                    && cell.state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, cell.pos)) {
                 for (var direction : DIRECTIONS) {
                     var neighbor = positions.get(cell.pos.relative(direction));
-                    if (neighbor != null && neighbor.state.canOcclude() && cell.state.canOcclude()
-                            && neighbor.state.isCollisionShapeFullBlock(
-                                    EmptyBlockGetter.INSTANCE, neighbor.pos)
-                            && cell.state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE,
-                                    cell.pos)) {
+                    if (neighbor != null && !neighbor.biomeOnly() && neighbor.state.canOcclude()
+                            && neighbor.state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, neighbor.pos)) {
                         cell.hiddenFaces |= 1 << direction.ordinal();
                     }
                 }
@@ -195,7 +177,7 @@ final class Preview {
             buckets.computeIfAbsent(SectionPos.asLong(cell.pos), ignored -> new Section()).add(cell);
         }
         sections = List.copyOf(buckets.values());
-        parts = approximate() || event.has("runs") ? 0 : assignParts(positions, window);
+        parts = !runs && needsParts && !approximate() ? assignParts(positions, window) : 0;
 
         removal = event.has("removal") ? event.get("removal").getAsBoolean() : window.stream().anyMatch(Cell::removal);
         placement = event.has("placement")
@@ -227,12 +209,16 @@ final class Preview {
         return sweepDistance * Math.clamp((now - revealStart) / duration, 0, 1);
     }
 
+    boolean revealing(double distance) {
+        return distance < sweepDistance;
+    }
+
     boolean approximate() {
         return heights == null && (offset != 0 || cells.size() < planned);
     }
 
     boolean pending(Cell cell) {
-        return cell.index >= processed && !cell.skipped;
+        return cell.index >= processed;
     }
 
     boolean showsSelection() {
@@ -243,24 +229,27 @@ final class Preview {
         return ended != 0 && now - ended >= 450_000_000L;
     }
 
+    List<Section> sections() {
+        return sections;
+    }
+
     void collectNearby(Vec3 camera, double maxDistanceSquared) {
         nearby.clear();
         drawn.clear();
         if (showsSelection() && projectionVisible()) {
             for (Section section : sections) {
-                section.distance = section.bounds.distanceToSqr(camera);
                 if (ProjectionRange.horizontalSquared(section.bounds, camera) <= maxDistanceSquared) {
+                    if (!projection) {
+                        section.distance = section.bounds.distanceToSqr(camera);
+                    }
                     nearby.add(section);
                 }
             }
 
-            nearby.sort(Comparator.comparingDouble(section -> section.distance));
+            if (!projection && nearby.size() > 1) {
+                nearby.sort(Comparator.comparingDouble(section -> section.distance));
+            }
         }
-    }
-
-    private Cell at(int index) {
-        int relative = index - offset;
-        return relative >= 0 && relative < cells.size() ? cells.get(relative) : null;
     }
 
     private static int assignParts(Map<BlockPos, Cell> positions, List<Cell> window) {
@@ -350,12 +339,12 @@ final class Preview {
         boolean replacing;
         int hiddenFaces;
         ProjectionLayers.Layer layer;
+        ProjectionLayers.Layer[] layerNeighbors;
         final int index;
         Direction enter;
         Direction exit;
         int part;
         double distance;
-        boolean skipped;
         int edges;
 
         Cell(BlockPos pos, BlockState state, int index) {
@@ -374,16 +363,30 @@ final class Preview {
         }
 
         boolean adjustment() {
-            return !removal() && (replacing || (before != null && !before.isAir()));
+            return !removal() && replacing;
         }
     }
 
     static final class Section {
         final List<Cell> cells = new ArrayList<>();
+        private List<Cell> exterior;
+        ProjectionLayers.SectionCut cut;
         AABB bounds;
         double distance;
 
+        // A slice, reveal or ray inside a solid volume still needs access to its interior.
+        List<Cell> visible(boolean full) {
+            return full || exterior == null ? cells : exterior;
+        }
+
         void add(Cell cell) {
+            if (cell.hiddenFaces == 63 && cell.edges == 0) {
+                if (exterior == null) {
+                    exterior = new ArrayList<>(cells);
+                }
+            } else if (exterior != null) {
+                exterior.add(cell);
+            }
             cells.add(cell);
             bounds = bounds == null ? cell.box : bounds.minmax(cell.box);
         }

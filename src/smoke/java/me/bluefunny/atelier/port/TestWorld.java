@@ -1,5 +1,7 @@
 package me.bluefunny.atelier.port;
 
+import static me.bluefunny.atelier.port.PortChecks.require;
+
 import java.util.function.Consumer;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -25,8 +27,12 @@ import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
 import me.bluefunny.atelier.client.AtelierClient;
 import me.bluefunny.atelier.client.ui.ConnectionScreen;
+import me.bluefunny.atelier.port.mixin.KeyboardAccess;
+import me.bluefunny.atelier.port.mixin.ScrollAccess;
 
-final class TestWorld {
+public final class TestWorld {
+    private static int activeModifiers = -1;
+
     private TestWorld() {
     }
 
@@ -68,6 +74,33 @@ final class TestWorld {
         screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_BACKSPACE, 0, 0));
     }
 
+    public static void press(Minecraft client, int key) {
+        var keyboard = (KeyboardAccess) client.keyboardHandler;
+        long handle = client.getWindow().handle();
+        var event = new KeyEvent(key, 0, 0);
+        keyboard.atelier$keyPress(handle, GLFW.GLFW_PRESS, event);
+        keyboard.atelier$keyPress(handle, GLFW.GLFW_RELEASE, event);
+    }
+
+    public static void withModifiers(Minecraft client, int mods, Runnable action) {
+        require(client.isSameThread(), "Smoke modifiers must be scoped to the client thread");
+        int previous = activeModifiers;
+        activeModifiers = mods;
+        try {
+            action.run();
+        } finally {
+            activeModifiers = previous;
+        }
+    }
+
+    public static int modifiers(Minecraft client) {
+        return client != null && client.isSameThread() ? activeModifiers : -1;
+    }
+
+    public static void scroll(Minecraft client, double amount) {
+        ((ScrollAccess) client.mouseHandler).atelier$onScroll(client.getWindow().handle(), 0, amount);
+    }
+
     static void show(Minecraft client, Screen screen) {
         client.gui.setScreen(screen);
     }
@@ -77,7 +110,7 @@ final class TestWorld {
                 AtelierClient.session()));
     }
 
-    static void capture(Minecraft client, Consumer<NativeImage> result) {
+    public static void capture(Minecraft client, Consumer<NativeImage> result) {
         Screenshot.takeScreenshot(client.gameRenderer.mainRenderTarget(), result);
     }
 

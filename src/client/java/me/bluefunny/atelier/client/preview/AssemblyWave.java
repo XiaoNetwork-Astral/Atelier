@@ -22,10 +22,6 @@ final class AssemblyWave {
     AssemblyWave(List<Preview.Cell> cells, AABB bounds, long now) {
         var first = cells.getFirst().pos;
         var last = cells.getLast().pos;
-        if (bounds == null) {
-            bounds = new AABB(first).minmax(new AABB(last));
-        }
-
         Vec3 delta = Vec3.atLowerCornerOf(last.subtract(first));
         if (delta.lengthSqr() < .01) {
             delta = new Vec3(0, 1, 0);

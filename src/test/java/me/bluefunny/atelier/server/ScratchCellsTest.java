@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
@@ -76,7 +77,31 @@ final class ScratchCellsTest {
         assertEquals(far, cells.matching(box, 1).iterator().next());
         assertEquals(far, cells.matching(BlockBox.of(far), 0).iterator().next());
         assertFalse(cells.matching(box, 1L << 32).iterator().hasNext());
-        assertTrue(cells.overlapsSection(far.offset(-15, -13, -1)));
-        assertFalse(cells.overlapsSection(new BlockPos(4096, 0, 8192)));
+        var layers = new ArrayList<Integer>();
+        cells.forEachSectionY(far.getX() >> 4, far.getZ() >> 4, layers::add);
+        assertEquals(List.of(23), layers);
+    }
+
+    @Test
+    void onlyNonemptySectionsOfTheRequestedColumnAreSentToAVisitor() {
+        var box = BlockBox.of(BlockPos.ZERO, new BlockPos(63, 4063, 31));
+        var cells = new ScratchCells<String>(box);
+        var top = new BlockPos(31, 4063, 16);
+        cells.put(top, "upper");
+        cells.put(new BlockPos(16, 0, 31), "lower");
+        cells.put(new BlockPos(17, 7, 20), "lower");
+        cells.put(new BlockPos(17, 16, 15), "other z");
+        cells.put(new BlockPos(32, 80, 16), "other x");
+
+        var layers = new ArrayList<Integer>();
+        cells.forEachSectionY(1, 1, layers::add);
+        assertEquals(List.of(0, 253), layers);
+        cells.put(top, null);
+        layers.clear();
+        cells.forEachSectionY(1, 1, layers::add);
+        assertEquals(List.of(0), layers);
+        layers.clear();
+        cells.forEachSectionY(3, 1, layers::add);
+        assertTrue(layers.isEmpty());
     }
 }

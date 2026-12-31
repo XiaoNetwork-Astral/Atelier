@@ -317,12 +317,12 @@ final class RestorationOrderTest {
         }
     }
 
-    private static List<Edit> chestCells(boolean both, boolean nbt) {
+    private static List<Edit> chestCells(boolean nbt) {
         var left = new BlockPos(15, 64, 0);
         var right = left.east();
         var chest = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.NORTH);
         var origin = left.west(3);
-        var end = origin.offset(both ? 7 : 3, 3, 3);
+        var end = origin.offset(7, 3, 3);
         var changed = new CompoundTag();
         changed.putLong("LootTableSeed", 3L);
         var edits = new ArrayList<Edit>();
@@ -342,7 +342,7 @@ final class RestorationOrderTest {
     @Test
     void aStaleBiomeOnlyHalfRejectsBothCellsOnlyWhenThePartnerChangesInventory() {
         for (boolean mixed : List.of(true, false)) {
-            var cells = chestCells(true, mixed);
+            var cells = chestCells(mixed);
             var first = new BlockPos(16, 64, 0);
             var batch = new LinkedHashMap<BlockPos, Edit>();
             cells.reversed().forEach(e -> batch.put(e.pos(), e));
@@ -383,7 +383,7 @@ final class RestorationOrderTest {
                         List.of(unrelated, upper), Map.of()));
                 older.start(0);
                 recordAndStop(older, older.edits(), Map.of(), 1);
-                var cells = chestCells(true, mixed);
+                var cells = chestCells(mixed);
                 var newer = history
                         .add(new BuildAction(UUID.randomUUID(), owner, "Agent", "Paint", 256, cells, Map.of()));
                 newer.start(0);
@@ -413,7 +413,7 @@ final class RestorationOrderTest {
 
     @Test
     void splittingAMixedChestDispatchKeepsIndependentReceiptsInDesignOrder() {
-        var cells = chestCells(true, true);
+        var cells = chestCells(true);
         var left = new BlockPos(15, 64, 0);
         var right = left.east();
         var observed = cells.reversed().stream().map(e -> new Change(e.pos(), e.before(),
@@ -473,7 +473,7 @@ final class RestorationOrderTest {
     void restoringAPaintedChestHalfAdvancesTheInventoryUndosReadOnlyGuard() {
         var left = new BlockPos(15, 64, 0);
         var right = left.east();
-        var cells = chestCells(true, true);
+        var cells = chestCells(true);
         var l = cells.stream().filter(e -> e.pos().equals(left)).findFirst().orElseThrow();
         var r = cells.stream().filter(e -> e.pos().equals(right)).findFirst().orElseThrow();
         var inventory = new Edit(left, l.before(), l.target().withBiome(Biomes.PLAINS));
@@ -536,7 +536,7 @@ final class RestorationOrderTest {
 
     @Test
     void aSatisfiedPaintCanStillGuardAnInventoryEditInADifferentAction() {
-        var cells = chestCells(true, true);
+        var cells = chestCells(true);
         var left = new BlockPos(15, 64, 0);
         var changes = new LinkedHashMap<BlockPos, ObservedBlock>();
         cells.forEach(e -> changes.put(e.pos(), new ObservedBlock(e.before().image().withBiome(Biomes.DESERT), 2)));
@@ -565,7 +565,7 @@ final class RestorationOrderTest {
     @Test
     void redoReversesTheEntireObservedBiomeWriteEvenWhenTheInventoryWasRejected() {
         var left = new BlockPos(15, 64, 0);
-        var edits = chestCells(true, true);
+        var edits = chestCells(true);
         try (var storage = new HistoryStorage()) {
             var history = new BuildHistory(owner, storage);
             var id = UUID.randomUUID();

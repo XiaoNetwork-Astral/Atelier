@@ -12,6 +12,7 @@ import net.minecraft.nbt.CollectionTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.TagParser;
 
@@ -21,48 +22,78 @@ import me.bluefunny.atelier.protocol.Values;
 public final class NbtPatch {
     public static final int MAX_BYTES = 65536;
     private static final int MAX_DEPTH = 24;
+    private static final int MAX_SNBT_CHARS = 32768;
+    private static final int MAX_MODIFIED_UTF_BYTES = 65535;
     private static final Set<String> RESERVED = Set.of("id", "x", "y", "z", "keepPacked");
+    private static final Set<String> ACTIONS = Set.of("set", "insert", "remove");
+    private static final Set<String> VALUE_FIELDS = Set.of("path", "value");
+    private static final Set<String> REMOVE_FIELDS = Set.of("path", "ifPresent");
 
-    private record Change(List<String> path, Tag value) {
+    private record Budget(int bytes, int nodes, String description) {
+    }
+
+    private static final Budget WRITE = new Budget(MAX_BYTES, 8192, "64 KiB NBT write");
+    private static final Budget READ = new Budget(1024 * 1024, 65536, "1 MiB NBT read");
+    private static final Budget WORK = new Budget(READ.bytes() + WRITE.bytes(),
+            READ.nodes() + WRITE.nodes(), "NBT intermediate");
+
+    private enum Action {
+        SET("set"),
+        INSERT("insert"),
+        REMOVE("remove");
+
+        private final String key;
+
+        Action(String key) {
+            this.key = key;
+        }
+    }
+
+    private record Change(Action action, List<String> path, Tag value, boolean ifPresent) {
     }
 
     private final List<Change> changes = new ArrayList<>();
 
     public NbtPatch(JsonObject patch) {
-        if (patch == null || !Set.of("set", "remove").containsAll(patch.keySet())) {
-            throw new IllegalArgumentException("NBT expects set and/or remove");
+        if (patch == null || !ACTIONS.containsAll(patch.keySet())) {
+            throw new IllegalArgumentException("NBT expects set, insert and/or remove");
         }
-        int bytes = 0;
-        for (String action : List.of("set", "remove")) {
-            if (!patch.has(action)) {
+        int characters = 0;
+        for (var action : Action.values()) {
+            if (!patch.has(action.key)) {
                 continue;
             }
-            if (!patch.get(action).isJsonArray()) {
-                throw new IllegalArgumentException("Expected an array for " + action);
+            if (!patch.get(action.key).isJsonArray()) {
+                throw new IllegalArgumentException("Expected an array for " + action.key);
             }
 
-            for (var element : patch.getAsJsonArray(action)) {
+            for (var element : patch.getAsJsonArray(action.key)) {
                 if (changes.size() >= 64) {
                     throw new IllegalArgumentException("At most 64 NBT operations per patch");
                 }
-                boolean setting = action.equals("set");
-                if (!element.isJsonObject() || !element.getAsJsonObject().keySet()
-                        .equals(setting ? Set.of("path", "value") : Set.of("path"))) {
-                    throw new IllegalArgumentException("Use path for remove and path plus SNBT value for set");
+                if (!element.isJsonObject()) {
+                    throw new IllegalArgumentException("Expected an NBT operation object for " + action.key);
                 }
 
                 var item = element.getAsJsonObject();
+                boolean removing = action == Action.REMOVE;
+                if (removing
+                        ? !item.has("path") || !REMOVE_FIELDS.containsAll(item.keySet())
+                        : !VALUE_FIELDS.equals(item.keySet())) {
+                    throw new IllegalArgumentException(
+                            "Use path and optional ifPresent for remove, or path and SNBT value for set and insert");
+                }
                 if (!item.get("path").isJsonArray()) {
                     throw new IllegalArgumentException("Expected NBT path as a string array");
                 }
                 var path = path(item.getAsJsonArray("path"));
                 Tag value = null;
-                if (setting) {
+                if (!removing) {
                     var snbt = Values.required(item, "value");
-                    bytes += snbt.length();
-                    if (bytes > 32768) {
-                        throw new IllegalArgumentException("NBT patch exceeds 32768 characters");
+                    if (snbt.length() > MAX_SNBT_CHARS - characters) {
+                        throw new IllegalArgumentException("NBT patch exceeds 32768 SNBT characters");
                     }
+                    characters += snbt.length();
 
                     checkNesting(snbt);
                     try {
@@ -71,9 +102,9 @@ public final class NbtPatch {
                         throw new IllegalArgumentException("Invalid SNBT value at operation " + (changes.size() + 1));
                     }
 
-                    check(value);
+                    check(value, WORK);
                 }
-                changes.add(new Change(path, value));
+                changes.add(new Change(action, path, value, removing && Values.flag(item, "ifPresent", false)));
             }
         }
 
@@ -132,74 +163,178 @@ public final class NbtPatch {
     }
 
     public static void check(Tag value) {
-        depth(value, 0, new int[]{8192});
-        if (value.sizeInBytes() > MAX_BYTES) {
-            throw new IllegalArgumentException("Block entity exceeds 64 KiB NBT budget");
+        check(value, WRITE);
+    }
+
+    public static void checkReadable(Tag value) {
+        check(value, READ);
+    }
+
+    private static void check(Tag value, Budget budget) {
+        // Bound depth and the aggregate before vanilla's recursive int size calculation.
+        bound(value, 0, new int[]{budget.nodes()}, budget.bytes(), budget);
+        if (value.sizeInBytes() > budget.bytes()) {
+            throw overBudget(budget);
         }
     }
 
-    private static void depth(Tag tag, int depth, int[] budget) {
-        if (depth > MAX_DEPTH || --budget[0] < 0) {
-            throw new IllegalArgumentException("Block entity nesting or entry limit");
+    private static long bound(Tag tag, int depth, int[] nodes, long remaining, Budget budget) {
+        if (depth > MAX_DEPTH || --nodes[0] < 0) {
+            throw new IllegalArgumentException("Block entity nesting or " + budget.description() + " entry limit");
+        }
+        if (remaining < 0) {
+            throw overBudget(budget);
         }
         if (tag instanceof CompoundTag compound) {
             for (var entry : compound.entrySet()) {
-                depth(entry.getValue(), depth + 1, budget);
+                if (budget == WRITE) {
+                    checkPersistentString(entry.getKey());
+                }
+                remaining = bound(entry.getValue(), depth + 1, nodes, remaining - 2L * entry.getKey().length(), budget);
             }
         } else if (tag instanceof ListTag list) {
             for (var item : list) {
-                depth(item, depth + 1, budget);
+                remaining = bound(item, depth + 1, nodes, remaining, budget);
+            }
+        } else {
+            if ((tag instanceof CollectionTag array && array.size() > remaining)
+                    || (tag instanceof StringTag text && 2L * text.value().length() > remaining)) {
+                throw overBudget(budget);
+            }
+            if (budget == WRITE && tag instanceof StringTag text) {
+                checkPersistentString(text.value());
+            }
+            remaining -= tag.sizeInBytes();
+            if (remaining < 0) {
+                throw overBudget(budget);
+            }
+        }
+        return remaining;
+    }
+
+    // Binary NBT uses DataOutput.writeUTF: NUL is two bytes, and each surrogate is three.
+    private static void checkPersistentString(String value) {
+        if (value.length() <= MAX_MODIFIED_UTF_BYTES / 3) {
+            return;
+        }
+
+        int remaining = MAX_MODIFIED_UTF_BYTES;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            remaining -= c > 0 && c <= 0x7f ? 1 : c <= 0x7ff ? 2 : 3;
+            if (remaining < 0) {
+                throw new IllegalArgumentException(
+                        "Block entity key or string exceeds the 65535-byte binary NBT limit");
             }
         }
     }
 
+    private static IllegalArgumentException overBudget(Budget budget) {
+        return new IllegalArgumentException("Block entity exceeds " + budget.description() + " budget");
+    }
+
     public CompoundTag apply(CompoundTag original) {
-        check(original);
-        var result = original.copy();
-        for (var change : changes) {
-            Tag parent = result;
-            var path = change.path();
-            for (int i = 0; i < path.size() - 1; i++) {
-                var key = path.get(i);
-                Tag child = get(parent, key);
-                if (child == null && change.value() != null && parent instanceof CompoundTag compound) {
-                    child = new CompoundTag();
-                    compound.put(key, child);
-                }
-
-                if (child == null) {
-                    throw new IllegalArgumentException("Unknown NBT path");
-                }
-                parent = child;
-            }
-
-            var last = path.getLast();
-            Tag value = change.value();
-            if (parent instanceof CompoundTag compound) {
-                if (value == null) {
-                    if (!compound.contains(last)) {
-                        throw new IllegalArgumentException("Cannot remove absent NBT field");
-                    }
-
-                    compound.remove(last);
-                } else {
-                    compound.put(last, value.copy());
-                }
-            } else if (parent instanceof CollectionTag list) {
-                int index = index(list, last);
-                if (value == null) {
-                    list.remove(index);
-                } else if (!(list instanceof ListTag) && list.get(index).getId() != value.getId()
-                        || !list.setTag(index, value.copy())) {
-                    throw new IllegalArgumentException("Wrong NBT array type");
-                }
-            } else {
-                throw new IllegalArgumentException("NBT path crosses a scalar");
-            }
-
+        checkReadable(original);
+        var result = applyToCheckedBase(original);
+        if (!result.equals(original)) {
             check(result);
         }
         return result;
+    }
+
+    // Overlays can replace this candidate before the final write set is known.
+    CompoundTag applyToCheckedBase(CompoundTag original) {
+        var result = original.copy();
+        for (var change : changes) {
+            apply(result, change);
+            if (change.action() != Action.REMOVE) {
+                check(result, WORK);
+            }
+        }
+        return result;
+    }
+
+    private static void apply(CompoundTag result, Change change) {
+        Tag parent = result;
+        var path = change.path();
+        for (int i = 0; i < path.size() - 1; i++) {
+            var key = path.get(i);
+            Tag child;
+            if (parent instanceof CompoundTag compound) {
+                child = compound.get(key);
+                if (child == null && change.action() == Action.SET) {
+                    child = new CompoundTag();
+                    compound.put(key, child);
+                }
+            } else if (parent instanceof CollectionTag list) {
+                int index = index(key);
+                child = index < list.size() ? list.get(index) : null;
+            } else {
+                throw new IllegalArgumentException("NBT path crosses a scalar");
+            }
+            if (child == null) {
+                if (change.ifPresent()) {
+                    return;
+                }
+                throw new IllegalArgumentException("Unknown NBT path");
+            }
+            parent = child;
+        }
+
+        var last = path.getLast();
+        if (parent instanceof CollectionTag list) {
+            editList(list, last, change);
+        } else if (parent instanceof CompoundTag compound) {
+            switch (change.action()) {
+                case SET -> compound.put(last, change.value().copy());
+                case INSERT -> throw new IllegalArgumentException("NBT insert requires an existing list or array");
+                case REMOVE -> {
+                    if (compound.contains(last)) {
+                        compound.remove(last);
+                    } else if (!change.ifPresent()) {
+                        throw new IllegalArgumentException("Cannot remove absent NBT field");
+                    }
+                }
+            }
+        } else {
+            throw new IllegalArgumentException("NBT path crosses a scalar");
+        }
+    }
+
+    private static void editList(CollectionTag list, String key, Change change) {
+        var action = change.action();
+        if (action == Action.INSERT) {
+            int index = key.equals("append") ? list.size() : index(key);
+            if (index > list.size()) {
+                throw new IllegalArgumentException("NBT insert index exceeds list size");
+            }
+            if (!accepts(list, change.value()) || !list.addTag(index, change.value().copy())) {
+                throw new IllegalArgumentException("Wrong NBT list or array type");
+            }
+            return;
+        }
+
+        int index = index(key);
+        if (index >= list.size()) {
+            if (change.ifPresent()) {
+                return;
+            }
+            throw new IllegalArgumentException("Expected existing zero-based NBT list index");
+        }
+        if (action == Action.REMOVE) {
+            list.remove(index);
+        } else if (!accepts(list, change.value()) || !list.setTag(index, change.value().copy())) {
+            throw new IllegalArgumentException("Wrong NBT list or array type");
+        }
+    }
+
+    private static boolean accepts(CollectionTag list, Tag value) {
+        return switch (list.getId()) {
+            case Tag.TAG_BYTE_ARRAY -> value.getId() == Tag.TAG_BYTE;
+            case Tag.TAG_INT_ARRAY -> value.getId() == Tag.TAG_INT;
+            case Tag.TAG_LONG_ARRAY -> value.getId() == Tag.TAG_LONG;
+            default -> true;
+        };
     }
 
     /** A fresh instance can reintroduce a startup flag that its running counterpart consumed. */
@@ -224,26 +359,15 @@ public final class NbtPatch {
         return intended.equals(decoded);
     }
 
-    private static Tag get(Tag parent, String key) {
-        if (parent instanceof CompoundTag compound) {
-            return compound.get(key);
-        }
-        if (parent instanceof CollectionTag list) {
-            return list.get(index(list, key));
-        }
-
-        return null;
-    }
-
-    private static int index(CollectionTag list, String key) {
+    private static int index(String key) {
         try {
             int i = Integer.parseInt(key);
-            if (i >= 0 && i < list.size()) {
+            if (i >= 0) {
                 return i;
             }
         } catch (NumberFormatException ignored) {
         }
 
-        throw new IllegalArgumentException("Expected existing zero-based NBT list index");
+        throw new IllegalArgumentException("Expected nonnegative zero-based NBT list index");
     }
 }

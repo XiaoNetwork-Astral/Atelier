@@ -1,6 +1,5 @@
 package me.bluefunny.atelier.client.ui;
 
-import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -52,8 +51,14 @@ public final class Panel {
         return color & 0xffffff | (int) ((color >>> 24) * opacity) << 24;
     }
 
+    @FunctionalInterface
+    interface Rects {
+        void add(int left, int top, int right, int bottom);
+    }
+
     /** Row insets for pixel-snapped corners. Adjacent bands never double-blend. */
     enum Shape {
+        RECT,
         DOT(1),
         SMALL(2),
         MEDIUM(3, 1, 1),
@@ -76,29 +81,44 @@ public final class Panel {
             return next;
         }
 
-        // Only the unpainted corner pixels belong to the lower window. Match fill's exact row bands.
-        void retainCorners(ScreenRectangle frame, ScreenRectangle overlap, List<ScreenRectangle> visible) {
-            int depth = Math.min(edge.length, frame.height() / 2);
-            int bottom = frame.top() + frame.height();
-            int right = frame.left() + frame.width();
-            for (int row = 0; row < depth;) {
-                int next = bandEnd(row, depth);
-                int inset = Math.min(edge[row], (frame.width() - 1) / 2);
-                int height = next - row;
-                int top = frame.top() + row;
-
-                retain(visible, overlap, frame.left(), top, inset, height);
-                retain(visible, overlap, right - inset, top, inset, height);
-                retain(visible, overlap, frame.left(), bottom - next, inset, height);
-                retain(visible, overlap, right - inset, bottom - next, inset, height);
-                row = next;
-            }
+        private int depth(int height) {
+            return Math.min(edge.length, height / 2);
         }
 
-        private static void retain(List<ScreenRectangle> visible, ScreenRectangle overlap, int x, int y, int w, int h) {
-            var corner = overlap.intersection(new ScreenRectangle(x, y, w, h));
-            if (corner != null) {
-                visible.add(corner);
+        private int inset(int width, int row) {
+            return Math.min(edge[row], (width - 1) / 2);
+        }
+
+        boolean contains(ScreenRectangle frame, int x, int y) {
+            int row = y - frame.top();
+            if (row < 0 || row >= frame.height() || frame.width() <= 0) {
+                return false;
+            }
+            int fromEdge = Math.min(row, frame.height() - 1 - row);
+            int inset = fromEdge < depth(frame.height()) ? inset(frame.width(), fromEdge) : 0;
+            return x >= frame.left() + inset && x < frame.right() - inset;
+        }
+
+        void bands(int x, int y, int w, int h, boolean first, boolean last, Rects rects) {
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            int depth = depth(h);
+            for (int row = 0; row < depth;) {
+                int next = bandEnd(row, depth);
+                int inset = inset(w, row);
+                if (first) {
+                    rects.add(x + inset, y + row, x + w - inset, y + next);
+                }
+                if (last) {
+                    rects.add(x + inset, y + h - next, x + w - inset, y + h - row);
+                }
+                row = next;
+            }
+            int top = y + (first ? depth : 0);
+            int bottom = y + h - (last ? depth : 0);
+            if (bottom > top) {
+                rects.add(x, top, x + w, bottom);
             }
         }
 
@@ -110,9 +130,9 @@ public final class Panel {
             if (w <= 0 || h <= 0 || (color >>> 24) == 0) {
                 return;
             }
-            int depth = Math.min(edge.length, h / 2);
+            int depth = depth(h);
             for (int i = 0; i < depth;) {
-                int inset = Math.min(edge[i], (w - 1) / 2);
+                int inset = inset(w, i);
                 int next = bandEnd(i, depth);
                 if (first) {
                     g.fill(x + inset, y + i, x + w - inset, y + next, color);
@@ -136,14 +156,13 @@ public final class Panel {
         surface(g, x, y, w, h, color, true, true);
     }
 
+    static Shape surfaceShape(int w, int h) {
+        int size = Math.min(w, h);
+        return size < 4 ? Shape.RECT : size < 14 ? Shape.SMALL : Shape.MEDIUM;
+    }
+
     static void surface(GuiGraphicsExtractor g, int x, int y, int w, int h, int color, boolean first, boolean last) {
-        if (Math.min(w, h) < 4) {
-            if (w > 0 && h > 0 && (color >>> 24) != 0) {
-                g.fill(x, y, x + w, y + h, color);
-            }
-        } else {
-            (Math.min(w, h) < 14 ? Shape.SMALL : Shape.MEDIUM).fill(g, x, y, w, h, color, first, last);
-        }
+        surfaceShape(w, h).fill(g, x, y, w, h, color, first, last);
     }
 
     static void frame(GuiGraphicsExtractor g, int x, int y, int w, int h, float opacity) {
@@ -184,17 +203,21 @@ public final class Panel {
     }
 
     static void outline(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
-        g.fill(x + 3, y, x + w - 3, y + 1, color);
-        g.fill(x + 3, y + h - 1, x + w - 3, y + h, color);
-        g.fill(x, y + 3, x + 1, y + h - 3, color);
-        g.fill(x + w - 1, y + 3, x + w, y + h - 3, color);
+        outline(x, y, w, h, (left, top, right, bottom) -> g.fill(left, top, right, bottom, color));
+    }
+
+    static void outline(int x, int y, int w, int h, Rects rects) {
+        rects.add(x + 3, y, x + w - 3, y + 1);
+        rects.add(x + 3, y + h - 1, x + w - 3, y + h);
+        rects.add(x, y + 3, x + 1, y + h - 3);
+        rects.add(x + w - 1, y + 3, x + w, y + h - 3);
         for (int i = 0; i < 2; i++) {
             int l = x + 2 - i;
             int r = x + w - 3 + i;
-            g.fill(l, y + 1 + i, l + 1, y + 2 + i, color);
-            g.fill(r, y + 1 + i, r + 1, y + 2 + i, color);
-            g.fill(l, y + h - 2 - i, l + 1, y + h - 1 - i, color);
-            g.fill(r, y + h - 2 - i, r + 1, y + h - 1 - i, color);
+            rects.add(l, y + 1 + i, l + 1, y + 2 + i);
+            rects.add(r, y + 1 + i, r + 1, y + 2 + i);
+            rects.add(l, y + h - 2 - i, l + 1, y + h - 1 - i);
+            rects.add(r, y + h - 2 - i, r + 1, y + h - 1 - i);
         }
     }
 
@@ -649,6 +672,12 @@ public final class Panel {
         private float hoverFrom;
 
         private float hover(boolean over) {
+            if (!active) {
+                hovering = false;
+                hoverStart = 0;
+                hoverFrom = 0;
+                return 0;
+            }
             long now = System.nanoTime();
             float level = hoverStart == 0 ? 0 : Motion.fade(Motion.progress(now - hoverStart, Motion.STATE));
             float amount = hovering ? hoverFrom + (1 - hoverFrom) * level : hoverFrom * (1 - level);
@@ -730,7 +759,7 @@ public final class Panel {
             boolean top = !popup || first;
             boolean bottom = !popup || last;
             shape.fill(g, x, y, w, h, Panel.alpha(base, alpha), top, bottom);
-            float level = hover(active && isHovered());
+            float level = hover(isHovered());
             if (level > 0 || keyboard) {
                 int overlay = style == Style.PRIMARY ? 0x32ffffff : danger ? 0x24ff9eaa : 0x1bc3e9fe;
                 shape.fill(g, x, y, w, h, Panel.alpha(overlay, alpha * (keyboard ? 1 : level)), top, bottom);
@@ -754,8 +783,8 @@ public final class Panel {
             boolean keyboard = active && isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard();
             boolean over = active && (isHovered() || keyboard);
             int ink = Panel.alpha(ink(), alpha);
-            if ((over || isHovered() && icon == Icon.LOCK)
-                    && (help != null || icon != null && icon != Icon.CLOSE && icon != Icon.GEAR)) {
+            if (icon != null && (over || isHovered() && icon == Icon.LOCK)
+                    && (help != null || icon != Icon.CLOSE && icon != Icon.GEAR)) {
                 boolean focus = !isHovered();
                 Panel.tooltip(g, Minecraft.getInstance().font, help == null ? getMessage() : help,
                         focus ? x + w / 2 : mouseX, focus ? y : mouseY);
@@ -791,15 +820,6 @@ public final class Panel {
                             Panel.alpha(MUTED, alpha), false);
                 }
 
-                String text = fit(font, getMessage().getString(),
-                        supporting
-                                ? w - inset - right
-                                : w - font.width(suffix) - (value.isEmpty() ? 0 : 8) - (popup && selected ? 18 : 0)
-                                        - (toggle != null
-                                                ? 46
-                                                : state != null
-                                                        ? question ? 34 : 26
-                                                        : arrow ? inset + 21 : aligned ? inset + 9 : 10));
                 if (wrap) {
                     var rows = font.split(getMessage(), w - 30);
                     int blockHeight = Math.max(8, rows.size() * 11 - 3);
@@ -811,11 +831,25 @@ public final class Panel {
                         g.text(font, rows.get(i), 0, i * 11, ink, false);
                     }
                     g.pose().popMatrix();
-                } else {
-                    g.text(font, text, x + (arrow || aligned ? inset : (w - font.width(text)) / 2),
-                            y + (h - 8) / 2 - (supporting ? 6 : 0),
-                            ink,
-                            false);
+                }
+
+                boolean textClipped = false;
+                if (!wrap || supporting && over) {
+                    String message = getMessage().getString();
+                    String text = fit(font, message,
+                            supporting
+                                    ? w - inset - right
+                                    : w - font.width(suffix) - (value.isEmpty() ? 0 : 8) - (popup && selected ? 18 : 0)
+                                            - (toggle != null
+                                                    ? 46
+                                                    : state != null
+                                                            ? question ? 34 : 26
+                                                            : arrow ? inset + 21 : aligned ? inset + 9 : 10));
+                    textClipped = !text.equals(message);
+                    if (!wrap) {
+                        g.text(font, text, x + (arrow || aligned ? inset : (w - font.width(text)) / 2),
+                                y + (h - 8) / 2 - (supporting ? 6 : 0), ink, false);
+                    }
                 }
 
                 if (popup && selected) {
@@ -847,12 +881,22 @@ public final class Panel {
                     Icon.NEXT.draw(g, x + w - 11, y + h / 2, Panel.alpha(over ? AQUA : MUTED, alpha));
                 }
 
-                if (supporting && over && (!suffix.equals(value) || !text.equals(getMessage().getString()))) {
+                if (help != null && (isHovered() || keyboard)) {
+                    var detail = help;
+                    if (textClipped || !suffix.equals(value)) {
+                        var title = getMessage().copy();
+                        if (!value.isEmpty()) {
+                            title.append(": ").append(value);
+                        }
+                        detail = title.append("\n").append(help);
+                    }
+                    Panel.tooltip(g, font, detail, isHovered() ? mouseX : x + w / 2, isHovered() ? mouseY : y);
+                } else if (supporting && over && (!suffix.equals(value) || textClipped)) {
                     Panel.tooltip(g, font, getMessage().copy().append("\n").append(value),
                             isHovered() ? mouseX : x + w / 2, isHovered() ? mouseY : y);
                 } else if (isHovered() && !suffix.equals(value)) {
                     Panel.tooltip(g, font, Component.literal(value), mouseX, mouseY);
-                } else if (!wrap && isHovered() && !text.equals(getMessage().getString())) {
+                } else if (!wrap && isHovered() && textClipped) {
                     Panel.tooltip(g, font, getMessage(), mouseX, mouseY);
                 }
             }

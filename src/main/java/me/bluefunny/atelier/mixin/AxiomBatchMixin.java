@@ -5,6 +5,7 @@ import java.util.function.Consumer;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.moulberry.axiom.collections.PositionSet;
 import com.moulberry.axiom.packets.AxiomServerboundSetBuffer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
@@ -17,16 +18,22 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 
 import it.unimi.dsi.fastutil.longs.LongCollection;
 
 import me.bluefunny.atelier.edit.BiomePatch;
 import me.bluefunny.atelier.edit.BlockRevisions;
 import me.bluefunny.atelier.edit.NativeBatch;
+import me.bluefunny.atelier.edit.ObservedBlock.Fields;
 import me.bluefunny.atelier.edit.PlayerEdit;
 import me.bluefunny.atelier.server.WorkOrigin;
 
@@ -76,11 +83,61 @@ abstract class AxiomBatchMixin {
         }
 
         // The guarded callback resolves the original player even after a spectator teleport.
-        boolean accepted = request.call(queue, id, false, chunks, batch.guard(handler));
-        if (!accepted) {
-            batch.reject("Axiom queue full");
+        if (!request.call(queue, id, false, batch.requestChunks(chunks), batch.guard(handler))) {
+            batch.queueFull();
         }
-        return accepted;
+        // Atelier owns the undispatched retry; suppress the warning intended for native packets.
+        return true;
+    }
+
+    @Mixin(targets = "com.moulberry.axiom.packets.AxiomServerboundSetBuffer$SetBlockBufferChunkProcessHandler", remap = false)
+    static abstract class DirectWrite {
+        @WrapOperation(method = "processChunk", at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunkSection;setBlockState"
+                + "(IIILnet/minecraft/world/level/block/state/BlockState;Z)"
+                + "Lnet/minecraft/world/level/block/state/BlockState;"))
+        private BlockState atelier$writeState(LevelChunkSection section, int x, int y, int z, BlockState state,
+                boolean lock, Operation<BlockState> original, @Local(argsOnly = true) LevelChunk chunk,
+                @Local(name = "by") int blockY) {
+            var batch = NativeBatch.writer(this);
+            if (batch == null) {
+                return original.call(section, x, y, z, state, lock);
+            }
+            var column = chunk.getPos();
+            var edit = batch.expectedState(chunk, column.getMinBlockX() + x, blockY, column.getMinBlockZ() + z, state);
+            var old = original.call(section, x, y, z, state, lock);
+            if (edit != null && old == edit.before().image().state()) {
+                batch.wroteState(chunk, edit);
+            }
+            return old;
+        }
+
+        @WrapOperation(method = "processChunk", at = @At(value = "INVOKE", remap = true, target = "Lnet/minecraft/world/level/chunk/LevelChunk;addAndRegisterBlockEntity"
+                + "(Lnet/minecraft/world/level/block/entity/BlockEntity;)V"))
+        private void atelier$writeEntity(LevelChunk chunk, BlockEntity entity, Operation<Void> original) {
+            original.call(chunk, entity);
+            var batch = NativeBatch.writer(this);
+            var pos = entity.getBlockPos();
+            if (batch != null && chunk.getBlockEntities().get(pos) == entity) {
+                batch.wroteEntity(chunk, pos);
+            }
+        }
+
+        @WrapOperation(method = "processChunk", at = @At(value = "INVOKE", remap = true, target = "Lcom/moulberry/axiom/utils/SerializationUtils;loadBlockEntity"
+                + "(Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/nbt/CompoundTag;"
+                + "Lnet/minecraft/core/RegistryAccess;)V"))
+        private void atelier$writeContents(BlockEntity entity, CompoundTag data, RegistryAccess registries,
+                Operation<Void> original, @Local(argsOnly = true) LevelChunk chunk) {
+            var batch = NativeBatch.writer(this);
+            var pos = entity.getBlockPos();
+            long state = batch != null && batch.expectsContents(chunk, pos)
+                    ? BlockRevisions.at(chunk, pos, Fields.STATE)
+                    : -1;
+            original.call(entity, data, registries);
+            if (state != -1 && chunk.getBlockEntities().get(pos) == entity
+                    && BlockRevisions.at(chunk, pos, Fields.STATE) == state) {
+                batch.wroteContents(chunk, pos);
+            }
+        }
     }
 
     @Unique

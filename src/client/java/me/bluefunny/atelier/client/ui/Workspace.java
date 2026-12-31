@@ -1,11 +1,10 @@
 package me.bluefunny.atelier.client.ui;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Properties;
+import java.util.function.Supplier;
 
 import org.slf4j.LoggerFactory;
 
@@ -17,7 +16,9 @@ import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 import me.bluefunny.atelier.client.Anchors.Permission;
@@ -27,15 +28,21 @@ import me.bluefunny.atelier.protocol.ModelChoice;
 
 /** Only preferences live across worlds. The passive HUD never owns the mouse. */
 public final class Workspace {
-    private final Path file;
-    private final Properties settings = new Properties();
+    private static final int DEFAULT_SELECTION_REACH = 8;
+    private static final SystemToast.SystemToastId SAVE_FAILED = new SystemToast.SystemToastId(10000L);
+    private final Path directory;
+    private final WorkspacePreferences preferences;
+    private final Properties settings;
     private Properties baseline;
     private Window passive;
+    private boolean warn;
 
     private Workspace(Workspace saved) {
-        file = saved.file;
-        settings.putAll(saved.settings);
+        directory = saved.directory;
+        preferences = saved.preferences;
+        settings = (Properties) saved.settings.clone();
         baseline = (Properties) settings.clone();
+        selectGlobal();
     }
 
     Workspace edit() {
@@ -52,17 +59,24 @@ public final class Workspace {
         }
         // Preserve unrelated live activity, such as sidebar and onboarding state.
         var merged = (Properties) settings.clone();
+        for (var key : draft.baseline.keySet()) {
+            if (!draft.settings.containsKey(key)) {
+                merged.remove(key);
+            }
+        }
         draft.settings.forEach((key, value) -> {
             if (!value.equals(draft.baseline.get(key))) {
                 merged.put(key, value);
             }
         });
-        persist(merged);
+        persist(merged, true);
         settings.clear();
         settings.putAll(merged);
+        selectGlobal();
         draft.settings.clear();
         draft.settings.putAll(merged);
         draft.baseline = (Properties) merged.clone();
+        draft.selectGlobal();
     }
 
     private Window.Exit exit;
@@ -71,38 +85,60 @@ public final class Workspace {
         this.exit = exit;
     }
 
-    void renderExit(GuiGraphicsExtractor g) {
-        if (exit != null && !exit.render(g)) {
-            exit = null;
+    Window.Exit exit() {
+        return exit;
+    }
+
+    private void renderExit(GuiGraphicsExtractor g) {
+        if (exit != null) {
+            long now = System.nanoTime();
+            var bounds = exit.bounds(now);
+            if (bounds != null) {
+                exit.render(g, bounds, now);
+            }
         }
     }
 
     Window focus() {
-        var front = passive;
-        passive = null;
-        if (front != null) {
-            var chat = front.find(AtelierScreen.class);
-            if (chat != null) {
-                chat.resume();
-            }
-
-            front.resumeWindow();
-        }
-        return front;
+        return passive;
     }
 
     AtelierScreen resume() {
-        if (passive == null || passive.find(AtelierScreen.class) == null) {
-            return null;
-        }
-        var front = focus();
-        var chat = front.find(AtelierScreen.class);
-        if (front != chat) {
-            front.discard();
+        return passive == null ? null : passive.find(AtelierScreen.class);
+    }
+
+    Window windows(Minecraft client) {
+        return client.gui.screen() instanceof Window front ? front : passive;
+    }
+
+    <T extends Window> T open(Minecraft client, Class<T> type, Supplier<T> create) {
+        var front = windows(client);
+        var existing = front == null ? null : front.find(type);
+        if (existing != null) {
+            existing.raise();
+            return existing;
         }
 
-        chat.resumeWindow();
-        return chat;
+        T next = create.get();
+        if (front == null) {
+            client.gui.setScreen(next);
+        } else {
+            front.open(next);
+        }
+        return next;
+    }
+
+    void activate(Window front) {
+        if (passive != null) {
+            front.join(passive);
+            passive = null;
+        }
+    }
+
+    void dismissed(Window window, Window remaining) {
+        if (window == passive) {
+            passive = remaining;
+        }
     }
 
     public Permission defaultPermission(boolean ai) {
@@ -127,7 +163,7 @@ public final class Workspace {
     }
 
     public ScreenRectangle chatBounds(int width, int height) {
-        var chat = passive == null ? null : passive.find(AtelierScreen.class);
+        var chat = resume();
         return chat == null ? null : chat.bounds(width, height);
     }
 
@@ -139,50 +175,74 @@ public final class Workspace {
         return passive != null;
     }
 
-    AtelierSession.Mode mode;
-    private String worldKey;
+    Mode mode;
+    private String selectedProvider;
 
-    public void enter(String key, String previous) {
-        worldKey = key;
-        mode = null;
-        String fallback = previous == null ? settings.getProperty("connection", "") : previous;
-        restoreMode(key == null ? fallback : settings.getProperty("connection." + key, fallback));
+    private void selectGlobal() {
+        mode = modeOf(settings.getProperty("connection"));
+        if (mode == null) {
+            selectedProvider = null;
+        } else {
+            String provider = settings.getProperty("provider." + mode.name(), mode.name());
+            selectedProvider = modeOf(provider) == mode ? provider : null;
+        }
     }
 
     public Mode selectedMode() {
         return mode;
     }
 
-    void selectMode(Mode selected) {
-        mode = selected;
-        settings.setProperty("connection", selected.name());
-        if (worldKey != null) {
-            settings.setProperty("connection." + worldKey, selected.name());
-        }
-
-        save();
+    public String selectedProvider() {
+        return selectedProvider;
     }
 
-    public void restoreMode(String provider) {
-        for (Mode candidate : Mode.values()) {
-            if (provider.equals(candidate.name()) || provider.startsWith(candidate.name() + ":")) {
-                mode = candidate;
-                return;
-            }
+    void selectMode(Mode selected) {
+        if (selected == mode) {
+            return;
         }
+        var next = (Properties) settings.clone();
+        next.setProperty("connection", selected.name());
+        try {
+            persist(next, false);
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+
+        settings.setProperty("connection", selected.name());
+        selectGlobal();
+    }
+
+    public void rememberProvider(String provider) {
+        Mode attached = modeOf(provider);
+        if (attached == null) {
+            return;
+        }
+        String key = "provider." + attached.name();
+        if (attached != mode || !provider.equals(settings.getProperty(key))) {
+            settings.setProperty("connection", attached.name());
+            settings.setProperty(key, provider);
+            save();
+            selectGlobal();
+        }
+    }
+
+    private static Mode modeOf(String provider) {
+        String name = WorkspacePreferences.modeOf(provider);
+        return name == null ? null : Mode.valueOf(name);
     }
 
     int left = 8;
     int top = -1;
 
-    public Workspace(Path file) {
-        this.file = file;
-        if (Files.isRegularFile(file)) {
-            try (var reader = Files.newBufferedReader(file)) {
-                settings.load(reader);
-            } catch (IOException | IllegalArgumentException failure) {
-                LoggerFactory.getLogger("Atelier").warn("Could not read interface preferences");
-            }
+    public Workspace(Path directory, Path legacyDirectory) {
+        this.directory = directory;
+        preferences = new WorkspacePreferences(directory);
+        settings = preferences.load(legacyDirectory.resolve("workspace.properties"));
+        selectGlobal();
+        if (preferences.loadFailed()) {
+            warn = true;
+            LoggerFactory.getLogger("Atelier")
+                    .warn("[Atelier] Could not load all interface preferences. The original files were kept.");
         }
     }
 
@@ -208,9 +268,23 @@ public final class Workspace {
         return flag("throughBlocks");
     }
 
-    boolean autoVision() {
-        return Boolean.parseBoolean(settings.getProperty("api.autoVision",
-                Boolean.toString(!settings.containsKey("api.vision") && !settings.containsKey("vision"))));
+    public int selectionReach() {
+        String value = settings.getProperty("selectionReach");
+        if (value == null) {
+            return DEFAULT_SELECTION_REACH;
+        }
+
+        try {
+            int reach = Integer.parseInt(value);
+            return reach >= 0 ? reach : DEFAULT_SELECTION_REACH;
+        } catch (NumberFormatException invalid) {
+            return DEFAULT_SELECTION_REACH;
+        }
+    }
+
+    void selectionReach(int reach) {
+        setting("selectionReach", Integer.toString(reach), Integer.toString(DEFAULT_SELECTION_REACH));
+        save();
     }
 
     int tipStep(String topic) {
@@ -227,7 +301,7 @@ public final class Workspace {
     }
 
     void resetTips() {
-        settings.keySet().removeIf(key -> key.toString().startsWith("tips."));
+        settings.keySet().removeIf(key -> key.toString().startsWith("tips.") && !key.equals("tips.off"));
         save();
     }
 
@@ -268,19 +342,6 @@ public final class Workspace {
         save();
     }
 
-    String terminal() {
-        String selected = settings.getProperty("codex.terminal", "");
-        return switch (selected) {
-            case "cmd", "PowerShell", "Bash" -> selected;
-            default -> File.separatorChar == '\\' ? "PowerShell" : "Bash";
-        };
-    }
-
-    void terminal(String value) {
-        settings.setProperty("codex.terminal", value);
-        save();
-    }
-
     void sidebars(boolean left, boolean right) {
         settings.setProperty("hideSessions", Boolean.toString(!left));
         settings.setProperty("showAgents", Boolean.toString(right));
@@ -297,10 +358,6 @@ public final class Workspace {
 
     void set(String key, boolean value) {
         setting(key, Boolean.toString(value), "false");
-        if (key.equals("closeOnEscape") && value) {
-            suspend(null);
-        }
-
         save();
     }
 
@@ -325,22 +382,8 @@ public final class Workspace {
     }
 
     void openChat(AtelierSession target, boolean reveal) {
-        var client = Minecraft.getInstance();
-        var window = client.gui.screen() instanceof Window front ? front : focus();
-        if (window != null && client.gui.screen() != window) {
-            client.gui.setScreen(window);
-        }
-
-        var chat = window == null ? null : window.find(AtelierScreen.class);
-        if (chat == null) {
-            chat = new AtelierScreen(target.rootSession(), target.anchors());
-        }
-        if (window == null) {
-            client.gui.setScreen(chat);
-        } else {
-            window.open(chat);
-        }
-
+        var chat = open(Minecraft.getInstance(), AtelierScreen.class,
+                () -> new AtelierScreen(target.rootSession(), target.anchors()));
         if (reveal) {
             chat.showResult(target);
         }
@@ -379,28 +422,23 @@ public final class Workspace {
             return;
         }
         try {
-            persist(settings);
+            persist(settings, false);
         } catch (IOException failure) {
-            LoggerFactory.getLogger("Atelier").warn("Could not save interface preferences");
-        }
-    }
-
-    private void persist(Properties data) throws IOException {
-        Files.createDirectories(file.getParent());
-        var temp = Files.createTempFile(file.getParent(), ".workspace-", ".tmp");
-        try {
-            try (var output = Files.newBufferedWriter(temp)) {
-                data.store(output, null);
+            preferences.restore(settings);
+            if (!warn) {
+                LoggerFactory.getLogger("Atelier").warn("[Atelier] Could not save interface preferences");
             }
-
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temp);
+            warn = true;
         }
     }
 
-    // In 1.21.8 even addLast runs inside the subtitles branch, which F1 skips.
+    private void persist(Properties data, boolean explicit) throws IOException {
+        preferences.persist(data, explicit);
+        if (!preferences.loadFailed()) {
+            warn = false;
+        }
+    }
+
     public static void hud(Identifier after, Identifier id,
             HudElement element) {
         HudElementRegistry.attachElementAfter(after, id, (graphics, tick) -> {
@@ -412,6 +450,16 @@ public final class Workspace {
 
     void register() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (warn) {
+                warn = false;
+                var manager = client.gui.toastManager();
+                if (manager.getToast(SystemToast.class, SAVE_FAILED) == null) {
+                    var message = Component.translatable("atelier.settings.failed").append("\n")
+                            .append(directory.getFileName().toString());
+                    manager.addToast(new SystemToast(SAVE_FAILED, Component.translatable("screen.atelier.title"),
+                            message));
+                }
+            }
             var hud = hudWindows(client);
             if (hud != null) {
                 var selections = hud.find(SelectionScreen.class);
@@ -450,40 +498,39 @@ public final class Workspace {
                 Identifier.fromNamespaceAndPath("atelier", "chat"),
                 (graphics, tick) -> {
                     var mc = Minecraft.getInstance();
-                    if (mc.gui.screen() == null && mc.level != null) {
-                        renderExit(graphics);
-                    }
-
-                    var background = hudWindows(mc);
-                    if (background != null) {
-                        background.hud(graphics);
+                    if (mc.level != null && (mc.gui.screen() == null || mc.gui.screen() instanceof Window)) {
+                        // The game HUD is painted before any active screen or passive window.
+                        notices.drawProgress(graphics);
                     }
                     if (mc.gui.screen() == null && mc.level != null) {
+                        var background = hudWindows(mc);
+                        if (background != null) {
+                            background.hud(graphics);
+                        } else {
+                            renderExit(graphics);
+                        }
                         notices.draw(graphics, -1, -1);
                     }
                 });
     }
 
     Window hudWindows(Minecraft mc) {
-        if (passive == null || mc.level == null || mc.player == null || mc.gui.hud.isHidden()) {
-            return null;
-        }
-        return mc.gui.screen() == null
-                || mc.gui.screen() instanceof Window window && window.find(AtelierScreen.class) == null
-                        ? passive
-                        : null;
+        return mc.gui.screen() == null && mc.level != null && mc.player != null && !mc.gui.hud.isHidden()
+                ? passive
+                : null;
     }
 
     void suspend(Window screen) {
-        if (passive != null && passive != screen) {
-            passive.discard();
-        }
         passive = screen;
     }
 
     public void leave() {
         notices.clear();
         exit = null;
-        suspend(null);
+        var front = passive;
+        passive = null;
+        if (front != null) {
+            front.discard();
+        }
     }
 }

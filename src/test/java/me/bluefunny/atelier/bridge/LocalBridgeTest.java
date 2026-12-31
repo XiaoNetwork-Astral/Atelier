@@ -1,5 +1,16 @@
 package me.bluefunny.atelier.bridge;
 
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationReceipt.FLUSHED;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.AMBIGUOUS_TARGET;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.BRIDGE_AT_CAPACITY;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.CLOSED;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.DISABLED;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.INVALID_FRAME;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.PEER_AT_CAPACITY;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.QUEUED;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.READY;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.TARGET_UNAVAILABLE;
+import static me.bluefunny.atelier.bridge.LocalBridge.NotificationStatus.WAITING_FOR_CHANNEL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -31,16 +42,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class LocalBridgeTest {
-    private static final Pattern DESCRIPTOR = Pattern.compile(
-            "\\{\\\"port\\\":(\\d+),\\\"token\\\":\\\"([0-9a-f]{64})\\\"}\\R");
-
     @TempDir
     private static Path temporaryDirectory;
 
@@ -331,13 +340,56 @@ final class LocalBridgeTest {
     }
 
     @Test
+    void standaloneBridgeUsesTheGameListenerEvenWithOppositeJvmPreference() throws Exception {
+        Path descriptor = temporaryDirectory.resolve("family.json");
+        try (var game = LocalBridge.open(descriptor, request -> CompletableFuture.completedFuture("ack:" + request))) {
+            var file = read(descriptor);
+            var literal = file.get("address").getAsString();
+            assertTrue(literal.equals("::1") || literal.equals("127.0.0.1"));
+            assertEquals(InetAddress.getLoopbackAddress(), InetAddress.getByName(literal));
+            Path java = Path.of(System.getProperty("java.home"), "bin",
+                    System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
+            Path classes = Path.of(StdioBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Process child = new ProcessBuilder(java.toString(), "-Xmx96m", "-XX:ActiveProcessorCount=2",
+                    "-Djava.net.preferIPv6Addresses=" + literal.equals("127.0.0.1"), "-cp", classes.toString(),
+                    StdioBridge.class.getName(), descriptor.toString(), "--resume").start();
+            try {
+                try (var input = child.getOutputStream()) {
+                    input.write("hello\n".getBytes(StandardCharsets.UTF_8));
+                }
+                assertTrue(child.waitFor(8, TimeUnit.SECONDS));
+                assertEquals(0, child.exitValue());
+                assertEquals("ack:hello" + System.lineSeparator(),
+                        new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+                assertEquals(0, child.getErrorStream().readAllBytes().length);
+            } finally {
+                if (child.isAlive()) {
+                    child.destroyForcibly();
+                    child.waitFor(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
+    @Test
+    void invalidBridgeDestinationsAreNeverReplacedOrFollowed() throws Exception {
+        for (String host : List.of("localhost", "0.0.0.0", "127.0.0.2", "::", "::ffff:127.0.0.1", "192.0.2.1")) {
+            Path file = Files.createTempFile(temporaryDirectory, "invalid-endpoint-", ".json");
+            LocalBridge.restrictToOwner(file);
+            String contents = "{\"address\":\"" + host + "\",\"port\":1,\"token\":\"" + "b".repeat(64) + "\"}";
+            Files.writeString(file, contents, StandardCharsets.UTF_8);
+            assertThrows(BridgeDescriptor.Invalid.class, () -> StdioBridge.prompt(file, "probe"));
+            assertThrows(IOException.class, () -> LocalBridge.open(file, CompletableFuture::completedFuture));
+            assertEquals(contents, Files.readString(file, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void stdioExitsWhenRemoteDisconnectsWhileInputRemainsOpen() throws Exception {
         String token = "b".repeat(64);
         Path descriptor = temporaryDirectory.resolve("stdio-disconnect.json");
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Files.writeString(descriptor,
-                    "{\"port\":" + listener.getLocalPort() + ",\"token\":\"" + token + "\"}\n",
-                    StandardCharsets.UTF_8);
+            Files.writeString(descriptor, BridgeDescriptor.format(listener, token), StandardCharsets.UTF_8);
             CompletableFuture<Void> serverExchange = CompletableFuture.runAsync(() -> {
                 try (Socket socket = listener.accept()) {
                     socket.setSoTimeout(3000);
@@ -380,9 +432,7 @@ final class LocalBridgeTest {
         String token = "a".repeat(64);
         Path descriptor = temporaryDirectory.resolve("stdio.json");
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Files.writeString(descriptor,
-                    "{\"port\":" + listener.getLocalPort() + ",\"token\":\"" + token + "\"}\n",
-                    StandardCharsets.UTF_8);
+            Files.writeString(descriptor, BridgeDescriptor.format(listener, token), StandardCharsets.UTF_8);
             CompletableFuture<Void> serverExchange = CompletableFuture.runAsync(() -> {
                 try (Socket socket = listener.accept()) {
                     socket.setSoTimeout(3000);
@@ -426,6 +476,56 @@ final class LocalBridgeTest {
     }
 
     @Test
+    void classifiesPromptByOriginWithoutSendingPromptText() {
+        var event = new JsonObject();
+        event.addProperty("hook_event_name", "UserPromptSubmit");
+        event.addProperty("session_id", "main-session");
+        event.addProperty("turn_id", "turn-1");
+        event.addProperty("prompt", "<wall> Leave a one-block opening");
+        event.addProperty("is_sidechain", false);
+        var plain = PromptHook.signal(event, null, 42);
+        assertNull(plain.reason());
+        assertEquals("main-session 42", plain.frame());
+
+        assertEquals("UNKNOWN_SOURCE", PromptHook.signal(event, "other-session", 42).reason());
+        assertEquals("NO_EXPLICIT_MENTION", PromptHook.signal(event, "main-session", 42).reason());
+        event.addProperty("prompt", "@atelier <wall> Leave a one-block opening");
+        assertEquals("main-session 42", PromptHook.signal(event, "main-session", 42).frame());
+
+        event.addProperty("is_sidechain", true);
+        assertEquals("SUBAGENT", PromptHook.signal(event, "main-session", 42).reason());
+        assertNull(PromptHook.signal(event, "main-session", 42).frame());
+        event.addProperty("is_sidechain", "false");
+        assertEquals("UNKNOWN_SOURCE", PromptHook.signal(event, "main-session", 42).reason());
+        event.addProperty("is_sidechain", false);
+        event.addProperty("agent_id", "child");
+        assertEquals("SUBAGENT", PromptHook.signal(event, "main-session", 42).reason());
+        event.remove("agent_id");
+        event.remove("turn_id");
+        assertEquals("UNKNOWN_SOURCE", PromptHook.signal(event, null, 42).reason());
+    }
+
+    @Test
+    void onlyDedicatedAuthenticatedPromptConnectionCanSendControlFrame() throws Exception {
+        Path descriptor = temporaryDirectory.resolve("prompt.json");
+        var requests = new CopyOnWriteArrayList<String>();
+        try (LocalBridge bridge = LocalBridge.open(descriptor, line -> {
+            requests.add(line);
+            return CompletableFuture.completedFuture("OBSERVED");
+        }); Socket socket = connect(descriptor)) {
+            var output = writer(socket);
+            authenticate(descriptor, output);
+            output.write("#client main-session\n#prompt main-session 1000000000000\n");
+            output.flush();
+            assertNull(reader(socket).readLine());
+            assertTrue(requests.isEmpty());
+
+            assertEquals("OBSERVED", StdioBridge.prompt(descriptor, "main-session 1000000000000"));
+            assertEquals(List.of("#prompt main-session 1000000000000"), requests);
+        }
+    }
+
+    @Test
     void discoveryAloneDoesNotAuthorizeUnsolicitedChannelEvents() throws Exception {
         Path descriptor = temporaryDirectory.resolve("discovery-only.json");
         String discovery = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{"
@@ -443,7 +543,8 @@ final class LocalBridgeTest {
             output.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\"}\n");
             output.flush();
             assertEquals(discovery, input.readLine());
-            assertFalse(bridge.offerNotification("event"));
+            assertEquals(WAITING_FOR_CHANNEL, bridge.notificationStatus(null));
+            assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
         }
     }
 
@@ -463,9 +564,9 @@ final class LocalBridgeTest {
             output.write("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\"}\n");
             output.flush();
             assertEquals(error, input.readLine());
-            assertFalse(bridge.offerNotification("event"));
+            assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
             initializeChannel(output, input);
-            assertTrue(bridge.offerNotification("event"));
+            assertEquals(QUEUED, bridge.offerNotification(null, "event", null));
             assertEquals("event", input.readLine());
         }
 
@@ -487,7 +588,7 @@ final class LocalBridgeTest {
             BufferedReader input = reader(socket);
             authenticate(descriptor, output);
             initializeChannel(output, input);
-            assertFalse(bridge.offerNotification("event"));
+            assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
         }
     }
 
@@ -500,7 +601,8 @@ final class LocalBridgeTest {
             BufferedReader input = reader(socket);
             authenticate(descriptor, output);
             initializeChannel(output, input);
-            assertFalse(bridge.offerNotification("event"));
+            assertEquals(DISABLED, bridge.notificationStatus(null));
+            assertEquals(DISABLED, bridge.offerNotification(null, "event", null));
         }
     }
 
@@ -508,37 +610,100 @@ final class LocalBridgeTest {
     void channelRequiresOneInitializedConnectionAndStopsAtEof() throws Exception {
         Path descriptor = temporaryDirectory.resolve("channel.json");
         try (LocalBridge bridge = LocalBridge.open(descriptor, LocalBridgeTest::channelHandler, true)) {
-            assertFalse(bridge.offerNotification("event"));
+            assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
             try (Socket first = connect(descriptor)) {
                 BufferedReader firstInput = reader(first);
                 BufferedWriter firstOutput = writer(first);
-                assertFalse(bridge.offerNotification("event"));
+                assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
                 authenticate(descriptor, firstOutput);
-                assertFalse(bridge.offerNotification("event"));
+                assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "event", null));
                 initializeChannel(firstOutput, firstInput);
-                LocalBridge.Peer selected = bridge.firstChannel();
+                LocalBridge.Peer selected = bridge.uniqueChannel();
                 assertNotNull(selected);
-                assertTrue(bridge.offerNotification("event"));
+                assertEquals(READY, bridge.notificationStatus(selected));
+                assertEquals(INVALID_FRAME, bridge.offerNotification(selected, "one\ntwo", null));
+                assertEquals(QUEUED, bridge.offerNotification(null, "event", null));
                 assertEquals("event", firstInput.readLine());
                 try (Socket second = connect(descriptor)) {
                     BufferedReader secondInput = reader(second);
                     BufferedWriter secondOutput = writer(second);
                     authenticate(descriptor, secondOutput);
                     initializeChannel(secondOutput, secondInput);
-                    assertFalse(bridge.offerNotification("not broadcast"));
-                    assertEquals(selected, bridge.firstChannel());
-                    assertTrue(bridge.offerNotification(selected, "selected peer only"));
+                    assertEquals(AMBIGUOUS_TARGET, bridge.notificationStatus(null));
+                    assertEquals(AMBIGUOUS_TARGET, bridge.offerNotification(null, "not broadcast", null));
+                    assertNull(bridge.uniqueChannel());
+                    assertEquals(QUEUED, bridge.offerNotification(selected, "selected peer only", null));
                     assertEquals("selected peer only", firstInput.readLine());
                     second.shutdownOutput();
                     assertNull(secondInput.readLine());
                 }
 
-                assertTrue(bridge.offerNotification("remaining"));
+                awaitConnectionCount(bridge, 1);
+                assertEquals(QUEUED, bridge.offerNotification(null, "remaining", null));
                 assertEquals("remaining", firstInput.readLine());
                 first.shutdownOutput();
                 assertNull(firstInput.readLine());
-                assertFalse(bridge.offerNotification("closed"));
+                awaitConnectionCount(bridge, 0);
+                assertEquals(TARGET_UNAVAILABLE, bridge.offerNotification(selected, "gone", null));
+                assertEquals(WAITING_FOR_CHANNEL, bridge.offerNotification(null, "not connected", null));
+                try (Socket replacement = connect(descriptor)) {
+                    var output = writer(replacement);
+                    var input = reader(replacement);
+                    authenticate(descriptor, output);
+                    initializeChannel(output, input);
+                    var rejected = new CompletableFuture<LocalBridge.NotificationReceipt>();
+                    var accepted = new CompletableFuture<LocalBridge.NotificationReceipt>();
+                    assertEquals(TARGET_UNAVAILABLE,
+                            bridge.offerNotification(selected, "original only", rejected::complete));
+                    assertEquals(QUEUED, bridge.offerNotification(null, "replacement only", accepted::complete));
+                    assertEquals("replacement only", input.readLine());
+                    assertEquals(FLUSHED, accepted.get(2, TimeUnit.SECONDS));
+                    assertFalse(rejected.isDone());
+                }
             }
+            bridge.close();
+            assertEquals(CLOSED, bridge.notificationStatus(null));
+        }
+    }
+
+    @Test
+    void reportsSaturatedPeerAndBridgeWithoutQueueing() throws Exception {
+        Path descriptor = temporaryDirectory.resolve("channel-capacity.json");
+        var filled = new CountDownLatch(256);
+        var held = new CompletableFuture<String>();
+        var channels = new CopyOnWriteArrayList<LocalBridge.Peer>();
+        try (LocalBridge bridge = LocalBridge.open(descriptor, (peer, line) -> {
+            if (line.equals("hold")) {
+                filled.countDown();
+                return held;
+            }
+            return channelHandler(line);
+        }, true, channels::add, peer -> {
+        });
+                Socket full = connect(descriptor);
+                Socket spare = connect(descriptor);
+                Socket second = connect(descriptor);
+                Socket third = connect(descriptor);
+                Socket fourth = connect(descriptor)) {
+            for (var socket : List.of(full, spare)) {
+                var output = writer(socket);
+                authenticate(descriptor, output);
+                initializeChannel(output, reader(socket));
+            }
+            for (var socket : List.of(full, second, third, fourth)) {
+                var output = writer(socket);
+                if (socket != full) {
+                    authenticate(descriptor, output);
+                }
+                output.write("hold\n".repeat(64));
+                output.flush();
+            }
+
+            assertTrue(filled.await(2, TimeUnit.SECONDS));
+            assertEquals(PEER_AT_CAPACITY, bridge.notificationStatus(channels.get(0)));
+            assertEquals(PEER_AT_CAPACITY, bridge.offerNotification(channels.get(0), "peer full", null));
+            assertEquals(BRIDGE_AT_CAPACITY, bridge.notificationStatus(channels.get(1)));
+            assertEquals(BRIDGE_AT_CAPACITY, bridge.offerNotification(channels.get(1), "bridge full", null));
         }
     }
 
@@ -555,9 +720,11 @@ final class LocalBridgeTest {
             initializeChannel(output, input);
             output.write("slow\n");
             output.flush();
-            assertTrue(bridge.offerNotification("notification"));
+            var receipt = new CompletableFuture<LocalBridge.NotificationReceipt>();
+            assertEquals(QUEUED, bridge.offerNotification(null, "notification", receipt::complete));
             delayed.complete("reply");
             assertEquals(Set.of("notification", "reply"), Set.of(input.readLine(), input.readLine()));
+            assertEquals(FLUSHED, receipt.get(2, TimeUnit.SECONDS));
         }
     }
 
@@ -583,8 +750,9 @@ final class LocalBridgeTest {
     }
 
     private static Socket connect(Path descriptor) throws Exception {
+        var file = read(descriptor);
         Socket socket = new Socket();
-        socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port(descriptor)), 2000);
+        socket.connect(new InetSocketAddress(file.get("address").getAsString(), file.get("port").getAsInt()), 2000);
         socket.setSoTimeout(2000);
         return socket;
     }
@@ -622,16 +790,11 @@ final class LocalBridgeTest {
         return (Set<?>) connectionsField.get(bridge);
     }
 
-    private static int port(Path descriptor) throws Exception {
-        Matcher matcher = DESCRIPTOR.matcher(Files.readString(descriptor, StandardCharsets.UTF_8));
-        assertTrue(matcher.matches());
-        return Integer.parseInt(matcher.group(1));
+    private static JsonObject read(Path descriptor) throws IOException {
+        return JsonParser.parseString(Files.readString(descriptor, StandardCharsets.UTF_8)).getAsJsonObject();
     }
 
-    private static String token(Path descriptor) throws Exception {
-        Matcher matcher = DESCRIPTOR.matcher(Files.readString(descriptor, StandardCharsets.UTF_8));
-        assertTrue(matcher.matches());
-        assertNotNull(matcher.group(2));
-        return matcher.group(2);
+    private static String token(Path descriptor) throws IOException {
+        return read(descriptor).get("token").getAsString();
     }
 }

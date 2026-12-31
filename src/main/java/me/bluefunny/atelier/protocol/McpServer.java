@@ -34,11 +34,17 @@ public final class McpServer {
     private final Supplier<JsonArray> tools;
     private final Set<String> retainedToolNames;
 
-    public record Caller(String thread, String session, String item) {
+    public record Caller(String thread, String session) {
+        private static final Caller UNATTRIBUTED = new Caller("", "");
+
         static Caller from(JsonObject params) {
             var value = params.get("_meta");
-            var meta = value != null && value.isJsonObject() ? value.getAsJsonObject() : new JsonObject();
-            return new Caller(id(meta, "threadId"), id(meta, "sessionId"), id(meta, "itemId"));
+            if (value == null || !value.isJsonObject()) {
+                return UNATTRIBUTED;
+            }
+
+            var meta = value.getAsJsonObject();
+            return new Caller(id(meta, "threadId"), id(meta, "sessionId"));
         }
 
         private static String id(JsonObject meta, String key) {
@@ -82,7 +88,7 @@ public final class McpServer {
     }
 
     private JsonArray currentTools() {
-        return Objects.requireNonNull(tools.get(), "tools result").deepCopy();
+        return Objects.requireNonNull(tools.get(), "tools result");
     }
 
     /** Handles one JSON-RPC message and returns {@code null} for notifications. */
@@ -99,10 +105,10 @@ public final class McpServer {
             return completed(error(JsonNull.INSTANCE, -32700, "Parse error"));
         }
 
-        return dispatch(request);
+        return dispatch(request, null, null);
     }
 
-    CompletableFuture<String> dispatch(JsonObject request) {
+    CompletableFuture<String> dispatch(JsonObject request, Caller caller, Supplier<JsonObject> admission) {
         JsonElement id = request.get("id");
         boolean notification = id == null;
         if (!JSON_RPC_VERSION.equals(stringValue(request.get("jsonrpc")))
@@ -137,7 +143,7 @@ public final class McpServer {
                 case "server/discover" -> completed(success(id, discoverResult()));
                 case "ping" -> completed(success(id, new JsonObject()));
                 case "tools/list" -> completed(success(id, toolsResult(modern)));
-                case "tools/call" -> callTool(id, params, modern);
+                case "tools/call" -> callTool(id, params, modern, caller, admission);
                 default -> completed(error(id, -32601, "Method not found"));
             };
         } catch (RuntimeException failure) {
@@ -207,16 +213,46 @@ public final class McpServer {
     }
 
     private String instructions() {
-        return BuildingGuidance.INSTRUCTIONS
-                + (claudeChannel
-                        ? "\nChannel 事件自带提交时的 selection。用 atelier_message 在游戏内回复。\n"
-                        : """
+        var catalog = currentTools();
+        var context = findTool(catalog, "atelier_context");
+        boolean codex = findTool(catalog, "atelier_agent_reply") != null;
+        boolean playerReply = findTool(catalog, "atelier_message") != null;
+        var instructions = new StringBuilder(findTool(catalog, "atelier_project") != null
+                ? BuildingGuidance.INSTRUCTIONS
+                : BuildingGuidance.ROLE + BuildingGuidance.OBSERVATION);
+        if (claudeChannel) {
+            instructions.append("\nChannel 事件自带提交时的 selection。\n");
+        } else if (codex) {
+            instructions.append("\n在已连接的 Codex App Server 对话中用正文回复，使用玩家输入的 selection。\n");
+            if (context != null && context.getAsJsonObject("inputSchema").getAsJsonObject("properties")
+                    .has("message_id")) {
+                instructions.append("""
+                        缺少 selection 时查 atelier_context 返回的 submitted。
+                        查旧提交时，将 submittedMessages 中的 clientUserMessageId 传为顶层 message_id。
+                        """);
+            }
+            instructions.append("只有已验证的主代理可用 atelier_agent_reply 答复原生子代理申请。\n");
+        } else if (playerReply) {
+            instructions.append("""
+                    普通 MCP 从下次工具结果的 playerMessages 读取委托及其 context 快照。
+                    HTTP 工具发现不代表已绑定。若等待绑定，请等玩家确认后新查 context，不要重发先前操作。
+                    无法验证外部输入时请等待游戏内新委托。
+                    """);
+        }
 
-                                普通 MCP 从下次工具结果的 playerMessages 读取委托及其 context 快照，用 atelier_message 在游戏内回复。\
-                                玩家停工后仅本会话收到新的玩家消息才能恢复。无法验证外部输入时请等待游戏内新委托。模型主动停止动作后可自行继续。
-                                仅在独立 Codex 模式中，缺少 selection 时查 atelier_context 的 submitted，\
-                                用 submittedMessages 的 clientUserMessageId 作为 message_id 可查旧提交。
-                                """);
+        if (playerReply) {
+            instructions.append("主代理用 atelier_message 在游戏内回复。\n");
+            var team = findTool(catalog, "atelier_team");
+            if (team != null && team.getAsJsonObject("inputSchema").getAsJsonObject("properties")
+                    .getAsJsonObject("op").getAsJsonArray("enum").asList().stream()
+                    .anyMatch(op -> "report".equals(stringValue(op)))) {
+                instructions.append("未停工时，外部子代理用实际获派的 worker 调用工具，用 atelier_team(op=report) 交回结果。\n");
+            }
+        }
+        if (context != null && findTool(catalog, "atelier_capture") == null) {
+            instructions.append("当前目录不提供截图；使用可用的文字或地图数据勘察。\n");
+        }
+        return instructions.toString();
     }
 
     private static JsonObject privateResult() {
@@ -275,49 +311,79 @@ public final class McpServer {
 
     private JsonObject toolsResult(boolean modern) {
         JsonObject result = modern ? privateResult() : new JsonObject();
-        result.add("tools", currentTools());
+        result.add("tools", currentTools().deepCopy());
         return result;
     }
 
-    private CompletableFuture<String> callTool(JsonElement id, JsonObject params, boolean modern) {
-        if (!params.has("name") || stringValue(params.get("name")) == null) {
+    private CompletableFuture<String> callTool(JsonElement id, JsonObject params, boolean modern, Caller caller,
+            Supplier<JsonObject> admission) {
+        if (stringValue(params.get("name")) == null
+                || params.has("arguments") && !params.get("arguments").isJsonObject()) {
             return completed(error(id, -32602, "Invalid params"));
         }
         String name = params.get("name").getAsString();
-        boolean known = false;
-        for (JsonElement tool : currentTools()) {
-            if (tool.isJsonObject() && name.equals(stringValue(tool.getAsJsonObject().get("name")))) {
-                known = true;
-                break;
-            }
-        }
-
-        if (!known && !retainedToolNames.contains(name)) {
+        if (findTool(currentTools(), name) == null && !retainedToolNames.contains(name)) {
             return completed(error(id, -32602, "Unknown tool: " + name));
         }
-        JsonObject arguments = params.has("arguments") && params.get("arguments").isJsonObject()
-                ? params.getAsJsonObject("arguments")
-                : new JsonObject();
-
+        if (admission != null) {
+            var rejected = admission.get();
+            if (rejected != null) {
+                return completed(toolResponse(id, rejected, modern));
+            }
+        }
+        var supplied = params.getAsJsonObject("arguments");
+        var arguments = supplied == null ? new JsonObject() : supplied.deepCopy();
         CompletableFuture<JsonObject> invocation;
         try {
-            invocation = Objects.requireNonNull(invoke.call(name, arguments.deepCopy(), Caller.from(params)),
-                    "invoke future");
+            invocation = Objects.requireNonNull(
+                    invoke.call(name, arguments, caller == null ? Caller.from(params) : caller), "invoke future");
         } catch (RuntimeException failure) {
-            return completed(error(id, -32603, "Tool invocation failed"));
+            return completed(invocationFailed(id));
         }
 
         return invocation.handle((result, failure) -> {
             if (failure != null || result == null) {
-                return error(id, -32603, "Tool invocation failed");
+                return invocationFailed(id);
             }
-            var output = result.deepCopy();
-            if (modern) {
-                output.addProperty("resultType", "complete");
-            }
-
-            return success(id, output);
+            return toolResponse(id, result.deepCopy(), modern);
         }).thenApplyAsync(JsonElement::toString);
+    }
+
+    private static JsonObject toolResponse(JsonElement id, JsonObject result, boolean modern) {
+        if (modern) {
+            result.addProperty("resultType", "complete");
+        }
+        return success(id, result);
+    }
+
+    private static JsonObject invocationFailed(JsonElement id) {
+        var data = new JsonObject();
+        data.addProperty("state", "outcome_unknown");
+        data.addProperty("retryable", false);
+        return error(id, -32603, "Tool invocation failed", data);
+    }
+
+    static JsonObject unavailableTool(String state, String message) {
+        var text = new JsonObject();
+        text.addProperty("type", "text");
+        text.addProperty("text", message);
+        var content = new JsonArray();
+        content.add(text);
+        var result = new JsonObject();
+        result.add("content", content);
+        result.addProperty("isError", true);
+        result.addProperty("state", state);
+        result.addProperty("retryable", false);
+        return result;
+    }
+
+    private static JsonObject findTool(JsonArray catalog, String name) {
+        for (var entry : catalog) {
+            if (entry instanceof JsonObject tool && name.equals(stringValue(tool.get("name")))) {
+                return tool;
+            }
+        }
+        return null;
     }
 
     static boolean isValidId(JsonElement id) {
@@ -338,7 +404,7 @@ public final class McpServer {
     }
 
     private static CompletableFuture<String> completed(JsonObject response) {
-        return CompletableFuture.completedFuture(response == null ? null : response.toString());
+        return CompletableFuture.completedFuture(response.toString());
     }
 
     private static JsonObject success(JsonElement id, JsonObject result) {
