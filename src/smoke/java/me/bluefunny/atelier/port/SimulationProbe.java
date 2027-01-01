@@ -406,11 +406,12 @@ final class SimulationProbe {
         }, 0L);
         expect("{'op':'read','source':'result'}", r -> {
             containsHalt(r, "Player crossed scratch boundary");
+            String floor = "0, " + (usableHeight - 5) + ", 0 minecraft:stone";
             require(!r.get("resultReady").getAsBoolean() && "partial".equals(Values.required(r, "resultState"))
                     && "result".equals(Values.required(r, "source"))
                     && r.getAsJsonObject("diagnostics").get("lastValidFrame").isJsonNull()
-                    && r.getAsJsonArray("blocks").asList().stream().anyMatch(block -> block.getAsString()
-                            .equals("0, " + (usableHeight - 5) + ", 0 minecraft:stone")),
+                    && r.getAsJsonArray("blocks").asList().stream()
+                            .anyMatch(block -> floor.equals(block.getAsString())),
                     r);
         });
         expect("{'op':'release'}", r -> {
@@ -1049,17 +1050,21 @@ final class SimulationProbe {
         expect("{'op':'freeze'}", r -> hold(r, "model", 0, false));
         expect("{'op':'stop'}", r -> {
             hold(r, "model", 0, false);
-            staticOnly(r, false);
+            noResult(r);
         });
         expect("{'op':'resume'}", r -> require("ready".equals(state(r)), r));
         expect("{'op':'read','source':'design','from':[31,2,31],'to':[31,2,31]}",
                 r -> contains(r, "blocks", "minecraft:hopper"));
         cpuRun(1, 1, r -> cpuReady(r, 1), 0L);
-        expect("{'op':'stop'}", r -> staticOnly(r, false));
+        expect("{'op':'stop'}", r -> {
+            ok(r);
+            require(r.get("overloads").getAsInt() == 0 && !r.get("resetUsed").getAsBoolean(), r);
+            noResult(r);
+        });
         cpuRun(1, 0, r -> overload(r, 1, "correction", false), 32_000_000L);
         expect("{'op':'reset'}", r -> {
             hold(r, "correction", 0, true);
-            staticOnly(r, true);
+            noResult(r);
         });
         expect("{'op':'reset'}", r -> containsError(r, "one autonomous reset"));
         expect("{'op':'read','source':'design','from':[31,2,31],'to':[31,2,31]}",
@@ -1102,7 +1107,7 @@ final class SimulationProbe {
         expect("{'op':'run','ticks':4}", r -> containsError(r, "Reset and redesign"));
         expect("{'op':'reset'}", r -> {
             hold(r, "correction", 0, true);
-            staticOnly(r, true);
+            noResult(r);
         });
         expect("{'op':'read','source':'design','from':[15,0,0],'to':[15,0,0]}",
                 r -> contains(r, "blocks", "minecraft:glass"));
@@ -1182,12 +1187,6 @@ final class SimulationProbe {
         require("frozen".equals(state(result)) && reason.equals(Values.required(result, "freezeReason"))
                 && result.get("overloads").getAsInt() == count && result.get("resetUsed").getAsBoolean() == used
                 && !result.get("expired").getAsBoolean(), result);
-    }
-
-    private void staticOnly(JsonObject result, boolean used) {
-        ok(result);
-        require(result.get("overloads").getAsInt() == 0 && result.get("resetUsed").getAsBoolean() == used, result);
-        noResult(result);
     }
 
     private void stoppedForRedesign(JsonObject result, String reason, int count) {

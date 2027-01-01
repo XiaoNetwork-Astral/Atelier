@@ -354,7 +354,6 @@ public final class StructureProbe {
             require(flag(r, "published") && flag(r, "contents") && number(r, "parts") > 1 && first > 0
                     && !r.has("data") && !r.has("action"), r);
             publish.addProperty("revision", first);
-            download.addProperty("revision", first);
             build.addProperty("revision", first);
         }));
         tool("remember the catalog snapshot", "structure", catalog, r -> {

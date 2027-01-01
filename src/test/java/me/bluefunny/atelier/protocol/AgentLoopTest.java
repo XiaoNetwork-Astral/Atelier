@@ -66,7 +66,8 @@ final class AgentLoopTest {
             var last = requests.getLast();
             assertUserText(last.get(1).getAsJsonObject(), "sent");
             assertUserText(last.get(last.size() - 1).getAsJsonObject(), "same\nnew");
-            assertFalse(last.toString().contains("withdraw this correction") || last.toString().contains("hidden"));
+            String serialized = last.toString();
+            assertFalse(serialized.contains("withdraw this correction") || serialized.contains("hidden"));
             assertFalse(loop.canRewind(2));
             assertTrue(loop.canRewind(3));
         }
@@ -794,7 +795,8 @@ final class AgentLoopTest {
         var continued = requests.getLast();
         assertUserText(continued.get(1).getAsJsonObject(), "Inspect the bridge");
         assertEquals("survey", continued.get(3).getAsJsonObject().get("tool_call_id").getAsString());
-        assertFalse(continued.toString().contains("private report") || continued.toString().contains("withdraw"));
+        String serialized = continued.toString();
+        assertFalse(serialized.contains("private report") || serialized.contains("withdraw"));
         assertFalse(loop.busy());
     }
 

@@ -80,15 +80,18 @@ public final class PonderData {
             }
             int last = -1;
             for (var cell : cells) {
-                if (!(cell instanceof JsonPrimitive number) || !number.isNumber()
-                        || number.getAsString().length() > 10) {
+                String encoded = cell instanceof JsonPrimitive number && number.isNumber()
+                        ? number.getAsString()
+                        : null;
+                if (encoded == null || encoded.length() > 10) {
                     throw new IllegalArgumentException("Expected a packed Ponder cell");
                 }
-                int packed = Integer.parseInt(number.getAsString());
-                if (packed < 0 || (packed >>> 10) <= last || index(packed) >= palette.size()) {
+                int packed = Integer.parseInt(encoded);
+                int position = packed >>> 10;
+                if (packed < 0 || position <= last || index(packed) >= palette.size()) {
                     throw new IllegalArgumentException("Duplicate, unordered or invalid Ponder cell");
                 }
-                last = packed >>> 10;
+                last = position;
             }
         }
         if (total == 0) {

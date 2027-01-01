@@ -108,7 +108,10 @@ final class ScratchDisplay {
     }
 
     private void paint(ServerPlayer player, Plot plot, SectionPos section, boolean force) {
-        var local = section.origin().subtract(plot.bounds.min());
+        var min = plot.bounds.min();
+        int localX = (section.x() << 4) - min.getX();
+        int localY = (section.y() << 4) - min.getY();
+        int localZ = (section.z() << 4) - min.getZ();
         var image = shown.computeIfAbsent(section, pos -> emptyImage(player));
         var air = Blocks.AIR.defaultBlockState();
         ShortOpenHashSet changed = null;
@@ -117,7 +120,7 @@ final class ScratchDisplay {
             int x = SectionPos.sectionRelativeX(i);
             int y = SectionPos.sectionRelativeY(i);
             int z = SectionPos.sectionRelativeZ(i);
-            var state = plot.cells.get(x + local.getX(), y + local.getY(), z + local.getZ());
+            var state = plot.cells.get(x + localX, y + localY, z + localZ);
             if (state == null) {
                 state = air;
             } else {

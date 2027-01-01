@@ -79,12 +79,14 @@ final class ScriptPaint {
         }
     }
 
+    private static final Set<String> CONDITION_FIELDS = Set.of("script", "variables", "parameters");
+
     static Predicate<BlockPos> condition(Canvas c, JsonElement value) {
-        if (!value.isJsonObject()
-                || !Set.of("script", "variables", "parameters").containsAll(value.getAsJsonObject().keySet())) {
+        var cfg = value.isJsonObject() ? value.getAsJsonObject() : null;
+        if (cfg == null || !CONDITION_FIELDS.containsAll(cfg.keySet())) {
             throw new IllegalArgumentException("lua expects script with optional variables and parameters");
         }
-        var predicate = compile(c, value.getAsJsonObject(), false);
+        var predicate = compile(c, cfg, false);
         return p -> {
             var result = predicate.evaluate(p);
             if (result.narg() != 1 || !result.arg1().isboolean()) {

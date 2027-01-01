@@ -23,9 +23,9 @@ public final class CinemaNoteFixture {
 
     public static void apply(ServerLevel level, UUID owner, UUID id, BlockPos at, int phase) {
         var ledger = AnnotationLedger.get(level);
-        var command = new JsonObject();
         switch (phase) {
             case 0 -> {
+                var command = new JsonObject();
                 command.addProperty("mode", "text");
                 command.addProperty("text", "Cinema\nEntrance");
                 var points = new JsonArray();
@@ -35,6 +35,7 @@ public final class CinemaNoteFixture {
             }
             case 1 -> {
                 var prior = ledger.find(id);
+                var command = new JsonObject();
                 command.addProperty("mode", "move");
                 command.add("offset", Values.point(BlockPos.ZERO.east()));
                 var moved = ledger.replace(owner, id, prior.revision(), prior.spec().change(command));

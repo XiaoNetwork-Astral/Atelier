@@ -114,10 +114,12 @@ final class McpScreen extends ConnectionForm {
 
     private Profile candidate(Profile current) {
         boolean transport = http == saved.http() ? current.http() : http;
-        var settings = settingsModified()
-                ? new HttpMcp.Settings(address, port.isBlank() ? 0 : Integer.parseInt(port), authenticate, token)
-                : current.settings();
-        return new Profile(transport, settings);
+        if (settingsModified()) {
+            var settings = new HttpMcp.Settings(address, port.isBlank() ? 0 : Integer.parseInt(port),
+                    authenticate, token);
+            return new Profile(transport, settings);
+        }
+        return transport == current.http() ? current : new Profile(transport, current.settings());
     }
 
     private boolean validToken(Profile next) {

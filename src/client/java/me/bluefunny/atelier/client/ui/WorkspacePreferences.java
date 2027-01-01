@@ -175,10 +175,7 @@ final class WorkspacePreferences {
                         result.setProperty(key, normalized.getAsString());
                         valid.add(key);
                     } catch (IOException invalid) {
-                        blocked.add(name);
-                        if (key.startsWith("provider.")) {
-                            result.setProperty(key, "");
-                        }
+                        rejectPreference(result, name, key);
                     }
                 }
                 restrict(result, name, valid);
@@ -236,17 +233,15 @@ final class WorkspacePreferences {
             if (!missing.contains(name)) {
                 continue;
             }
+            if (conflicts.contains(key)) {
+                rejectPreference(result, name, key);
+                continue;
+            }
             try {
-                if (conflicts.contains(key)) {
-                    throw new IOException("Conflicting legacy preference");
-                }
                 result.setProperty(key, scalar(key, old.getProperty(key)).getAsString());
                 valid.add(key);
             } catch (IOException invalid) {
-                blocked.add(name);
-                if (key.startsWith("provider.")) {
-                    result.setProperty(key, "");
-                }
+                rejectPreference(result, name, key);
             }
         }
         var generated = new LinkedHashMap<String, JsonObject>();
@@ -268,6 +263,13 @@ final class WorkspacePreferences {
             write(generated);
         } catch (IOException invalid) {
             loadFailed = true;
+        }
+    }
+
+    private void rejectPreference(Properties result, String module, String key) {
+        blocked.add(module);
+        if (key.startsWith("provider.")) {
+            result.setProperty(key, "");
         }
     }
 

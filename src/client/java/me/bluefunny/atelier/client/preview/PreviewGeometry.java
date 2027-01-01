@@ -294,7 +294,7 @@ public final class PreviewGeometry {
                     }
                     // Keep the coarser lattice fixed; fade only the lines absent at the next spacing.
                     float minor = Math.clamp((step * 128 - distance) / 16, 0, 1);
-                    int minorColor = minor == 1 ? color : ARGB.colorFromFloat(alpha * minor, r, g, b);
+                    int minorColor = minor == 0 || minor == 1 ? color : ARGB.colorFromFloat(alpha * minor, r, g, b);
                     for (int i = ((from + step - 1) / step) * step; i <= to; i += step) {
                         boolean fine = (i & step) != 0;
                         if (fine && minor == 0) {

@@ -397,7 +397,8 @@ final class IntroProbe implements Predicate<Minecraft> {
 
     private void settings(Screen screen, int index, String anchor) {
         require(screen instanceof ConnectionScreen, "Expected the actual connection settings, got " + screen);
-        require(settingsStep() == index, "Expected settings progress " + index + ", got " + settingsStep());
+        int stepIndex = settingsStep();
+        require(stepIndex == index, "Expected settings progress " + index + ", got " + stepIndex);
         boolean guiding = guiding(screen);
         require(guiding == (anchor != null), "Unexpected settings hint visibility at progress " + index);
         if (guiding) {

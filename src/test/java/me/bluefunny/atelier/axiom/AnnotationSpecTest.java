@@ -47,8 +47,9 @@ class AnnotationSpecTest {
         exported.getAsJsonArray("points").get(0).getAsJsonArray().set(0, new JsonPrimitive(99));
         exported.remove("text");
         assertThrows(UnsupportedOperationException.class, () -> moved.points().set(0, BlockPos.ZERO));
-        assertEquals("入口\n向左走", moved.config().get("text").getAsString());
-        assertEquals(json("{\"points\":[[1,70,-2]]}").get("points"), moved.config().get("points"));
+        var fresh = moved.config();
+        assertEquals("入口\n向左走", fresh.get("text").getAsString());
+        assertEquals(json("{\"points\":[[1,70,-2]]}").get("points"), fresh.get("points"));
         assertEquals(List.of(new BlockPos(4, 68, -9)), edited.points());
         assertEquals(snapshot, original.config());
     }
@@ -63,9 +64,9 @@ class AnnotationSpecTest {
         assertRotated(text, "x", 90, new BlockPos(12, 16, 33), "south");
         assertRotated(text, "z", 90, new BlockPos(7, 22, 34), "west");
         var rotatedImage = assertRotated(image, "y", -450, new BlockPos(6, 23, 32), "south");
-        assertEquals(32.0, rotatedImage.config().get("width").getAsDouble());
-        assertEquals(0.5, rotatedImage.config().get("opacity").getAsDouble());
-        assertEquals("https://example.org/way%20out.png?size=32", rotatedImage.config().get("url").getAsString());
+        assertEquals(32.0, rotatedImage.get("width").getAsDouble());
+        assertEquals(0.5, rotatedImage.get("opacity").getAsDouble());
+        assertEquals("https://example.org/way%20out.png?size=32", rotatedImage.get("url").getAsString());
         assertEquals("east", image.config().get("direction").getAsString());
         assertEquals(List.of(new BlockPos(12, 23, 34)), image.points());
     }
@@ -196,14 +197,15 @@ class AnnotationSpecTest {
         }
     }
 
-    private static AnnotationSpec assertRotated(AnnotationSpec original, String axis, int angle, BlockPos position,
+    private static JsonObject assertRotated(AnnotationSpec original, String axis, int angle, BlockPos position,
             String orientation) {
         var result = original.change(json("""
                 {"mode":"rotate","axis":"%s","center":[10,20,30],"angle":%d}
                 """.formatted(axis, angle)));
         assertEquals(List.of(position), result.points());
-        assertEquals(orientation, result.config().get("direction").getAsString());
-        return result;
+        var config = result.config();
+        assertEquals(orientation, config.get("direction").getAsString());
+        return config;
     }
 
     private static AnnotationSpec spec(String value) {

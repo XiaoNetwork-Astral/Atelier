@@ -102,10 +102,11 @@ public final class ReviewReceiptProbe {
                 session.design().approve();
             }
             case 8 -> {
-                if (!session.results().building() || placed(client) == 0 || !session.consentReady()) {
+                int count = session.results().building() ? placed(client) : 0;
+                if (count == 0 || !session.consentReady()) {
                     return false;
                 }
-                require(placed(client) < 5 && session.anchors().locked(claimed), "No paced construction to schedule");
+                require(count < 5 && session.anchors().locked(claimed), "No paced construction to schedule");
                 decision = ReadOnlyDecisionChecks.request(session, claimed);
                 ReadOnlyDecisionChecks.pending(session, claimed, decision);
             }
@@ -167,10 +168,9 @@ public final class ReviewReceiptProbe {
             case 16 -> {
                 success();
                 require(session.design().canApprove(), "Conflict fixture did not present a review");
-                decision = ReadOnlyDecisionChecks.request(session, unrelated);
-                ReadOnlyDecisionChecks.pending(session, unrelated, decision).answer(0);
-                pending = decision;
-                decision = null;
+                var confirmation = ReadOnlyDecisionChecks.request(session, unrelated);
+                ReadOnlyDecisionChecks.pending(session, unrelated, confirmation).answer(0);
+                pending = confirmation;
             }
             case 17 -> {
                 ReadOnlyDecisionChecks.receipt(pending.join(), unrelated, false, true);

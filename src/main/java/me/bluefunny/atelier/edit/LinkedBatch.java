@@ -73,7 +73,7 @@ final class LinkedBatch {
                 var member = group.get(i);
                 var edit = member.edit();
                 interval = Math.max(interval, member.action().interval());
-                hasBelt |= BlockLinks.isBelt(edit.before().image().state()) || BlockLinks.isBelt(edit.target().state());
+                hasBelt = hasBelt || BlockLinks.isBelt(edit.target().state());
                 BlockLinks.visitMembers(edit, pos -> {
                     var other = linked.get(pos);
                     return other == null ? null : other.edit();

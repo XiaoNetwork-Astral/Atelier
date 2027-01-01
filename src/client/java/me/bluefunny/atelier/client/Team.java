@@ -1166,9 +1166,13 @@ public final class Team {
                 if (adjustment == AdjustmentState.APPLYING) {
                     adjustment = failed ? AdjustmentState.INVALID : AdjustmentState.ACCEPTED;
                 }
+                boolean recordFailure = failed && !selectionPolicyChange();
+                if (!recordFailure && !detached) {
+                    return;
+                }
                 String response = responseText(index, text, failed);
                 String status = responseStatus(index, skipped, failed);
-                if (failed && !selectionPolicyChange()) {
+                if (recordFailure) {
                     record(status, response);
                 }
                 if (detached) {

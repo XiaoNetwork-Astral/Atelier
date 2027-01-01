@@ -259,7 +259,7 @@ final class ConversationMenu {
         }
 
         private void erase(boolean release) {
-            if (current()) {
+            if (active() && owner.present()) {
                 removal.erase(release ? drafts : null);
             }
             onClose();

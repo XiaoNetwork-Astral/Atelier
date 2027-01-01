@@ -934,10 +934,11 @@ final class SelectionDetails extends Window {
 
         private void widgetsState() {
             if (review != null) {
-                review.visible = count() > 0;
+                int total = count();
+                review.visible = total > 0;
                 review.active = review.visible && !visiting;
                 review.setMessage(review.visible
-                        ? Component.translatable("atelier.differences.review", count())
+                        ? Component.translatable("atelier.differences.review", total)
                         : Component.translatable("atelier.differences.title"));
             }
             if (point != null) {
@@ -964,15 +965,17 @@ final class SelectionDetails extends Window {
             line(g, Component.translatable("atelier.permission", Component.translatable(permission(a).key)),
                     left, first, span, mx, my, Panel.INK);
             line(g, history(problem(a)), left, first + step, span, mx, my, 0xffffed58);
-            var pending = count() == 0
+            int total = count();
+            var pending = total == 0
                     ? Component.translatable("atelier.differences.empty")
-                    : Component.translatable("atelier.conflicts", count());
+                    : Component.translatable("atelier.conflicts", total);
             line(g, pending, left, first + 2 * step, span, mx, my, Panel.INK);
-            var position = selected() == null
-                    ? Component.empty()
-                    : Component.translatable("atelier.differences.index", index + 1, points.size());
+            boolean located = selected() != null;
+            var position = located
+                    ? Component.translatable("atelier.differences.index", index + 1, points.size())
+                    : Component.empty();
             if (unlocated > 0) {
-                position.append(selected() == null ? "" : "    ")
+                position.append(located ? "    " : "")
                         .append(Component.translatable("atelier.differences.unlocated", unlocated));
             }
             line(g, position, left, first + 3 * step, span, mx, my, Panel.MUTED);

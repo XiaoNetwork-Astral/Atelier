@@ -144,7 +144,7 @@ public final class SelectionOutlineMessage {
                     return false;
                 }
                 long sequence = Values.whole(event, "sequence", 0);
-                if (sequence <= committed || sequence < seen || sequence == 0) {
+                if (sequence <= committed || sequence < seen) {
                     return false;
                 }
                 boolean fresh = sequence > seen;
