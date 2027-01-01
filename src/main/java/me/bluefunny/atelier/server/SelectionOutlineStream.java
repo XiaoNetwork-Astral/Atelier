@@ -112,11 +112,16 @@ final class SelectionOutlineStream {
                 next = new Owner(live.creator(), Map.copyOf(boxes));
             }
             var old = visible.get(owner);
-            if (next == null ? old != null : !next.equals(old)) {
-                put(visible, owner, next);
-                count += (next == null ? 0 : next.boxes().size()) - (old == null ? 0 : old.boxes().size());
-                revision++;
+            if (Objects.equals(next, old)) {
+                return;
             }
+            if (next == null) {
+                visible.remove(owner);
+            } else {
+                visible.put(owner, next);
+            }
+            count += (next == null ? 0 : next.boxes().size()) - (old == null ? 0 : old.boxes().size());
+            revision++;
         }
 
         private static boolean put(Map<UUID, Owner> map, UUID owner, Owner next) {
@@ -322,9 +327,14 @@ final class SelectionOutlineStream {
                 changes.add(new Change(new Id(owner, key), null));
             }
         }
+        if (next == null) {
+            return;
+        }
+        var creator = next.creator();
+        boolean creatorChanged = before == null || !before.creator().equals(creator);
         now.forEach((key, box) -> {
-            if (before == null || !before.creator().equals(next.creator()) || !box.equals(last.get(key))) {
-                changes.add(Change.put(owner, key, next.creator(), box));
+            if (creatorChanged || !box.equals(last.get(key))) {
+                changes.add(Change.put(owner, key, creator, box));
             }
         });
     }

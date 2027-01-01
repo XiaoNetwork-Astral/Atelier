@@ -1,7 +1,7 @@
 package me.bluefunny.atelier.client;
 
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -144,7 +144,7 @@ public final class PersistentNameChecks {
             require(anchors.rename(anchors.find(id), name), "Could not invalidate the original request");
             question.answer(0);
             require(response.isDone() && response.join().has("error"), "An outdated request was approved");
-            var expired = copies(session, request);
+            var expired = copies(session, request).toList();
             require(expired.size() == 2 && expired.stream().allMatch(line -> line.status().equals("expired")),
                     "Two copies of the same outdated request must both expire");
             return session.accessReady().thenApply(ready -> expired.getFirst());
@@ -154,7 +154,7 @@ public final class PersistentNameChecks {
             session.team().question().answer(1);
             require(!Values.flag(refusal.join(), "persistent", true)
                     && !anchors.persistent(anchors.find(id)), "A refusal kept the selection");
-            var denied = copies(session, refusalCard).getFirst();
+            var denied = copies(session, refusalCard).findFirst().orElseThrow();
             require(denied.status().equals("denied"), "The refused card looked like an approval");
 
             var answer = requestPersistence(session, id);
@@ -165,17 +165,17 @@ public final class PersistentNameChecks {
             session.questionLine(null, fresh.completed(""));
             session.team().question().answer(0);
             require(!answer.isDone()
-                    && copies(session, fresh).stream().allMatch(line -> line.status().equals("question"))
+                    && copies(session, fresh).allMatch(line -> line.status().equals("question"))
                     && !keptReadOnly(session, expired), "The cards claimed success before server acknowledgement");
 
             return answer.thenCompose(result -> {
                 require(Values.flag(result, "persistent", false), result.toString());
-                var approved = copies(session, fresh);
+                var approved = copies(session, fresh).toList();
                 String receipt = I18n.get("atelier.team.persist.confirmed");
                 require(anchors.readOnly(anchors.find(id)) && anchors.persistent(anchors.find(id))
                         && !receipt.equals(choice) && approved.size() == 2 && approved.stream().allMatch(
                                 line -> line.status().equals("decision") && line.author().equals(receipt))
-                        && copies(session, expired).stream().allMatch(line -> line.status().equals("expired"))
+                        && copies(session, expired).allMatch(line -> line.status().equals("expired"))
                         && keptReadOnly(session, expired) && !keptReadOnly(session, denied),
                         "Later confirmed persistence must annotate, not approve, the earlier expired receipt");
                 var gson = new Gson();
@@ -232,8 +232,8 @@ public final class PersistentNameChecks {
         return session.team().call(null, request);
     }
 
-    private static List<Line> copies(AtelierSession session, Line request) {
-        return session.lines().stream().filter(line -> request.persistence().equals(line.persistence())).toList();
+    private static Stream<Line> copies(AtelierSession session, Line request) {
+        return session.lines().stream().filter(line -> request.persistence().equals(line.persistence()));
     }
 
     private static boolean keptReadOnly(AtelierSession session, Line line) {

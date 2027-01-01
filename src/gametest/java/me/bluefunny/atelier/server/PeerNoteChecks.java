@@ -83,7 +83,7 @@ public final class PeerNoteChecks implements AutoCloseable {
         boolean ready = false;
         try {
             notes.restoreDisplay = context.computeOnClient(client -> notes.watchDisplay());
-            notes.createAndMove(context);
+            notes.createAndMove();
             var baseline = context.computeOnClient(client -> {
                 require(notes.wireNote != null && Values.whole(notes.wireNote, "revision", 0) == notes.movedRevision,
                         "The observer did not receive the moved annotation revision");
@@ -102,7 +102,7 @@ public final class PeerNoteChecks implements AutoCloseable {
         }
     }
 
-    private void createAndMove(ClientGameTestContext context) {
+    private void createAndMove() {
         var config = new JsonObject();
         config.addProperty("mode", "text");
         config.addProperty("text", text);

@@ -221,7 +221,7 @@ final class PonderAccess {
         }
         // The native clock stops advancing at duration, but concurrent scripted actions can still finish.
         times[unique++] = Integer.MAX_VALUE;
-        return Arrays.copyOf(times, unique);
+        return unique == times.length ? times : Arrays.copyOf(times, unique);
     }
 
     void listen(Object scene) throws ReflectiveOperationException {

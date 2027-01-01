@@ -504,9 +504,12 @@ public final class PreviewRenderer {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 float height = thickness(preview, cell);
-                int hidden = preview.projection ? layers.hiddenFaces(cell) : cell.hiddenFaces;
-                if (!cell.biomeOnly() && !cell.removal() && hidden != 63
+                if (!cell.biomeOnly() && !cell.removal()
                         && cell.distance + 1 <= reveal) {
+                    int hidden = preview.projection ? layers.hiddenFaces(cell) : cell.hiddenFaces;
+                    if (hidden == 63) {
+                        continue;
+                    }
                     if (cell.state.getBlock() instanceof BedBlock) {
                         poses.pushPose();
                         poses.translate(cell.pos.getX(), cell.pos.getY(), cell.pos.getZ());

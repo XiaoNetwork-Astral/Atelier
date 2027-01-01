@@ -206,7 +206,7 @@ public final class PlacementPresets {
         if (id != null) {
             String key = id.toString();
             var rule = overrides.get(key);
-            if (rule != null && BuiltInRegistries.BLOCK.containsKey(id)) {
+            if (rule != null && !active.has(key) && BuiltInRegistries.BLOCK.containsKey(id)) {
                 active.add(key, rule.deepCopy());
             }
         }

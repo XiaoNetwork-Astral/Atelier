@@ -273,9 +273,7 @@ public final class AccessTest {
 
             access.set(Decision.ALLOWED);
             site.tick();
-            var resumed = wire.drain();
-            require(resumed.size() == 3 && resumed.get(0).equals(first.get(0))
-                    && resumed.get(1).equals(first.get(1)) && resumed.getLast().equals(first.getLast()),
+            require(wire.drain().equals(first),
                     "Recovery did not replay the authorized manifests before the focused detail");
             require(focused.phase() == BuildAction.Phase.PREVIEW && background.phase() == BuildAction.Phase.PREVIEW,
                     "Projection recovery changed construction state");

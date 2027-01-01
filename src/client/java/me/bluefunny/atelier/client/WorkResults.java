@@ -403,22 +403,27 @@ public final class WorkResults {
     }
 
     public boolean hasDifferences(Anchors.Anchor a) {
-        return differencesRevision(a) >= 0;
+        return readableDifferences(a) != null;
     }
 
     public long differencesRevision(Anchors.Anchor a) {
-        if (a == null || !outstanding.containsKey(a.id()) || !session.siteReadable() || !session.selectionReady()
-                || anchors.find(a.id()) != a || !anchors.here(a) || anchors.blocked(a)) {
+        if (!hasDifferences(a)) {
             return -1;
         }
         return (long) (differenceVersion & Integer.MAX_VALUE) << 32 | Integer.toUnsignedLong(session.privacyVersion());
     }
 
+    private Outstanding readableDifferences(Anchors.Anchor a) {
+        var entry = a == null ? null : outstanding.get(a.id());
+        return entry != null && session.siteReadable() && session.selectionReady() && anchors.find(a.id()) == a
+                && anchors.here(a) && !anchors.blocked(a) ? entry : null;
+    }
+
     public Differences differences(Anchors.Anchor a) {
-        if (!hasDifferences(a)) {
+        var entry = readableDifferences(a);
+        if (entry == null) {
             return new Differences(List.of(), 0);
         }
-        var entry = outstanding.get(a.id());
         var positions = new HashSet<BlockPos>();
         entry.marks().collect(positions);
         var bounds = a.bounds();

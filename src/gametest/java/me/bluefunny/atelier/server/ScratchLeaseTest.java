@@ -1144,11 +1144,10 @@ public final class ScratchLeaseTest {
                 || !"waiting_space".equals(Values.required(renewed, "state"))) {
             throw new AssertionError("Queued renewal did not start a new queue window: " + renewed);
         }
-        var release = request.deepCopy();
-        release.remove("preset");
-        release.addProperty("op", "release");
-        release.add("lease", first.get("lease"));
-        space.call(player, site, release).join();
+        request.remove("preset");
+        request.addProperty("op", "release");
+        request.add("lease", first.get("lease"));
+        space.call(player, site, request).join();
         var promoted = space.manage(player, list).getAsJsonArray("entries");
         if (promoted.size() != 1 || !second.get("lease").equals(promoted.get(0).getAsJsonObject().get("lease"))
                 || !Values.flag(promoted.get(0).getAsJsonObject(), "allocated", false)

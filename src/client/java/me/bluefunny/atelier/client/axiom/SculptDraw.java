@@ -183,10 +183,14 @@ final class SculptDraw {
                 }
             }
         }
-        double length = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        if (length == 0 || maskY && ny == 0 || seeds.isEmpty()) {
+        if (seeds.isEmpty() || maskY && ny == 0) {
             return;
         }
+        long lengthSquared = nx * nx + ny * ny + nz * nz;
+        if (lengthSquared == 0) {
+            return;
+        }
+        double length = Math.sqrt(lengthSquared);
         float dx = maskY ? 0 : (float) (nx / length);
         float dy = (float) (ny / length);
         float dz = maskY ? 0 : (float) (nz / length);

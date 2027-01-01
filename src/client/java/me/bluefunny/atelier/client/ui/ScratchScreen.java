@@ -583,7 +583,8 @@ final class ScratchScreen extends ManagementPage {
             expired = Values.flag(entry, "expired", false);
             plot = !statusOnly && allocated ? Values.box(entry) : null;
             var heading = Component.translatable("atelier.scratch." + (expired ? "expired" : state));
-            label = Panel.fit(font, heading.getString(), width / 3);
+            String headingText = heading.getString();
+            label = Panel.fit(font, headingText, width / 3);
             link = statusOnly ? "" : DraftLabel.fit(entry, font, Integer.MAX_VALUE);
 
             var detail = heading.copy();
@@ -632,7 +633,7 @@ final class ScratchScreen extends ManagementPage {
             } else {
                 usage = "";
             }
-            status = summary.isEmpty() && usage.isEmpty() && label.equals(heading.getString()) ? null : detail;
+            status = summary.isEmpty() && usage.isEmpty() && label.equals(headingText) ? null : detail;
             measureStatus(label, subtitle);
         }
 

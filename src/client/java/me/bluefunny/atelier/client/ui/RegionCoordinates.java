@@ -54,7 +54,11 @@ public final class RegionCoordinates {
     private int digits;
 
     int span(Font font) {
-        return digits + GAP * 6 + font.width("→");
+        return span(font.width("→") + 2 * GAP);
+    }
+
+    private int span(int arrow) {
+        return digits + GAP * 4 + arrow;
     }
 
     RegionCoordinates(Font font, List<Anchors.Anchor> entries) {
@@ -87,7 +91,7 @@ public final class RegionCoordinates {
 
     void draw(GuiGraphics g, Font font, BlockPos p, BlockPos q, int left, int top, int width, float opacity) {
         int arrow = font.width("→") + 2 * GAP;
-        float scale = Math.min(1f, width / (float) span(font));
+        float scale = Math.min(1f, width / (float) span(arrow));
         g.pose().pushMatrix();
         g.pose().translate(left, top).scale(scale);
         var values = coordinates(p, q);

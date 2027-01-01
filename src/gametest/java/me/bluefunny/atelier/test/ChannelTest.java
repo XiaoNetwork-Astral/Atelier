@@ -763,10 +763,7 @@ final class ChannelTest {
 
     private static void assertLineStatus(ClientGameTestContext context, String text, String translationKey) {
         var session = AtelierClient.session();
-        context.runOnClient(game -> require(
-                session.lines().stream()
-                        .anyMatch(
-                                line -> line.text().equals(text) && line.statusText().equals(I18n.get(translationKey))),
+        context.runOnClient(game -> require(hasChannelStatus(session, text, translationKey),
                 "Unexpected delivery state for " + text));
     }
 

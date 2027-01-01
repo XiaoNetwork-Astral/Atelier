@@ -688,10 +688,12 @@ public final class StageTest {
             complete();
             ctx.waitFor(c -> !anchors.hasLocks(), 160);
             int residuals = 323 * (i + 1);
-            ctx.runOnClient(c -> require(
-                    !session.busy() && !design.hasDraft() && session.results().residuals().size() == residuals
-                            && anchors.permission(region) == Anchors.Permission.WRITE,
-                    "Protected residuals were overwritten or treated as verified: " + session.results().residuals()));
+            ctx.runOnClient(c -> {
+                var marks = session.results().residuals();
+                require(!session.busy() && !design.hasDraft() && marks.size() == residuals
+                        && anchors.permission(region) == Anchors.Permission.WRITE,
+                        "Protected residuals were overwritten or treated as verified: " + marks);
+            });
         }
     }
 

@@ -834,7 +834,7 @@ public final class PeerTest {
         }
 
         require(actual.equals(slice.cells()), "Action history differs from the native changes: " + actual);
-        require(actual.size() == slice.written() && !details.has("nextOffset")
+        require(!details.has("nextOffset")
                 && status.get("lastChanged").equals(history.get(slice.written() - 1).getAsJsonObject().get("at")),
                 "The summary did not match the last confirmed world edit: " + status);
     }

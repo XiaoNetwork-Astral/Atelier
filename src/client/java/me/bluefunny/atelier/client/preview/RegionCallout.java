@@ -447,10 +447,6 @@ final class RegionCallout {
         int pages() {
             return details == null || rows == 0 ? 1 : Math.ceilDiv(details.size(), rows);
         }
-
-        int page(long elapsed) {
-            return (int) (elapsed / PAGE_TIME % pages());
-        }
     }
 
     private int projectionWidth(Font font) {
@@ -512,8 +508,8 @@ final class RegionCallout {
             return null;
         }
 
-        var screen = new Rect(6, 6, w - 12, h - 12);
-        var clear = without(List.of(screen), crosshair);
+        var screen = List.of(new Rect(6, 6, w - 12, h - 12));
+        var clear = without(screen, crosshair);
         var quiet = without(clear, notices);
         var noChat = without(quiet, passive);
         var full = noChat;
@@ -524,7 +520,7 @@ final class RegionCallout {
         }
 
         // Only relax a reservation if no usable card fits; the target still belongs to the crosshair.
-        for (var areas : List.of(full, noChat, quiet, clear, List.of(screen))) {
+        for (var areas : List.of(full, noChat, quiet, clear, screen)) {
             Rect best = null;
             ProjectionLayout layout = null;
             double bestRank = Double.MAX_VALUE;
@@ -629,14 +625,15 @@ final class RegionCallout {
             position = coordinates;
         }
         drawFitted(g, font, position, x, y + 19, width, muted);
-        int page = layout.page(now - pageSince);
+        int pages = layout.pages();
+        int page = (int) ((now - pageSince) / PAGE_TIME % pages);
         int start = page * layout.rows;
         int end = Math.min(start + layout.rows, layout.details.size());
         for (int i = start; i < end; i++) {
             g.drawString(font, layout.details.get(i), x, y + 30 + (i - start) * 11, muted, false);
         }
-        if (layout.pages() > 1) {
-            var indicator = Component.translatable("atelier.preview.pages", page + 1, layout.pages());
+        if (pages > 1) {
+            var indicator = Component.translatable("atelier.preview.pages", page + 1, pages);
             drawFitted(g, font, indicator, x, y + layout.height - 14, width, heading);
         }
     }

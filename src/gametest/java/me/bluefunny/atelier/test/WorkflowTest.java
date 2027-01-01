@@ -401,8 +401,12 @@ final class WorkflowTest {
 
     private static boolean submittedPoint(JsonObject message, BlockPos expected) {
         var points = message.getAsJsonObject("context").getAsJsonArray("points");
-        return points.size() == 1 && Values.point(expected).equals(points.get(0).getAsJsonObject().get("from"))
-                && Values.point(expected).equals(points.get(0).getAsJsonObject().get("to"));
+        if (points.size() != 1) {
+            return false;
+        }
+        var point = Values.point(expected);
+        var submitted = points.get(0).getAsJsonObject();
+        return point.equals(submitted.get("from")) && point.equals(submitted.get("to"));
     }
 
     static JsonObject answerUpdate(ClientGameTestContext context, StdioClient mcp, String range, BlockPos target,

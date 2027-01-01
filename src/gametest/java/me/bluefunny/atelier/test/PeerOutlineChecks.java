@@ -163,9 +163,14 @@ final class PeerOutlineChecks {
         context.runOnClient(client -> Screenshot.takeScreenshot(client.getMainRenderTarget(), image -> {
             try (image) {
                 // The fixed camera frames the box in the center third. The player arm can appear mid-sample.
+                int width = image.getWidth();
+                int height = image.getHeight();
+                int left = width / 3;
+                int right = 2 * width / 3;
+                int bottom = 2 * height / 3;
                 int orange = 0;
-                for (int y = image.getHeight() / 3; y < 2 * image.getHeight() / 3; y++) {
-                    for (int x = image.getWidth() / 3; x < 2 * image.getWidth() / 3; x++) {
+                for (int y = height / 3; y < bottom; y++) {
+                    for (int x = left; x < right; x++) {
                         int pixel = image.getPixel(x, y);
                         int red = pixel >>> 16 & 255;
                         int green = pixel >>> 8 & 255;

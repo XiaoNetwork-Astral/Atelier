@@ -216,8 +216,7 @@ public final class EntityApprovalChecks {
         return ctx.computeOnClient(client -> {
             require(!reply.isDone(), "Entity request did not wait for the player: " + reply.getNow(null));
             var q = session.team().question();
-            require(q != null && q.actionApproval() && q.originalBounds() != null && q.approval(),
-                    "No entity approval for " + operation);
+            require(q != null && q.actionApproval() && q.approval(), "No entity approval for " + operation);
             require(q.itemLabel().getString().startsWith(title(operation)), q.itemLabel());
             require(expected.equals(q.originalBounds()), q.originalBounds());
             return new Proposal(q, reply);

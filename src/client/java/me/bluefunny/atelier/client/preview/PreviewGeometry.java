@@ -279,9 +279,9 @@ final class PreviewGeometry {
                         step *= 2;
                     }
                     // Keep the coarser lattice fixed; fade only the lines absent at the next spacing.
-                    float minor = Math.clamp((step * 128 - distance) / 16, 0, 1);
+                    float minorAlpha = alpha * Math.clamp((step * 128 - distance) / 16, 0, 1);
                     for (int i = ((from + step - 1) / step) * step; i <= to; i += step) {
-                        float tint = (i & step) == 0 ? alpha : alpha * minor;
+                        float tint = (i & step) == 0 ? alpha : minorAlpha;
                         if (tint <= 0) {
                             continue;
                         }

@@ -213,7 +213,7 @@ final class PonderTest {
         Snapshot second = transition(lease, lease.action("next"), 2, count);
         var jump = lease.action("jump");
         jump.addProperty("step", count);
-        Snapshot last = count == 2 ? second : transition(lease, jump.deepCopy(), count, count);
+        Snapshot last = count == 2 ? second : transition(lease, jump, count, count);
         require(hasBlock(first, "create:depot") && !hasBlock(last, "create:depot") && hasBlock(last, "create:belt"),
                 "The real press storyboard did not replace the depot with a belt: " + first + " / " + last);
 
@@ -277,7 +277,8 @@ final class PonderTest {
 
     private static boolean hasBlock(Snapshot plot, String block) {
         String key = " " + block;
-        return plot.blocks().stream().anyMatch(row -> row.endsWith(key) || row.contains(key + "["));
+        String withProperties = key + "[";
+        return plot.blocks().stream().anyMatch(row -> row.endsWith(key) || row.contains(withProperties));
     }
 
     private static void restored(Snapshot expected, Snapshot actual, String action) {
@@ -399,9 +400,10 @@ final class PonderTest {
         var data = body(reply);
         require(reply.has("isError") && reply.get("isError").getAsBoolean() && data.has("error"),
                 "Expected a tool error for " + args + ": " + reply);
+        String text = data.toString();
         require(Set.of("lesson", "palette", "frames", "ponder", "blocks", "updates", "entities", "snbt").stream()
-                .noneMatch(data::has) && !data.toString().contains(EDIT) && !data.toString().contains(STRAY),
-                "Scratch error exposed lesson or edited plot data: " + data);
+                .noneMatch(data::has) && !text.contains(EDIT) && !text.contains(STRAY),
+                "Scratch error exposed lesson or edited plot data: " + text);
         return data;
     }
 

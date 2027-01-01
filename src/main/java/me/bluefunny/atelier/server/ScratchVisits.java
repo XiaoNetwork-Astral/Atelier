@@ -309,10 +309,12 @@ final class ScratchVisits {
         var min = bounds.min();
         var max = bounds.max();
         double halfWidth = p.getBbWidth() * .5;
-        double x = ScratchSpace.clampToPlot(p.getX(), min.getX(), max.getX(), halfWidth);
-        double z = ScratchSpace.clampToPlot(p.getZ(), min.getZ(), max.getZ(), halfWidth);
-        boolean clampX = x != p.getX();
-        boolean clampZ = z != p.getZ();
+        double currentX = p.getX();
+        double currentZ = p.getZ();
+        double x = ScratchSpace.clampToPlot(currentX, min.getX(), max.getX(), halfWidth);
+        double z = ScratchSpace.clampToPlot(currentZ, min.getZ(), max.getZ(), halfWidth);
+        boolean clampX = x != currentX;
+        boolean clampZ = z != currentZ;
         if (clampX || clampZ) {
             var target = new PositionMoveRotation(new Vec3(x, p.getY(), z), Vec3.ZERO, p.getYRot(), p.getXRot());
             var velocity = clampX && clampZ ? KEEP_Y : clampX ? KEEP_YZ : KEEP_XY;

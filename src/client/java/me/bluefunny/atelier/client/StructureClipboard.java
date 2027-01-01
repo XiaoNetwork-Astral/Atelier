@@ -75,7 +75,7 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
     static StructureClipboard fromTemplate(CompoundTag root) {
         var size = Structures.validateTemplate(root);
         var clipboard = new StructureClipboard();
-        clipboard.appendTemplate(root, BlockPos.ZERO, size, true, null);
+        clipboard.appendTemplate(root, BlockPos.ZERO, size, null);
         return clipboard;
     }
 
@@ -84,8 +84,7 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
         if (!Structures.validateTemplate(page).equals(size)) {
             throw new IllegalArgumentException("Unexpected structure page dimensions");
         }
-        if (appendTemplate(page, area.min().subtract(origin), size, true, null) != size.getX() * size.getY()
-                * size.getZ()) {
+        if (appendTemplate(page, area.min().subtract(origin), size, null) != size.getX() * size.getY() * size.getZ()) {
             throw new IllegalArgumentException("Incomplete export");
         }
     }
@@ -101,17 +100,15 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
                 || size.getX() > pageLimit / size.getY() / size.getZ()) {
             throw new IllegalArgumentException("Invalid shared blueprint page dimensions or block count");
         }
-        appendTemplate(page, at, size, true, shared);
+        appendTemplate(page, at, size, shared);
     }
 
-    private int appendTemplate(CompoundTag root, BlockPos offset, BlockPos size, boolean positionEntities,
-            SharedCells shared) {
+    private int appendTemplate(CompoundTag root, BlockPos offset, BlockPos size, SharedCells shared) {
         var registry = AtelierClient.workLevel().registryAccess().lookupOrThrow(Registries.BLOCK);
         var entries = root.getListOrEmpty("palette");
         var palette = new BlockState[entries.size()];
         var buffer = new ByteArrayOutputStream();
         var cells = shared == null ? new SectionCells() : shared.positions();
-        int previous = cells.size();
 
         for (var tag : root.getListOrEmpty("blocks")) {
             if (!(tag instanceof CompoundTag block)) {
@@ -141,17 +138,15 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
                     }
                     Structures.validateBlockData(palette[index], nbt);
                 }
-                if (positionEntities) {
-                    // Archive records use clipboard positions, not coordinates within a transfer page.
-                    nbt.putInt("x", pos.getX());
-                    nbt.putInt("y", pos.getY());
-                    nbt.putInt("z", pos.getZ());
-                }
+                // Archive records use clipboard positions, not coordinates within a transfer page.
+                nbt.putInt("x", pos.getX());
+                nbt.putInt("y", pos.getY());
+                nbt.putInt("z", pos.getZ());
                 buffer.reset();
                 entities.put(pos.asLong(), CompressedBlockEntity.compress(nbt, buffer));
             }
         }
-        return cells.size() - previous;
+        return cells.size();
     }
 
     private static BlockPos sharedPosition(BlockPos offset, BlockPos relative, BlockPos size) {
