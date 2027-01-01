@@ -52,8 +52,9 @@ final class AnnotationLedgerTest {
         assertEquals(OWNER, loadedItem.owner());
         assertEquals(updated.revision(), loadedItem.revision());
         assertEquals(updated.spec().config(), loadedItem.spec().config());
-        assertEquals(OTHER, loadedNether.find(ID).owner());
-        assertEquals(netherItem.spec().config(), loadedNether.find(ID).spec().config());
+        var loadedNetherItem = loadedNether.find(ID);
+        assertEquals(OTHER, loadedNetherItem.owner());
+        assertEquals(netherItem.spec().config(), loadedNetherItem.spec().config());
         assertEquals(netherItem.revision(), loadedNether.revision());
         assertNull(loadedNether.find(neighbor.id()));
 
@@ -203,8 +204,9 @@ final class AnnotationLedgerTest {
         assertThrows(IllegalArgumentException.class, () -> exhausted.erase(OWNER, ID, entry.revision()));
         assertEquals(Long.MAX_VALUE, exhausted.revision());
         assertNull(exhausted.find(id(0)));
-        assertEquals(spec.config(), exhausted.find(ID).spec().config());
-        assertEquals(entry.revision(), exhausted.find(ID).revision());
+        var unchanged = exhausted.find(ID);
+        assertEquals(spec.config(), unchanged.spec().config());
+        assertEquals(entry.revision(), unchanged.revision());
     }
 
     private static AnnotationLedger.Item replaceAfter(CountDownLatch start, AnnotationLedger ledger, long revision,

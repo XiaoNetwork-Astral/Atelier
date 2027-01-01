@@ -37,7 +37,8 @@ public final class SelectionDetailsChecks {
             require(link.idle(), "Finish unrelated requests before testing visits");
             press(labeled(details, "atelier.differences.review"));
             for (int i = 0; i < expected.size(); i++) {
-                require(coordinate(details, expected.get(i)) != null, "Missing coordinate " + expected.get(i));
+                var pos = expected.get(i);
+                require(hasCoordinate(details, pos), "Missing coordinate " + pos);
                 if (i + 1 < expected.size()) {
                     press(labeled(details, "atelier.next"));
                 }
@@ -45,7 +46,7 @@ public final class SelectionDetailsChecks {
             require(!labeled(details, "atelier.next").active, "Unexpected extra coordinate");
             if (expected.size() > 1) {
                 press(labeled(details, "atelier.previous"));
-                require(coordinate(details, expected.get(expected.size() - 2)) != null,
+                require(hasCoordinate(details, expected.get(expected.size() - 2)),
                         "Previous did not return to the preceding coordinate");
             }
             var visit = labeled(details, "atelier.visit");
@@ -57,7 +58,7 @@ public final class SelectionDetailsChecks {
             require(link.idle(), "A stale difference action made a server visit request");
             details.update();
             for (var pos : expected) {
-                require(coordinate(details, pos) == null, "Denied coordinate remains visible: " + pos);
+                require(!hasCoordinate(details, pos), "Denied coordinate remains visible: " + pos);
             }
             require(!labeled(details, "atelier.visit").active, "Denied differences still allow visiting");
             press(labeled(details, "gui.back"));
@@ -96,10 +97,10 @@ public final class SelectionDetailsChecks {
                 .findFirst().orElse(null);
     }
 
-    private static Button coordinate(SelectionDetails details, BlockPos pos) {
+    private static boolean hasCoordinate(SelectionDetails details, BlockPos pos) {
         var label = RegionCoordinates.point(pos);
-        return details.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
-                .filter(b -> b.visible && b.getMessage().equals(label)).findFirst().orElse(null);
+        return details.children().stream().anyMatch(child -> child instanceof Button button
+                && button.visible && button.getMessage().equals(label));
     }
 
     private static void press(Button control) {

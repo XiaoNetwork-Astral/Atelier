@@ -105,8 +105,9 @@ public final class ApiScreen extends ConnectionForm {
     }
 
     private List<Object> values() {
+        boolean images = sendsImages();
         return List.of(url, credential, format, model, effort, temperature, topP, tokens, timeout,
-                sendsImages() && vision, sendsImages() && autoVision, stream, thinkingSwitch);
+                images && vision, images && autoVision, stream, thinkingSwitch);
     }
 
     boolean modified() {
@@ -137,9 +138,7 @@ public final class ApiScreen extends ConnectionForm {
         topP = Objects.toString(options.topP(), "");
         tokens = Objects.toString(options.maxTokens(), "");
         timeout = Integer.toString(options.timeoutSeconds());
-        vision = options.vision();
-        autoVision = options.autoVision();
-        imageTarget = vision || autoVision ? imageTarget() : null;
+        setImageOptions(options.vision(), options.autoVision());
         baseline = values();
         scroll = 0;
     }
@@ -327,9 +326,7 @@ public final class ApiScreen extends ConnectionForm {
                     rebuildWidgets();
                 }).toggle(stream);
                 action("atelier.api.send_images", () -> {
-                    vision = !sendsImages();
-                    autoVision = false;
-                    imageTarget = vision ? imageTarget() : null;
+                    setImageOptions(!sendsImages(), false);
                     rebuildWidgets();
                 }).toggle(sendsImages());
                 group(Page.AGENTS, "");
@@ -465,11 +462,12 @@ public final class ApiScreen extends ConnectionForm {
 
         ApiOptions options;
         try {
-            options = new ApiOptions(format, model, sendsImages() && vision, stream, effort,
+            boolean images = sendsImages();
+            options = new ApiOptions(format, model, images && vision, stream, effort,
                     temperature.isBlank() ? null : Double.valueOf(temperature),
                     topP.isBlank() ? null : Double.valueOf(topP),
                     tokens.isBlank() ? null : Integer.valueOf(tokens),
-                    timeout.isBlank() ? 180 : Integer.parseInt(timeout), sendsImages() && autoVision, thinkingSwitch);
+                    timeout.isBlank() ? 180 : Integer.parseInt(timeout), images && autoVision, thinkingSwitch);
         } catch (IllegalArgumentException failure) {
             error(Component.translatable("atelier.api.invalid_options"));
             return;
@@ -640,12 +638,17 @@ public final class ApiScreen extends ConnectionForm {
 
     private void accepted(ApiProfile profile) {
         savedProfile = profile;
-        vision = profile.options().vision();
-        autoVision = profile.options().autoVision();
-        imageTarget = vision || autoVision ? imageTarget() : null;
+        var options = profile.options();
+        setImageOptions(options.vision(), options.autoVision());
         baseline = values();
         storageError = false;
         notice = Component.empty();
+    }
+
+    private void setImageOptions(boolean vision, boolean autoVision) {
+        this.vision = vision;
+        this.autoVision = autoVision;
+        imageTarget = vision || autoVision ? imageTarget() : null;
     }
 
     private void error(Component feedback) {

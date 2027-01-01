@@ -86,20 +86,17 @@ public final class PlacementPresets {
         var fields = rule.entrySet().iterator();
         while (fields.hasNext()) {
             var field = fields.next();
+            String key = field.getKey();
             var value = field.getValue();
-            if (retired(field.getKey())) {
-                if (!allowRetiredNonScalars && !value.isJsonPrimitive()) {
-                    throw new IOException("Expected a scalar placement setting");
-                }
+            boolean isRetired = retired(key);
+            if ((!isRetired || !allowRetiredNonScalars) && !value.isJsonPrimitive()) {
+                throw new IOException("Expected a scalar placement setting");
+            }
+            if (isRetired) {
                 fields.remove();
-            } else {
-                if (!value.isJsonPrimitive()) {
-                    throw new IOException("Expected a scalar placement setting");
-                }
-                if (field.getKey().equals("$wax") && !"true".equalsIgnoreCase(value.getAsString())
-                        && !"false".equalsIgnoreCase(value.getAsString())) {
-                    throw new IOException("Invalid placement wax setting");
-                }
+            } else if (key.equals("$wax") && !"true".equalsIgnoreCase(value.getAsString())
+                    && !"false".equalsIgnoreCase(value.getAsString())) {
+                throw new IOException("Invalid placement wax setting");
             }
         }
     }
@@ -209,7 +206,7 @@ public final class PlacementPresets {
         if (id != null) {
             String key = id.toString();
             var rule = overrides.get(key);
-            if (rule != null && BuiltInRegistries.BLOCK.containsKey(id)) {
+            if (rule != null && !active.has(key) && BuiltInRegistries.BLOCK.containsKey(id)) {
                 active.add(key, rule.deepCopy());
             }
         }

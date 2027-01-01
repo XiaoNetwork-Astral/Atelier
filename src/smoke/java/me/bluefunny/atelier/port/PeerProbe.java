@@ -231,10 +231,10 @@ final class PeerProbe {
                         }
                         return false;
                     }
-                    require(owner.getProfile().id().equals(temporary.owner())
-                            && temporary.owner().equals(offlineSaved.owner())
+                    var ownerId = owner.getProfile().id();
+                    require(ownerId.equals(temporary.owner()) && temporary.owner().equals(offlineSaved.owner())
                             && !temporary.key().equals(offlineSaved.key()), "Wrong online outline owners or keys");
-                    selection = SelectionSyncChecks.queryUnconfirmed(owner.getProfile().id());
+                    selection = SelectionSyncChecks.queryUnconfirmed(ownerId);
                 }
                 if (selection.isDone()) {
                     selection.join();

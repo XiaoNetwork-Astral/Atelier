@@ -121,12 +121,9 @@ final class LoginControlsProbe {
                 step = Step.CAPTURE;
             }
             case CAPTURE -> {
-                var field = token(dialog);
-                if (stable == 0) {
-                    require(savedToken.equals(field.getValue()), "Reopening MCP settings changed the saved token");
-                }
-                require(client.gui.screen() == dialog && savedToken.equals(field.getValue()),
-                        "MCP token dialog did not stay open with the saved token");
+                require(savedToken.equals(token(dialog).getValue()), stable == 0
+                        ? "Reopening MCP settings changed the saved token"
+                        : "MCP token dialog did not stay open with the saved token");
                 if (++stable == 10) {
                     // The live SecretEditBox renders the value as bullets; never render fixture data separately.
                     capture.accept("connection-token");

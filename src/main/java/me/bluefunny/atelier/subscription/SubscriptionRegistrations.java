@@ -91,8 +91,7 @@ final class SubscriptionRegistrations {
                 var entries = new ArrayList<>(data.registrations);
                 registration = new Registration(clientId, subjectHash, entries.size() + 1);
                 entries.add(registration);
-                data = new Data(hostId, entries);
-                write(data);
+                write(new Data(hostId, entries));
             }
 
             // Explicit authorization can replace unusable contents without bypassing private-file checks.
@@ -121,7 +120,7 @@ final class SubscriptionRegistrations {
     CompletableFuture<RefreshResult> refresh(SubscriptionLogin previous,
             Function<SubscriptionLogin, CompletableFuture<OpenAiOAuth.Credentials>> start) {
         var key = new RefreshKey(directory, previous.id());
-        CompletableFuture<RefreshResult> operation;
+        CompletableFuture<RefreshResult> completion;
         synchronized (STORAGE) {
             var current = transact(this::readLogin);
             if (current == null || !previous.id().equals(current.id())) {
@@ -130,16 +129,15 @@ final class SubscriptionRegistrations {
             if (!previous.equals(current)) {
                 return CompletableFuture.completedFuture(new RefreshResult(current, true));
             }
-            operation = REFRESHES.get(key);
-            if (operation != null) {
-                return operation;
+            var existing = REFRESHES.get(key);
+            if (existing != null) {
+                return existing;
             }
 
-            operation = new CompletableFuture<>();
-            REFRESHES.put(key, operation);
+            completion = new CompletableFuture<>();
+            REFRESHES.put(key, completion);
         }
 
-        var completion = operation;
         start.apply(previous).whenComplete((credentials, error) -> {
             RefreshResult result = null;
             var failure = error == null ? null : SignIn.safeFailure(error);

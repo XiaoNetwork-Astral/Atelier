@@ -114,7 +114,6 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
         var palette = new BlockState[entries.size()];
         var buffer = new ByteArrayOutputStream();
         var cells = shared == null ? new SectionCells() : shared.positions();
-        int previous = cells.size();
 
         for (var tag : root.getListOrEmpty("blocks")) {
             if (!(tag instanceof CompoundTag block)) {
@@ -154,7 +153,7 @@ record StructureClipboard(ChunkedBlockRegion region, Long2ObjectMap<CompressedBl
                 entities.put(pos.asLong(), CompressedBlockEntity.compress(nbt, buffer));
             }
         }
-        return cells.size() - previous;
+        return cells.size();
     }
 
     private static BlockPos sharedPosition(BlockPos offset, BlockPos relative, BlockPos size) {

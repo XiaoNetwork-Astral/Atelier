@@ -156,13 +156,21 @@ final class ProjectionStream {
         waiting.clear();
         center = null;
         var version = action.design();
-        if (sources.values().stream().noneMatch(s -> version.equals(s.action().design()))) {
-            enabled.remove(version);
-            clearFocus(version);
-        } else if (version.equals(focus) && sources.values().stream()
-                .noneMatch(s -> s.drawable() && version.equals(s.action().design()))) {
-            clearFocus(version);
+        boolean focused = version.equals(focus);
+        boolean versionPresent = false;
+        for (var remaining : sources.values()) {
+            if (!version.equals(remaining.action().design())) {
+                continue;
+            }
+            versionPresent = true;
+            if (!focused || remaining.drawable()) {
+                return;
+            }
         }
+        if (!versionPresent) {
+            enabled.remove(version);
+        }
+        clearFocus(version);
     }
 
     boolean contains(BuildAction action) {
@@ -321,7 +329,7 @@ final class ProjectionStream {
 
         // Stable distance order keeps the original source and page order for equal candidates.
         candidates.sort(Comparator.comparingDouble(Candidate::distance));
-        var tiles = new ArrayList<Tile>();
+        var tiles = new ArrayList<Tile>(candidates.size());
         var overviews = new ArrayList<Tile>();
         int remaining = LIVE_CELLS;
         int detailed = 0;

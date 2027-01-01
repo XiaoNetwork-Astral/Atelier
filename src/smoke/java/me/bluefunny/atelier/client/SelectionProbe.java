@@ -411,8 +411,11 @@ public final class SelectionProbe {
                 int written = 0;
                 for (var cell : BlockPos.betweenClosed(area.min(), area.max())) {
                     var state = level.getBlockState(cell);
-                    require(state == AIR || state == STONE, "Unexpected state after abandonment at " + cell);
-                    written += state == STONE ? 1 : 0;
+                    if (state == STONE) {
+                        written++;
+                    } else {
+                        require(state == AIR, "Unexpected state after abandonment at " + cell);
+                    }
                 }
                 require(mode == Abandonment.DISCARD ? written == 0 : written > 0 && written < 5,
                         "Abandoned work reached an unexpected total: " + written);

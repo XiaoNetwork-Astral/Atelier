@@ -60,9 +60,10 @@ final class MailboxTest {
         var mailbox = new Mailbox();
         String original = "\uD83C\uDF09".repeat(4095);
         var queued = mailbox.submit(original, null);
-        assertEquals(original + "\nx", mailbox.appendQueued(queued.id(), "x", null, null));
+        String merged = original + "\nx";
+        assertEquals(merged, mailbox.appendQueued(queued.id(), "x", null, null));
         assertNull(mailbox.appendQueued(queued.id(), "y", null, null));
-        assertEquals(original + "\nx", mailbox.pollReady().text());
+        assertEquals(merged, mailbox.pollReady().text());
     }
 
     @Test

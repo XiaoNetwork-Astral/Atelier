@@ -46,12 +46,16 @@ final class ConstructionBudget {
     }
 
     int batchSize() {
-        int maximum = open() ? Math.min(remaining, maxBatch()) : maxBatch();
+        boolean open = open();
+        int maximum = maxBatch();
+        if (open) {
+            maximum = Math.min(remaining, maximum);
+        }
         if (maximum == 0 || costPerCell == 0) {
             return maximum;
         }
         // Re-evaluate between short slices even when the entire tick could fit a very large build.
-        long nanos = open() ? band.nanos() - spent : band.nanos();
+        long nanos = open ? band.nanos() - spent : band.nanos();
         long target = Math.min(MILLIS, nanos);
         return (int) Math.clamp(target / costPerCell, 1L, maximum);
     }
@@ -86,14 +90,16 @@ final class ConstructionBudget {
     void end(long tickNanos) {
         long base = Math.max(0L, tickNanos - spent);
         long prior = samples == 0 ? base : sum / samples;
+        boolean worked = remaining < ceiling;
+        int pauseTicks = limits.pauseTicks();
         // A new sustained host load may already fill the whole pause while the 20-tick band still lags.
         // Re-arm on a new spike, not merely on observing that same load again in a recovery slice.
-        if (ramp > 0 && remaining < ceiling && samples > limits.pauseTicks()) {
+        if (ramp > 0 && worked && samples > pauseTicks) {
             long recent = 0;
-            for (int i = 1; i <= limits.pauseTicks(); i++) {
+            for (int i = 1; i <= pauseTicks; i++) {
                 recent += baseline[(index + baseline.length - i) % baseline.length];
             }
-            prior = Math.max(prior, recent / limits.pauseTicks());
+            prior = Math.max(prior, recent / pauseTicks);
         }
         sum += base - baseline[index];
         baseline[index] = base;
@@ -101,11 +107,10 @@ final class ConstructionBudget {
         samples = Math.min(samples + 1, baseline.length);
 
         // Only a new spike during construction can arm the brake. A persistently slow host must still progress.
-        boolean worked = remaining < ceiling;
         boolean jump = worked && tickNanos > 100 * MILLIS && (prior < 100 * MILLIS || tickNanos - prior > 25 * MILLIS);
         slowTicks = worked && tickNanos > 50 * MILLIS && prior < 50 * MILLIS ? slowTicks + 1 : 0;
         if (jump || slowTicks >= 3) {
-            paused = limits.pauseTicks();
+            paused = pauseTicks;
             probeIn = 0;
             ramp = limits.recoveryCells();
             slowTicks = 0;

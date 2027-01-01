@@ -512,10 +512,12 @@ public final class PreviewRenderer {
             double reveal = preview.reveal(now);
             for (Preview.Cell cell : preview.drawn) {
                 float height = thickness(preview, cell);
-                int hidden = preview.projection ? layers.hiddenFaces(cell) : cell.hiddenFaces;
-                if (!cell.biomeOnly() && !cell.removal() && hidden != 63
+                if (!cell.biomeOnly() && !cell.removal()
                         && cell.distance + 1 <= reveal) {
-                    drawModel(client, poses, tint, cell, height, hidden);
+                    int hidden = preview.projection ? layers.hiddenFaces(cell) : cell.hiddenFaces;
+                    if (hidden != 63) {
+                        drawModel(client, poses, tint, cell, height, hidden);
+                    }
                 }
             }
         }
