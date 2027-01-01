@@ -17,15 +17,17 @@ import me.bluefunny.atelier.port.TestWorld;
 abstract class TestCursorMixin {
     @Inject(method = "isKeyDown", at = @At("HEAD"), cancellable = true)
     private static void heldModifier(long window, int key, CallbackInfoReturnable<Boolean> result) {
-        int modifiers = TestWorld.modifiers(Minecraft.getInstance());
-        if (modifiers < 0) {
+        int mask = switch (key) {
+            case GLFW.GLFW_KEY_LEFT_ALT, GLFW.GLFW_KEY_RIGHT_ALT -> GLFW.GLFW_MOD_ALT;
+            case GLFW.GLFW_KEY_LEFT_CONTROL, GLFW.GLFW_KEY_RIGHT_CONTROL -> GLFW.GLFW_MOD_CONTROL;
+            default -> 0;
+        };
+        if (mask == 0) {
             return;
         }
-        switch (key) {
-            case GLFW.GLFW_KEY_LEFT_ALT, GLFW.GLFW_KEY_RIGHT_ALT ->
-                result.setReturnValue((modifiers & GLFW.GLFW_MOD_ALT) != 0);
-            case GLFW.GLFW_KEY_LEFT_CONTROL, GLFW.GLFW_KEY_RIGHT_CONTROL ->
-                result.setReturnValue((modifiers & GLFW.GLFW_MOD_CONTROL) != 0);
+        int modifiers = TestWorld.modifiers(Minecraft.getInstance());
+        if (modifiers >= 0) {
+            result.setReturnValue((modifiers & mask) != 0);
         }
     }
 

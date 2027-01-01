@@ -388,6 +388,7 @@ final class ConnectionRestoreProbe implements AutoCloseable {
         private final String instruction;
         private final BlockPos target;
         private final Anchors.Anchor region;
+        private final String buildRequest;
         private final Method paused = method("constructionPaused");
         private final Method call = method("call", long.class, McpServer.Peer.class, String.class, JsonObject.class);
         private final Field generation = field("generation");
@@ -416,6 +417,10 @@ final class ConnectionRestoreProbe implements AutoCloseable {
             region = anchors.find(anchors.lastId());
             require(anchors.permission(region) == Anchors.Permission.WRITE,
                     "The restore work fixture needs actual write permission");
+            String point = Values.point(target).toString();
+            buildRequest = """
+                    {"label":"Fixture restore gate","parts":[{"from":%1$s,"to":%1$s,"block":"stone"}]}
+                    """.formatted(point);
         }
 
         boolean tick(Minecraft client) throws ReflectiveOperationException {
@@ -429,7 +434,7 @@ final class ConnectionRestoreProbe implements AutoCloseable {
                         return false;
                     }
                     pending = denied(chat, "atelier_action", "{\"op\":\"resume\"}")
-                            .thenCombine(denied(chat, "atelier_build", build()), (resume, write) -> null);
+                            .thenCombine(denied(chat, "atelier_build", buildRequest), (resume, write) -> null);
                 }
                 case 1 -> {
                     pending.join();
@@ -448,18 +453,18 @@ final class ConnectionRestoreProbe implements AutoCloseable {
                             && chat.lines().stream().anyMatch(line -> RestoreTurns.ANSWER.equals(line.text())),
                             "Fresh input was not delivered to the restored conversation exactly once");
                     turns.finish();
-                    pending = sibling == null
-                            ? CompletableFuture.completedFuture(null)
-                            : denied(sibling, "atelier_build", build());
+                    pending = sibling == null ? null : denied(sibling, "atelier_build", buildRequest);
                 }
                 case 3 -> {
-                    pending.join();
-                    require(sibling == null || paused(sibling), "The new instruction resumed a sibling conversation");
+                    if (sibling != null) {
+                        pending.join();
+                        require(paused(sibling), "The new instruction resumed a sibling conversation");
+                    }
                     pending = tool(chat, "atelier_action", "{\"op\":\"claim\",\"regions\":[" + region.id() + "]}");
                 }
                 case 4 -> {
                     success();
-                    pending = tool(chat, "atelier_build", build());
+                    pending = tool(chat, "atelier_build", buildRequest);
                 }
                 case 5 -> {
                     var staged = success();
@@ -508,12 +513,6 @@ final class ConnectionRestoreProbe implements AutoCloseable {
 
         private boolean paused(AtelierSession targetChat) throws ReflectiveOperationException {
             return (boolean) paused.invoke(targetChat);
-        }
-
-        private String build() {
-            return """
-                    {"label":"Fixture restore gate","parts":[{"from":%s,"to":%s,"block":"stone"}]}
-                    """.formatted(Values.point(target), Values.point(target));
         }
 
         private CompletableFuture<Void> denied(AtelierSession targetChat, String name, String arguments)

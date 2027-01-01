@@ -22,6 +22,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -128,7 +129,8 @@ final class RoundTrip {
         var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
         var sampler = level.getChunkSource().randomState().sampler();
         var section = new LevelChunkSection(biomes);
-        section.fillBiomesFromNoise((x, y, z, climate) -> source.getNoiseBiome(x, y, z), sampler, 0, 0, 0);
+        BiomeResolver original = (x, y, z, climate) -> source.getNoiseBiome(x, y, z);
+        section.fillBiomesFromNoise(original, sampler, 0, 0, 0);
         var revisions = (BlockRevisions) section;
         var initial = source.getNoiseBiome(0, 0, 0);
         var replacement = biomes.getHolderOrThrow(initial.is(Biomes.PLAINS) ? Biomes.DESERT : Biomes.PLAINS);
@@ -143,11 +145,11 @@ final class RoundTrip {
         require(changed != before && section.getNoiseBiome(0, 0, 0).equals(replacement),
                 "Biome change missed the last block of the affected cell");
 
-        section.fillBiomesFromNoise((x, y, z, climate) -> source.getNoiseBiome(x, y, z), sampler, 0, 0, 0);
+        section.fillBiomesFromNoise(original, sampler, 0, 0, 0);
         long restored = revisions.atelier$revision(cell, Fields.BIOME);
         require(restored != changed && restored != before && section.getNoiseBiome(0, 0, 0).equals(initial),
                 "Restoring the biome lost the intervening change");
-        section.fillBiomesFromNoise((x, y, z, climate) -> source.getNoiseBiome(x, y, z), sampler, 0, 0, 0);
+        section.fillBiomesFromNoise(original, sampler, 0, 0, 0);
         require(revisions.atelier$revision(cell, Fields.BIOME) == restored
                 && revisions.atelier$revision(neighborCell, Fields.ALL) == neighbor,
                 "An unchanged biome caused a spurious conflict");

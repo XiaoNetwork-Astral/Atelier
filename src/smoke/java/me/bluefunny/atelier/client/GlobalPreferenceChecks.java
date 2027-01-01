@@ -54,17 +54,18 @@ final class GlobalPreferenceChecks {
         var options = ApiOptions.defaults("scope-fixture", false);
         var first = new ApiProfile(URI.create("https://scope.invalid/alpha/v1"), "scope-old-synthetic-key", options);
         var last = new ApiProfile(URI.create("https://scope.invalid/bravo/v1"), "scope-last-synthetic-key", options);
+        String firstProvider = first.providerKey();
         Files.writeString(legacy.resolve("workspace.properties"), """
                 connection=API
                 connection.%s=CODEX
                 connection.%s.CODEX=%s
                 connection.%s=API
                 connection.%s.API=%s
-                """.formatted(alphaKey, alphaKey, codex, bravoKey, bravoKey, first.providerKey()));
+                """.formatted(alphaKey, alphaKey, codex, bravoKey, bravoKey, firstProvider));
 
         var history = directory.resolve("history");
         seed(history, player, alpha, codex, "Old Alpha Codex transcript", 2);
-        seed(history, player, bravo, first.providerKey(), "Old Bravo API transcript", 3);
+        seed(history, player, bravo, firstProvider, "Old Bravo API transcript", 3);
         var workspace = new Workspace(config, legacy);
         require(workspace.selectedMode() == Mode.API, "Per-world preferences overrode the explicit global mode");
 
@@ -74,29 +75,30 @@ final class GlobalPreferenceChecks {
         require(profiles.selected() == null && defaults.endpoint().equals(URI.create("https://api.deepseek.com"))
                 && defaults.key().isEmpty(), "A fresh direct configuration did not default to unsigned-in DeepSeek");
         profiles.save(first);
-        workspace.rememberProvider(first.providerKey());
+        workspace.rememberProvider(firstProvider);
         workspace = new Workspace(config, legacy);
-        require(first.providerKey().equals(workspace.selectedProvider()), "The first global provider was not saved");
+        require(firstProvider.equals(workspace.selectedProvider()), "The first global provider was not saved");
         require(profiles.credential(last.endpoint()).isEmpty(), "A new address reused the old direct credential");
 
         profiles.save(last);
-        workspace.rememberProvider(last.providerKey());
+        String lastProvider = last.providerKey();
+        workspace.rememberProvider(lastProvider);
         String editedKey = "scope-edited-synthetic-key";
         Files.writeString(profileFile, Files.readString(profileFile).replace(last.key(), editedKey));
         profiles = new ApiProfile.Store(profileFile, legacy.resolve("api-profiles.json"));
         require(profiles.credential(first.endpoint()).isEmpty()
                 && editedKey.equals(profiles.credential(last.endpoint())),
                 "A reopened direct profile ignored the manual key edit or retained the previous login");
-        require(last.providerKey().equals(profiles.selected().providerKey()),
+        require(lastProvider.equals(profiles.selected().providerKey()),
                 "Editing the key changed the direct provider");
 
         for (String world : List.of(alpha, bravo)) {
             workspace = new Workspace(config, legacy);
-            String historicalProvider = world.equals(alpha) ? codex : first.providerKey();
+            String historicalProvider = world.equals(alpha) ? codex : firstProvider;
             var pages = new ConversationStore(history, player, world).read();
             require(pages.size() == 1 && historicalProvider.equals(pages.getFirst().provider()),
                     "The replay did not preserve separate archives for the two worlds");
-            require(workspace.selectedMode() == Mode.API && last.providerKey().equals(workspace.selectedProvider())
+            require(workspace.selectedMode() == Mode.API && lastProvider.equals(workspace.selectedProvider())
                     && !historicalProvider.equals(workspace.selectedProvider()),
                     "A historical mode or different provider replaced the last global provider");
         }

@@ -176,9 +176,9 @@ public final class AnnotationSpec {
         var rotatedStyle = style;
         if (anchored(mode)) {
             var facing = direction(style);
-            var normal = rotate(facing.getStepX(), facing.getStepY(), facing.getStepZ(), BlockPos.ZERO, axis, turns);
-            if (normal.getX() != facing.getStepX() || normal.getY() != facing.getStepY()
-                    || normal.getZ() != facing.getStepZ()) {
+            if (facing.getAxis() != axis) {
+                var normal = rotate(facing.getStepX(), facing.getStepY(), facing.getStepZ(), BlockPos.ZERO, axis,
+                        turns);
                 rotatedStyle = style.deepCopy();
                 rotatedStyle.addProperty("direction", facing(normal));
             }

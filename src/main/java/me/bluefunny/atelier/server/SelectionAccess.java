@@ -216,7 +216,10 @@ public record SelectionAccess(List<BlockBox> hidden, List<BlockBox> readOnly) {
             ai.replaceAll((owner, own) -> {
                 var effective = combine(global, own);
                 var previous = personal.getOrDefault(owner, previousGlobal);
-                return effective.sameRules(previous) ? previous : effective.sameRules(global) ? global : effective;
+                if (effective.sameRules(previous)) {
+                    return previous;
+                }
+                return previous != global && effective.sameRules(global) ? global : effective;
             });
             ai.values().removeIf(mask -> mask == global);
             personal = ai;

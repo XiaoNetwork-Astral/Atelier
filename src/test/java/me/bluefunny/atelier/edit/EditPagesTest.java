@@ -165,8 +165,9 @@ final class EditPagesTest {
             assertEquals(localMask(paintAir), wireMask(linked, "biomeOnly"));
 
             var removed = overviewAt(edits, plainRemoval);
-            assertEquals(localMask(plainRemoval), wireMask(removed, "removed"));
-            assertEquals(wireMask(removed, "coverage"), wireMask(removed, "removed"));
+            var removalMask = localMask(plainRemoval);
+            assertEquals(removalMask, wireMask(removed, "removed"));
+            assertEquals(removalMask, wireMask(removed, "coverage"));
             var placed = overviewAt(edits, plainPlacement);
             assertEquals(localMask(plainPlacement), wireMask(placed, "coverage"));
             assertTrue(wireMask(placed, "removed").isEmpty());

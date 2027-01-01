@@ -1122,13 +1122,14 @@ public final class ScratchSpace {
             }
         } else if (reason == null) {
             var access = owner == null ? Decision.DENIED : draftAccess(owner, t);
-            reason = switch (t.freezeReason()) {
+            String freezeReason = t.freezeReason();
+            reason = switch (freezeReason) {
                 case "administrator" -> "administrator_frozen";
                 case "permissions_changed" -> access == Decision.ALLOWED
                         ? "permissions_changed"
                         : access == Decision.UNAVAILABLE ? "access_unavailable" : "access_revoked";
                 case "player" -> "owner_frozen";
-                case "inspection", "model", "expired", "reset_required", "correction" -> t.freezeReason();
+                case "inspection", "model", "expired", "reset_required", "correction" -> freezeReason;
                 default -> access == Decision.DENIED
                         ? "access_revoked"
                         : access == Decision.UNAVAILABLE
@@ -1535,11 +1536,11 @@ public final class ScratchSpace {
         var drafts = new JsonArray();
         boolean admin = AtelierPermission.SCRATCH_MANAGE.allowed(player);
         for (var t : linked) {
-            t.expire(now);
+            var version = managementEntry(t, player, player, admin, now).get("destroyVersion");
             var entry = new JsonObject();
             entry.addProperty("lease", t.id.toString());
             entry.addProperty("number", t.number);
-            entry.add("destroyVersion", managementEntry(t, player, player, admin, now).get("destroyVersion"));
+            entry.add("destroyVersion", version);
             drafts.add(entry);
         }
         var reply = new JsonObject();

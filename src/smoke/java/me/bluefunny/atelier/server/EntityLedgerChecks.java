@@ -107,14 +107,15 @@ public final class EntityLedgerChecks {
             reject(IllegalArgumentException.class, () -> shortened.lookup(action(2), CONVERSATION));
 
             var type = EntityLedger.type(owner);
-            var damaged = saved.save(new CompoundTag(), level.registryAccess());
+            var lookup = level.registryAccess();
+            var damaged = saved.save(new CompoundTag(), lookup);
             var entries = (ListTag) damaged.get("entries");
             var entry = (CompoundTag) entries.get(0);
             entry.putString("conversation", CONVERSATION.toString());
-            var bad = type.factory().deserializer().apply(damaged, level.registryAccess());
+            var bad = type.factory().deserializer().apply(damaged, lookup);
             reject(IllegalStateException.class, () -> bad.preflight(action(66), inverse));
             reject(IllegalStateException.class, bad::clear);
-            var ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+            var ops = lookup.createSerializationContext(NbtOps.INSTANCE);
             require(type.codec().encodeStart(ops, bad).result().isEmpty(),
                     "Malformed history was eligible to overwrite the stored data");
 

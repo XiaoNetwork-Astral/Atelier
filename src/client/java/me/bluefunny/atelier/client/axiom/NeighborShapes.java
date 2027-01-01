@@ -104,21 +104,21 @@ final class NeighborShapes {
 
         // Use native read-only derived queries when they can be computed from captured block and fluid states.
         private Object read(Object proxy, Method method, Object[] args) throws Throwable {
+            var result = method.getReturnType();
             // This version exposes scheduling through default methods on the same level accessor.
             // Do not enqueue ticks or expose a mutable queue during a read-only shape pass.
-            if (method.getReturnType() == void.class && args != null && args.length >= 3
+            if (result == void.class && args != null && args.length >= 3
                     && args[0] instanceof BlockPos && (args[1] instanceof Block || args[1] instanceof Fluid)
                     && args[2] instanceof Integer) {
                 return null;
             }
-            if (method.getReturnType() == RandomSource.class) {
+            if (result == RandomSource.class) {
                 throw unsupported("requires random input unavailable in the snapshot");
             }
             if (method.isDefault()) {
                 return InvocationHandler.invokeDefault(proxy, method, args);
             }
             if (args != null && args.length == 1 && args[0] instanceof BlockPos pos) {
-                var result = method.getReturnType();
                 if (result == BlockState.class) {
                     return getBlockState(pos);
                 }

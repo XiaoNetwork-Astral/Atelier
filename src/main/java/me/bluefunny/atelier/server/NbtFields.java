@@ -123,7 +123,7 @@ final class NbtFields extends CompoundTag {
             } else {
                 observation.omitted = true;
             }
-        } else if ("tag".equals(previous) || "list".equals(previous)) {
+        } else if (("tag".equals(previous) || "list".equals(previous)) && !previous.equals(type)) {
             fields.put(path, type);
         }
     }

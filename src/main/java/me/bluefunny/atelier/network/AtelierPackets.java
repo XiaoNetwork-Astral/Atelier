@@ -858,7 +858,7 @@ public final class AtelierPackets {
             }
             summary.addProperty("phase", "running");
             for (String key : List.of("missedAt", "verifiedAt")) {
-                if (!(event.get(key) instanceof JsonArray deltas)) {
+                if (!(event.get(key) instanceof JsonArray deltas) || deltas.isEmpty()) {
                     continue;
                 }
                 var page = new JsonArray();
@@ -876,9 +876,7 @@ public final class AtelierPackets {
                     used += size + (page.isEmpty() ? 0 : 1);
                     page.add(item);
                 }
-                if (!page.isEmpty()) {
-                    send.accept(new Display(summary.toString()));
-                }
+                send.accept(new Display(summary.toString()));
                 summary.remove(key);
             }
             send.accept(last);

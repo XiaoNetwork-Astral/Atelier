@@ -269,8 +269,8 @@ final class DisplayEdits {
         if (data.contains("brightness")) {
             var light = data.getCompound("brightness");
             var brightness = new JsonObject();
-            brightness.addProperty("block", intOr(light, "block", 0));
-            brightness.addProperty("sky", intOr(light, "sky", 0));
+            brightness.addProperty("block", light.getInt("block"));
+            brightness.addProperty("sky", light.getInt("sky"));
             cfg.add("brightness", brightness);
         } else {
             cfg.add("brightness", JsonNull.INSTANCE);
@@ -283,9 +283,9 @@ final class DisplayEdits {
                 (value >= 0 && value <= field.max ? cfg : uneditable).addProperty(field.key, value);
             }
         }
-        describeInteger(cfg, uneditable, "interpolationDuration", intOr(data, "interpolation_duration", 0),
+        describeInteger(cfg, uneditable, "interpolationDuration", data.getInt("interpolation_duration"),
                 0, Integer.MAX_VALUE);
-        describeInteger(cfg, uneditable, "teleportDuration", intOr(data, "teleport_duration", 0), 0, 59);
+        describeInteger(cfg, uneditable, "teleportDuration", data.getInt("teleport_duration"), 0, 59);
 
         switch (kind) {
             case "block" -> cfg.addProperty("block", BlockStateParser.serialize(

@@ -218,7 +218,8 @@ final class PaintKernelChecks {
     private static void selectedPaint() {
         var a = p(0, 0);
         var b = p(1, 0);
-        var input = Map.of(a, Blocks.RED_CARPET.defaultBlockState(), b, Blocks.RED_CARPET.defaultBlockState());
+        var carpet = Blocks.RED_CARPET.defaultBlockState();
+        var input = Map.of(a, carpet, b, carpet);
         String stroke = "points:[[0,64,0],[1,64,0]],radius:0,typeReplace:true";
         var painter = exposed(a, b, input);
         painter.filter(a::equals);

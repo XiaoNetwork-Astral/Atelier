@@ -68,11 +68,11 @@ public record MarkerArea(BlockBox box, String name) {
             return null;
         }
         var payload = data.getCompound(OWNER);
-        if (!payload.getAllKeys().equals(PAYLOAD_FIELDS) || !(payload.get("version") instanceof IntTag)
-                || payload.getInt("version") != VERSION || !(payload.get("name") instanceof StringTag)) {
+        if (!payload.getAllKeys().equals(PAYLOAD_FIELDS) || !(payload.get("version") instanceof IntTag version)
+                || version.getAsInt() != VERSION || !(payload.get("name") instanceof StringTag nameTag)) {
             return null;
         }
-        var name = payload.getString("name");
+        var name = nameTag.getAsString();
         var from = storedPoint(payload, "from");
         var to = storedPoint(payload, "to");
         if (from == null || to == null || !validName(name) || !center(from).equals(image.position())) {

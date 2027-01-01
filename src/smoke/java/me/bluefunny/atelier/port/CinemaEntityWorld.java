@@ -236,12 +236,13 @@ final class CinemaEntityWorld {
     }
 
     private static void stand(Entity entity, CompoundTag data, String phase) {
+        int tags = data.getList("Tags", Tag.TAG_STRING).size();
         require(entity.getType() == EntityType.ARMOR_STAND && entity.isNoGravity() && entity.getCustomName() == null
-                && entity.getYRot() == 0 && entity.getXRot() == 0 && data.getList("Tags", Tag.TAG_STRING).isEmpty(),
+                && entity.getYRot() == 0 && entity.getXRot() == 0 && tags == 0,
                 "Atelier cinema " + phase + ": armor stand state changed for " + entity.getUUID()
                         + ", yaw=" + entity.getYRot() + ", pitch=" + entity.getXRot()
                         + ", gravity=" + !entity.isNoGravity() + ", named=" + (entity.getCustomName() != null)
-                        + ", tags=" + data.getList("Tags", Tag.TAG_STRING).size());
+                        + ", tags=" + tags);
         var stand = (LivingEntity) entity;
         for (var slot : EQUIPMENT) {
             require(stand.getItemBySlot(slot).isEmpty(), "Atelier cinema " + phase + ": armor stand gained " + slot);

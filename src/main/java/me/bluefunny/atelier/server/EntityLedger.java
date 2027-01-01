@@ -222,8 +222,9 @@ final class EntityLedger extends SavedData {
                 throw new IllegalArgumentException("Duplicate entity history image UUID");
             }
             var vehicle = image.contains("vehicle") ? readUuid(image, "vehicle") : null;
-            budget.check(id, type.getAsString(), data, vehicle);
-            images.put(id, new EntityImage(id, type.getAsString(), data, vehicle));
+            String typeId = type.getAsString();
+            budget.check(id, typeId, data, vehicle);
+            images.put(id, new EntityImage(id, typeId, data, vehicle));
         }
         return images;
     }

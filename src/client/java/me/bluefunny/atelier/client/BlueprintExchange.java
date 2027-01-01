@@ -340,7 +340,9 @@ final class BlueprintExchange {
                     return done(rejected(reply, true));
                 }
                 try {
-                    if (!matches(reply, meta.revision()) || Values.whole(reply, "partIndex", -1) != index
+                    if (!shared.equals(Values.text(reply, "shared", ""))
+                            || Values.whole(reply, "revision", 0) != meta.revision()
+                            || Values.whole(reply, "partIndex", -1) != index
                             || !reply.has("lastPart") || Values.flag(reply, "lastPart", false) != last) {
                         throw new IllegalArgumentException("Mismatched shared blueprint download page");
                     }
@@ -355,8 +357,8 @@ final class BlueprintExchange {
                         throw new IllegalArgumentException("Shared blueprint download exceeds the compressed limit");
                     }
                     clipboard.appendShared(at, StructureClipboard.readPage(data), cells);
-                    if (cells.positions().size() > meta.blocks()
-                            || !last && cells.positions().size() == meta.blocks()) {
+                    int count = cells.positions().size();
+                    if (count > meta.blocks() || !last && count == meta.blocks()) {
                         throw new IllegalArgumentException("Shared blueprint block count does not match its metadata");
                     }
                     return last ? finish() : next(index + 1);
@@ -400,13 +402,10 @@ final class BlueprintExchange {
         return request;
     }
 
-    private boolean matches(JsonObject reply, long expected) {
-        return shared.equals(Values.text(reply, "shared", "")) && Values.whole(reply, "revision", 0) == expected;
-    }
-
     private Metadata metadata(JsonObject reply, long expected) {
         long actual = Values.whole(reply, "revision", 0);
-        if (actual == 0 || !matches(reply, expected == 0 ? actual : expected) || !reply.has("contents")) {
+        if (actual == 0 || !shared.equals(Values.text(reply, "shared", ""))
+                || expected != 0 && actual != expected || !reply.has("contents")) {
             throw new IllegalArgumentException("Mismatched shared blueprint metadata");
         }
         int parts = Values.integer(reply, "parts", 0, 1, MAX_PARTS);
@@ -414,15 +413,17 @@ final class BlueprintExchange {
         var size = Values.point(reply, "size");
         checkSize(size, blocks);
         int version = Values.integer(reply, "dataVersion", 0, 1, Integer.MAX_VALUE);
-        if (version != Structures.currentVersion()) {
+        int currentVersion = Structures.currentVersion();
+        if (version != currentVersion) {
             throw new IllegalArgumentException("Shared blueprint DataVersion " + version
-                    + " does not match client DataVersion " + Structures.currentVersion());
+                    + " does not match client DataVersion " + currentVersion);
         }
         return new Metadata(actual, parts, blocks, size, Values.flag(reply, "contents", false), version);
     }
 
     private JsonObject describe(Metadata meta) {
-        var result = reference();
+        var result = new JsonObject();
+        result.addProperty("shared", shared);
         result.addProperty("revision", meta.revision());
         result.addProperty("parts", meta.parts());
         result.addProperty("blocks", meta.blocks());

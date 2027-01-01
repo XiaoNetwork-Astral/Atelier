@@ -410,11 +410,13 @@ final class StructureFiles {
             }
             var counts = new int[palette.size()];
             for (var tag : blocks) {
-                if (!(tag instanceof CompoundTag block) || !(block.get("state") instanceof IntTag index)
-                        || index.getAsInt() < 0 || index.getAsInt() >= counts.length) {
+                int index = tag instanceof CompoundTag block && block.get("state") instanceof IntTag number
+                        ? number.getAsInt()
+                        : -1;
+                if (index < 0 || index >= counts.length) {
                     throw new IllegalArgumentException("Invalid palette index");
                 }
-                counts[index.getAsInt()]++;
+                counts[index]++;
             }
             for (int i = 0; i < counts.length; i++) {
                 if (counts[i] > 0) {

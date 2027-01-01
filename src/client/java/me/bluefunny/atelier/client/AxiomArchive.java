@@ -437,10 +437,11 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
     }
 
     private CompoundTag schematicRoot(CompoundTag root) {
-        if (!format.equals("schem") || !root.contains("Schematic")) {
+        var wrapped = format.equals("schem") ? root.get("Schematic") : null;
+        if (wrapped == null) {
             return root;
         }
-        if (!(root.get("Schematic") instanceof CompoundTag schematic)) {
+        if (!(wrapped instanceof CompoundTag schematic)) {
             throw new IllegalArgumentException("Invalid Schematic compound");
         }
         return schematic;
@@ -478,8 +479,8 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
     }
 
     private static boolean litematicSizeDeclared(CompoundTag root) {
-        return root.contains("Metadata") && (!(root.get("Metadata") instanceof CompoundTag details)
-                || details.contains("EnclosingSize"));
+        var metadata = root.get("Metadata");
+        return metadata != null && (!(metadata instanceof CompoundTag details) || details.contains("EnclosingSize"));
     }
 
     private String sourceProblem(CompoundTag root, BlockPos size) {
@@ -496,9 +497,8 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
         if (format.equals("schem") && (source < 0 || version != 2 && version != 3)) {
             return "Axiom requires Sponge schematic format version 2 or 3 and a DataVersion";
         }
-        if (format.equals("schematic") && root.contains("Materials")
-                && (!(root.get("Materials") instanceof StringTag materials)
-                        || !materials.getAsString().equals("Alpha"))) {
+        var materials = format.equals("schematic") ? root.get("Materials") : null;
+        if (materials != null && (!(materials instanceof StringTag name) || !name.getAsString().equals("Alpha"))) {
             return "Axiom only supports Alpha legacy schematic materials";
         }
         if (format.equals("litematic") && source < 0) {
@@ -657,8 +657,8 @@ record AxiomArchive(Path file, String name, String format, DowngradeVersion targ
         }
         var states = new Int2ObjectOpenHashMap<String>();
         for (String state : palette.getAllKeys()) {
-            if (!(palette.get(state) instanceof IntTag index) || index.getAsInt() < 0
-                    || states.put(index.getAsInt(), state) != null) {
+            int index = palette.get(state) instanceof IntTag number ? number.getAsInt() : -1;
+            if (index < 0 || states.put(index, state) != null) {
                 throw new IllegalArgumentException("Invalid or duplicate schematic palette index");
             }
         }

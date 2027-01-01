@@ -242,10 +242,7 @@ public final class Design {
             requirePresentation();
         }
 
-        if (prepared != null) {
-            updateProjection(prepared, false, false);
-        }
-        updateProjection(draft, projectionVisible(), false);
+        updateProjection(false);
 
         announce();
         if (draft.resumeWhenIdle == null || !draft.resumeWhenIdle.equals(draft.version) || locked()
@@ -287,17 +284,22 @@ public final class Design {
     }
 
     void resumeProjection() {
-        if (prepared != null) {
-            updateProjection(prepared, false, true);
-        }
-        updateProjection(draft, projectionVisible(), true);
+        updateProjection(true);
     }
 
-    private void updateProjection(Draft target, boolean visible, boolean refresh) {
+    private void updateProjection(boolean refresh) {
+        if (prepared != null) {
+            updateProjection(prepared, false, refresh);
+        }
+        updateProjection(draft, true, refresh);
+    }
+
+    private void updateProjection(Draft target, boolean current, boolean refresh) {
         if (!target.streamed || target.version == null || target.approving && target.sentView == null) {
             return;
         }
 
+        boolean visible = current && projectionVisible();
         int overview = visible ? DistantView.overview() : 0;
         boolean focused = visible && session.conversations().active() == session;
         var previous = target.sentView;

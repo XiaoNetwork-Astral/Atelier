@@ -337,14 +337,15 @@ public final class ScopeProbe {
 
     private void checkExternalSwitches() throws IOException, ReflectiveOperationException {
         connected = true;
-        selectMode(Mode.MCP);
+        var select = modeSelector();
+        select.invoke(root.workspace(), Mode.MCP);
         root.connectMcp();
         String mcpScope = root.scope;
         root.draft("MCP fixture draft");
         root.interrupt();
 
         // ConnectionScreen persists the new mode before disconnecting the old provider.
-        selectMode(Mode.CLAUDE);
+        select.invoke(root.workspace(), Mode.CLAUDE);
         root.disconnect();
         root.connectMcp(true);
         String claudeScope = root.scope;
@@ -357,7 +358,7 @@ public final class ScopeProbe {
 
         root.draft("Claude fixture draft");
         root.disconnect();
-        selectMode(Mode.MCP);
+        select.invoke(root.workspace(), Mode.MCP);
         root.disconnect();
         root.connectMcp();
         require(root.activeMode() == Mode.MCP && root.constructionPaused() && root.draft().isEmpty()
@@ -365,7 +366,7 @@ public final class ScopeProbe {
                 "Disconnecting first lifted the stop or carried the Claude scope into MCP");
         require(detached(claudeScope).draft().equals("Claude fixture draft"), "The Claude archive lost its draft");
 
-        selectMode(Mode.CLAUDE);
+        select.invoke(root.workspace(), Mode.CLAUDE);
         root.disconnect();
         root.connectMcp(true);
         require(root.scope.equals(claudeScope) && root.constructionPaused()
@@ -381,7 +382,7 @@ public final class ScopeProbe {
         var second = new ApiProfile(URI.create("https://second.fixture.invalid"), "",
                 ApiOptions.defaults("scope-fixture", false));
         connected = true;
-        selectMode(Mode.API);
+        modeSelector().invoke(root.workspace(), Mode.API);
         root.applyApi(first);
         String firstScope = root.scope;
         root.draft("Original API draft");
@@ -410,10 +411,10 @@ public final class ScopeProbe {
         connected = false;
     }
 
-    private void selectMode(Mode mode) throws ReflectiveOperationException {
+    private static Method modeSelector() throws NoSuchMethodException {
         var select = Workspace.class.getDeclaredMethod("selectMode", Mode.class);
         select.setAccessible(true);
-        select.invoke(root.workspace(), mode);
+        return select;
     }
 
     private AtelierSession detached(String scope) {

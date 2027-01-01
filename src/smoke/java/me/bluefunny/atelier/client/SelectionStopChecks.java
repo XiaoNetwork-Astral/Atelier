@@ -506,9 +506,10 @@ public final class SelectionStopChecks {
             var written = new HashSet<BlockPos>();
             for (var cell : BlockPos.betweenClosed(region.from(), region.to())) {
                 var state = level.getBlockState(cell);
-                require(state.isAir() || state.is(Blocks.STONE), "Unexpected block at " + cell + ": " + state);
                 if (state.is(Blocks.STONE)) {
                     written.add(cell.immutable());
+                } else {
+                    require(state.isAir(), "Unexpected block at " + cell + ": " + state);
                 }
             }
             return new Site(level.getServer().getTickCount(), written);

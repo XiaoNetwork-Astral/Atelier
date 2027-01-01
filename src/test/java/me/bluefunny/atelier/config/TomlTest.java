@@ -203,12 +203,13 @@ final class TomlTest {
         String source = "[" + "subtable.".repeat(4096) + "leaf]\nvalue = 8\n";
         Files.writeString(file, source);
         var root = Toml.read(file);
-        var leaf = root;
+        var table = root;
         for (int i = 0; i < 4096; i++) {
-            leaf = leaf.getAsJsonObject("subtable");
+            table = table.getAsJsonObject("subtable");
         }
-        assertEquals(8, leaf.getAsJsonObject("leaf").get("value").getAsInt());
-        leaf.getAsJsonObject("leaf").addProperty("value", 9);
+        var leaf = table.getAsJsonObject("leaf");
+        assertEquals(8, leaf.get("value").getAsInt());
+        leaf.addProperty("value", 9);
         Toml.write(file, root);
         assertEquals(source.replace("value = 8", "value = 9"), Files.readString(file));
     }

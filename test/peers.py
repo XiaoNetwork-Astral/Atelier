@@ -151,9 +151,11 @@ def run(config, folder):
         # Starting both 1.21.1 clients together can abort native font atlas initialization.
         builder, observer = ROLES
         processes[builder] = launch(config, folder, port, world, builder)
-        wait_for(lambda: f"{builder} joined the game" in log("server"), "builder login")
+        login_message = f"{builder} joined the game"
+        wait_for(lambda: login_message in log("server"), "builder login")
         processes[observer] = launch(config, folder, port, world, observer)
-        wait_for(lambda: all((folder / role / "ready").is_file() for role in ROLES), "both logins and cameras")
+        ready_files = [folder / role / "ready" for role in ROLES]
+        wait_for(lambda: all(file.is_file() for file in ready_files), "both logins and cameras")
         wait_for(lambda: all(processes[r].poll() is not None for r in ROLES), "clients to finish")
     finally:
         try:

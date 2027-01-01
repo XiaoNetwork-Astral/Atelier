@@ -151,12 +151,13 @@ final class GeometryPath {
         if (easing != null) {
             int count = points.size() - 1;
             if (easing.isJsonArray()) {
-                if (easing.getAsJsonArray().size() != count) {
+                var configured = easing.getAsJsonArray();
+                if (configured.size() != count) {
                     throw new IllegalArgumentException("radiusEasing needs one value per segment, including closure");
                 }
                 segments = new Easing[count];
                 for (int i = 0; i < count; i++) {
-                    segments[i] = Easing.read(easing.getAsJsonArray().get(i));
+                    segments[i] = Easing.read(configured.get(i));
                 }
             } else {
                 var curveEasing = Easing.read(easing);

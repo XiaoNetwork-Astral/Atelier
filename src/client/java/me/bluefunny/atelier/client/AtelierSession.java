@@ -6211,11 +6211,12 @@ public final class AtelierSession {
     }
 
     private void instructionClaimed(long id) {
+        boolean queued = outbox.containsKey(id);
         if (selectionStop != null && id > selectionStop.lastPlayerInput()
-                && (outbox.containsKey(id) || pendingLines.containsKey(id))) {
+                && (queued || pendingLines.containsKey(id))) {
             selectionStop = null;
         }
-        if (outbox.containsKey(id)) {
+        if (queued) {
             // The outbox already reports pending work. Only a claimed instruction starts a turn.
             outcome = RunState.WORKING;
         }
